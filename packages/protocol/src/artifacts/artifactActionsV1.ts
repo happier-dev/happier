@@ -17,6 +17,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
 import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
+import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { ArtifactWorkspacePublicationSourceV1Schema } from './artifactHtmlV1.js';
 import { UiSurfaceCapabilityRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
@@ -88,6 +89,7 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   artifactIds: z.optional(ArtifactReadHeadersBatchInputV1Schema.shape.artifactIds),
   audience: z.optional(z.literal('received')),
   sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
+  sharedFolderId: z.optional(ArtifactSharedFolderV1Schema.shape.id),
   teamResourceKind: z.optional(ArtifactTeamResourceKindV1Schema),
   search: z.optional(z.string()), kind: z.optional(z.string().check(z.minLength(1))),
   /** Private header membership evaluated by the keyholding Action host. */
@@ -347,7 +349,8 @@ export const ArtifactActionOutputSchemasV1 = {
       fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ exported: z.literal(true), fileName: z.string().check(z.minLength(1)) }),
   ])),
-  'artifact.list': z.strictObject({ items: z.array(ArtifactHeaderV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))) }),
+  'artifact.list': z.strictObject({ items: z.array(ArtifactHeaderV1Schema), nextCursor: z.optional(z.string().check(z.minLength(1))),
+    sharedFolder: z.optional(z.strictObject({ id: ArtifactSharedFolderV1Schema.shape.id, coverage: z.enum(['complete', 'partial']) })) }),
   'artifact.update': acknowledgement,
   'artifact.delete': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { deleted: z.literal(true) })),
   'artifact.publish_from_file': acknowledgement,

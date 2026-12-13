@@ -51,7 +51,8 @@ import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
-import { artifactFolderAccessSqlPredicate, readReadableArtifactFolderIdsInTx } from './artifactSharedFolderStorage';
+import { artifactFolderAccessSqlPredicate, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx,
+    resolveArtifactSharedFolderAccess } from './artifactSharedFolderStorage';
 import { resolveTeamArtifactQueryInTx } from './artifactTeamResourceQuery';
 import { DEPLOYMENT_NOTICE_INDEXED_KIND_PREFIX_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import type { ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -758,7 +759,7 @@ function artifactListFixedBindings(input: Parameters<typeof listArtifactHeadersF
     // Access/lifecycle/recipient/keyset/LIMIT operands, at most one page of
     // merged received positions, then the optional selectors.
     return 4 + 5 + 4 + 3 + 2 + input.limit + (input.ownerAccountId === undefined ? 0 : 1) + (input.audience === 'received' ? 1 : 0)
-        + (input.kind === undefined || input.kind === null ? 0 : 2)
+        + Number(input.sharedFolderId !== undefined) + (input.kind === undefined || input.kind === null ? 0 : 2)
         + (input.browserListed ? browserNonListedStoredKinds.length + browserNonListedNoticePrefixes.length : 0)
         + (input.approvalStates === undefined ? 0
             : approvalStoredKinds.length + ArtifactCoarseKindV1Schema.options.length + new Set(input.approvalStates).size)
@@ -814,6 +815,7 @@ async function readArtifactCandidatePageScopeInTx(tx: Tx, access: ArtifactCandid
 export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; limit: number; cursor: Readonly<{ updatedAt: Date; id: string }> | null;
     sharedWithTeamId?: string;
+    sharedFolderId?: string;
     teamResourceKind?: ArtifactTeamResourceKindV1;
     authentication?: Partial<TeamOperationAuthenticationContext>;
     includeBody?: boolean;
@@ -827,6 +829,13 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
     unclassified?: boolean | 'coarse' | 'approval';
 }>, candidateAccess?: ArtifactCandidateAccess,
     sharingScopes?: ReadonlyMap<string, ResourceTeamShareScopeV1>): Promise<ArtifactInventoryItemForCaller[]> {
+    if (input.sharedFolderId !== undefined) {
+        const path = (await readArtifactSharedFolderPathsInTx(tx, [input.sharedFolderId], input.actorAccountId)).get(input.sharedFolderId);
+        if (!path || !resolveArtifactSharedFolderAccess(path, input.actorAccountId)) {
+            throw Object.assign(new Error('Artifact folder not found'), { code: 'artifact_folder_not_found' });
+        }
+    }
+    if (input.approvalSessionIds?.length === 0) return [];
     // One candidate access resolution serves every chunk and page of this read.
     const teamScope = candidateAccess === undefined ? await resolveArtifactListTeamScopeInTx(tx, input) : null;
     if (teamScope && !teamScope.ok) throw Object.assign(new Error(teamScope.error), { code: teamScope.error });
@@ -904,6 +913,7 @@ async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typ
                 AND (${access} OR ${artifactFolderAccessSqlPredicate(input.actorAccountId)}) AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
                 ${input.audience === 'received' ? sql`AND a.\`accountId\` <> ${input.actorAccountId}` : prismaRuntime.empty}
                 ${input.ownerAccountId === undefined ? prismaRuntime.empty : sql`AND a.\`accountId\` = ${input.ownerAccountId}`}
+                ${input.sharedFolderId === undefined ? prismaRuntime.empty : sql`AND a.\`sharedFolderId\` = ${input.sharedFolderId}`}
                 ${cursor ? sql`AND (a.\`updatedAt\` < ${cursor.updatedAt}
                     OR (a.\`updatedAt\` = ${cursor.updatedAt} AND a.\`id\` < ${cursor.id}))` : prismaRuntime.empty}
             ORDER BY a.\`updatedAt\` DESC, a.\`id\` DESC LIMIT ${input.limit}`);
@@ -932,6 +942,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
     let cursor = input.cursor;
     while (result.length < input.limit) {
         const where: Prisma.ArtifactWhereInput = { ...artifactVisibleWhere, ...selection,
+            ...(input.sharedFolderId === undefined ? {} : { sharedFolderId: input.sharedFolderId }),
             ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }) };
         const conditions: Prisma.ArtifactWhereInput[] = [
             ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : []),
@@ -978,7 +989,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
             const read = projectArtifactAdmittedHeader(row, input.actorAccountId);
             if (!read.ok) {
-                if (input.sharedWithTeamId !== undefined) {
+                if (input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
                     result.push(locked());
                     if (result.length === input.limit) return result;
                     continue;
@@ -988,7 +999,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
             }
             const content = input.includeBody && !input.unclassified ? projectArtifactBody(read.artifact, row) : projectArtifactRevisionMetadata(read.artifact, row);
             if (!content.ok) {
-                if (input.sharedWithTeamId !== undefined) {
+                if (input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
                     result.push(locked());
                     if (result.length === input.limit) return result;
                     continue;
@@ -1011,7 +1022,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
  * Owned rows are disjoint from received arms; overlapping received arms count distinct
  * identities, which are legacy unclassified rows only. */
 async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; ownerAccountId?: string; audience?: 'received'; coarseOnly: boolean; includeApprovalState?: boolean;
+    actorAccountId: string; ownerAccountId?: string; audience?: 'received'; sharedFolderId?: string; coarseOnly: boolean; includeApprovalState?: boolean;
     candidateAccess: ArtifactCandidateAccess;
 }>): Promise<number> {
     const access = selectArtifactCandidateArms(input.candidateAccess, input);
@@ -1020,6 +1031,7 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
         const arms = access.owned ? [access.owned] : access.received;
         const counts = await Promise.all(arms.map(arm => tx.artifact.count({ where: { ...artifactVisibleWhere,
             ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
+            ...(input.sharedFolderId === undefined ? {} : { sharedFolderId: input.sharedFolderId }),
             ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
             AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])],
         } })));
@@ -1036,10 +1048,11 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     const unclassified = input.coarseOnly ? sql.sql`${kind} IS NULL` : sql.sql`
         (${kind} IS NULL OR ${kind} IN (${sql.join(ArtifactCoarseKindV1Schema.options)}) ${approval})`;
     const owner = input.ownerAccountId === undefined ? sql.empty : sql.sql`AND a.${name('accountId')} = ${input.ownerAccountId}`;
+    const folder = input.sharedFolderId === undefined ? sql.empty : sql.sql`AND a.${name('sharedFolderId')} = ${input.sharedFolderId}`;
     const count = (scope: typeof kind) => sql.sql`
         SELECT COUNT(*) AS n FROM ${name('Artifact')} a
         WHERE a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${unclassified} ${owner} AND ${scope}`;
+            AND ${unclassified} ${owner} ${folder} AND ${scope}`;
     const direct = resourceGrantSharedPageSqlPredicate({ actorAccountId: input.actorAccountId,
         resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
     const inherited = artifactFolderAccessSqlPredicate(input.actorAccountId);
@@ -1056,13 +1069,15 @@ export async function listArtifactHeaderPageForCaller(input: Parameters<typeof l
 }): Promise<{
     items: (ArtifactInventoryItemForCaller & { storedSizeBytes?: number })[]; hasUnclassified: boolean; coverage: ArtifactKindCoverageV1;
 }> {
-    if (input.approvalSessionIds?.length === 0) return { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } };
+    if (input.approvalSessionIds?.length === 0 && input.sharedFolderId === undefined) {
+        return { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } };
+    }
     // A named approval subject is published together with its indexed state. Unclassified
     // inventory cannot answer a named subject selector and must not trigger a legacy discovery walk.
     const indexedSubjects = input.kinds?.every(kind => deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
         || input.approvalStates !== undefined && isApprovalArtifactSubjectIndexedKindV1(kind));
-    const readCount = async (tx: Tx, candidateAccess: ArtifactCandidateAccess) => !indexedSubjects && (input.kind !== undefined || input.kinds !== undefined
-        || input.browserListed || input.unclassified
+    const readCount = async (tx: Tx, candidateAccess: ArtifactCandidateAccess) => !indexedSubjects && input.approvalSessionIds?.length !== 0
+        && (input.kind !== undefined || input.kinds !== undefined || input.sharedFolderId !== undefined || input.browserListed || input.unclassified
         || input.approvalStates !== undefined || input.approvalSessionIds !== undefined || input.audience !== undefined)
         ? await countUnclassifiedArtifactsInTx(tx, { ...input, coarseOnly: input.kind !== undefined || input.unclassified === 'coarse',
             includeApprovalState: !input.browserListed, candidateAccess }) : 0;

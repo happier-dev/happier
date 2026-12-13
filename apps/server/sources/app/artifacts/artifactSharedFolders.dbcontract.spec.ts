@@ -135,6 +135,25 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(readerBatchHint.statusCode, readerBatchHint.body).toBe(200);
             expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'Artifact not found' }] });
             expect((await move(folderOnly.id, null)).statusCode).toBe(200);
+            const listFolder = (actor: { id: string }, folderId: string) =>
+                request(actor, 'GET', `/v1/artifacts?sharedFolderId=${encodeURIComponent(folderId)}&kinds=${encodeURIComponent(JSON.stringify(['markdown']))}`);
+            const folderRead = await listFolder(reader, child);
+            expect(folderRead.statusCode, folderRead.body).toBe(200);
+            expect(folderRead.json()).toMatchObject({ sharedFolderId: child, items: [{ id: item.id }] });
+            expect((await listFolder(reader, root)).json()).toMatchObject({ sharedFolderId: root, items: [] });
+            const forbiddenFolder = await listFolder(stranger, child);
+            expect(forbiddenFolder.statusCode).toBe(404);
+            expect(forbiddenFolder.json()).toEqual({ error: 'artifact_folder_not_found' });
+            const itemOnly = await account();
+            await db.teamMembership.create({ data: { accountId: itemOnly.id, teamId: editorTeam.id, role: 'member' } });
+            const itemOnlyGrant = await db.artifactGrant.create({ data: { artifactId: item.id, principalKind: 'account',
+                accountId: itemOnly.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            expect((await exact(itemOnly)).statusCode).toBe(200);
+            const itemOnlyFolder = await listFolder(itemOnly, child);
+            expect(itemOnlyFolder.statusCode).toBe(404);
+            expect(itemOnlyFolder.json()).toEqual({ error: 'artifact_folder_not_found' });
+            await db.artifactGrant.delete({ where: { id: itemOnlyGrant.id } });
+
             expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
             expect((await exact(reader, approval.id)).statusCode).toBe(404);
             expect((await teamList(reader)).json()).toMatchObject({ items: [{ id: item.id }] });

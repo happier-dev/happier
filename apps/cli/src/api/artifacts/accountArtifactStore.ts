@@ -57,7 +57,7 @@ import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPriva
 import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -1014,6 +1014,7 @@ export function createAccountArtifactStore(params: Readonly<{
     if (options?.cursor) url.searchParams.set('cursor', options.cursor);
     if (options?.audience) url.searchParams.set('audience', options.audience);
     if (options?.sharedWithTeamId) url.searchParams.set('sharedWithTeamId', options.sharedWithTeamId);
+    if (options?.sharedFolderId !== undefined) url.searchParams.set('sharedFolderId', options.sharedFolderId);
     if (options?.teamResourceKind) url.searchParams.set('teamResourceKind', options.teamResourceKind);
     if (options?.includeBody) url.searchParams.set('includeBody', 'true');
     if (options?.includeStoredSize) url.searchParams.set('includeStoredSize', 'true');
@@ -1021,7 +1022,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const indexedKinds = options?.indexedKinds ?? options?.kinds;
     const filtered = coarseKind !== undefined || indexedKinds !== undefined || options?.browserListed === true || Boolean(options?.unclassified)
       || options?.approvalStates !== undefined || options?.approvalSessionIds !== undefined || options?.audience !== undefined
-      || options?.sharedWithTeamId !== undefined;
+      || options?.sharedWithTeamId !== undefined || options?.sharedFolderId !== undefined;
     if (filtered && coarseKind !== undefined) url.searchParams.set('kind', coarseKind);
     if (indexedKinds !== undefined) url.searchParams.set('kinds', JSON.stringify(indexedKinds));
     if (options?.browserListed) url.searchParams.set('browserListed', 'true');
@@ -1038,15 +1039,21 @@ export function createAccountArtifactStore(params: Readonly<{
         && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
         throw Object.assign(unavailableBinary(), { status: response.status });
       }
+      if (response.status === 404 && response.data && typeof response.data === 'object'
+        && Reflect.get(response.data, 'error') === 'artifact_folder_not_found') {
+        throw Object.assign(new HttpStatusError(404, 'artifact_folder_not_found'), { code: 'artifact_folder_not_found', status: 404 });
+      }
       throw Object.assign(new HttpStatusError(response.status, response.status === 400 ? 'artifact_list_cursor_invalid' : 'artifact_list_failed'), {
         code: response.status === 400 ? 'invalid_cursor' : 'list_failed', status: response.status,
       });
     }
     const data: unknown = response.data;
+    requireArtifactSharedFolderListScopeV1(options?.sharedFolderId, data);
     const rows: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'items') : data;
     const hasUnclassified: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'hasUnclassified') : undefined;
     const wireCoverage: unknown = filtered && data && typeof data === 'object' ? Reflect.get(data, 'coverage') : undefined;
     const kindCoverage = wireCoverage === undefined ? undefined : ArtifactKindCoverageV1Schema.parse(wireCoverage);
+    if (options?.sharedFolderId !== undefined) requireArtifactKindCoverageV1(kindCoverage);
     if (!Array.isArray(rows) || (filtered && typeof hasUnclassified !== 'boolean')) {
       throw Object.assign(new Error('artifact_list_failed'), { code: 'list_failed', status: response.status });
     }

@@ -797,6 +797,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const page = await withArtifactReadSignal(options.signal, async borrowerSignal => {
                     // This finite Action reports failure to its presenter, which owns visible Retry.
                     const readOptions = { request, readTransport, ...options, serverId, signal: borrowerSignal, retry: 'none' as const };
+                    if (options.sharedFolderId !== undefined) {
+                        return fetchArtifactListPage(credentials, { ...readOptions, sharedFolderId: options.sharedFolderId });
+                    }
                     return options.sharedWithTeamId === undefined ? fetchArtifactListPage(credentials, readOptions)
                         : fetchArtifactListPage(credentials, { ...readOptions, sharedWithTeamId: options.sharedWithTeamId });
                 });

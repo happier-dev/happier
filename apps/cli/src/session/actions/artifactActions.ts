@@ -176,7 +176,8 @@ export function createCliArtifactActions(params: Readonly<{
           }
           const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true });
           const items = page.items.map(projectArtifactHeaderV1);
-          return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+          return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+              ...(input.sharedFolderId === undefined ? {} : { sharedFolder: { id: input.sharedFolderId, coverage: page.coverage } }) };
         }
         case 'artifact.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);

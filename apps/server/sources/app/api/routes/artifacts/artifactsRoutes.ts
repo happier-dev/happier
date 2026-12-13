@@ -9,6 +9,7 @@ import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
     ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactSharedFolderV1Schema } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { registerArtifactEditProposalRoutes } from './artifactEditProposalRoutes';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
@@ -141,8 +142,10 @@ function computeArtifactListPageEtag(
     page: Readonly<{ items: readonly (ArtifactInventoryItemForCaller & { storedSizeBytes?: number })[]; hasUnclassified: boolean; coverage?: unknown }>,
     wrapped: boolean,
     includeCoverage: boolean,
+    sharedFolderId?: string,
 ): string {
     let acc = wrapped ? 'w1|' : 'w0|';
+    if (sharedFolderId !== undefined) acc += `f${JSON.stringify(sharedFolderId)}|`;
     if (wrapped) {
         acc += page.hasUnclassified ? 'u1|' : 'u0|';
         if (includeCoverage) {
@@ -434,6 +437,7 @@ export function artifactsRoutes(app: Fastify) {
                 ownerAccountId: z.optional(z.string()),
                 audience: z.optional(z.literal('received')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
+                sharedFolderId: z.optional(ArtifactSharedFolderV1Schema.shape.id),
                 teamResourceKind: z.optional(ArtifactTeamResourceKindV1Schema),
                 kind: z.optional(ArtifactCoarseKindV1Schema),
                 kinds: z.optional(z.string()),
@@ -444,16 +448,17 @@ export function artifactsRoutes(app: Fastify) {
             }),
             response: {
                 200: z.union([z.array(artifactInventoryItemSchema), z.object({ items: z.array(artifactInventoryItemSchema), hasUnclassified: z.boolean(),
-                    coverage: z.optional(ArtifactKindCoverageV1Schema) })]),
+                    coverage: z.optional(ArtifactKindCoverageV1Schema), sharedFolderId: z.optional(ArtifactSharedFolderV1Schema.shape.id) })]),
                 304: z.undefined(),
                 400: z.object({ error: z.literal('Failed to get artifacts') }),
+                404: z.object({ error: z.literal('artifact_folder_not_found') }),
                 503: z.object({ error: z.literal('artifact_content_unavailable') }),
             }
         }
     }, async (request, reply) => {
         const userId = request.userId;
         const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; ownerAccountId?: string; audience?: 'received';
-            sharedWithTeamId?: string; teamResourceKind?: ArtifactTeamResourceKindV1;
+            sharedWithTeamId?: string; sharedFolderId?: string; teamResourceKind?: ArtifactTeamResourceKindV1;
             kind?: ArtifactCoarseKindV1; kinds?: string; approvalStates?: string; approvalSessionIds?: string;
             browserListed?: 'true'; unclassified?: 'true' | 'coarse' | 'approval' };
         const listLimit = typeof query.limit === "number" ? query.limit : DEFAULT_ARTIFACT_LIST_LIMIT;
@@ -488,7 +493,7 @@ export function artifactsRoutes(app: Fastify) {
         }
 
         const page = await listArtifactHeaderPageForCaller({ actorAccountId: userId, limit: listLimit, cursor,
-            sharedWithTeamId: query.sharedWithTeamId, teamResourceKind: query.teamResourceKind,
+            sharedWithTeamId: query.sharedWithTeamId, teamResourceKind: query.teamResourceKind, sharedFolderId: query.sharedFolderId,
             ...(query.sharedWithTeamId && request.authAuthority
                 ? { authentication: readTeamOperationAuthenticationFromRequest(request) } : {}),
             includeBody: query.includeBody === 'true', includeStoredSize: query.includeStoredSize === 'true',
@@ -497,25 +502,30 @@ export function artifactsRoutes(app: Fastify) {
             ...(query.browserListed ? { browserListed: true } : {}),
             unclassified: query.unclassified === 'coarse' || query.unclassified === 'approval' ? query.unclassified : query.unclassified === 'true' })
             .catch((error: unknown) => {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'artifact_folder_not_found') {
+                    return 'artifact_folder_not_found' as const;
+                }
                 if (error instanceof ArtifactStorageSizeUnavailableError
                     || (error && typeof error === 'object' && 'code' in error && error.code === 'source_unavailable')) return null;
                 throw error;
             });
         if (page === null) return reply.code(503).send({ error: 'artifact_content_unavailable' });
+        if (page === 'artifact_folder_not_found') return reply.code(404).send({ error: page });
 
         const bareArray = query.kind === undefined && kinds === undefined && query.browserListed === undefined && query.unclassified === undefined
             && approvalStates === undefined && approvalSessionIds === undefined && query.audience === undefined
-            && query.sharedWithTeamId === undefined;
+            && query.sharedWithTeamId === undefined && query.sharedFolderId === undefined;
         const includeCoverage = !bareArray && (kinds !== undefined || query.browserListed !== undefined || query.unclassified !== undefined
             || approvalStates !== undefined || approvalSessionIds !== undefined || query.audience !== undefined
-            || query.sharedWithTeamId !== undefined);
-        const etag = computeArtifactListPageEtag(page, !bareArray, includeCoverage);
+            || query.sharedWithTeamId !== undefined || query.sharedFolderId !== undefined);
+        const etag = computeArtifactListPageEtag(page, !bareArray, includeCoverage, query.sharedFolderId);
         if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) {
             return reply.code(304).send(undefined);
         }
         const projected = page.items.map(projectArtifactListItem);
         if (bareArray) return reply.send(projected);
         return reply.send({ items: projected, hasUnclassified: page.hasUnclassified,
+            ...(query.sharedFolderId === undefined ? {} : { sharedFolderId: query.sharedFolderId }),
             ...(includeCoverage ? { coverage: page.coverage } : {}) });
     });
 

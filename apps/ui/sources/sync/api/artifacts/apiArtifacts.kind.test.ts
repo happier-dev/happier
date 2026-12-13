@@ -53,6 +53,18 @@ describe('Artifact coarse-kind transport', () => {
         expect(query.get('cursor')).toBe('frontier');
         expect(query.has('includeBody')).toBe(false);
     });
+    it('rejects a shared Folder response from a Home that ignored the requested scope', async () => {
+        const options = { sharedFolderId: 'launch', kinds: ['design_work.v1'], retry: 'none' as const };
+        const page = { items: [{ ...row, kind: 'other', kindHint: 'design_work.v1' }], hasUnclassified: false,
+            coverage: { status: 'complete', unclassifiedCount: 0 } };
+        await expect(fetchArtifactListPage({ token: 'legacy-scoped-page' }, { ...options,
+            request: async () => Response.json(page) })).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+        const exact = await fetchArtifactListPage({ token: 'exact-scoped-page' }, { ...options, request: async path => {
+            expect(new URL(path, 'https://home.invalid').searchParams.get('sharedFolderId')).toBe('launch');
+            return Response.json({ ...page, sharedFolderId: 'launch' });
+        } });
+        expect(exact.items).toMatchObject([{ id: row.id }]);
+    });
     it('requires the typed witness for browser selection instead of accepting an unfiltered array', async () => {
         const selection = { browserListed: true as const };
         await expect(fetchArtifactListPage({ token: 'browser-witness' }, { ...selection, retry: 'none',

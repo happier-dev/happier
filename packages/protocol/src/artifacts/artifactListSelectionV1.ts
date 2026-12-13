@@ -13,6 +13,7 @@ export { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from './artifactListPageV1.js';
 export type ArtifactListSelectionOptionsV1 = Readonly<{
   audience?: 'received';
   sharedWithTeamId?: string;
+  sharedFolderId?: string;
   teamResourceKind?: ArtifactTeamResourceKindV1;
   limit?: number; cursor?: string; search?: string; kind?: string;
   kinds?: readonly string[];
@@ -32,7 +33,7 @@ export type ArtifactListSelectionOptionsV1 = Readonly<{
 }>;
 
 export type ArtifactListPageOptionsV1 = Readonly<Pick<ArtifactListSelectionOptionsV1,
-  'audience' | 'sharedWithTeamId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean }>;
+  'audience' | 'sharedWithTeamId' | 'sharedFolderId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean }>;
 
 /** Public hosts select membership before paging. The executor admits private approval callers. */
 export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'artifact.list'> & Readonly<{ signal?: AbortSignal }>): ArtifactListSelectionOptionsV1 {
@@ -62,6 +63,13 @@ export function requireArtifactKindCoverageV1(coverage: ArtifactKindCoverageV1 |
   if (coverage === undefined) throw Object.assign(new Error('Artifact header membership is unavailable'),
     { code: 'artifact_content_unavailable', retryable: false });
   return coverage;
+}
+
+/** Older Homes can ignore the filter while still returning a valid ordinary page. */
+export function requireArtifactSharedFolderListScopeV1(folderId: string | undefined, response: unknown): void {
+  if (folderId !== undefined && (!response || typeof response !== 'object' || Reflect.get(response, 'sharedFolderId') !== folderId)) {
+    throw Object.assign(new Error('Shared folder contents are unavailable'), { code: 'artifact_content_unavailable', retryable: false });
+  }
 }
 
 const defaultStringCompare: (left: string, right: string) => number =
@@ -167,7 +175,12 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   const { kinds, updatedOrder, matches, matchesIndexedPage, compare, approvalSelection, unknownApprovalStateMatches } = artifactHeaderSelection(options);
   const received = options?.audience === 'received';
   const sizeSelection = options?.sort === 'size_desc' ? { includeStoredSize: true as const } : {};
-  if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) return { items: [], coverage: 'complete' };
+  const folderId = options?.sharedFolderId;
+  const readPage = folderId === undefined ? params.readPage : (page?: ArtifactListPageOptionsV1) => params.readPage({ ...page, sharedFolderId: folderId });
+  if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) {
+    if (folderId !== undefined) await readPage({ ...options, kinds: [], limit: 1 });
+    return { items: [], coverage: 'complete' };
+  }
   const admittedHeaders = async (items: readonly T[], select = matches): Promise<T[]> => {
     const selected = items.filter(select);
     if (!options?.headerAdmission || selected.length === 0) return selected;
@@ -183,7 +196,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   // The server owns Team bucket membership, including locked and legacy rows.
   // Preserve its structural frontier instead of filling a page from the library.
   if (options?.sharedWithTeamId !== undefined && updatedOrder) {
-    const page = await params.readPage({ sharedWithTeamId: options.sharedWithTeamId,
+    const page = await readPage({ sharedWithTeamId: options.sharedWithTeamId,
       ...(options.teamResourceKind === undefined ? {} : { teamResourceKind: options.teamResourceKind }),
       limit: Math.min(options.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1),
       ...(options.cursor ? { cursor: options.cursor } : {}),
@@ -204,7 +217,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   // search is sparse. Its frontier belongs to transport, never a logical fill
   // or legacy-inventory walk. Explicit size ordering uses the header walk below.
   if (received && options.sort !== 'size_desc') {
-    const page = await params.readPage({ audience: 'received', limit: Math.min(options.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1),
+    const page = await readPage({ audience: 'received', limit: Math.min(options.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1),
       ...(options.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: options.sharedWithTeamId, teamResourceKind: options.teamResourceKind }),
       ...(options.cursor ? { cursor: options.cursor } : {}),
       ...(options.browserListed ? { browserListed: true as const } : options.indexedKinds !== undefined ? { indexedKinds: options.indexedKinds }
@@ -227,7 +240,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
     && options.search === undefined && options.kind === undefined && kinds === undefined && options.indexedKinds === undefined
     && options.browserListed === undefined && options.coarseKind === undefined && !options.headerFilter && !options.headerAdmission && !approvalSelection
     && (options.sort === undefined || options.sort === 'updated_desc'))) {
-    const page = await params.readPage(options);
+    const page = await readPage(options);
     throwIfAborted(options?.signal);
     return { ...page, coverage: page.coverage ?? 'complete' };
   }
@@ -240,7 +253,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   let cursor = updatedOrder ? options.cursor : undefined;
   let hasMorePhysicalRows = false;
   do {
-    const page = await params.readPage({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(cursor ? { cursor } : {}),
+    const page = await readPage({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(cursor ? { cursor } : {}),
       ...sizeSelection,
       ...(received ? { audience: 'received' as const } : {}),
       ...(options.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: options.sharedWithTeamId, teamResourceKind: options.teamResourceKind }),
@@ -277,7 +290,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
     let legacyCursor = updatedOrder ? options.cursor : undefined;
     const selectedIds = new Set(all.map(item => item.artifactId));
     do {
-      const page = await params.readPage({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
+      const page = await readPage({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
         ...sizeSelection,
         ...(options.sharedWithTeamId === undefined ? {} : { sharedWithTeamId: options.sharedWithTeamId, teamResourceKind: options.teamResourceKind }),
         unclassified: approvalSelection ? 'approval' : coarseSelection ? 'coarse' : true,

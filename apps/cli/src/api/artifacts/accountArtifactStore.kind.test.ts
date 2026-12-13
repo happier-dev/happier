@@ -76,6 +76,17 @@ describe('Account Artifact coarse kind transport', () => {
       .rejects.toMatchObject({ code: 'artifact_content_unavailable', status: 503 });
   });
 
+  it('rejects an unscoped legacy Home response for a shared Folder list', async () => {
+    const options = { sharedFolderId: 'launch', kinds: ['design_work.v1'], limit: 1 };
+    const page = { items: [row(artifactId, { kind: 'design_work.v1', title: 'Launch', v: 1 }, 1)],
+      hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } };
+    get.mockResolvedValueOnce({ status: 200, data: page });
+    await expect(store().list(options)).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    get.mockResolvedValueOnce({ status: 200, data: { ...page, sharedFolderId: 'launch' } });
+    const exact = await store().list(options);
+    expect(exact.items).toMatchObject([{ artifactId }]);
+    expect(new URL(get.mock.calls.at(-1)![0]).searchParams.get('sharedFolderId')).toBe('launch');
+  });
   it('reads received templates as one header page without legacy or body demand', async () => {
     const selected = { ...row(artifactId, { kind: 'bot_template.v1', title: 'Received' }, 1), access: 'view' };
     const header = { ...selected };

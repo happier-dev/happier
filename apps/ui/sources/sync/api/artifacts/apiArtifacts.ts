@@ -5,7 +5,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactTemplateAcceptedVersionResponseV1Schema, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { requireArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
@@ -191,6 +191,8 @@ export type ArtifactTeamListApiOptions = ArtifactApiOptions & Readonly<{
     sharedWithTeamId: string;
     teamResourceKind?: ArtifactTeamResourceKindV1;
 }>;
+
+type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ sharedFolderId: string }>;
 
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
 type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
@@ -681,19 +683,22 @@ export async function fetchArtifacts(
     return (await fetchArtifactListPage(credentials, opts)).items;
 }
 
-export function fetchArtifactListPage(credentials: AuthCredentials, opts: ArtifactTeamListApiOptions): Promise<ArtifactListPage<ArtifactListItem>>;
+export function fetchArtifactListPage(credentials: AuthCredentials, opts: ArtifactTeamListApiOptions | ArtifactSharedFolderListApiOptions): Promise<ArtifactListPage<ArtifactListItem>>;
 export function fetchArtifactListPage(credentials: AuthCredentials, opts?: ArtifactApiOptions): Promise<ArtifactListPage>;
 export async function fetchArtifactListPage(credentials: AuthCredentials,
-    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'>> = {}): Promise<ArtifactListPage<ArtifactListItem>> {
+    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'> & Pick<ArtifactSharedFolderListApiOptions, 'sharedFolderId'>> = {}): Promise<ArtifactListPage<ArtifactListItem>> {
     throwIfAborted(opts.signal);
     const binding = captureArtifactReadBinding(opts);
     const approvalSelected = opts.approvalStates !== undefined || opts.approvalSessionIds !== undefined;
-    const filtered = opts.coarseKind !== undefined || opts.kinds !== undefined || opts.browserListed === true || Boolean(opts.unclassified) || approvalSelected || opts.audience !== undefined || opts.sharedWithTeamId !== undefined;
+    const scopeSelected = opts.sharedWithTeamId !== undefined || opts.sharedFolderId !== undefined;
+    const filtered = opts.coarseKind !== undefined || opts.kinds !== undefined || opts.browserListed === true
+        || Boolean(opts.unclassified) || approvalSelected || opts.audience !== undefined || scopeSelected;
     const query = new URLSearchParams();
     if (opts.limit !== undefined) query.set('limit', String(opts.limit));
     if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
     if (opts.audience) query.set('audience', opts.audience);
     if (opts.sharedWithTeamId !== undefined) query.set('sharedWithTeamId', opts.sharedWithTeamId);
+    if (opts.sharedFolderId !== undefined) query.set('sharedFolderId', opts.sharedFolderId);
     if (opts.teamResourceKind !== undefined) query.set('teamResourceKind', opts.teamResourceKind);
     if (opts.includeBody) query.set('includeBody', 'true');
     if (opts.includeStoredSize) query.set('includeStoredSize', 'true');
@@ -741,21 +746,24 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                         let message = 'Failed to fetch artifacts';
                         const error: unknown = await response.json().catch(() => null);
                         if (error && typeof error === 'object' && typeof Reflect.get(error, 'error') === 'string') message = String(Reflect.get(error, 'error'));
-                        throw new HappyError(message, false, { status: response.status, ...(response.status === 400 ? { code: 'invalid_cursor' } : {}) });
+                        const code = response.status === 400 ? 'invalid_cursor'
+                            : response.status === 404 && message === 'artifact_folder_not_found' ? message : undefined;
+                        throw new HappyError(message, false, { status: response.status, ...(code ? { code } : {}) });
                     }
                     throw new HappyError(`Failed to fetch artifacts: ${response.status}`, true, { status: response.status });
                 }
                 const value: unknown = await response.json();
                 throwIfAborted(sharedSignal);
+                requireArtifactSharedFolderListScopeV1(opts.sharedFolderId, value);
                 const items: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'items') : value;
                 const hasUnclassified: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'hasUnclassified') : undefined;
                 const rawCoverage: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'coverage') : undefined;
                 const kindCoverage = rawCoverage === undefined ? undefined : ArtifactKindCoverageV1Schema.parse(rawCoverage);
-                if (opts.kinds !== undefined || opts.browserListed || approvalSelected || opts.audience || opts.sharedWithTeamId !== undefined) requireArtifactKindCoverageV1(kindCoverage);
+                if (opts.kinds !== undefined || opts.browserListed || approvalSelected || opts.audience || scopeSelected) requireArtifactKindCoverageV1(kindCoverage);
                 if (!Array.isArray(items) || (filtered && typeof hasUnclassified !== 'boolean')) {
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
                 }
-                const data = items.map(opts.sharedWithTeamId === undefined ? readArtifactResponse : readArtifactListItem);
+                const data = items.map(scopeSelected ? readArtifactListItem : readArtifactResponse);
                 const page: ArtifactListPage<ArtifactListItem> = {
                     items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
                     ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}),

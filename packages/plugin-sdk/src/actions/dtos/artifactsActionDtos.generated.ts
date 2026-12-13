@@ -55,6 +55,7 @@ export type ArtifactsActionInputById = {
         artifactIds?: string[] | undefined;
         audience?: 'received' | undefined;
         sharedWithTeamId?: string | undefined;
+        sharedFolderId?: string | undefined;
         teamResourceKind?: 'otherArtifacts' | 'projectDocuments' | 'prompts' | 'reviews' | 'workflows' | undefined;
         search?: string | undefined;
         kind?: string | undefined;
@@ -229,6 +230,10 @@ export type ArtifactsActionResultById = {
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         nextCursor?: string | undefined;
+        sharedFolder?: undefined | {
+            id: string;
+            coverage: 'complete' | 'partial';
+        };
     };
     readonly "artifact.update": ActionDtoShape_201313031c7c8e48;
     readonly "artifact.delete": {
