@@ -219,11 +219,11 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     const hasPendingToolApproval = React.useMemo(() => {
         const matches = deps.hasPendingToolApproval;
         if (!matches) return undefined;
-        return (messageId: string) => {
-            const message = getTurnMessageById(messageId);
+        return (messageId: string, getMessageById: (messageId: string) => Message | null) => {
+            const message = getMessageById(messageId);
             return message !== null && matches(message);
         };
-    }, [deps.hasPendingToolApproval, getTurnMessageById]);
+    }, [deps.hasPendingToolApproval]);
     // Plan steps: the turn still running shows its steps' durations; each step's default disclosure reads its own
     // facts (still active, rows unread at the open, a call waiting for approval) through the expansion owner.
     const runningTurnId = React.useMemo(() => {

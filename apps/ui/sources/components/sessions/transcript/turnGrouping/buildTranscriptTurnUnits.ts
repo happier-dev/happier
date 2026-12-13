@@ -8,10 +8,12 @@ import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript
 import type { TranscriptPlanStep, TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTurns';
 
+type HasPendingToolApproval = (messageId: string, getMessageById: (messageId: string) => Message | null) => boolean;
+
 type CachedTurnUnitsEntry = Readonly<{
     collapsedPreviewCount: number;
     metadataByMessageId: Readonly<Record<string, ForkMessageMetadata>> | undefined;
-    hasPendingToolApproval: ((messageId: string) => boolean) | undefined;
+    hasPendingToolApproval: HasPendingToolApproval | undefined;
     expandedKey: string;
     anchorMessageId: string;
     anchorMessageRef: Message;
@@ -354,7 +356,7 @@ type TranscriptTurnUnitBuildParams = Readonly<{
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
     toolCalls?: TranscriptToolCalls;
     shownToolStepsTurnIds?: ReadonlySet<string>;
-    hasPendingToolApproval?: (messageId: string) => boolean;
+    hasPendingToolApproval?: HasPendingToolApproval;
     /** Producer-observed suppressed notifications only; absent/unknown facts keep ordinary rows. */
     quietWorkflowTurnIds?: ReadonlySet<string>;
     /** Plan steps of `by_plan_step` turns; without it a step's rows render as ordinary rows. */
@@ -363,7 +365,8 @@ type TranscriptTurnUnitBuildParams = Readonly<{
 
 function keepPendingApprovalsOutsideToolGroups(
     contents: readonly TranscriptTurnContent[],
-    hasPendingToolApproval: (messageId: string) => boolean,
+    hasPendingToolApproval: HasPendingToolApproval,
+    getMessageById: (messageId: string) => Message | null,
 ): TranscriptTurnContent[] {
     const projected: TranscriptTurnContent[] = [];
     for (const content of contents) {
@@ -374,7 +377,7 @@ function keepPendingApprovalsOutsideToolGroups(
         let runStart = 0;
         for (let index = 0; index < content.toolMessageIds.length; index += 1) {
             const messageId = content.toolMessageIds[index]!;
-            if (!hasPendingToolApproval(messageId)) continue;
+            if (!hasPendingToolApproval(messageId, getMessageById)) continue;
             if (index > runStart) {
                 projected.push({
                     ...content,
@@ -459,7 +462,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
     for (const item of items) {
         if (item.kind === 'turn') {
             const contents = params.hasPendingToolApproval
-                ? keepPendingApprovalsOutsideToolGroups(item.turn.content, params.hasPendingToolApproval)
+                ? keepPendingApprovalsOutsideToolGroups(item.turn.content, params.hasPendingToolApproval, params.getMessageById)
                 : item.turn.content;
             const hideSteps = params.toolCalls === 'hidden' && !params.shownToolStepsTurnIds?.has(item.id);
             const toolStepsTurnId = hideSteps && contents.some((content) => content.kind === 'tool_calls')
@@ -637,7 +640,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
             if (params.toolCalls === 'hidden') {
                 if (params.hasPendingToolApproval) {
                     for (const messageId of item.toolMessageIds) {
-                        if (params.hasPendingToolApproval(messageId)) output.push(buildMessageItem({ ...params, messageId }));
+                        if (params.hasPendingToolApproval(messageId, params.getMessageById)) output.push(buildMessageItem({ ...params, messageId }));
                     }
                 }
                 continue;

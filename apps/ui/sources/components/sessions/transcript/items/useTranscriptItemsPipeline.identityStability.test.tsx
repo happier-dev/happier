@@ -247,6 +247,67 @@ describe('useTranscriptItemsPipeline identity stability', () => {
         await hook.unmount();
     });
 
+    it('keeps historical hidden-tool turns cached across a streamed arrival while an approval update reaches its turn', async () => {
+        const messages = Array.from({ length: 4 }, (_, index) => {
+            const sequence = index * 3;
+            return [
+                { kind: 'user-text' as const, id: `user-${index}`, localId: null, createdAt: sequence + 1, seq: sequence + 1, text: 'Prompt' },
+                createToolCallMessageFixture({ id: `tool-${index}`, createdAt: sequence + 2, seq: sequence + 2 }),
+                { kind: 'agent-text' as const, id: `agent-${index}`, localId: null, createdAt: sequence + 3, seq: sequence + 3, text: 'Reply' },
+            ] satisfies readonly Message[];
+        }).flat();
+        const messageIds = messages.map((message) => message.id);
+        let messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        let turnCache = buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst: messageIds, messagesById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
+        const itemsFor = (cache: typeof turnCache) => cache.turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn }));
+        let resolvedMessages = messagesById;
+        const readMessage = vi.fn((messageId: string) => resolvedMessages[messageId] ?? null);
+        const hasOpenApprovalForFirstTool = (message: Message) => message.id === 'tool-0';
+        const initial = {
+            ...buildDeps(createStableMembers()),
+            getMessageById: readMessage,
+            groupingMode: 'turns',
+            hasPendingToolApproval: hasOpenApprovalForFirstTool,
+            items: itemsFor(turnCache),
+            messagesById,
+            showToolCalls: false,
+            toolCalls: 'hidden' as const,
+        };
+        const hook = await renderHook((value: typeof initial) => useTranscriptItemsPipeline(value), { initialProps: initial, wrapper: Source });
+        expect(hook.getCurrent().decomposedItems).toContainEqual(expect.objectContaining({ id: 'msg:tool-0', kind: 'message' }));
+
+        const streamed: Message = { kind: 'agent-text', id: 'streamed', localId: null, createdAt: 13, seq: 13, text: 'Streaming reply' };
+        messagesById = { ...messagesById, [streamed.id]: streamed };
+        resolvedMessages = messagesById;
+        turnCache = buildTranscriptTurnsCached({ cache: turnCache, messageIdsOldestFirst: [...messageIds, streamed.id], messagesById,
+            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
+        readMessage.mockClear();
+        await hook.rerender({
+            ...initial,
+            items: itemsFor(turnCache),
+            messagesById,
+        });
+        const historicalAgentRowReads = readMessage.mock.calls
+            .map(([messageId]) => messageId)
+            .filter((messageId) => typeof messageId === 'string' && /^agent-[0-2]$/.test(messageId));
+        // Every historical turn is inspected once before the cache decision; a cache miss would read its
+        // agent row a second time. The tail turn is legitimately rebuilt for the streamed append.
+        const mandatoryHistoricalAgentReads = 3;
+        expect(historicalAgentRowReads).toHaveLength(mandatoryHistoricalAgentReads);
+        expect(historicalAgentRowReads.length - mandatoryHistoricalAgentReads).toBe(0);
+
+        const approvedToolId = 'tool-2';
+        await hook.rerender({
+            ...initial,
+            items: itemsFor(turnCache),
+            messagesById,
+            hasPendingToolApproval: (message) => message.id === approvedToolId,
+        });
+        expect(hook.getCurrent().decomposedItems).toContainEqual(expect.objectContaining({ id: `msg:${approvedToolId}`, kind: 'message' }));
+        await hook.unmount();
+    });
+
     it('does not auto-expand hidden tools in a short transcript', async () => {
         const expansions: unknown[] = [];
         const hook = await renderHook(() => useTranscriptToolAutoExpandEffect({
