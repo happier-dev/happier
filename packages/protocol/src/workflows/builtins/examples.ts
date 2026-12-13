@@ -3,7 +3,7 @@ import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '../
 import type { z } from '../../zodRuntimePolicy.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import type { WorkflowValueReference } from '../workflowReferenceV1.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '../../deployments/healthCheckV1.js';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationScheduleTriggerInput, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { agent, input, literal, result } from './definitionParts.js';
 import { setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks } from '../workflowDefinitionEditV1.js';
@@ -578,7 +578,7 @@ return { outcome: "continue", fingerprint: \`flakes:\${names.join(",")}\`, summa
 });
 
 const folderFileArrived: PluginUiOpenAutomationEventRequestV1 = {
-  eventRef: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'folder-file-arrived' },
+  eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
   setupInput: {},
 };
 

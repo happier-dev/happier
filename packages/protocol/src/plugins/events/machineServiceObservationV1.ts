@@ -12,6 +12,10 @@ import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConne
 import { ConnectedServiceCredentialRefreshFailureKindV1Schema } from '../../connect/connectedServiceSchemas.js';
 
 export const MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 = '@happier/machine/service-observed' as const;
+export const FOLDER_FILE_ARRIVED_EVENT_REF_V1 = { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' } as const;
+export function isFolderFileArrivedEventRefV1(ref: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return ref.pluginId === FOLDER_FILE_ARRIVED_EVENT_REF_V1.pluginId && ref.localId === FOLDER_FILE_ARRIVED_EVENT_REF_V1.localId;
+}
 export const PROJECT_SCRIPT_FAILED_HOST_EVENT_V1 = '@happier/machine/project-script-failed' as const;
 export const MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1 = '@happier/machine/worktree-removed' as const;
 export const MachineWorktreeRemovedHostEventV1Schema = lazyZodSchema(() => z.strictObject({
