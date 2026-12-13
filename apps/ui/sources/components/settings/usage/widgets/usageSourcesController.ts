@@ -1,8 +1,7 @@
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, USAGE_SOURCE_DISMISSALS_KV_KEY,
-    UsageSourceDeleteLocalSettlementV1Schema,
+import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, UsageSourceDeleteLocalSettlementV1Schema,
     type UsageSourceDeleteLocalSettlementV1, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
     type UsageSourceActionId, type UsageSourceActionInputById, type UsageSourceActionOutputById, type UsageSourceDateRangeV1,
     type UsageSourcesActionListV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -275,10 +274,9 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
         };
         const offHome = subscribeHomeAccountChange(requestRefresh,
             { serverIds: [target.serverId], usageSourcesMachineIds: [target.machineId], reconnect: 'refresh' });
-        const legacyKey = buildUsageSourceDismissalsKvKey(target.machineId);
-        const offDismissals = options.credentials ? subscribeKvPrefixChanges(USAGE_SOURCE_DISMISSALS_KV_KEY, changes => {
-            if (changes.some(change => change.key === USAGE_SOURCE_DISMISSALS_KV_KEY
-                || change.key === legacyKey || change.key === null)) requestRefresh();
+        const key = buildUsageSourceDismissalsKvKey(target.machineId);
+        const offDismissals = options.credentials ? subscribeKvPrefixChanges(key, changes => {
+            if (changes.some(change => change.key === key || change.key === null)) requestRefresh();
         }, { credentials: options.credentials, shouldContinue: current }) : undefined;
         unsubscribeWake = () => { offHome(); offDismissals?.(); };
     }
