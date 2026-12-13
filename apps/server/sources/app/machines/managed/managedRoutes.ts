@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeHex } from 'privacy-kit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
-import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SESSION_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
@@ -594,7 +594,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         }
         const binding = request.externalActionExecutionAuthorizationBinding;
         const enrolledMachineId = binding && isSessionSpawnNewActionIdV1(binding.actionId) ? binding.machineId
-            : binding?.actionId === 'session.handoff' && binding.handoffAdmission ? binding.handoffAdmission.targetMachineId : undefined;
+            : binding?.actionId === SESSION_HANDOFF_ACTION_ID_V1 && binding.handoffAdmission ? binding.handoffAdmission.targetMachineId : undefined;
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,
                 ...(enrolledMachineId ? { enrolledMachineId } : {}) });

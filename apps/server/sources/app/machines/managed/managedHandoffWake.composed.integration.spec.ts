@@ -221,8 +221,8 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             strangerTarget.machineId,
         ]));
         app.decorate('resolveCurrentSessionMachine', async (input: Readonly<{ accountId: string; sessionId: string }>) => {
-            if (input.sessionId === brokerSession.id) return brokerSource.machineId;
-            if (input.sessionId === strangerSession.id) return strangerSource.machineId;
+            if (input.sessionId === brokerSession.id && input.accountId === broker.id) return brokerSource.machineId;
+            if (input.sessionId === strangerSession.id && input.accountId === stranger.id) return strangerSource.machineId;
             return null;
         });
         enableAuthentication(app);
@@ -412,6 +412,63 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             });
             expect(nonWakeRead.statusCode, nonWakeRead.body).toBe(401);
             expect(nonWakeRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+            // 5. Real handoff admission producer -> forwardRpcCall -> strict daemon machineAdmission parse (AF F2).
+            const [{ readAdmittedExternalActionHandoffMachineInTx }, { forwardRpcCall }, { SocketRpcMachineAdmissionContextV1Schema }, { RPC_METHODS }] = await Promise.all([
+                import('@/app/auth/externalActionHandoffAdmission'),
+                import('@/app/api/socket/rpc/forwardRpcCall'),
+                import('@happier-dev/protocol/machines/machineAccessV1'),
+                import('@happier-dev/protocol/rpc/methods'),
+            ]);
+            const admittedTarget = await readAdmittedExternalActionHandoffMachineInTx(
+                db,
+                brokerHandoffRoot.binding,
+                guest.machineId,
+            );
+            expect(admittedTarget).not.toBeNull();
+            expect(admittedTarget).toHaveProperty('accessClass');
+            const { kind: _kind, ...rawContext } = admittedTarget!;
+            const emitWithAck = vi.fn().mockResolvedValue({ ok: true });
+            const fakeTarget = { id: 'lima-guest-socket', timeout: vi.fn(() => ({ emitWithAck })) };
+            const fetchSockets = vi.fn().mockResolvedValue([fakeTarget]);
+            const fakeIo = {
+                sockets: { sockets: new Map(), adapter: { rooms: new Map() } },
+                in: vi.fn(() => ({ timeout: vi.fn(() => ({ fetchSockets })), fetchSockets })),
+            } as unknown as import('socket.io').Server;
+            await expect(forwardRpcCall({
+                io: fakeIo,
+                targetUserId: owner.id,
+                method: `${guest.machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`,
+                callParams: { request: 'opaque' },
+                machineAdmission: rawContext,
+            })).resolves.toEqual({ ok: true, result: { ok: true } });
+            const emitted = emitWithAck.mock.calls[0]?.[1] as Record<string, unknown>;
+            const strictParse = SocketRpcMachineAdmissionContextV1Schema.safeParse(emitted.machineAdmission);
+            expect(strictParse.success, strictParse.success ? undefined : JSON.stringify(strictParse.error.issues)).toBe(true);
+            expect(strictParse.success && strictParse.data.role).toBe('use');
+            expect(emitted.machineAdmission).not.toHaveProperty('accessClass');
+
+            // 6. Cross-person handoff refusal: stranger cannot mint a handoff root for broker's Session.
+            const crossPersonHandoff = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${strangerToken}` },
+                payload: {
+                    v: 1,
+                    machineId: strangerSource.machineId,
+                    envelope: ExternalActionRequestEnvelopeV1Schema.parse({
+                        v: 1,
+                        requestId: randomUUID(),
+                        target: { kind: 'machine', machineId: strangerSource.machineId },
+                        input: {
+                            sessionId: brokerSession.id,
+                            targetMachineId: guest.machineId,
+                            targetPath: '/tmp/cross-person',
+                        },
+                    }),
+                },
+            });
+            expect(crossPersonHandoff.statusCode, crossPersonHandoff.body).not.toBe(200);
         } finally {
             await app.close();
         }

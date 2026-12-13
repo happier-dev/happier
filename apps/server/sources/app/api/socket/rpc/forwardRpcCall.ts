@@ -9,7 +9,7 @@ import { isLiveCliApprovalOriginMethod, LIVE_CLI_APPROVAL_DECIDE_METHOD } from '
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
-import { type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SocketRpcMachineAdmissionContextV1Schema, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type AnyClientUpgradeRequiredV1 } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { isSocketIoAckTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -215,17 +215,12 @@ function isRetainedObservation(params: Readonly<{ method: string; callParams: un
 function projectSocketRpcMachineAdmissionContext(
     admission: SocketRpcMachineAdmissionContextV1,
 ): SocketRpcMachineAdmissionContextV1 {
-    return {
-        actorAccountId: admission.actorAccountId,
-        custodianAccountId: admission.custodianAccountId,
-        machineId: admission.machineId,
-        installationId: admission.installationId,
-        role: admission.role,
-        encryptionMode: admission.encryptionMode,
-        ...(admission.structuredMessageRouting !== undefined
-            ? { structuredMessageRouting: admission.structuredMessageRouting }
-            : {}),
-    };
+    const record = admission as Record<string, unknown>;
+    const projected: Record<string, unknown> = {};
+    for (const key of Object.keys(SocketRpcMachineAdmissionContextV1Schema.shape)) {
+        if (record[key] !== undefined) projected[key] = record[key];
+    }
+    return projected as SocketRpcMachineAdmissionContextV1;
 }
 
 async function executeRpcForwardCall(params: Readonly<{

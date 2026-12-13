@@ -6251,11 +6251,11 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (!readsSource && (proof.method.toUpperCase() !== 'POST' || !readsTrust && !opensProjectRows && !revokesTrust)) return refuse('verification_purpose');
     } else if (isOriginalAccountHandoffAction(verified.binding.actionId)) {
         const path = proof.path.split('?')[0];
-        const managedRead = verified.binding.actionId === 'session.handoff'
+        const managedRead = verified.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1
             && verified.binding.handoffAdmission
             && !verified.binding.handoffPreflight
             && !verified.binding.handoffContinuation
-            && verified.effectActionId === 'session.handoff'
+            && verified.effectActionId === SESSION_HANDOFF_ACTION_ID_V1
             && proof.method.toUpperCase() === 'POST'
             && path === managedMachineActionEndpointPathV1('machines.managed.get')
             ? ManagedResourceTargetV1Schema.safeParse(proof.body) : null;
