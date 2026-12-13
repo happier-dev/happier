@@ -23,6 +23,8 @@ import { createSignedAccountContentBinding } from './accountEncryption.ts';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { startSocket } from '../app/api/socket.ts';
 import { auth } from '../app/auth/auth.ts';
 import { readCachedServerIdentityIdForHotPath } from '../app/serverIdentity/serverIdentity.ts';
@@ -35,7 +37,7 @@ import { readHomeConnectionDescriptor } from '../app/features/homeConnectionDesc
 import { createEphemeralTlsServerFixture } from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 /** Real storage/auth/Socket boundary. No CLI source is imported into the server. */
-export async function createDeploymentSocketHome({ encryptionMode = 'plain', credentialVariant = 'dataKey', dbProvider = 'sqlite', requireE2ee = false, prepareMachineContent, configureApp, socketOrigin,
+export async function createDeploymentSocketHome({ encryptionMode = 'plain', credentialVariant = 'dataKey', dbProvider = 'sqlite', requireE2ee = false, enrollPqAccount = false, prepareMachineContent, configureApp, socketOrigin,
     serverId = readCachedServerIdentityIdForHotPath() ?? `srv_${randomUUID().replaceAll('-', '')}` } = {}) {
     if (dbProvider === 'postgres' && (process.env.HAPPIER_DB_PROVIDER !== 'postgres' || !process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID)) {
         throw new Error('The PostgreSQL deployment journey requires the disposable DB-contract runner');
@@ -48,6 +50,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
     let home;
     let closeSocket;
     let tls;
+    const pqRecoverySecret = encryptionMode === 'e2ee' && enrollPqAccount ? nacl.randomBytes(32) : undefined;
     const previousCaCertificates = getCACertificates('default');
     const close = async () => {
         try {
@@ -81,13 +84,18 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         // The harness restores the original environment when it closes.
         process.env.NODE_EXTRA_CA_CERTS = tls.caCertificatePath;
         home = createAuthenticatedTestApp({ authentication: 'real', https: { cert, key } });
-        const legacySecret = encryptionMode === 'e2ee' && credentialVariant === 'legacy' ? nacl.randomBytes(32) : null;
-        const contentKeys = encryptionMode === 'e2ee' ? legacySecret
-            ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(legacySecret))
+        const legacySecret = encryptionMode === 'e2ee' && credentialVariant === 'legacy'
+            ? pqRecoverySecret?.slice() ?? nacl.randomBytes(32) : null;
+        const recoverySecret = pqRecoverySecret ?? legacySecret;
+        const contentKeys = encryptionMode === 'e2ee' ? recoverySecret
+            ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret))
             : nacl.box.keyPair() : null;
-        const account = await db.account.create({ data: { encryptionMode,
-            ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
+        const signing = pqRecoverySecret ? nacl.sign.keyPair.fromSeed(pqRecoverySecret) : undefined;
+        const accountBinding = contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey, signing) : {};
+        signing?.secretKey.fill(0);
+        const account = await db.account.create({ data: { encryptionMode, ...accountBinding } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: pqRecoverySecret ? 'new' : { none: 'readiness' }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         const daemonToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
         const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
@@ -147,13 +155,26 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const descriptor = await readHomeConnectionDescriptor({ continuityStore: homeConnectionDescriptorContinuityStore,
             visibility: 'authenticated' });
         if (!descriptor) throw new Error('Home descriptor publication unavailable');
+        if (pqRecoverySecret) {
+            await enrollAccountFromRecoverySecretV1({
+                homeId: serverId, accountId: account.id, recoverySecret: pqRecoverySecret, randomBytes: nacl.randomBytes,
+                credentialIsCurrent: async () => true,
+                mutate: async payload => {
+                    const response = await home.inject({ method: 'PATCH', url: '/v1/account/encryption',
+                        headers: { authorization: `Bearer ${token}` }, payload });
+                    if (response.statusCode !== 200) throw new Error(`Fixture Account PQ enrollment refused (HTTP ${response.statusCode})`);
+                    return AccountPqEnrollmentMutationResponseV1Schema.parse(response.json());
+                },
+            });
+        }
         return {
             baseDir: harness.baseDir, baseUrl,
             accountId: account.id, serverId, machineId: machine.id, token, daemonToken, keys, installationId, encryptionMode,
             machineEncryptionKey, encryption: contentKeys ? legacySecret
                 ? { type: 'legacy', secret: legacySecret, publicKey: new Uint8Array(contentKeys.publicKey) }
                 : { type: 'dataKey', machineKey: new Uint8Array(contentKeys.secretKey),
-                    publicKey: new Uint8Array(contentKeys.publicKey), contentRoot: new Uint8Array(nacl.randomBytes(32)) } : null,
+                    publicKey: new Uint8Array(contentKeys.publicKey),
+                    contentRoot: pqRecoverySecret ? deriveAccountContentRootV2(pqRecoverySecret) : nacl.randomBytes(32) } : null,
             async prepareControllerProvisioner(rawManifest) {
                 // The already installed controller is the fixture precondition;
                 // managed admission, allocation and guest registration remain live.
@@ -207,4 +228,5 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             close,
         };
     } catch (error) { await close(); throw error; }
+    finally { pqRecoverySecret?.fill(0); }
 }

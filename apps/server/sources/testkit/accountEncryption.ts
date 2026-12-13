@@ -25,12 +25,12 @@ import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAcco
 
 export function createSignedAccountContentBinding(
     recipientPublicKey: Uint8Array = tweetnacl.box.keyPair().publicKey,
+    signing: tweetnacl.SignKeyPair = tweetnacl.sign.keyPair(),
 ): Readonly<{
     publicKey: string;
     contentPublicKey: Uint8Array<ArrayBuffer>;
     contentPublicKeySig: Uint8Array<ArrayBuffer>;
 }> {
-    const signing = tweetnacl.sign.keyPair();
     const contentPublicKey = new Uint8Array(recipientPublicKey);
     return {
         publicKey: Buffer.from(signing.publicKey).toString("hex"),

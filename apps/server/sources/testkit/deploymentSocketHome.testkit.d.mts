@@ -30,6 +30,7 @@ export interface DeploymentSocketHomeFixture {
 export function createDeploymentSocketHome(options?: Readonly<{
     encryptionMode?: 'plain' | 'e2ee';
     requireE2ee?: boolean;
+    enrollPqAccount?: boolean;
     dbProvider?: 'sqlite' | 'postgres';
     credentialVariant?: 'dataKey' | 'legacy';
     serverId?: string;

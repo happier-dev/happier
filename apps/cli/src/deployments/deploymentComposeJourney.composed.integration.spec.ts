@@ -61,9 +61,7 @@ import {
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readEnvironmentSecretBindingPreparationForHost, readEnvironmentSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { createOwnServerDeploymentRuntimeForHost, type OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
@@ -877,7 +875,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
     let observeRootHttp: ((observation: HomeHttpObservation) => void) | undefined;
     let beforeHomeResponse: ((observation: HomeHttpObservation, payload: unknown) => Promise<void>) | undefined;
     beforeAll(async () => {
-        home = await createDeploymentSocketHome({ encryptionMode: 'e2ee',
+        home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true,
             prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
                 encryptionKey, encryptionVariant: 'dataKey' }).encodeStored(metadata),
             configureApp: app => {
@@ -1453,16 +1451,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!home.encryption) throw new Error('Duplicate requires the actual E2EE Account material');
             const resourceId = randomUUID();
             const secretValue = `duplicate-private-${randomUUID()}`;
-            const resourceDataKey = crypto.getRandomValues(new Uint8Array(32));
-            const secret = await invoke('secrets.shared.create', { resourceId, displayName: 'Duplicate credential', kind: 'token',
-                encryptionMode: 'e2ee', storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-                    content: { v: 1, name: 'Duplicate credential', kind: 'token', value: secretValue },
-                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
-                keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
-                        recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey) }] });
-            resourceDataKey.fill(0);
+            const secret = await invoke('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+                credentials, accountId: home.accountId, accountMode: 'e2ee', serverHttpBaseUrl: home.baseUrl,
+                resourceId, displayName: 'Duplicate credential', kind: 'token', value: secretValue,
+            }));
             if (!secret.ok) throw new Error(`Duplicate shared-secret creation refused: ${secret.errorCode}`);
             const secretIdentity = { purpose: 'variable' as const, name: 'AUTH_TOKEN', phase: 'runtime' as const };
             const valueIdentity = { purpose: 'variable' as const, name: 'PORT', phase: 'runtime' as const };
@@ -1871,18 +1863,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!home.encryption) throw new Error('P42 requires the E2EE controller fixture');
             const p42ResourceId = randomUUID();
             const p42Secret = `s0-runtime-${randomUUID()}`;
-            const resourceDataKey = crypto.getRandomValues(new Uint8Array(32));
-            const saved = await invoke('secrets.shared.create', { resourceId: p42ResourceId, displayName: 'Runtime credential',
-                kind: 'token', encryptionMode: 'e2ee', storedContent: sealSavedSecretResourceStoredContentV1({
-                    resourceId: p42ResourceId, mode: 'e2ee', resourceDataKey,
-                    content: { v: 1, name: 'Runtime credential', kind: 'token', value: p42Secret },
-                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
-                }), keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
-                        recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
-                }] });
-            resourceDataKey.fill(0);
+            const saved = await invoke('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+                credentials, accountId: home.accountId, accountMode: 'e2ee', serverHttpBaseUrl: home.baseUrl,
+                resourceId: p42ResourceId, displayName: 'Runtime credential', kind: 'token', value: p42Secret,
+            }));
             expect(saved.ok, saved.ok ? undefined : saved.errorCode).toBe(true);
             if (!saved.ok) throw new Error(`Saved Secret Action refused: ${saved.errorCode}`);
             const p42Ref = formatSharedSavedSecretRefV1(p42ResourceId);
@@ -2905,18 +2889,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!roleController.ok) throw new Error(`Read-role controller assignment refused: ${roleController.errorCode}`);
             const roleEnvironment = await readStoredEnvironment();
             const roleResourceId = randomUUID(), rolePassword = `read-role-${randomUUID()}`;
-            const roleDataKey = crypto.getRandomValues(new Uint8Array(32));
-            const roleSecret = await invoke('secrets.shared.create', { resourceId: roleResourceId, displayName: 'Database read role',
-                kind: 'token', encryptionMode: 'e2ee', storedContent: sealSavedSecretResourceStoredContentV1({
-                    resourceId: roleResourceId, mode: 'e2ee', resourceDataKey: roleDataKey,
-                    content: { v: 1, name: 'Database read role', kind: 'token', value: rolePassword },
-                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
-                }), keyEnvelopes: [{ recipientAccountId: home.accountId,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: roleDataKey,
-                        recipientPublicKey: home.encryption.publicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }), 'base64'),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.publicKey),
-                }] });
-            roleDataKey.fill(0);
+            const roleSecret = await invoke('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+                credentials, accountId: home.accountId, accountMode: 'e2ee', serverHttpBaseUrl: home.baseUrl,
+                resourceId: roleResourceId, displayName: 'Database read role', kind: 'token', value: rolePassword,
+            }));
             if (!roleSecret.ok) throw new Error(`Read-role Saved Secret refused: ${roleSecret.errorCode}`);
             await s0Docker.setReadOnlyQueryOutput('value\n1\n', rolePassword);
             const readRole = { purpose: 'dataRole', service: 'database', role: 'readOnlyPassword',
