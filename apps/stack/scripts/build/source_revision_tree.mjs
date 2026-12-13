@@ -155,7 +155,6 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   const installPins = [];
   try {
   const staging = `${baseDir}.tmp-${randomUUID()}`;
-  let archivePath;
   let install;
   let workspaceDirs;
   let workspaceLinks;
@@ -166,14 +165,19 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
     // checkout (and its mirrors) while a base builds. A mirror can carry a `.git`
     // entry without the revision's objects; only one that resolves the commit uses it.
     const hasRevision = await runGit('git', ['-C', repoDir, 'cat-file', '-e', `${descriptor.revision}^{commit}`]).then(() => true, () => false);
-    if (!hasRevision) {
-      if (typeof requestBaseArchive !== 'function') {
-        throw new Error(`[source-tree] this host has no Git objects for ${descriptor.revision} and no revision archive source; prepare it through the controller's reload`);
+    let archivePath;
+    try {
+      if (!hasRevision) {
+        if (typeof requestBaseArchive !== 'function') {
+          throw new Error(`[source-tree] this host has no Git objects for ${descriptor.revision} and no revision archive source; prepare it through the controller's reload`);
+        }
+        archivePath = `${baseDir}.archive-${randomUUID()}.tar.gz`;
+        await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
       }
-      archivePath = `${baseDir}.archive-${randomUUID()}.tar.gz`;
-      await requestBaseArchive({ revision: descriptor.revision, path: archivePath, signal });
+      await extractRevision({ repoDir, revision: descriptor.revision, outputDir: staging, archivePath });
+    } finally {
+      if (archivePath) await rm(archivePath, { force: true });
     }
-    await extractRevision({ repoDir, revision: descriptor.revision, outputDir: staging, archivePath });
     // Descriptors inventory the selected manifests on the Git controller.
     // A full-tree descriptor has no component inventories;
     // inventory its extracted tree rather than consulting the moving checkout.
@@ -221,8 +225,6 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
     throw error;
-  } finally {
-    if (archivePath) await rm(archivePath, { force: true });
   }
   // Mount at the published path: dependency links are absolute (junctions on
   // Windows). Every workspace of the revision resolves inside the tree, so no

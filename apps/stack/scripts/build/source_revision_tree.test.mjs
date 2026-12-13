@@ -724,15 +724,37 @@ test('a mirror without Git objects builds its base from the revision archive, ne
   await writeFile(join(mirror, 'packages/shared/src/index.ts'), 'export const marker = "edited-after";');
   await writeFile(join(mirror, 'docs/notes.md'), 'edited after the description');
   const archives = [];
+  let receivedArchive;
   const requestBaseArchive = async ({ revision: requested, path }) => {
     archives.push(requested);
+    receivedArchive = path;
     await writeSourceRevisionArchive({ repoDir, revision: requested, outputPath: path });
   };
   withPatchedProcessEnv(t, { HAPPIER_STACK_SOURCE_MIRROR: '1' });
   const treesRoot = fixture.path('mirror-trees');
   const prepare = stack => prepareStackSourceRevisionTree({ repoDir: mirror, treesRoot, treeDir: fixture.path(`mirror-stacks/${stack}/tree`),
     descriptorPath: revision.descriptorPath, requestBaseArchive });
-  const a = await prepare('a');
+  const readDirectory = fs.promises.readdir;
+  let observedExtractedWorkspaces = false;
+  // The first workspace inventory reads the extracted base before installation.
+  t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
+    if (typeof path === 'string' && dirname(dirname(path)) === treesRoot
+      && dirname(path).startsWith(join(treesRoot, `${revision.revision}.tmp-`))) {
+      assert.equal(await lstat(receivedArchive).catch(error => error.code), 'ENOENT',
+        'the received archive is gone before inventorying the extracted tree');
+      observedExtractedWorkspaces = true;
+    }
+    return await readDirectory(path, ...args);
+  });
+  syncBuiltinESMExports();
+  let a;
+  try {
+    a = await prepare('a');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.equal(observedExtractedWorkspaces, true);
   const b = await prepare('b');
   assert.deepEqual([a.baseBuilt, b.baseBuilt], [true, false]);
   assert.deepEqual(archives, [revision.revision], 'one archive per base per host');
