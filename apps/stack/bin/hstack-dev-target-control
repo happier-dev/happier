@@ -110,6 +110,44 @@ run_control_command() {
   exec "$@"
 }
 
+# Mutagen 0.18.1 names a beta staged file by its scan SHA-1 and path hash.
+# The transfer hashes the newer bytes and may never create the older key.
+alpha_superseded_beta_stage_key() (
+  [ -z "$s_alpha_host" ] || return 1
+  case "$s_alpha_root" in /*) ;; *) return 1 ;; esac
+  case "$s_identifier" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  case "/$problem_path/" in *'//'*|*'/../'*|*'/./'*|*[[:cntrl:]]*) return 1 ;; esac
+  stage_error_prefix='unable to swap file: unable to set staged file permissions: unable to set permission bits: chmod '
+  stage_error_suffix=': no such file or directory'
+  case "$problem_error" in
+    "$stage_error_prefix"/*"/.mutagen/staging/$s_identifier-beta/"*"$stage_error_suffix") ;;
+    *) return 1 ;;
+  esac
+  stage_path=${problem_error#"$stage_error_prefix"}
+  stage_path=${stage_path%"$stage_error_suffix"}
+  stage_entry=${stage_path##*"/.mutagen/staging/$s_identifier-beta/"}
+  stage_key=${stage_entry#*/}
+  case "$stage_key" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#stage_key}" -eq 72 ] || return 1
+  scanned=$(printf '%.40s' "$stage_key")
+  [ "${stage_entry%/*}" = "$(printf '%.2s' "$scanned")" ] || return 1
+
+  # Only read a regular source file under the actual local alpha endpoint.
+  root=$(CDPATH= cd -- "$s_alpha_root" && pwd -P) || return 1
+  file="$root/$problem_path"
+  parent=$(CDPATH= cd -- "${file%/*}" && pwd -P) || return 1
+  case "$parent" in "$root"|"$root"/*) ;; *) return 1 ;; esac
+  file="$parent/${file##*/}"
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  if command -v sha1sum >/dev/null 2>&1; then
+    actual=$(sha1sum 2>/dev/null < "$file") || return 1
+  else
+    actual=$(shasum -a 1 2>/dev/null < "$file") || return 1
+  fi
+  actual=${actual%% *}
+  [ "${#actual}" -eq 40 ] && [ "$actual" != "$scanned" ]
+)
+
 check_sync_session_clean() {
   session_name=$1
   allow_preparation=${2-0}
@@ -125,7 +163,7 @@ check_sync_session_clean() {
   }
   # Paused Mutagen sessions have no embedded EndpointState. Branch before
   # reading it, including the problem ranges, so pause remains an observable fact.
-  sync_template='{{range .}}{{if .Paused}}{{.Name}}|{{.Status}}|true|false|X|X|X|false|X|X|X|paused|0|ok|0|0|||{{index .Labels "io.mutagen.project"}}{{println}}{{else}}{{.Name}}|{{.Status}}|{{.Paused}}|{{.Alpha.Connected}}|{{if .Alpha.Connected}}{{if .Alpha.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.ScanProblems}}/{{.Alpha.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.TransitionProblems}}/{{.Alpha.ExcludedTransitionProblems}}{{else}}X{{end}}|{{.Beta.Connected}}|{{if .Beta.Connected}}{{if .Beta.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.ScanProblems}}/{{.Beta.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.TransitionProblems}}/{{.Beta.ExcludedTransitionProblems}}{{else}}X{{end}}|active|{{.SuccessfulCycles}}|{{if .LastError}}error{{else}}ok{{end}}|{{len .Conflicts}}|{{.ExcludedConflicts}}|{{.Alpha.Watch.Mode}}|{{.Beta.Watch.Mode}}{{println}}{{range .Alpha.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Alpha.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{end}}{{end}}'
+  sync_template='{{range .}}{{if .Paused}}{{.Name}}|{{.Status}}|true|false|X|X|X|false|X|X|X|paused|0|ok|0|0|||{{index .Labels "io.mutagen.project"}}{{println}}{{else}}{{.Name}}|{{.Status}}|{{.Paused}}|{{.Alpha.Connected}}|{{if .Alpha.Connected}}{{if .Alpha.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.ScanProblems}}/{{.Alpha.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.TransitionProblems}}/{{.Alpha.ExcludedTransitionProblems}}{{else}}X{{end}}|{{.Beta.Connected}}|{{if .Beta.Connected}}{{if .Beta.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.ScanProblems}}/{{.Beta.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.TransitionProblems}}/{{.Beta.ExcludedTransitionProblems}}{{else}}X{{end}}|active|{{.SuccessfulCycles}}|{{if .LastError}}error{{else}}ok{{end}}|{{len .Conflicts}}|{{.ExcludedConflicts}}|{{.Alpha.Watch.Mode}}|{{.Beta.Watch.Mode}}||{{.Identifier}}|{{.Alpha.Host}}|{{.Alpha.Path}}{{println}}{{range .Alpha.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Alpha.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{end}}{{end}}'
   if ! status_output=$(mutagen sync list "$session_name" --template "$sync_template" 2>/dev/null); then
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization status inspection failed" >&2
     return 1
@@ -135,7 +173,7 @@ check_sync_session_clean() {
     return 1
   }
   status_line=$(printf '%s\n' "$status_output" | sed -n '1p')
-  IFS='|' read -r s_name s_status s_paused s_alpha_connected s_alpha_scanned s_alpha_scan s_alpha_trans s_beta_connected s_beta_scanned s_beta_scan s_beta_trans s_active s_cycles s_error s_conflicts s_excluded s_alpha_watch s_beta_watch s_project <<EOF
+  IFS='|' read -r s_name s_status s_paused s_alpha_connected s_alpha_scanned s_alpha_scan s_alpha_trans s_beta_connected s_beta_scanned s_beta_scan s_beta_trans s_active s_cycles s_error s_conflicts s_excluded s_alpha_watch s_beta_watch s_project s_identifier s_alpha_host s_alpha_root <<EOF
 $status_line
 EOF
   [ "$s_name" = "$session_name" ] || {
@@ -169,14 +207,23 @@ EOF
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization has unresolved conflicts: ${s_conflicts-?}/${s_excluded-?}" >&2
     return 1
   }
-  # Every unresolved scan or transition problem blocks admission, regardless of
-  # path or file type. Cached problems may request the existing fresh rescan.
+  # The causal barrier requires fresh evidence for unresolved scan and
+  # transition problems. Only proven superseded beta stage keys can pass.
   for scan_counts in "$s_alpha_scan" "$s_beta_scan" "$s_alpha_trans" "$s_beta_trans"; do
     case "$scan_counts" in ''|*[!0-9/]*|/*|*/|*/*/*) return 1 ;; esac
     case "$scan_counts" in */*) ;; *) return 1 ;; esac
   done
   expected_transition_count=$(( ${s_alpha_trans%/*} + ${s_beta_trans%/*} ))
   expected_scan_count=$(( ${s_alpha_scan%/*} + ${s_beta_scan%/*} ))
+  beta_stage_missing=0
+  if [ "$s_alpha_trans" = 0/0 ] && [ "$s_alpha_scan" = 0/0 ] && [ "$s_beta_scan" = 0/0 ] && [ "$expected_transition_count" -gt 0 ]; then
+    beta_stage_missing=1
+  fi
+  beta_stage_churn=0
+  churn_paths=''
+  if [ "$beta_stage_missing" = 1 ] && [ "${s_beta_trans#*/}" = 0 ] && [ "$observe_only" != 1 ]; then
+    beta_stage_churn=1
+  fi
   problem_details=''
   blocking_scan_count=0
   blocking_transition_count=0
@@ -197,6 +244,10 @@ EOF
       case "$problem_error" in
         ''|*'|'*) printf '%s\n' "hstack-dev-target-control: $session_name synchronization has malformed problem evidence" >&2; return 1 ;;
       esac
+      case "$problem_error" in
+        *'unable to set staged file permissions:'*'chmod '*'/.mutagen/staging/'*': no such file or directory') ;;
+        *) beta_stage_missing=0 ;;
+      esac
       if printf '%s\n' "$problem_error" | LC_ALL=C grep '[[:cntrl:]]' >/dev/null; then
         printf '%s\n' "hstack-dev-target-control: $session_name synchronization has malformed problem evidence" >&2
         return 1
@@ -205,6 +256,13 @@ EOF
 }$problem_path: $problem_error"
       if [ "$problem_index" -le "$expected_transition_count" ]; then
         blocking_transition_count=$((blocking_transition_count + 1))
+        if [ "$beta_stage_churn" = 1 ]; then
+          if alpha_superseded_beta_stage_key; then
+            churn_paths="$churn_paths${churn_paths:+, }$problem_path"
+          else
+            beta_stage_churn=0
+          fi
+        fi
       else
         blocking_scan_count=$((blocking_scan_count + 1))
       fi
@@ -221,7 +279,7 @@ EOF
     return 1
   fi
   sync_fact_transitionProblems=0
-  if [ "$blocking_transition_count" -gt 0 ]; then sync_fact_transitionProblems=1; fi
+  if [ "$blocking_transition_count" -gt 0 ] && [ "$beta_stage_churn" != 1 ]; then sync_fact_transitionProblems=1; fi
   sync_fact_watching=0; [ "$s_status" != Watching ] || sync_fact_watching=1
   sync_fact_noWatch=0
   if [ "$s_alpha_watch" = WatchModeNoWatch ] && [ "$s_beta_watch" = WatchModeNoWatch ]; then sync_fact_noWatch=1; fi
@@ -243,6 +301,9 @@ EOF
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization is $sync_readiness (scanned=$sync_fact_scanned cycles=$s_cycles)" >&2
     return 1
   fi
+  if [ "$beta_stage_churn" = 1 ] && [ "$sync_readiness" = ready ]; then
+    printf '%s\n' "HSTACK_SYNC_STAGE_CHURN: $session_name cycle $s_cycles alpha changed after scan: $churn_paths" >&2
+  fi
   if [ "$observe_only" != 1 ] && [ "${HSTACK_SYNC_CHECK_VERBOSE-}" = 1 ]; then
     printf '%s\n' "$status_line"
   fi
@@ -260,11 +321,67 @@ refresh_tooling_pin() {
     || printf '%s\n' 'hstack-dev-target-control: tooling pin refresh failed; remote tooling may load uncommitted package edits' >&2
 }
 
+# One read-only observer for the native recovery after the existing rescan.
+# It waits on events and lets the same admission check judge the newer cycle.
+wait_native_stage_recovery() {
+  [ "$beta_stage_missing" = 1 ] && [ "$sync_fact_cyclesValid" = 1 ] || return 2
+  case "$s_status" in
+    Scanning|Reconciling|StagingAlpha|StagingBeta|Transitioning|Saving) ;;
+    *) return 2 ;;
+  esac
+  prior_cycle=$s_cycles
+  prior_identifier=$s_identifier
+  [ -n "$prior_identifier" ] || return 2
+  recovery_dir=$(mktemp -d "$(sync_control_state_dir)/$session_name.recovery.XXXXXX") || return 2
+  if ! mkfifo "$recovery_dir/events"; then
+    clear_native_stage_recovery
+    return 2
+  fi
+  recovery_template='{{range .}}{{if .Paused}}{{.Name}}|Paused|0|{{.Identifier}}{{else}}{{.Name}}|{{.Status}}|{{.SuccessfulCycles}}|{{.Identifier}}{{end}}{{println}}{{end}}'
+  "$control_path" -- mutagen sync monitor "$session_name" --template "$recovery_template" \
+    > "$recovery_dir/events" 2>/dev/null &
+  control_child=$!
+  recovery_status=2
+  while IFS='|' read -r event_name event_status event_cycle event_identifier; do
+    [ -n "$event_name" ] || continue
+    [ "$event_name" = "$session_name" ] && [ "$event_identifier" = "$prior_identifier" ] || break
+    case "$event_cycle" in ''|*[!0-9]*) break ;; esac
+    [ "$event_cycle" -ge "$prior_cycle" ] || break
+    if [ "$event_cycle" -gt "$prior_cycle" ]; then
+      check_sync_session_clean "$session_name"
+      recovery_status=$?
+      [ "$s_identifier" = "$prior_identifier" ] && [ "$sync_fact_cyclesValid" = 1 ] \
+        && [ "$s_cycles" -ge "$event_cycle" ] || recovery_status=2
+      break
+    fi
+    case "$event_status" in
+      Scanning|Reconciling|StagingAlpha|StagingBeta|Transitioning|Saving) ;;
+      *) break ;;
+    esac
+  done < "$recovery_dir/events"
+  clear_native_stage_recovery
+  return "$recovery_status"
+}
+
+clear_native_stage_recovery() {
+  [ -n "$recovery_dir" ] || return 0
+  if [ -n "$control_child" ]; then
+    kill -TERM "$control_child" 2>/dev/null || true
+    wait "$control_child" 2>/dev/null || true
+    control_child=''
+  fi
+  rm -f -- "$recovery_dir/events"
+  rmdir -- "$recovery_dir" 2>/dev/null || true
+  recovery_dir=''
+}
+
 flush_and_check_sync() {
   refresh_tooling_pin
   control_child=''
+  recovery_dir=''
   cancel_control_flush() {
     trap - HUP INT TERM
+    clear_native_stage_recovery
     if [ -n "$control_child" ]; then
       kill -TERM "$control_child" 2>/dev/null || true
       wait "$control_child" 2>/dev/null || true
@@ -311,6 +428,10 @@ flush_and_check_sync() {
       if [ "$status" -eq 0 ]; then
         check_sync_session_clean "$session_name"
         status=$?
+        if [ "$status" -eq 2 ]; then
+          wait_native_stage_recovery
+          status=$?
+        fi
       fi
     fi
     if [ "$status" -eq 2 ]; then
