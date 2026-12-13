@@ -23,6 +23,7 @@ import {
 } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 
 import { LeavingFoot } from './LeavingFoot';
 import { LeavingSessionsProvider } from './leavingSessionsView';
@@ -86,6 +87,7 @@ describe('LeavingFoot', () => {
     afterEach(async () => {
         await disposeAccount?.();
         disposeAccount = undefined;
+        setPreferredLanguageFromSettings(null);
         resetRuntimeFetch();
         resetLeavingSessionsResourceForTests();
     });
@@ -212,7 +214,14 @@ describe('LeavingFoot', () => {
         expect(footCommits).toBe(settledCommits);
     });
 
-    it.each([false, true])('announces future session retention even before the leaving window (keep forever: %s)', async (keepForever) => {
+    it.each([
+        { language: 'en', keepForever: false, inactivityDays: 1, duration: '1 day after' },
+        { language: 'en', keepForever: false, inactivityDays: 30, duration: '30 days after' },
+        { language: 'de', keepForever: false, inactivityDays: 1, duration: '1 Tag nach' },
+        { language: 'en', keepForever: true, inactivityDays: 30, duration: null },
+    ] as const)('announces future session retention before the leaving window ($language, $inactivityDays days, keep forever: $keepForever)', async ({ language, keepForever, inactivityDays, duration }) => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
         leavingResponse = () => new Response(JSON.stringify({ error: 'Retention notice unavailable' }), { status: 404 });
         if (keepForever) {
             leavingResponse = () => Response.json({ ...leavingPage([]), newestLeavesAt: null });
@@ -230,7 +239,7 @@ describe('LeavingFoot', () => {
                             startsAt,
                             noticeDays: 7,
                             enabled: true,
-                            sessions: keepForever ? { mode: 'keep_forever' } : { mode: 'remove_cloud_copy', inactivityDays: 60 },
+                            sessions: keepForever ? { mode: 'keep_forever' } : { mode: 'remove_cloud_copy', inactivityDays },
                             accountChanges: { mode: 'keep_forever' },
                             voiceSessionLeases: { mode: 'keep_forever' },
                             userFeedItems: { mode: 'keep_forever' },
@@ -260,7 +269,7 @@ describe('LeavingFoot', () => {
             expect(screen.findByTestId('leaving-foot-policy')).toBeNull();
         } else {
             expect(screen.findByTestId('leaving-foot-policy')).not.toBeNull();
-            expect(screen.getTextContent()).toContain('60 days');
+            expect(screen.getTextContent()).toContain(duration);
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const executor = createDefaultActionExecutor();
             const context = { surface: 'ui', serverId: getActiveServerSnapshot().serverId } as const;

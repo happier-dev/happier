@@ -1523,7 +1523,7 @@ export const pt: TranslationStructure = {
         review: 'Revisar',
         dismiss: 'Dispensar',
         learnMore: 'Saiba mais',
-        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `A partir de ${date}, ${serverName} mantém as sessões por ${days} dias após a última atividade. As mais antigas saem da nuvem e continuam na sua lista.`,
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `A partir de ${date}, ${serverName} mantém as sessões por ${days} ${plural({ count: days, singular: 'dia', plural: 'dias' })} após a última atividade. As mais antigas saem da nuvem e continuam na sua lista.`,
         rowLeaves: ({ date }: { date: string }) => `Sai em ${date}`,
         rowLeavingNow: 'Saindo agora',
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} ${count === 1 ? 'sessão sai' : 'sessões saem'} do Happier Cloud ${sameDay ? 'em' : 'até'} ${date}`,

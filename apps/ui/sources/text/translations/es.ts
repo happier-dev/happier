@@ -1488,7 +1488,7 @@ export const es: TranslationStructure = {
         review: 'Revisar',
         dismiss: 'Descartar',
         learnMore: 'Más información',
-        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Desde el ${date}, ${serverName} conserva las sesiones ${days} días después de su última actividad. Las más antiguas salen de la nube y siguen en tu lista.`,
+        policyFoot: ({ date, days, serverName }: { date: string; days: number; serverName: string }) => `Desde el ${date}, ${serverName} conserva las sesiones ${days} ${plural({ count: days, singular: 'día', plural: 'días' })} después de su última actividad. Las más antiguas salen de la nube y siguen en tu lista.`,
         rowLeaves: ({ date }: { date: string }) => `Sale el ${date}`,
         rowLeavingNow: 'Saliendo ahora',
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} ${count === 1 ? 'sesión sale' : 'sesiones salen'} de Happier Cloud ${sameDay ? 'el' : 'antes del'} ${date}`,
