@@ -54,7 +54,8 @@ export function usePluginMachineDetails(params: Readonly<{
         if (currentDemand.current.enabled) refreshCurrent(next);
     }, [refreshCurrent]);
     const installedPlugins = React.useMemo(() => readInstalledPlugins(machineCapabilities.state), [machineCapabilities.state]);
-    return { selectedMachineScopeKey, daemonTransportOnline, daemonCacheFreshnessKey,
+    return { selectedMachineScopeKey, daemonTransportOnline, daemonCacheFreshnessKey, accountLifetime: binding,
+        reconnectSequence: freshness.reconnectSequence,
         // An admitted mutation may settle while passive; its ordinary refresh uses this same exact target.
         machineCapabilities: { ...machineCapabilities, refresh: refreshCurrent }, refreshOnDemand,
         installedPlugins, capabilitiesAccountId: binding?.scope.accountId };

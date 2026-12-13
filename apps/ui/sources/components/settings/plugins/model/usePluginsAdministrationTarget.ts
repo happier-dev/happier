@@ -30,10 +30,12 @@ export function usePluginsAdministrationTarget(params: Readonly<{
     const details = usePluginMachineDetails({ selectedTarget: administration.selection.selectedTarget,
         executionTarget, enabled: params.enabled !== false });
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        accountLifetime: details.accountLifetime,
         machineId: executionTarget?.machine.id,
         serverId: executionTarget?.serverId,
         enabled: params.enabled !== false && params.projectionRefreshKey !== undefined && executionTarget !== null,
-        refreshKey: `${params.projectionRefreshKey ?? 0}:${details.daemonCacheFreshnessKey}`,
+        // The Machine inventory owns registry revisions. A same-version reconnect supplies fresh demand.
+        refreshKey: `${params.projectionRefreshKey ?? 0}:${details.reconnectSequence}`,
         sections: params.projectionSections ?? 'complete',
     });
     const state = details.machineCapabilities.state;

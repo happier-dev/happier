@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 
 import type { PluginDiagnosticRecordV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -15,17 +15,21 @@ import {
     loadDaemonMergedProjectionCacheEntry,
 } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { createDeferred, flattenTestStyle, renderHook, standardCleanup } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import {
-    createMachineAdministrationTargetSelectionMock,
-    installMachineAdministrationTargetSelectionBoundary,
-} from '@/dev/testkit/mocks/machineAdministrationTargetSelection';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
+import { createDeferred, createRootLayoutFeaturesResponse, flattenTestStyle, renderHook, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { clearMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
-import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId, resolveServerProfileScopeIdForIdentifier, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -113,48 +117,13 @@ type MachineCapabilitiesResponse = Readonly<{
     }>>>;
 }>;
 
-type MachineCapabilitiesSnapshot = Readonly<{
-    response: MachineCapabilitiesResponse;
-}>;
-
-type MachineCapabilitiesState =
-    | Readonly<{
-        status: 'idle';
-    }>
-    | Readonly<{
-        status: 'not-supported';
-    }>
-    | Readonly<{
-        status: 'loaded';
-        snapshot: MachineCapabilitiesSnapshot;
-    }>
-    | Readonly<{
-        status: 'loading';
-        snapshot?: MachineCapabilitiesSnapshot;
-    }>
-    | Readonly<{
-        status: 'error';
-        snapshot?: MachineCapabilitiesSnapshot;
-    }>;
-type LoadedMachineCapabilitiesState = Extract<MachineCapabilitiesState, Readonly<{ status: 'loaded' }>>;
-
-const getActiveServerIdMock = vi.hoisted(() => vi.fn());
-const useMachineCapabilitiesCacheMock = vi.hoisted(() => vi.fn());
-const getMachineCapabilitiesCacheStateMock = vi.hoisted(() => vi.fn());
-const useMachineCliDetectionTargetMock = vi.hoisted(() => vi.fn());
-const endpointConnectivityState = vi.hoisted(() => ({
-    status: 'online' as 'online' | 'offline',
-}));
-const invokeWithAlertsMock = vi.hoisted(() => vi.fn());
+const machineCapabilityInvokeRpc = vi.hoisted(() => vi.fn());
+const machineCapabilityDetectRpc = vi.hoisted(() => vi.fn());
 // The external Home Action response is the lifecycle boundary. Admission,
 // Account capture, confirmation and mounted execution remain production code.
 const lifecycleActionBoundary = vi.hoisted(() => vi.fn());
-const refreshMachineCapabilitiesMock = vi.hoisted(() => vi.fn());
-const machineNpmRegistryProfilesGetMock = vi.hoisted(() => vi.fn());
-const machineNpmRegistryProfilesMutateMock = vi.hoisted(() => vi.fn());
 const machineContributionRegistryProjectionDescribeMock = vi.hoisted(() => vi.fn());
-const machinePluginStructuredMessageActionExecuteMock = vi.hoisted(() => vi.fn());
-const publishMachineContributionRegistryProjectionInvalidationMock = vi.hoisted(() => vi.fn());
+const projectionDescribeRpc = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const navigationSetOptionsSpy = vi.hoisted(() => vi.fn());
@@ -189,29 +158,13 @@ vi.mock('@/modal', async () => {
         },
     }).module;
 });
-const activeAccountLifetime = vi.hoisted(() => Object.freeze({
-    scope: Object.freeze({ serverId: 'server-a', accountId: 'account-a' }),
-    isCurrent: () => true,
-    onRetire: () => Object.freeze({ dispose(): void {} }),
-}) satisfies ActiveServerAccountScopeLifetime);
-const activeAccountScopeState = vi.hoisted(() => ({
-    current: null as Readonly<{ serverId: string; accountId: string }> | null,
-}));
+const accountId = 'account-a';
+const initialHomeScope = { serverId: 'srv_identity-a', accountId };
 const machineAdministrationFixture = vi.hoisted(() => ({
-    activeMachines: [] as Array<Record<string, unknown>>,
-    activeServerId: 'server-a',
-    machineListByServerId: {} as Record<string, Array<Record<string, unknown>>>,
+    activeMachines: [] as Machine[],
+    machineListByServerId: {} as Record<string, Machine[]>,
     machineListStatusByServerId: {} as Record<string, 'idle' | 'loading' | 'signedOut' | 'error'>,
-    profiles: [] as Array<Record<string, unknown>>,
-    selections: {
-        version: 1,
-        targetsByKey: {},
-        pluginExecutionOriginsByPluginId: {},
-    } as Record<string, unknown>,
-    /** Hydrated Account settings version, as the real store reports once loaded. */
-    settingsVersion: 1 as number | null,
-    setSelections: vi.fn(),
-    storageState: {} as Record<string, unknown>,
+    target: null as { serverIdentityId: string; machineId: string } | null,
 }));
 // A choice alert resolves after the pressed button's handler runs. The default
 // picks the first button so the create flow exercises its real UI-mode branch.
@@ -223,17 +176,7 @@ const modalAlertAsyncMock = vi.hoisted(() => vi.fn(async (
 ) => {
     buttons?.[0]?.onPress?.();
 }));
-const prefetchMachineCapabilitiesMock = vi.hoisted(() => vi.fn());
 const screenFocusState = vi.hoisted(() => ({ value: true }));
-const administrationTargetBoundary = createMachineAdministrationTargetSelectionMock({
-    serverId: 'server-a',
-    serverIdentityId: 'srv_identity-a',
-    machines: [{ machineId: 'machine-1', displayName: 'Active machine' }],
-    selectedMachineId: 'machine-1',
-});
-
-installMachineAdministrationTargetSelectionBoundary(administrationTargetBoundary);
-
 const MARKETPLACE_CAPABILITY_ID = 'tool.plugins';
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => ({
@@ -241,12 +184,12 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => ({
     useIsFocused: () => screenFocusState.value,
 }));
 
-function setMachineAdministrationTargetFixture(params: Readonly<{
+async function setMachineAdministrationTargetFixture(params: Readonly<{
     serverIdentityId?: string;
     serverId?: string;
     machineId?: string;
     daemonStateVersion?: number;
-}> = {}): void {
+}> = {}): Promise<void> {
     const activeAt = Date.now();
     const target = {
         serverIdentityId: params.serverIdentityId ?? 'srv_identity-a',
@@ -254,46 +197,13 @@ function setMachineAdministrationTargetFixture(params: Readonly<{
     };
     const serverId = params.serverId ?? 'server-a';
     const daemonStateVersion = params.daemonStateVersion ?? 1;
-    const activeMachine = {
-        id: 'machine-1',
-        active: true,
-        activeAt,
-        updatedAt: 1,
-        daemonStateVersion: 1,
-        metadata: { displayName: 'Active machine', host: 'active-host' },
-    };
-    const selectedMachine = {
-        id: target.machineId,
-        active: true,
-        activeAt,
-        updatedAt: 1,
-        daemonStateVersion,
-        metadata: { displayName: target.machineId, host: `${target.machineId}-host` },
-    };
-    machineAdministrationFixture.activeServerId = 'server-a';
-    const activeProfile = {
-        id: 'server-a',
-        name: 'Server A',
-        serverUrl: 'https://server-a.example.test',
-        serverIdentityId: 'srv_identity-a',
-        // The canonical Home harness adopts the URL-derived device id. Keep
-        // that real predecessor alias on this presentation fixture so genuine
-        // credential writes resolve to the same portable Home identity.
-        legacyServerIds: ['server-a.example.test'],
-    };
-    machineAdministrationFixture.profiles = serverId === activeProfile.id
-        && target.serverIdentityId === activeProfile.serverIdentityId
-        ? [activeProfile]
-        : [
-            activeProfile,
-            {
-                id: serverId,
-                name: 'Server B',
-                serverUrl: 'https://server-b.example.test',
-                serverIdentityId: target.serverIdentityId,
-                legacyServerIds: ['server-b.example.test'],
-            },
-        ];
+    function machine(id: string, version: number, displayName: string): Machine {
+        const fixture = createHydratedPlainMachineFixture({ id, accountId: 'account-a' });
+        return { ...fixture, active: true, activeAt, daemonStateVersion: version,
+            metadata: { ...fixture.metadata!, displayName } };
+    }
+    const activeMachine = machine('machine-1', 1, 'Active machine');
+    const selectedMachine = machine(target.machineId, daemonStateVersion, target.machineId);
     machineAdministrationFixture.activeMachines = [
         serverId === 'server-a' ? selectedMachine : activeMachine,
     ];
@@ -305,78 +215,44 @@ function setMachineAdministrationTargetFixture(params: Readonly<{
         'server-a': 'idle',
         [serverId]: 'idle',
     };
-    machineAdministrationFixture.selections = {
-        version: 1,
-        targetsByKey: { 'plugins.home': target },
-        pluginExecutionOriginsByPluginId: {},
-    };
-    machineAdministrationFixture.storageState = {
-        isDataReady: true,
-        machines: Object.fromEntries(machineAdministrationFixture.activeMachines.map((machine) => [machine.id, machine])),
-        machineListByServerId: machineAdministrationFixture.machineListByServerId,
-        machineListStatusByServerId: machineAdministrationFixture.machineListStatusByServerId,
-        settings: {
-            machineAdministrationSelectionsV1: machineAdministrationFixture.selections,
-        },
-    };
-    machineAdministrationFixture.setSelections.mockReset();
-    machineAdministrationFixture.setSelections.mockImplementation((next: Record<string, unknown>) => {
-        machineAdministrationFixture.selections = next;
-        machineAdministrationFixture.storageState = {
-            ...machineAdministrationFixture.storageState,
-            settings: { machineAdministrationSelectionsV1: next },
-        };
-    });
+    machineAdministrationFixture.target = target;
+    for (const [serverId, machines] of Object.entries(machineAdministrationFixture.machineListByServerId)) {
+        await publishMachineInventoryForTest({ serverId, accountId }, machines);
+    }
     syncAdministrationTargetBoundary();
 }
 
 function syncAdministrationTargetBoundary(): void {
-    const target = (machineAdministrationFixture.selections as {
-        targetsByKey?: Record<string, { serverIdentityId: string; machineId: string }>;
-    }).targetsByKey?.['plugins.home'] ?? null;
-    const seen = new Set<string>();
-    const machines = Object.entries(machineAdministrationFixture.machineListByServerId)
-        .flatMap(([serverId, entries]) => entries.map((machine) => {
-            const profile = machineAdministrationFixture.profiles.find((entry) => entry.id === serverId);
-            const serverIdentityId = String(profile?.serverIdentityId ?? serverId);
-            const machineId = String(machine.id);
-            const metadata = machine.metadata as Record<string, unknown> | undefined;
-            const identity = `${serverIdentityId}:${machineId}`;
-            if (seen.has(identity)) return null;
-            seen.add(identity);
-            return {
-                machineId,
-                displayName: String(metadata?.displayName ?? machineId),
-                daemonStateVersion: typeof machine.daemonStateVersion === 'number'
-                    ? machine.daemonStateVersion
-                    : 1,
-                serverId,
-                serverIdentityId,
-                serverLabel: String(profile?.name ?? serverId),
-                availability: machine.active === false ? 'offline' as const : 'online' as const,
-                observation: 'live' as const,
-            };
-        }))
-        .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    administrationTargetBoundary.controller.setMachines(machines);
-    administrationTargetBoundary.controller.select(
-        target?.machineId ?? null,
-        target?.serverIdentityId,
-    );
+    const { target, activeMachines, machineListByServerId, machineListStatusByServerId } = machineAdministrationFixture;
+    const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins;
+    const settingsScope = storage.getState().settingsScope;
+    if (target === null && settingsScope) clearMachineAdministrationTargetObservation(settingsScope, selectionKey);
+    storage.setState(state => ({
+        isDataReady: true,
+        settingsScope: state.profileScope ?? initialHomeScope,
+        settingsVersion: 1,
+        machines: Object.fromEntries(activeMachines.map(machine => [machine.id, machine])),
+        machineListByServerId: Object.fromEntries(Object.entries(machineListByServerId).map(([id, machines]) => [id, [...machines]])),
+        machineListStatusByServerId: { ...machineListStatusByServerId },
+        settings: { ...state.settings, machineAdministrationTargetsLocalV1: target ? { [selectionKey]: target } : {} },
+        localSettings: { ...state.localSettings, pluginsCollectionViewV1: { installed: 'list', discover: 'list' } },
+    }));
+}
+
+async function publishSelectedMachinePresence(active: boolean): Promise<void> {
+    const selectedMachine = machineAdministrationFixture.activeMachines[0];
+    if (!selectedMachine) throw new Error('Expected the selected machine fixture.');
+    const machine = { ...selectedMachine, active, activeAt: active ? Date.now() : 0 };
+    await act(async () => {
+        machineAdministrationFixture.activeMachines = [machine];
+        machineAdministrationFixture.machineListByServerId['server-a'] = [machine];
+        await publishMachineInventoryForTest({ serverId: 'server-a', accountId }, [machine]);
+        syncAdministrationTargetBoundary();
+    });
 }
 
 function clearMachineAdministrationTargetFixture(): void {
-    machineAdministrationFixture.selections = {
-        version: 1,
-        targetsByKey: {},
-        pluginExecutionOriginsByPluginId: {},
-    };
-    machineAdministrationFixture.storageState = {
-        ...machineAdministrationFixture.storageState,
-        settings: {
-            machineAdministrationSelectionsV1: machineAdministrationFixture.selections,
-        },
-    };
+    machineAdministrationFixture.target = null;
     syncAdministrationTargetBoundary();
 }
 
@@ -435,49 +311,32 @@ function createPluginDiagnosticRecord(params: Readonly<{
     };
 }
 
-function createMachineCapabilitiesState(
+function createCapabilitiesResponse(
     installedPlugins: readonly InstalledPluginEntry[],
     developmentPlugins: NonNullable<NonNullable<NonNullable<MachineCapabilitiesResponse['results'][string]>['data']>['developmentStatus']>['plugins'] = [],
     pendingChanges: readonly unknown[] = [],
     developmentRoots: NonNullable<NonNullable<NonNullable<MachineCapabilitiesResponse['results'][string]>['data']>['developmentStatus']>['roots'] = [],
-): LoadedMachineCapabilitiesState {
+): MachineCapabilitiesResponse {
     return {
-        status: 'loaded',
-        snapshot: {
-            response: {
-                protocolVersion: 1,
-                results: {
-                    [MARKETPLACE_CAPABILITY_ID]: {
-                        ok: true,
-                        checkedAt: Date.now(),
-                        data: {
-                            installedPlugins,
-                            developmentActions: { create: true },
-                            developmentStatus: { roots: developmentRoots, plugins: developmentPlugins },
-                            pendingChanges,
-                        },
-                    },
+        protocolVersion: 1,
+        results: {
+            [MARKETPLACE_CAPABILITY_ID]: {
+                ok: true,
+                checkedAt: Date.now(),
+                data: {
+                    installedPlugins,
+                    developmentActions: { create: true },
+                    developmentStatus: { roots: developmentRoots, plugins: developmentPlugins },
+                    pendingChanges,
                 },
             },
         },
     };
 }
 
-function createMachineCapabilitiesErrorState(installedPlugins: readonly InstalledPluginEntry[]): MachineCapabilitiesState {
-    return {
-        ...createMachineCapabilitiesState(installedPlugins),
-        status: 'error',
-    };
+function capabilityRefreshRequests() {
+    return machineCapabilityDetectRpc.mock.calls.map(([request]) => request).filter(request => request.payload.bypassCache === true);
 }
-
-function createMachineCapabilitiesLoadingState(installedPlugins: readonly InstalledPluginEntry[]): MachineCapabilitiesState {
-    return {
-        ...createMachineCapabilitiesState(installedPlugins),
-        status: 'loading',
-    };
-}
-
-
 
 function flushAsync(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -500,30 +359,15 @@ function closestAccessibleAnnouncementAncestor(node: ReactTestInstance | null): 
     return null;
 }
 
-type DiscoverListingAction = Readonly<{
-    id: string;
-    title: string;
-    accessibilityLabel?: string;
-    subtitle?: string;
-    disabled: boolean;
-    onPress: () => void;
-}>;
-
-
-
-
 function findDevelopmentPluginAction(
     screen: Awaited<ReturnType<typeof renderSettingsView>>,
     pluginId: string,
     actionId: 'editWithAgent' | 'test' | 'pack' | 'unregister',
-): DiscoverListingAction | undefined {
-    return screen.findAllByType('ItemRowActions' as never)
-        .flatMap((node: Readonly<{ props: Readonly<{ overflowTriggerTestID?: string; actions?: readonly DiscoverListingAction[] }> }>) => (
-            node.props.overflowTriggerTestID === `settings.plugins.management.development.${pluginId}.actions.overflow`
-                ? node.props.actions ?? []
-                : []
-        ))
-        .find((action) => action.id === actionId);
+): ItemAction | undefined {
+    const rowActions = screen.findAllByType(ItemRowActions).find((node) =>
+        node.props.overflowTriggerTestID === `settings.plugins.management.development.${pluginId}.actions.overflow`);
+    const actions: ItemAction[] = rowActions?.props.actions ?? [];
+    return actions.find((action) => action.id === actionId);
 }
 
 
@@ -631,20 +475,7 @@ installSettingsViewCommonModuleMocks({
             },
         }).module;
     },
-    storage: async () => {
-        const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            // List rows mount without the grid's measured viewport. Supply the
-            // read subscription the page actually uses for its device preference.
-            useLocalSetting: createUseLocalSettingMock({ values: {
-                pluginsCollectionViewV1: { installed: 'list', discover: 'list' },
-            } }),
-            useAllMachines: () => [],
-            useMachineListByServerId: () => ({}),
-            useMachineListStatusByServerId: () => ({}),
-            useProfile: () => ({ id: 'prof_1', firstName: '', connectedServices: [] }),
-        });
-    },
+    storage: 'real',
     // The shared runtime's own mock convention (`key` or `key(param=value,...)`)
     // is used verbatim — no suite-local translation override, so every
     // parameterized-string assertion below describes the one shape the testkit
@@ -654,12 +485,6 @@ installSettingsViewCommonModuleMocks({
         return createTextModuleMock();
     },
 });
-
-// This suite's harness does not stand up the server-selection store the real
-// feature hook subscribes to, and the plugins settings tree asks for exactly one
-// feature, so the decision is supplied directly and every other id stays off.
-const webhookFeature = vi.hoisted(() => ({ enabled: true }));
-const observedFeatureIds = vi.hoisted(() => [] as string[]);
 
 // Whether a side pane exists is the platform's answer; a test that follows a plugin to its own page
 // says it runs where there is none (a phone).
@@ -672,363 +497,31 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
     return { ...actual, useDeviceType: () => deviceTypeOverride.value ?? actual.useDeviceType() };
 });
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string) => {
-        observedFeatureIds.push(featureId);
-        return featureId === 'plugins.webhooks' ? webhookFeature.enabled : false;
-    },
-}));
-
-vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
-    const { createServerProfilesModuleMock } = await import('@/dev/testkit/mocks/serverProfiles');
-    const base = createServerProfilesModuleMock({
-        listServerProfiles: () => machineAdministrationFixture.profiles,
-    });
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
+    const { waitForNetworkResponseForTests } = await import('@/dev/testkit/mocks/runtimeFetch');
+    const describe = answerMachineProjectionDescribeAtRpcBoundary(machineContributionRegistryProjectionDescribeMock);
     return {
-        // The app's pane state loads the real store, which watches the active server and the Home view.
-        ...(await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>()),
-        ...base,
-        getActiveServerId: () => getActiveServerIdMock(),
-        getActiveServerSnapshot: () => ({
-            serverId: getActiveServerIdMock(),
-            serverUrl: 'https://server.example.test',
-            generation: 1,
-        }),
-        resolveServerProfileForPortableIdentity: (serverIdentityId: string) => {
-            const profiles = machineAdministrationFixture.profiles.filter((profile) => (
-                profile.serverIdentityId === serverIdentityId
-                || (Array.isArray(profile.legacyServerIds) && profile.legacyServerIds.includes(serverIdentityId))
-            ));
-            if (profiles.length === 1) {
-                return { kind: 'resolved', serverIdentityId, profile: profiles[0] };
+        machineRpcWithServerScope(input: Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')['machineRpcWithServerScope']>[0]) {
+            input.onIssued?.();
+            switch (input.method) {
+                case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
+                    projectionDescribeRpc(input);
+                    return describe(input);
+                case RPC_METHODS.CAPABILITIES_DETECT:
+                    return waitForNetworkResponseForTests(Promise.resolve(machineCapabilityDetectRpc(input)), input.signal);
+                case RPC_METHODS.CAPABILITIES_INVOKE:
+                    return machineCapabilityInvokeRpc(input);
+                case RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_GET:
+                case RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_MUTATE:
+                    return Promise.resolve({
+                        status: 'success',
+                        snapshot: { protocolVersion: 1, revision: 1, profiles: [], pausedSources: [] },
+                    });
+                default:
+                    return machineRpcWithServerScopeMock(input);
             }
-            return profiles.length > 1
-                ? { kind: 'ambiguous', serverIdentityId, profiles }
-                : { kind: 'missing', serverIdentityId };
         },
-    };
-});
-
-vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
-    // The app's pane state loads the real store, which subscribes to the active server.
-    ...(await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>()),
-    getActiveServerSnapshot: () => ({
-        serverId: machineAdministrationFixture.activeServerId,
-        serverUrl: 'https://server-a.example.test',
-        generation: 1,
-    }),
-}));
-
-vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
-    useActiveServerSnapshot: () => ({
-        serverId: machineAdministrationFixture.activeServerId,
-        serverUrl: 'https://server-a.example.test',
-        generation: 1,
-    }),
-}));
-
-vi.mock('@/hooks/server/useServerProfilesGeneration', () => ({
-    useServerProfilesGeneration: () => 1,
-}));
-
-vi.mock('@/sync/domains/state/storageStore', async () => {
-    const { createLiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
-    const storage = createLiveStorageStoreMock(() => ({
-        ...machineAdministrationFixture.storageState,
-        settingsScope: activeAccountScopeState.current,
-    }));
-    return { storage, getStorage: () => storage, useStorage: storage };
-});
-
-vi.mock('@/hooks/server/useMachineCapabilitiesCache', () => ({
-    useMachineCapabilitiesCache: (...args: unknown[]) => useMachineCapabilitiesCacheMock(...args),
-    getMachineCapabilitiesCacheState: (...args: unknown[]) => getMachineCapabilitiesCacheStateMock(...args),
-    prefetchMachineCapabilities: (...args: unknown[]) => prefetchMachineCapabilitiesMock(...args),
-}));
-
-vi.mock('@/sync/store/hooks', async (importOriginal) => {
-    const { useMachineField, useRetainArtifactBodies } = await importOriginal<typeof import('@/sync/store/hooks')>();
-    const { createStorageModuleStub, createUseLocalSettingMock, createUseLocalSettingMutableMock } = await import('@/dev/testkit/mocks/storage');
-    const useLocalSetting = createUseLocalSettingMock({ values: {
-        pluginsCollectionViewV1: { installed: 'list', discover: 'list' },
-    } });
-    return {
-    // Early runtime imports retain the hooks facade before the Settings helper
-    // configures its storage boundary; give both paths the same canonical defaults.
-    ...createStorageModuleStub({ useLocalSetting, useLocalSettingMutable: createUseLocalSettingMutableMock(useLocalSetting) }),
-    useEndpointStatus: () => endpointConnectivityState.status,
-    useMachineCliDetectionTarget: (...args: unknown[]) => useMachineCliDetectionTargetMock(...args),
-    useMachineField,
-    useMachineRecordValues: () => machineAdministrationFixture.activeMachines,
-    useMachineRecordListsByServerId: () => machineAdministrationFixture.machineListByServerId,
-    useMachineListStatusByServerId: () => machineAdministrationFixture.machineListStatusByServerId,
-    useIsDataReady: () => true,
-    useActiveServerAccountScope: () => activeAccountScopeState.current,
-    useActiveServerAccountScopeLifetime: () => activeAccountScopeState.current ? activeAccountLifetime : null,
-    useRetainArtifactBodies,
-    useProfile: () => ({ id: 'prof_1', firstName: '', connectedServices: [] }),
-    useSetting: () => machineAdministrationFixture.selections,
-    // The administration-target owner persists a sole-candidate initialization
-    // through the versioned Account settings mutation, so a hydrated settings
-    // version is part of this boundary's real contract rather than an optional
-    // extra. Omitting it made every render of this screen throw.
-    useSettingsVersion: () => machineAdministrationFixture.settingsVersion,
-    useSettingMutable: () => [
-        machineAdministrationFixture.selections,
-        machineAdministrationFixture.setSelections,
-    ],
-    };
-});
-
-vi.mock('@/hooks/machine/useMachineCapabilityInvokeWithAlerts', () => ({
-    useMachineCapabilityInvokeWithAlerts: () => ({
-        isInvoking: false,
-        invokeWithAlerts: invokeWithAlertsMock,
-    }),
-}));
-
-
-vi.mock('@/sync/ops/machineNpmRegistryProfiles', () => ({
-    machineNpmRegistryProfilesGet: (...args: unknown[]) => machineNpmRegistryProfilesGetMock(...args),
-    machineNpmRegistryProfilesMutate: (...args: unknown[]) => machineNpmRegistryProfilesMutateMock(...args),
-}));
-
-vi.mock('@/sync/ops/machineContributionRegistryProjection', async () => {
-    // The real op only ever hands callers a projection the canonical projection
-    // owner has already parsed, so every defaulted map — families, settings —
-    // is present by the time a reader sees it. Fixtures are normalized through
-    // that same owner here, so a test can never assert against a projection
-    // shape the daemon boundary could not have produced.
-    const { PluginProjectionV2Schema} = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-    const { getMachineContributionRegistryProjectionAuthorityRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
-    const normalizeDescribeResult = (result: unknown): unknown => {
-        if (
-            result === null
-            || typeof result !== 'object'
-            || (result as { supported?: unknown }).supported !== true
-        ) return result;
-        const projection = (result as { projection?: unknown }).projection;
-        if (
-            projection === null
-            || typeof projection !== 'object'
-            || (projection as { v?: unknown }).v !== 2
-        ) return result;
-        return {
-            ...result,
-            projection: PluginProjectionV2Schema.parse({
-                // The wire schema defaults the finite family map during daemon
-                // projection construction. These focused fixtures specify only
-                // the families their assertion consumes, so model that parsed
-                // boundary instead of making every fixture repeat an empty map.
-                familiesById: {},
-                ...projection,
-            }),
-        };
-    };
-    return ({
-    getMachineContributionRegistryProjectionAuthorityRevision,
-    getMachineContributionRegistryProjectionRevision: () => 0,
-    subscribeMachineContributionRegistryProjectionInvalidation: () => () => {},
-    machineContributionRegistryProjectionDescribe: async (...args: unknown[]) =>
-        normalizeDescribeResult(await machineContributionRegistryProjectionDescribeMock(...args)),
-    publishMachineContributionRegistryProjectionInvalidation: (...args: unknown[]) =>
-        publishMachineContributionRegistryProjectionInvalidationMock(...args),
-    machinePluginStructuredMessageActionExecute: (...args: unknown[]) =>
-        machinePluginStructuredMessageActionExecuteMock(...args),
-    machinePluginSettingsGet: async (
-        machineId: string,
-        opts: { serverId?: string | null; serverIdentityId: string; pluginId: string },
-    ) => ({
-        supported: true,
-        snapshot: await machineRpcWithServerScopeMock({
-            machineId,
-            serverId: opts.serverId,
-            method: 'daemon.plugins.settings.get',
-            payload: {
-                serverIdentityId: opts.serverIdentityId,
-                machineId,
-                pluginId: opts.pluginId,
-                scope: { kind: 'daemon' },
-            },
-        }),
-    }),
-    machinePluginSettingsSet: async (
-        machineId: string,
-        opts: Readonly<{
-            serverId?: string | null;
-            serverIdentityId: string;
-            pluginId: string;
-            fieldId: string;
-            mutation: Readonly<{ kind: 'set'; value: unknown }> | Readonly<{ kind: 'delete' }>;
-            expectedRevision?: string;
-        }>,
-    ) => ({
-        supported: true,
-        snapshot: await machineRpcWithServerScopeMock({
-            machineId,
-            serverId: opts.serverId,
-            method: 'daemon.plugins.settings.set',
-            payload: {
-                serverIdentityId: opts.serverIdentityId,
-                machineId,
-                pluginId: opts.pluginId,
-                scope: { kind: 'daemon' },
-                fieldId: opts.fieldId,
-                mutation: opts.mutation,
-                ...(opts.expectedRevision === undefined ? {} : { expectedRevision: opts.expectedRevision }),
-            },
-        }),
-    }),
-    machinePluginSecretStatus: async (
-        machineId: string,
-        opts: Readonly<{
-            serverId: string;
-            serverIdentityId: string;
-            pluginId: string;
-            secretId: string;
-            canonicalOrigin?: string;
-        }>,
-    ) => ({
-        supported: true,
-        result: await machineRpcWithServerScopeMock({
-            machineId,
-            serverId: opts.serverId,
-            method: 'daemon.plugins.secrets.status',
-            payload: {
-                serverIdentityId: opts.serverIdentityId,
-                machineId,
-                pluginId: opts.pluginId,
-                secretId: opts.secretId,
-                ...(opts.canonicalOrigin === undefined ? {} : { canonicalOrigin: opts.canonicalOrigin }),
-            },
-        }),
-    }),
-    machinePluginSecretSet: async (
-        machineId: string,
-        opts: Readonly<{
-            serverId: string;
-            serverIdentityId: string;
-            pluginId: string;
-            secretId: string;
-            canonicalOrigin?: string;
-            value: string;
-            expectedRevision?: string;
-        }>,
-    ) => ({
-        supported: true,
-        result: await machineRpcWithServerScopeMock({
-            machineId,
-            serverId: opts.serverId,
-            method: 'daemon.plugins.secrets.set',
-            payload: {
-                serverIdentityId: opts.serverIdentityId,
-                machineId,
-                pluginId: opts.pluginId,
-                secretId: opts.secretId,
-                ...(opts.canonicalOrigin === undefined ? {} : { canonicalOrigin: opts.canonicalOrigin }),
-                value: opts.value,
-                ...(opts.expectedRevision === undefined ? {} : { expectedRevision: opts.expectedRevision }),
-            },
-        }),
-    }),
-    machinePluginSecretDelete: async (
-        machineId: string,
-        opts: Readonly<{
-            serverId: string;
-            serverIdentityId: string;
-            pluginId: string;
-            secretId: string;
-            canonicalOrigin?: string;
-            expectedRevision?: string;
-        }>,
-    ) => ({
-        supported: true,
-        result: await machineRpcWithServerScopeMock({
-            machineId,
-            serverId: opts.serverId,
-            method: 'daemon.plugins.secrets.delete',
-            payload: {
-                serverIdentityId: opts.serverIdentityId,
-                machineId,
-                pluginId: opts.pluginId,
-                secretId: opts.secretId,
-                ...(opts.canonicalOrigin === undefined ? {} : { canonicalOrigin: opts.canonicalOrigin }),
-                ...(opts.expectedRevision === undefined ? {} : { expectedRevision: opts.expectedRevision }),
-            },
-        }),
-    }),
-    });
-});
-
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (...args: readonly unknown[]) =>
-        machineRpcWithServerScopeMock(...args),
-}));
-
-vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>();
-    return {
-        ...actual,
-        captureActiveServerAccountScopeLifetime: () => activeAccountLifetime,
-    };
-});
-
-vi.mock('@/agents/catalog/catalog', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/agents/catalog/catalog')>();
-    return {
-    ...actual,
-    AGENT_IDS: ['claude', 'codex'],
-    DEFAULT_AGENT_ID: 'claude',
-    getAgentCore: (agentId: string) => ({
-        ...actual.getAgentCore(agentId as never),
-        displayNameKey: `agents.${agentId}.name`,
-        uiConnectedService: { serviceId: null, labelKey: 'agentInput.agent.claude', connectRoute: null },
-        ui: { agentPickerIconName: 'terminal-outline' },
-    }),
-    getAgentIconSource: () => null,
-    getAgentIconTintColor: () => null,
-    isBundledAgentId: (agentId: unknown) => agentId === 'claude' || agentId === 'codex',
-    resolveBundledAgentIdFromContributionIdentity: () => null,
-    resolveAgentIdFromConnectedServiceId: () => null,
-    };
-});
-
-vi.mock('@/components/ui/lists/ItemRowActions', async () => {
-    const { createPassThroughModule } = await import('@/dev/testkit/mocks/components');
-    return createPassThroughModule(['ItemRowActions']);
-});
-
-vi.mock('@happier-dev/agents', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@happier-dev/agents')>();
-    const base = {
-        AGENT_IDS: ['claude', 'codex'],
-        CANONICAL_AGENT_IDS: ['claude', 'codex'],
-        DEFAULT_AGENT_ID: 'claude',
-        getAgentCore: (agentId: string) => ({
-            connectedServices: null,
-            ui: { agentPickerIconName: 'terminal-outline' },
-            displayNameKey: `agents.${agentId}.name`,
-        }),
-        getAgentLocalCliConfig: () => ({
-            detectKey: 'codex',
-            machineLoginKey: 'codex',
-        }),
-        getAllAgentCatalogDefinitions: () => [],
-        getAgentCliRuntimeSpec: () => ({ binaryName: null }),
-        getProviderCliInstallGuideUrl: () => null,
-        isBundledAgentId: (agentId: unknown) => agentId === 'claude' || agentId === 'codex',
-        legacyCustomAcpCompat: {
-            LEGACY_COMPAT_AGENT_IDS: ['customAcp'],
-            getLegacyCustomAcpAgentLocalCliConfig: () => ({
-                detectKey: 'customAcp',
-                machineLoginKey: 'customAcp',
-            }),
-        },
-    };
-
-    return {
-        ...actual,
-        ...base,
     };
 });
 
@@ -1037,20 +530,13 @@ afterEach(async () => {
     standardCleanup();
     clearDaemonMergedProjectionCacheForTests();
     resetSessionDraftRepositoryForTests();
-    activeAccountScopeState.current = null;
+    publishAppliedActiveServerRuntimeAvailability(false);
+    storage.setState(storage.getInitialState(), true);
     await lifecycleHomes.reset();
-    getActiveServerIdMock.mockReset();
-    useMachineCapabilitiesCacheMock.mockReset();
-    getMachineCapabilitiesCacheStateMock.mockReset();
-    useMachineCliDetectionTargetMock.mockReset();
-    endpointConnectivityState.status = 'online';
-    invokeWithAlertsMock.mockReset();
-    refreshMachineCapabilitiesMock.mockReset();
-    machineNpmRegistryProfilesGetMock.mockReset();
-    machineNpmRegistryProfilesMutateMock.mockReset();
+    machineCapabilityInvokeRpc.mockReset();
+    machineCapabilityDetectRpc.mockReset();
     machineContributionRegistryProjectionDescribeMock.mockReset();
-    machinePluginStructuredMessageActionExecuteMock.mockReset();
-    publishMachineContributionRegistryProjectionInvalidationMock.mockReset();
+    projectionDescribeRpc.mockClear();
     machineRpcWithServerScopeMock.mockReset();
     routerPushSpy.mockReset();
     navigationSetOptionsSpy.mockReset();
@@ -1059,25 +545,13 @@ afterEach(async () => {
     modalPromptMock.mockReset();
     modalConfirmMock.mockReset();
     modalAlertAsyncMock.mockClear();
-    prefetchMachineCapabilitiesMock.mockReset();
     screenFocusState.value = true;
-    machineAdministrationFixture.setSelections.mockReset();
-    webhookFeature.enabled = true;
-    observedFeatureIds.length = 0;
+    resetServerFeaturesClientForTests();
     vi.unstubAllGlobals();
 });
 
 beforeEach(async () => {
     clearDaemonMergedProjectionCacheForTests();
-    setMachineAdministrationTargetFixture();
-    getActiveServerIdMock.mockReturnValue('server-a');
-    // Device credential IO is the boundary; singular and plural scope readers
-    // retain the real decoder, Account binding, and retirement lifecycle.
-    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async serverUrl =>
-        machineAdministrationFixture.profiles.some(profile => profile.serverUrl === serverUrl)
-            ? { token: createAccountTokenForTests(activeAccountLifetime.scope.accountId, { currentAccount: true }) }
-            : null);
-    await lifecycleHomes.reset();
     lifecycleActionBoundary.mockReset();
     lifecycleActionBoundary.mockImplementation(async ({ actionId, input }: { actionId: string; input: { pluginId?: string; id?: string; targetDir?: string } }) => ({
         ok: true, result: actionId === 'plugins.scaffold'
@@ -1088,11 +562,15 @@ beforeEach(async () => {
                 pluginId: input.pluginId, change: { kind: 'committed' } },
     }));
     for (const [name, serverUrl, serverIdentityId] of [
-        ['Server A', 'https://server-a.example.test', 'srv_identity-a'],
-        ['Server B', 'https://server-b.example.test', 'srv_identity-b'],
+        ['Server A', 'https://server-a', 'srv_identity-a'],
+        ['Server B', 'https://server-b', 'srv_identity-b'],
     ] as const) {
         const homeId = await lifecycleHomes.addHome({ name, serverUrl, serverIdentityId,
             accountId: 'account-a', currentAccount: true, active: false });
+        const features = marketplaceFeatures(serverIdentityId, true);
+        lifecycleHomes.answer(homeId, '/v1/features', { body: features });
+        lifecycleHomes.answer(homeId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId: homeId, snapshot: { status: 'ready', features } });
         lifecycleHomes.answer(homeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: Object.fromEntries(lifecycleActionIds.map(id => [id, ['ui']])) },
         } } } });
@@ -1112,47 +590,22 @@ beforeEach(async () => {
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId, execution }) };
         } });
     }
-    useMachineCliDetectionTargetMock.mockReturnValue({ daemonStateVersion: 1, isOnline: true });
-    getMachineCapabilitiesCacheStateMock.mockImplementation(() => {
-        const latestResult = useMachineCapabilitiesCacheMock.mock.results.at(-1)?.value as
-            | Readonly<{ state?: MachineCapabilitiesState }>
-            | undefined;
-        return latestResult?.state ?? null;
-    });
-    getActiveServerIdMock.mockReturnValue('server-a');
+    await selectActiveHome('server-a');
+    await setMachineAdministrationTargetFixture();
+    initialContentProjectionRevision = readContentProjectionRevision();
+    machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
         supported: true,
         projection: {
             v: 2,
             generation: 1,
+            familiesById: {},
             installedPackagesById: {},
             agentsById: {},
             actionsById: {},
             resourcesById: {},
             diagnostics: [],
         },
-    });
-    machineNpmRegistryProfilesGetMock.mockResolvedValue({
-        status: 'success',
-        snapshot: {
-            protocolVersion: 1,
-            revision: 1,
-            profiles: [],
-            pausedSources: [],
-        },
-    });
-    machineNpmRegistryProfilesMutateMock.mockResolvedValue({
-        status: 'success',
-        snapshot: {
-            protocolVersion: 1,
-            revision: 1,
-            profiles: [],
-            pausedSources: [],
-        },
-    });
-    machinePluginStructuredMessageActionExecuteMock.mockResolvedValue({
-        supported: true,
-        result: { ok: true, result: null },
     });
     modalPromptMock.mockResolvedValue(null);
     modalConfirmMock.mockResolvedValue(true);
@@ -1177,27 +630,61 @@ beforeEach(async () => {
         }
         return 'plugin-install-review-modal';
     });
-    prefetchMachineCapabilitiesMock.mockResolvedValue(undefined);
 });
 
 // Load real screen owners after boundary setup, outside behavior deadlines.
-const [{ TokenStorage }, { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance }] = await Promise.all([
-    import('@/auth/storage/tokenStorage'),
-    import('@/dev/testkit/harness/homeGovernanceHarness'),
-]);
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
+    await import('@/dev/testkit/harness/homeGovernanceHarness');
 const lifecycleActionIds = ['plugins.enable', 'plugins.disable', 'plugins.rollback', 'plugins.uninstall', 'plugins.trust.forget', 'plugins.update_policy.set', 'plugins.scaffold'] as const;
 const lifecycleHomes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(lifecycleHomes);
+await loadSyncSingletonForTests();
+const { storage } = await import('@/sync/domains/state/storage');
+const { getMachineContributionRegistryProjectionRevision, getMachineContributionRegistryProjectionAuthorityRevision } =
+    await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+
+function readContentProjectionRevision(): number {
+    const scope = { machineId: 'machine-1', serverId: initialHomeScope.serverId };
+    return getMachineContributionRegistryProjectionRevision(scope) - getMachineContributionRegistryProjectionAuthorityRevision(scope);
+}
+
+let initialContentProjectionRevision: number;
+const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+
+function marketplaceFeatures(serverIdentityId: string, webhooksEnabled: boolean) {
+    return createRootLayoutFeaturesResponse({
+        features: { plugins: { enabled: true, webhooks: { enabled: webhooksEnabled } } },
+        capabilities: { serverIdentity: { serverIdentityId } },
+    });
+}
+
+async function selectActiveHome(serverId: string): Promise<void> {
+    await setActiveServerId(serverId, { scope: 'device' });
+    const snapshot = getActiveServerSnapshot();
+    storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId });
+    storage.setState({ endpointStatus: 'online' });
+    publishAppliedActiveServerSnapshot(snapshot);
+}
 const { Switch: NativeSwitch } = await import('react-native');
+const { usePluginSettingsScreenState } = await import('./model/usePluginSettingsScreenState');
 const { PluginDevelopmentScreen } = await import('./development/PluginDevelopmentScreen');
 const { PluginSettingsHomeScreen } = await import('./PluginSettingsHomeScreen');
 const { PluginDetailScreen } = await import('./detail/PluginDetailScreen');
 const { PluginDiagnosticsScreen } = await import('./diagnostics/PluginDiagnosticsScreen');
 const { PluginListingScreen } = await import('./listing/PluginListingScreen');
 
+async function refreshPresentedMachineTruth(arrangeRpcResponse: () => void): Promise<void> {
+    const model = await renderHook(() => usePluginSettingsScreenState());
+    await waitForHomeGovernance(() => expect(model.getCurrent().daemonOperationsAvailable).toBe(true));
+    arrangeRpcResponse();
+    await act(async () => { model.getCurrent().refreshPluginTruth(); });
+    await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
+    await act(async () => { await flushAsync(); });
+}
+
 describe('PluginSettingsHomeScreen', () => {
     it.each(['create', 'createWithAgent'])('keeps the complete %s draft editable until scaffold submission', async (action) => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([]), refresh: vi.fn() });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
         await act(async () => { await flushAsync(); await flushAsync(); });
         await act(async () => { screen.pressByTestId(`settings.plugins.management.development.action.${action}`); });
@@ -1209,67 +696,73 @@ describe('PluginSettingsHomeScreen', () => {
         form.replaceInput(draft);
         expect(form.isRetired()).toBe(false);
         expect(form.getInput()).toEqual(draft);
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
         expect(modalConfirmMock).not.toHaveBeenCalled();
         expect(modalPromptMock).not.toHaveBeenCalled();
     });
 
     it('does not claim an empty installation list before the first successful read', async () => {
-        let capabilityState: MachineCapabilitiesState = { status: 'loading' };
-        useMachineCapabilitiesCacheMock.mockImplementation(() => ({ state: capabilityState, refresh: vi.fn() }));
-        const RerenderableHome = PluginSettingsHomeScreen as React.ComponentType<{ capabilityRevision?: number }>;
-        const screen = await renderInAppPanes(React.createElement(RerenderableHome, { capabilityRevision: 1 }));
-        await act(async () => { await flushAsync(); });
+        const response = createDeferred<MachineCapabilitiesResponse>();
+        machineCapabilityDetectRpc.mockReturnValue(response.promise);
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
         expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeFalsy();
         expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeTruthy();
 
-        capabilityState = createMachineCapabilitiesState([]);
-        await act(async () => {
-            await screen.update(inAppPanes(React.createElement(RerenderableHome, { capabilityRevision: 2 })));
-            await flushAsync();
+        await act(async () => { response.resolve(createCapabilitiesResponse([])); });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeFalsy();
+            expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeTruthy();
         });
-        expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeFalsy();
-        expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeTruthy();
         await act(async () => { screen.pressRow('settings.plugins.marketplace.installed.empty.browse'); });
         expect(modalShowMock.mock.calls.at(-1)?.[0]?.chrome?.testID).toBe('plugins.add');
         expect(screen.findByTestId('settings.plugins.management.view:discover')).toBeNull();
     });
 
     it.each(['unselected', 'offline', 'missing'] as const)('only describes a disconnected machine when a target is selected: %s', async (kind) => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([]), refresh: vi.fn() });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         if (kind === 'unselected') {
+            machineAdministrationFixture.activeMachines = [];
             machineAdministrationFixture.machineListByServerId = {};
             clearMachineAdministrationTargetFixture();
         } else if (kind === 'offline') {
-            machineAdministrationFixture.activeMachines[0]!.active = false;
+            const offlineMachine = { ...machineAdministrationFixture.activeMachines[0]!, active: false, activeAt: 0 };
+            const home = lifecycleHomes.findByServerUrl('https://server-a');
+            if (!home) throw new Error('Expected the selected Home fixture');
+            const publishedRow = createPlainMachineRowFixture({ id: offlineMachine.id, accountId, machine: offlineMachine });
+            lifecycleHomes.answer(home.serverId, '/v1/machines', { body: [publishedRow] });
+            lifecycleHomes.answer(home.serverId, `/v1/machines/${offlineMachine.id}`, { body: { machine: publishedRow } });
+            machineAdministrationFixture.activeMachines = [offlineMachine];
+            machineAdministrationFixture.machineListByServerId['server-a'] = [offlineMachine];
+            await publishMachineInventoryForTest({ serverId: 'server-a', accountId }, [offlineMachine]);
             syncAdministrationTargetBoundary();
         } else {
+            machineAdministrationFixture.activeMachines = [];
             machineAdministrationFixture.machineListByServerId = {};
             syncAdministrationTargetBoundary();
         }
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
         await act(async () => { await flushAsync(); await flushAsync(); });
-        expect(Boolean(screen.findRow('settings.plugins.marketplace.readOnlySnapshot'))).toBe(kind !== 'unselected');
+        await waitForHomeGovernance(() => {
+            expect(Boolean(screen.findRow('settings.plugins.marketplace.readOnlySnapshot'))).toBe(kind !== 'unselected');
+        });
         expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeFalsy();
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('reads an online machine it cannot resolve yet as checking, never as disconnected or empty', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: { status: 'idle' }, refresh: vi.fn() });
-        administrationTargetBoundary.controller.setExecutionPending(true);
-        try {
-            const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
-            await act(async () => { await flushAsync(); await flushAsync(); });
-            expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
-            expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeFalsy();
-            expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeTruthy();
-        } finally {
-            administrationTargetBoundary.controller.setExecutionPending(false);
-        }
+        const pending = { ...machineAdministrationFixture.activeMachines[0]!, availability: undefined } satisfies Machine;
+        machineAdministrationFixture.activeMachines = [pending];
+        machineAdministrationFixture.machineListByServerId['server-a'] = [pending];
+        syncAdministrationTargetBoundary();
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
+        expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeFalsy();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeTruthy();
     });
 
     it('keeps Account data recovery for removed plugins on Diagnostics, off the everyday Plugins page', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([]), refresh: vi.fn() });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const home = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
         expect(home.findRow('settings.plugins.accountDataErase')).toBeFalsy();
         expect(home.findRow('settings.plugins.diagnostics')?.props.onPress).toBeTypeOf('function');
@@ -1280,9 +773,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it.each(['home', 'detail'] as const)('offers cold capability failure recovery on %s without claiming absence', async (route) => {
-        let capabilityState: MachineCapabilitiesState = { status: 'error' };
-        const refresh = vi.fn(() => { capabilityState = createMachineCapabilitiesState([]); });
-        useMachineCapabilitiesCacheMock.mockImplementation(() => ({ state: capabilityState, refresh }));
+        machineCapabilityDetectRpc.mockRejectedValueOnce(new Error('Capability transport unavailable'));
         const element = route === 'home'
             ? React.createElement(PluginSettingsHomeScreen)
             : React.createElement(PluginDetailScreen, { pluginId: 'unread-plugin' });
@@ -1300,41 +791,27 @@ describe('PluginSettingsHomeScreen', () => {
             screen.pressRow(retryTestID);
             await flushAsync();
         });
-        expect(refresh).toHaveBeenCalledWith({ bypassCache: true });
+        expect(capabilityRefreshRequests()).toHaveLength(1);
     });
 
     it('routes plugin capabilities to the exact Administration target rather than active first-machine selection', async () => {
-        setMachineAdministrationTargetFixture({
+        await setMachineAdministrationTargetFixture({
             serverIdentityId: 'srv_identity-b',
             serverId: 'server-b',
             machineId: 'admin-machine-b',
             daemonStateVersion: 7,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
 
-        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
 
-        expect(useMachineCapabilitiesCacheMock.mock.calls.at(-1)?.[0]).toMatchObject({
-            machineId: 'admin-machine-b',
-            serverId: 'server-b',
-            cacheKeySalt: expect.stringContaining('7'),
-            enabled: true,
-        });
-        expect(administrationTargetBoundary.controller.serverIdentityId).toBe('srv_identity-a');
-        expect(useMachineCapabilitiesCacheMock.mock.calls.at(-1)?.[0]).toMatchObject({
-            machineId: 'admin-machine-b',
-            serverId: 'server-b',
-        });
+        await waitForHomeGovernance(() => expect(machineCapabilityDetectRpc).toHaveBeenCalledWith(
+            expect.objectContaining({ machineId: 'admin-machine-b', serverId: 'server-b', accountId }),
+        ));
     });
 
     it('links to plugin webhook administration from the canonical Plugins settings surface', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
 
         expect(screen.findRow('settings.plugins.webhooks')).toBeTruthy();
@@ -1347,10 +824,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('links to Sources & registries outside the Discover view', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
 
         expect(screen.findRow('settings.plugins.sources')).toBeTruthy();
@@ -1359,14 +833,14 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('hides the webhook administration entry when the server webhook feature is unavailable', async () => {
-        webhookFeature.enabled = false;
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
+        const activeServerId = getActiveServerId();
+        primeServerFeaturesSnapshot({
+            serverId: activeServerId,
+            snapshot: { status: 'ready', features: marketplaceFeatures(initialHomeScope.serverId, false) },
         });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
 
-        expect(observedFeatureIds).toContain('plugins.webhooks');
         expect(screen.findRow('settings.plugins.webhooks')).toBeNull();
     });
 
@@ -1378,17 +852,14 @@ describe('PluginSettingsHomeScreen', () => {
             enabled: true,
             rollbackAvailability: 'available',
         });
-        const capabilityState = createMachineCapabilitiesState([installedPlugin]);
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: capabilityState,
-            refresh: vi.fn(),
-        });
-        getMachineCapabilitiesCacheStateMock.mockReturnValue(capabilityState);
+        const capabilityState = createCapabilitiesResponse([installedPlugin]);
+        machineCapabilityDetectRpc.mockResolvedValue(capabilityState);
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'com.acme.installed-plugin': {
                         id: 'com.acme.installed-plugin',
@@ -1479,8 +950,7 @@ describe('PluginSettingsHomeScreen', () => {
             },
             diagnostics: [],
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([
                 ordinaryPathPlugin,
                 archivePlugin,
                 developmentPlugin,
@@ -1498,13 +968,8 @@ describe('PluginSettingsHomeScreen', () => {
                 rootPath: '/plugins/development-plugin',
                 trusted: true,
                 persisted: true,
-            }]),
-            refresh: vi.fn(),
-        });
-        invokeWithAlertsMock.mockResolvedValue({
-            supported: true,
-            response: { ok: true, result: { action: 'test', pluginId: 'development-plugin' } },
-        });
+            }]));
+        machineCapabilityInvokeRpc.mockResolvedValue({ ok: true, result: { action: 'test', pluginId: 'development-plugin' } });
 
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
 
@@ -1520,7 +985,7 @@ describe('PluginSettingsHomeScreen', () => {
         expect(screen.getTextContent()).toContain('3.0.0-dev');
         expect(screen.getTextContent()).toContain('development-plugin');
         expect(screen.getTextContent()).toContain('/plugins/development-plugin');
-        expect(screen.getTextContent()).toContain('incompatible');
+        expect(screen.getTextContent()).toContain('Not compatible');
         expect(screen.getTextContent()).toContain('Development watch diagnostic');
         expect(developmentRow?.props.onPress).toBeUndefined();
 
@@ -1588,8 +1053,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('re-resolves Edit with Agent through the selected daemon before opening an ordinary New Session', async () => {
-        const accountScope = { serverId: 'server-a', accountId: 'account-a' } as const;
-        activeAccountScopeState.current = accountScope;
+        const accountScope = initialHomeScope;
         const developmentPlugin = createInstalledPlugin({
             pluginId: 'development-plugin',
             title: 'Development Plugin',
@@ -1600,25 +1064,19 @@ describe('PluginSettingsHomeScreen', () => {
                 devWatch: true,
             },
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([developmentPlugin], [{
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([developmentPlugin], [{
                 pluginId: 'development-plugin',
                 sourceRootPath: '/plugins/development-plugin',
                 phase: 'active',
                 occurrenceId: 'occurrence-development-plugin',
-            }]),
-            refresh: vi.fn(),
-        });
-        invokeWithAlertsMock.mockResolvedValue({
-            supported: true,
-            response: {
-                ok: true,
-                result: {
-                    action: 'edit',
-                    pluginId: 'development-plugin',
-                    sourceRootPath: '/plugins/current-development-plugin',
-                    sessionDirectory: '/plugins/current-development-plugin',
-                },
+            }]));
+        machineCapabilityInvokeRpc.mockResolvedValue({
+            ok: true,
+            result: {
+                action: 'edit',
+                pluginId: 'development-plugin',
+                sourceRootPath: '/plugins/current-development-plugin',
+                sessionDirectory: '/plugins/current-development-plugin',
             },
         });
 
@@ -1626,14 +1084,15 @@ describe('PluginSettingsHomeScreen', () => {
         await act(async () => { await flushAsync(); await flushAsync(); });
 
         await act(async () => {
-            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress();
+            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress?.();
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
         });
 
-        expect(invokeWithAlertsMock).toHaveBeenCalledWith(expect.objectContaining({
+        expect(machineCapabilityInvokeRpc).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             serverId: 'server-a',
-            request: {
+            method: RPC_METHODS.CAPABILITIES_INVOKE,
+            payload: {
                 id: MARKETPLACE_CAPABILITY_ID,
                 method: 'edit',
                 params: { pluginId: 'development-plugin' },
@@ -1662,8 +1121,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('keeps a single-file Edit subject in the prompt while seeding its containing directory', async () => {
-        const accountScope = { serverId: 'server-a', accountId: 'account-a' } as const;
-        activeAccountScopeState.current = accountScope;
+        const accountScope = initialHomeScope;
         const developmentPlugin = createInstalledPlugin({
             pluginId: 'development-plugin',
             title: 'Development Plugin',
@@ -1674,25 +1132,19 @@ describe('PluginSettingsHomeScreen', () => {
                 devWatch: true,
             },
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([developmentPlugin], [{
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([developmentPlugin], [{
                 pluginId: 'development-plugin',
                 sourceRootPath: '/plugins/stale-plugin.ts',
                 phase: 'active',
                 occurrenceId: 'occurrence-development-plugin',
-            }]),
-            refresh: vi.fn(),
-        });
-        invokeWithAlertsMock.mockResolvedValue({
-            supported: true,
-            response: {
-                ok: true,
-                result: {
-                    action: 'edit',
-                    pluginId: 'development-plugin',
-                    sourceRootPath: '/plugins/current-plugin.ts',
-                    sessionDirectory: '/plugins',
-                },
+            }]));
+        machineCapabilityInvokeRpc.mockResolvedValue({
+            ok: true,
+            result: {
+                action: 'edit',
+                pluginId: 'development-plugin',
+                sourceRootPath: '/plugins/current-plugin.ts',
+                sessionDirectory: '/plugins',
             },
         });
 
@@ -1700,7 +1152,7 @@ describe('PluginSettingsHomeScreen', () => {
         await act(async () => { await flushAsync(); await flushAsync(); });
 
         await act(async () => {
-            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress();
+            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress?.();
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
         });
 
@@ -1731,52 +1183,40 @@ describe('PluginSettingsHomeScreen', () => {
                 devWatch: true,
             },
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([developmentPlugin], [{
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([developmentPlugin], [{
                 pluginId: 'development-plugin',
                 sourceRootPath: '/plugins/stale-development-plugin',
                 phase: 'active',
                 occurrenceId: 'occurrence-development-plugin',
-            }]),
-            refresh: vi.fn(),
-        });
-        invokeWithAlertsMock.mockResolvedValue({
-            supported: true,
-            response: {
-                ok: false,
-                error: { code, message },
-            },
+            }]));
+        machineCapabilityInvokeRpc.mockResolvedValue({
+            ok: false,
+            error: { code, message },
         });
 
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
         await act(async () => { await flushAsync(); await flushAsync(); });
 
         await act(async () => {
-            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress();
+            findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress?.();
             await flushAsync();
         });
 
-        expect(invokeWithAlertsMock).toHaveBeenCalledWith(expect.objectContaining({
-            request: {
+        expect(machineCapabilityInvokeRpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.CAPABILITIES_INVOKE,
+            payload: {
                 id: MARKETPLACE_CAPABILITY_ID,
                 method: 'edit',
                 params: { pluginId: 'development-plugin' },
             },
-            alerts: expect.objectContaining({
-                errorTitle: 'common.error',
-                successMessage: null,
-            }),
         }));
+        expect(modalAlertMock).toHaveBeenCalledWith('common.error', expect.any(String));
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
     it('creates through the deterministic scaffold owner before opening Create with Agent in that plugin root', async () => {
-        const accountScope = { serverId: 'server-a', accountId: 'account-a' } as const;
-        activeAccountScopeState.current = accountScope;
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        const accountScope = initialHomeScope;
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         lifecycleActionBoundary.mockResolvedValue({ ok: true, result: { ok: true, kind: 'plugins_scaffold',
             plugin: { pluginId: 'acme.agent-plugin' }, createdPaths: { targetDir: '/workspace/plugins/agent-plugin' } } });
 
@@ -1831,10 +1271,7 @@ describe('PluginSettingsHomeScreen', () => {
 
     it('keeps create pending until the daemon settles and preserves the draft after failure', async () => {
         const deferred = createDeferred<void>();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         lifecycleActionBoundary.mockImplementationOnce(async () => {
             await deferred.promise;
             return { ok: false, errorCode: 'scaffold_failed', error: 'Could not create scaffold' };
@@ -1875,10 +1312,7 @@ describe('PluginSettingsHomeScreen', () => {
 
     it('does not settle create successfully after the selected daemon authority changes', async () => {
         const deferred = createDeferred<void>();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         lifecycleActionBoundary.mockImplementationOnce(async () => {
             await deferred.promise;
             return { ok: true, result: { ok: true, kind: 'plugins_scaffold',
@@ -1906,12 +1340,12 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        setMachineAdministrationTargetFixture({
+        await setMachineAdministrationTargetFixture({
             serverIdentityId: 'srv_identity-b',
             serverId: 'server-b',
             machineId: 'machine-2',
         });
-        getActiveServerIdMock.mockReturnValue('server-b');
+        await selectActiveHome('server-b');
         await act(async () => {
             await screen.update(inAppPanes(React.createElement(RerenderableDevelopmentScreen, { scopeToken: 'machine-2' })));
             await flushAsync();
@@ -1927,10 +1361,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('retains the daemon create result inline and starts development from its exact source root without a success alert', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         lifecycleActionBoundary.mockResolvedValueOnce({ ok: true, result: { ok: true, kind: 'plugins_scaffold',
             plugin: { pluginId: 'acme.created-plugin' }, createdPaths: { targetDir: '/workspace/canonical/created-plugin' } } });
 
@@ -1957,15 +1388,12 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('keeps daemon trust reviews out of Plugins because Inbox owns the decision', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([], [], [{
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([], [], [{
                 kind: 'reviewRequired',
                 reviewKind: 'projectTrust',
                 pendingChangeId: 'pending-agent-1',
                 review: { source: { kind: 'path', locator: '/workspace/plugins/agent-authored' } },
-            }]),
-            refresh: vi.fn(),
-        });
+            }]));
 
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
         await act(async () => {
@@ -1976,9 +1404,7 @@ describe('PluginSettingsHomeScreen', () => {
         expect(machineRpcWithServerScopeMock.mock.calls.some(([input]) => (input as { method?: string }).method === 'daemon.plugins.install.review.decide')).toBe(false);
     });
     it('cancels the inline development source draft without trusting or installing it', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([]), refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
         await act(async () => { await flushAsync(); await flushAsync(); });
         await act(async () => { screen.pressByTestId('settings.plugins.management.development.action.develop'); });
@@ -1988,28 +1414,16 @@ describe('PluginSettingsHomeScreen', () => {
         });
         await act(async () => { screen.pressByTestId('settings.plugins.development.sourceRootPath.cancel'); });
         expect(screen.findByTestId('settings.plugins.development.sourceRootPath')).toBeNull();
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
         expect(modalConfirmMock).not.toHaveBeenCalled();
     });
 
 
     it('fails the local development affordance closed without admitted daemon development status', async () => {
-        const staleState: LoadedMachineCapabilitiesState = {
-            status: 'loaded',
-            snapshot: {
-                response: {
-                    protocolVersion: 1,
-                    results: {
-                        [MARKETPLACE_CAPABILITY_ID]: {
-                            ok: true,
-                            checkedAt: Date.now(),
-                            data: { installedPlugins: [] },
-                        },
-                    },
-                },
-            },
-        };
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: staleState, refresh: vi.fn() });
+        machineCapabilityDetectRpc.mockResolvedValue({
+            protocolVersion: 1,
+            results: { [MARKETPLACE_CAPABILITY_ID]: { ok: true, checkedAt: Date.now(), data: { installedPlugins: [] } } },
+        });
 
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
         await act(async () => {
@@ -2022,7 +1436,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         expect(modalPromptMock).not.toHaveBeenCalled();
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('keeps cached development actions visible but disabled and non-mutating while daemon truth is stale', async () => {
@@ -2032,16 +1446,13 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0-dev',
             source: { kind: 'path', locator: '/plugins/development-plugin', devWatch: true },
         });
-        const errorState = createMachineCapabilitiesState([developmentPlugin], [{
+        const capabilities = createCapabilitiesResponse([developmentPlugin], [{
             pluginId: 'development-plugin',
             sourceRootPath: '/plugins/development-plugin',
             phase: 'active',
             occurrenceId: 'occurrence-development-plugin',
         }]);
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: { ...errorState, status: 'error' },
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(capabilities);
 
         const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
         await act(async () => {
@@ -2049,16 +1460,19 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
+        await refreshPresentedMachineTruth(() => {
+            machineCapabilityDetectRpc.mockRejectedValueOnce(new Error('Capability transport unavailable'));
+        });
         expect(screen.findRow('settings.plugins.management.development.development-plugin')).toBeTruthy();
         expect(screen.findRow('settings.plugins.management.development.action.create')?.props.disabled).toBe(true);
         expect(findDevelopmentPluginAction(screen, 'development-plugin', 'test')?.disabled).toBe(true);
         expect(findDevelopmentPluginAction(screen, 'development-plugin', 'pack')?.disabled).toBe(true);
 
         await act(async () => {
-            findDevelopmentPluginAction(screen, 'development-plugin', 'pack')?.onPress();
+            findDevelopmentPluginAction(screen, 'development-plugin', 'pack')?.onPress?.();
             await flushAsync();
         });
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('keeps the last approved development-source snapshot visible when disconnect removes the active capability snapshot', async () => {
@@ -2068,49 +1482,25 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0-dev',
             source: { kind: 'path', locator: '/plugins/development-plugin', devWatch: true },
         });
-        let capabilityState: MachineCapabilitiesState = createMachineCapabilitiesState([developmentPlugin], [{
+        const capabilities = createCapabilitiesResponse([developmentPlugin], [{
             pluginId: 'development-plugin',
             sourceRootPath: '/plugins/development-plugin',
             phase: 'active',
             occurrenceId: 'occurrence-development-plugin',
         }]);
-        useMachineCapabilitiesCacheMock.mockImplementation(() => ({
-            state: capabilityState,
-            refresh: vi.fn(),
-        }));
-
-        const RerenderablePluginDevelopmentScreen = PluginDevelopmentScreen as unknown as React.ComponentType<{
-            capabilityRevision: number;
-        }>;
-        const screen = await renderInAppPanes(React.createElement(RerenderablePluginDevelopmentScreen, {
-            capabilityRevision: 1,
-        }));
-        await act(async () => {
-            await flushAsync();
-            await flushAsync();
+        machineCapabilityDetectRpc.mockResolvedValue(capabilities);
+        const screen = await renderInAppPanes(React.createElement(PluginDevelopmentScreen));
+        await waitForHomeGovernance(() => {
+            expect(screen.findRow('settings.plugins.management.development.development-plugin')).toBeTruthy();
         });
-
-        expect(screen.findRow('settings.plugins.management.development.development-plugin')).toBeTruthy();
-
-        const selectedMachine = machineAdministrationFixture.activeMachines[0];
-        if (!selectedMachine) throw new Error('Expected the selected machine fixture.');
-        selectedMachine.active = false;
-        selectedMachine.activeAt = 0;
-        capabilityState = { status: 'idle' };
-        await act(async () => {
-            syncAdministrationTargetBoundary();
-            await screen.update(inAppPanes(React.createElement(RerenderablePluginDevelopmentScreen, {
-                capabilityRevision: 2,
-            })));
-            await flushAsync();
-        });
+        await publishSelectedMachinePresence(false);
 
         expect(screen.findRow('settings.plugins.development.readOnlySnapshot')).toBeTruthy();
         expect(screen.findRow('settings.plugins.management.development.development-plugin')).toBeTruthy();
         expect(screen.findRow('settings.plugins.management.development.action.create')?.props.disabled).toBe(true);
         expect(findDevelopmentPluginAction(screen, 'development-plugin', 'test')?.disabled).toBe(true);
         expect(findDevelopmentPluginAction(screen, 'development-plugin', 'pack')?.disabled).toBe(true);
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('reports a projection failure instead of a disconnect and retries the projection from the notice', async () => {
@@ -2120,10 +1510,7 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: false,
             reason: 'error',
@@ -2139,7 +1526,7 @@ describe('PluginSettingsHomeScreen', () => {
         expect(notice).toBeTruthy();
         expect(notice?.props.accessibilityLabel).not.toBe('settingsPlugins.readOnlySnapshot');
         expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot-retry')).toBeTruthy();
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(1);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
 
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
@@ -2151,7 +1538,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        await vi.waitFor(() => expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(projectionDescribeRpc).toHaveBeenCalledTimes(2));
         expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
     });
 
@@ -2164,77 +1551,39 @@ describe('PluginSettingsHomeScreen', () => {
             enabled: true,
             rollbackAvailability: 'available',
         });
-        const loadedCapabilitiesState = createMachineCapabilitiesState([installedPlugin]);
-        const loadingCapabilitiesState = createMachineCapabilitiesLoadingState([installedPlugin]);
-        const refresh = vi.fn();
-        let initialCapabilityCacheKeySalt: unknown;
-        let hasInitialCapabilityCacheKeySalt = false;
-        let freshCapabilitiesReady = false;
-        useMachineCapabilitiesCacheMock.mockImplementation((params: Readonly<{ cacheKeySalt?: unknown }>) => {
-            if (!hasInitialCapabilityCacheKeySalt) {
-                initialCapabilityCacheKeySalt = params.cacheKeySalt;
-                hasInitialCapabilityCacheKeySalt = true;
-            }
-            const usesInitialCache = Object.is(params.cacheKeySalt, initialCapabilityCacheKeySalt);
-            return {
-                state: usesInitialCache || freshCapabilitiesReady
-                    ? loadedCapabilitiesState
-                    : loadingCapabilitiesState,
-                refresh,
-            };
+        const capabilities = createCapabilitiesResponse([installedPlugin]);
+        const freshCapabilities = createDeferred<void>();
+        const freshProjection = createDeferred<void>();
+        let reconnecting = false;
+        machineCapabilityDetectRpc.mockImplementation(async () => {
+            if (reconnecting) await freshCapabilities.promise;
+            return capabilities;
         });
-        invokeWithAlertsMock.mockResolvedValue({
-            supported: true,
-            response: { ok: true, result: { ok: true } },
-        });
-        let projectionRequestCount = 0;
-        let resolveReconnectProjection: (() => void) | null = null;
+        const readProjection = machineContributionRegistryProjectionDescribeMock.getMockImplementation()!;
         machineContributionRegistryProjectionDescribeMock.mockImplementation(async () => {
-            projectionRequestCount += 1;
-            if (projectionRequestCount === 2) {
-                await new Promise<void>((resolve) => {
-                    resolveReconnectProjection = resolve;
-                });
-            }
-            return {
-                supported: true,
-                projection: { v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [] },
-            };
+            if (reconnecting) await freshProjection.promise;
+            return readProjection();
         });
-
-        const RerenderablePluginSettingsHomeScreen = PluginSettingsHomeScreen as unknown as React.ComponentType<{
-            capabilityRevision: number;
-        }>;
-        const screen = await renderInAppPanes(React.createElement(RerenderablePluginSettingsHomeScreen, {
-            capabilityRevision: 1,
-        }));
-
-        await act(async () => {
-            await flushAsync();
-            await flushAsync();
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        await waitForHomeGovernance(() => {
+            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(false);
         });
 
         expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(1);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
         const staleOnlineToggle = findInstalledRowToggle(screen, 'installed-plugin');
         expect(staleOnlineToggle).toMatchObject({ action: 'disable', disabled: false });
         const staleOnlineDisable = staleOnlineToggle?.toggle as (() => void);
-
-        const selectedMachine = machineAdministrationFixture.activeMachines[0];
-        if (!selectedMachine) throw new Error('Expected the selected machine fixture.');
-        // Execution authority comes from the selected machine's live presence,
-        // not the active endpoint status. Retire this exact target while
-        // retaining its selected scope, then restore it below to exercise the
-        // reconnect freshness transition.
-        selectedMachine.active = false;
-        selectedMachine.activeAt = 0;
-        await act(async () => {
-            syncAdministrationTargetBoundary();
-            await screen.update(inAppPanes(React.createElement(RerenderablePluginSettingsHomeScreen, {
-                capabilityRevision: 2,
-            })));
-            await flushAsync();
+        const detailScreen = await renderInAppPanes(React.createElement(PluginDetailScreen, {
+            pluginId: installedPlugin.pluginId,
+        }));
+        await waitForHomeGovernance(() => {
+            expect(detailScreen.findRow('settings.plugins.detail.installed-plugin.action.disable')?.props.disabled).toBe(false);
         });
+        const initialCapabilityRequests = machineCapabilityDetectRpc.mock.calls.length;
+        const initialProjectionRequests = projectionDescribeRpc.mock.calls.length;
+
+        await publishSelectedMachinePresence(false);
 
         expect(screen.findRow('settings.plugins.marketplace.installed.installed-plugin')).toBeTruthy();
         expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeTruthy();
@@ -2251,15 +1600,9 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(1);
-
-        const detailScreen = await renderInAppPanes(React.createElement(PluginDetailScreen, {
-            pluginId: installedPlugin.pluginId,
-        }));
-        await act(async () => {
-            await flushAsync();
-        });
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
+        expect(lifecycleHomes.requestsFor('/v1/actions/plugins.disable')).toHaveLength(0);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(initialProjectionRequests);
 
         expect(detailScreen.findRow('settings.plugins.detail.readOnlySnapshot')).toBeTruthy();
         expect(detailScreen.findRow('settings.plugins.detail.installed-plugin.action.reload')).toBeFalsy();
@@ -2267,54 +1610,40 @@ describe('PluginSettingsHomeScreen', () => {
         expect(findDetailMenuAction(detailScreen, 'installed-plugin', 'rollback')?.disabled).toBe(true);
         expect(detailScreen.findRow('settings.plugins.detail.installed-plugin.action.uninstall')?.props.disabled).toBe(true);
         expect(detailScreen.findRow('settings.plugins.detail.installed-plugin.action.forgetTrust')?.props.disabled).toBe(true);
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
 
-        selectedMachine.active = true;
-        selectedMachine.activeAt = Date.now();
-        await act(async () => {
-            syncAdministrationTargetBoundary();
-            await screen.update(inAppPanes(React.createElement(RerenderablePluginSettingsHomeScreen, {
-                capabilityRevision: 3,
-            })));
-            await flushAsync();
-            await flushAsync();
-        });
+        await detailScreen.unmount();
+        reconnecting = true;
+        await publishSelectedMachinePresence(true);
 
-        expect(screen.findRow('settings.plugins.marketplace.installed.installed-plugin')).toBeTruthy();
-        // Reconnecting is a fresh read, not a warning. The controls remain
-        // unavailable until the exact daemon's fresh truth has arrived.
-        expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
-        expect(screen.findByTestId('settings.plugins.management.view:installed')).toBeNull();
-        const reconnectCapabilityCacheKeySalt = useMachineCapabilitiesCacheMock.mock.calls.at(-1)?.[0]?.cacheKeySalt;
-        expect(reconnectCapabilityCacheKeySalt).not.toBe(initialCapabilityCacheKeySalt);
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(2);
-
-        freshCapabilitiesReady = true;
-        await act(async () => {
-            await screen.update(inAppPanes(React.createElement(RerenderablePluginSettingsHomeScreen, {
-                capabilityRevision: 4,
-            })));
-            await flushAsync();
-        });
-
-        expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
-
-        await act(async () => {
-            resolveReconnectProjection?.();
-            await flushAsync();
-            await flushAsync();
+        try {
+            await waitForHomeGovernance(() => expect(machineCapabilityDetectRpc).toHaveBeenCalledTimes(initialCapabilityRequests + 1));
+            expect(screen.findRow('settings.plugins.marketplace.installed.installed-plugin')).toBeTruthy();
+            expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
+            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
+            await act(async () => { freshCapabilities.resolve(); });
+            expect(projectionDescribeRpc).toHaveBeenCalledTimes(initialProjectionRequests + 1);
+            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
+        } finally {
+            await act(async () => {
+                freshCapabilities.resolve();
+                freshProjection.resolve();
+            });
+        }
+        await waitForHomeGovernance(() => {
+            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(false);
         });
 
         expect(screen.findRow('settings.plugins.marketplace.readOnlySnapshot')).toBeFalsy();
         expect(screen.findByTestId('settings.plugins.management.view:installed')).toBeNull();
         expect(findInstalledRowToggle(screen, 'installed-plugin')).toMatchObject({ action: 'disable', disabled: false });
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(2);
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith('machine-1', expect.objectContaining({
-            // The read is routed to, and shared only within, this Home's
-            // Account; the RPC transport owns its deadline.
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(initialProjectionRequests + 1);
+        expect(projectionDescribeRpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1',
             serverId: 'server-a',
-            accountLifetime: expect.objectContaining({ scope: { serverId: 'srv_identity-a', accountId: 'account-a' } }),
+            accountId,
+            operationTimeoutMs: null,
         }));
 
         // Update is offered from the installed record itself (its page's `⋯`
@@ -2327,7 +1656,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         expect(findDetailMenuAction(reconnectedDetail, 'installed-plugin', 'update')?.disabled).toBe(false);
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('navigates installed plugin rows to a detail route instead of inlining plugin details on the home screen', async () => {
@@ -2338,15 +1667,13 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'installed-plugin': {
                         id: 'installed-plugin',
@@ -2396,18 +1723,14 @@ describe('PluginSettingsHomeScreen', () => {
             rollbackAvailability: 'available',
             diagnostics: [{ code: 'install.note', message: 'Installed via host-owned flow' }],
         });
-        const refresh = vi.fn();
-        const capabilityState = createMachineCapabilitiesState([installedPlugin]);
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: capabilityState,
-            refresh,
-        });
-        getMachineCapabilitiesCacheStateMock.mockReturnValue(capabilityState);
+        const capabilityState = createCapabilitiesResponse([installedPlugin]);
+        machineCapabilityDetectRpc.mockResolvedValue(capabilityState);
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'com.acme.installed-plugin': {
                         id: 'com.acme.installed-plugin',
@@ -2489,7 +1812,8 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith('machine-1', expect.objectContaining({
+        expect(projectionDescribeRpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1',
             serverId: 'server-a',
         }));
         // One title: the page header names the plugin; the native header is never retitled with it.
@@ -2517,17 +1841,14 @@ describe('PluginSettingsHomeScreen', () => {
         });
 
         await waitForHomeGovernance(() => expect(lifecycleHomes.requestsFor('/v1/actions/plugins.disable')).toEqual([
-            expect.objectContaining({ serverUrl: 'https://server-a.example.test', input: expect.objectContaining({
+            expect.objectContaining({ serverUrl: 'https://server-a', input: expect.objectContaining({
                 target: { kind: 'machine', machineId: 'machine-1' },
                 input: { machineId: 'machine-1', pluginId: 'com.acme.installed-plugin' },
             }) }),
         ]));
-        await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledWith({ bypassCache: true }));
-        expect(publishMachineContributionRegistryProjectionInvalidationMock).toHaveBeenCalledWith({
-            machineId: 'machine-1',
-            serverId: 'srv_identity-a',
-        }, 'refresh');
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(2);
+        await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
+        expect(readContentProjectionRevision()).toBeGreaterThan(initialContentProjectionRevision);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(2);
     });
 
     it.each([
@@ -2540,10 +1861,7 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             rollbackAvailability,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
 
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, {
             pluginId: installedPlugin.pluginId,
@@ -2558,40 +1876,17 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
     it('rejects a stale rollback control after the daemon withdraws byte-verified availability', async () => {
-        let rollbackAvailability: InstalledPluginEntry['rollbackAvailability'] = 'available';
-        useMachineCapabilitiesCacheMock.mockImplementation(() => ({
-            state: createMachineCapabilitiesState([
-                createInstalledPlugin({
-                    pluginId: 'installed-plugin',
-                    title: 'Installed Plugin',
-                    version: '1.0.0',
-                    rollbackAvailability,
-                }),
-            ]),
-            refresh: vi.fn(),
-        }));
-
-        const RerenderablePluginDetailScreen = PluginDetailScreen as unknown as React.ComponentType<{
-            pluginId: string;
-            capabilityRevision: number;
-        }>;
-        const screen = await renderInAppPanes(React.createElement(RerenderablePluginDetailScreen, {
-            pluginId: 'installed-plugin',
-            capabilityRevision: 1,
-        }));
-        await act(async () => {
-            await flushAsync();
+        const plugin = createInstalledPlugin({
+            pluginId: 'installed-plugin', title: 'Installed Plugin', version: '1.0.0', rollbackAvailability: 'available',
         });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([plugin]));
+        const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, { pluginId: plugin.pluginId }));
+        await waitForHomeGovernance(() => expect(findDetailMenuAction(screen, plugin.pluginId, 'rollback')?.disabled).toBe(false));
         const staleRollbackPress = findDetailMenuAction(screen, 'installed-plugin', 'rollback')?.onSelect;
         expect(staleRollbackPress).toBeTypeOf('function');
 
-        rollbackAvailability = 'unavailable';
-        await act(async () => {
-            await screen.update(inAppPanes(React.createElement(RerenderablePluginDetailScreen, {
-                pluginId: 'installed-plugin',
-                capabilityRevision: 2,
-            })));
-            await flushAsync();
+        await refreshPresentedMachineTruth(() => {
+            machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([{ ...plugin, rollbackAvailability: 'unavailable' }]));
         });
         expect(findDetailMenuAction(screen, 'installed-plugin', 'rollback')).toBeFalsy();
 
@@ -2600,7 +1895,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         expect(modalConfirmMock).not.toHaveBeenCalled();
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.rollback')).toHaveLength(0);
     });
 
@@ -2615,10 +1910,7 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             rollbackAvailability: method === 'rollback' ? 'available' : 'unavailable',
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockResolvedValue({ ok: true, result: {
             ok: true, kind: actionId.replaceAll('.', '_'), action: method, pluginId: installedPlugin.pluginId, change: { kind: 'committed' },
         } });
@@ -2635,7 +1927,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         await waitForHomeGovernance(() => expect(lifecycleHomes.requestsFor(`/v1/actions/${actionId}`)).toEqual([
-            expect.objectContaining({ serverUrl: 'https://server-a.example.test', input: expect.objectContaining({
+            expect.objectContaining({ serverUrl: 'https://server-a', input: expect.objectContaining({
                 target: { kind: 'machine', machineId: 'machine-1' },
                 input: { machineId: 'machine-1', pluginId: installedPlugin.pluginId },
             }) }),
@@ -2643,38 +1935,46 @@ describe('PluginSettingsHomeScreen', () => {
         // Waiving the Account's default approval reaches the effect directly;
         // the caller cannot insert an independent confirmation decision.
         expect(modalConfirmMock).not.toHaveBeenCalled();
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('refuses lifecycle dispatch when exact Machine admission is bound only on another Home', async () => {
         const installedPlugin = createInstalledPlugin({
             pluginId: 'acme.admission', title: 'Admission plugin', version: '1.0.0',
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]), refresh,
-        });
-        const home = lifecycleHomes.findByServerUrl('https://server-a.example.test');
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
+        // Keep Home A active, where this machine ID is also published. Home B
+        // owns the mounted target and must supply its own admission row.
+        await setMachineAdministrationTargetFixture({ serverIdentityId: 'srv_identity-b', serverId: 'server-b', machineId: 'machine-1' });
+        const home = lifecycleHomes.findByServerUrl('https://server-b');
         if (!home) throw new Error('Expected the selected Home fixture');
-        // Its census and the other Home still publish machine-1. Neither may
-        // substitute for the exact target's missing admission row.
-        lifecycleHomes.answer(home.serverId, '/v1/machines/machine-1', { status: 404 });
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, {
             pluginId: installedPlugin.pluginId,
         }));
-        await act(async () => { await flushAsync(); await flushAsync(); });
+        await vi.waitFor(() => {
+            const uninstall = screen.findAllByTestId(`settings.plugins.detail.${installedPlugin.pluginId}.action.uninstall`)
+                .find(node => typeof node.props.onPress === 'function');
+            expect(uninstall).toBeTruthy();
+            expect(uninstall?.props.disabled).not.toBe(true);
+        });
+        // The visible census is still current for presentation. Only the exact
+        // Machine admission read on the selected Home now refuses.
+        lifecycleHomes.answer(home.serverId, '/v1/machines/machine-1', { status: 404 });
         await act(async () => {
             pressDetailLifecycleAction(screen, installedPlugin.pluginId, 'uninstall');
             await flushAsync();
         });
-        await waitForHomeGovernance(() => expect(modalAlertMock).toHaveBeenCalledWith('common.error', expect.any(String)));
+        await vi.waitFor(() => expect(lifecycleHomes.requestsFor('/v1/machines/read-batch'), JSON.stringify({
+            alerts: modalAlertMock.mock.calls,
+            requests: lifecycleHomes.requests.map(({ serverUrl, path }) => ({ serverUrl, path })),
+        })).toContainEqual(expect.objectContaining({
+            serverUrl: 'https://server-b', input: { machineIds: ['machine-1'] },
+        })));
         const admissionReads = lifecycleHomes.requestsFor('/v1/machines/read-batch');
-        expect(admissionReads).toContainEqual(expect.objectContaining({
-            serverUrl: 'https://server-a.example.test', input: { machineIds: ['machine-1'] },
-        }));
-        expect(admissionReads.every(request => request.serverUrl === 'https://server-a.example.test')).toBe(true);
+        expect(admissionReads.every(request => request.serverUrl === 'https://server-b')).toBe(true);
+        await vi.waitFor(() => expect(modalAlertMock).toHaveBeenCalledWith('common.error', expect.any(String)));
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.uninstall')).toEqual([]);
-        expect(refresh).not.toHaveBeenCalled();
+        expect(capabilityRefreshRequests()).toHaveLength(0);
         expect(screen.findRow(`settings.plugins.detail.${installedPlugin.pluginId}.header`)).toBeTruthy();
     });
 
@@ -2689,8 +1989,8 @@ describe('PluginSettingsHomeScreen', () => {
             // A Machine-placed Action returns its daemon-owned approval, not a
             // second app-side confirmation. Keep another Home active to prove
             // that review and the mounted continuation retain the exact Home.
-            setMachineAdministrationTargetFixture({ serverIdentityId: 'srv_identity-b', serverId: 'server-b', machineId: 'machine-2' });
-            const home = lifecycleHomes.findByServerUrl('https://server-b.example.test');
+            await setMachineAdministrationTargetFixture({ serverIdentityId: 'srv_identity-b', serverId: 'server-b', machineId: 'machine-2' });
+            const home = lifecycleHomes.findByServerUrl('https://server-b');
             if (!home) throw new Error('Expected the lifecycle Home fixture');
             await lifecycleHomes.requireUiApproval(home.serverId, actionId);
             // Validate the daemon fixture before entering the transport: a
@@ -2732,10 +2032,9 @@ describe('PluginSettingsHomeScreen', () => {
                 } finally { daemonReplyReady.resolve(); }
             } });
         }
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([
             createInstalledPlugin({ pluginId: 'installed-plugin', title: 'Installed Plugin', version: '1.0.0' }),
-        ]), refresh });
+        ]));
         // The real Action path decodes the Home's decline. Confirmation policy
         // stays with the Action/daemon owner, not this caller.
         lifecycleActionBoundary.mockResolvedValueOnce({ ok: false, errorCode, error: errorCode });
@@ -2752,7 +2051,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         await waitForHomeGovernance(() => expect(lifecycleHomes.requestsFor(`/v1/actions/${actionId}`)).toEqual([
-            expect.objectContaining({ serverUrl: method === 'uninstall' ? 'https://server-b.example.test' : 'https://server-a.example.test', input: expect.objectContaining({
+            expect.objectContaining({ serverUrl: method === 'uninstall' ? 'https://server-b' : 'https://server-a', input: expect.objectContaining({
                 target: { kind: 'machine', machineId: method === 'uninstall' ? 'machine-2' : 'machine-1' },
                 input: { machineId: method === 'uninstall' ? 'machine-2' : 'machine-1', pluginId: 'installed-plugin' },
             }) }),
@@ -2760,7 +2059,7 @@ describe('PluginSettingsHomeScreen', () => {
         if (method === 'uninstall') {
             await daemonReplyReady.promise;
             expect(daemonReplyError).toBeUndefined();
-            const home = lifecycleHomes.findByServerUrl('https://server-b.example.test');
+            const home = lifecycleHomes.findByServerUrl('https://server-b');
             if (!home) throw new Error('Expected the lifecycle Home fixture');
             expect(lifecycleHomes.artifacts(home.serverId).readPlainBody(approvalId),
                 JSON.stringify({ alerts: modalAlertMock.mock.calls, paths: lifecycleHomes.requests.map(request => request.path) }))
@@ -2769,13 +2068,13 @@ describe('PluginSettingsHomeScreen', () => {
             // Registration starts the exact-Home reader for the shared in-place review.
             expect(lifecycleHomes.requestsFor(`/v1/artifacts/${approvalId}`),
                 JSON.stringify({ alerts: modalAlertMock.mock.calls, paths: lifecycleHomes.requests.map(request => request.path) }))
-                .toContainEqual(expect.objectContaining({ serverUrl: 'https://server-b.example.test' }));
+                .toContainEqual(expect.objectContaining({ serverUrl: 'https://server-b' }));
             expect(modalShowMock).toHaveBeenCalledWith(expect.objectContaining({
                 props: expect.objectContaining({ artifactId: approvalId, serverId: home.serverId }),
                 chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
             }));
             expect(routerPushSpy).not.toHaveBeenCalled();
-            expect(getActiveServerIdMock()).toBe('server-a');
+            expect(resolveServerProfileScopeIdForIdentifier(getActiveServerId())).toBe(initialHomeScope.serverId);
             expect(control()?.props.disabled).toBe(true);
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             expect(await createDefaultActionExecutor().execute('approval.request.decide', {
@@ -2790,8 +2089,8 @@ describe('PluginSettingsHomeScreen', () => {
         await waitForHomeGovernance(() => expect(control()?.props.disabled).not.toBe(true));
         expect(modalConfirmMock).not.toHaveBeenCalled();
         expect(lifecycleHomes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
-        expect(refresh).not.toHaveBeenCalled();
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
+        expect(capabilityRefreshRequests()).toHaveLength(0);
         expect(modalAlertMock).not.toHaveBeenCalled();
         expect(screen.getTextContent()).not.toContain('common.done');
     });
@@ -2802,11 +2101,7 @@ describe('PluginSettingsHomeScreen', () => {
             title: 'Installed Plugin',
             version: '1.0.0',
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh,
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockResolvedValue({ ok: false, errorCode: 'plugin-not-found', error: 'Installed plugin was not found' });
 
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, {
@@ -2819,12 +2114,12 @@ describe('PluginSettingsHomeScreen', () => {
         });
 
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.uninstall')).toHaveLength(1);
-        expect(refresh).not.toHaveBeenCalled();
-        expect(publishMachineContributionRegistryProjectionInvalidationMock).not.toHaveBeenCalled();
+        expect(capabilityRefreshRequests()).toHaveLength(0);
+        expect(readContentProjectionRevision()).toBe(initialContentProjectionRevision);
     });
 
     it('keeps update policy on the selected Home while another Home stays active', async () => {
-        setMachineAdministrationTargetFixture({ serverIdentityId: 'srv_identity-b', serverId: 'server-b', machineId: 'machine-2' });
+        await setMachineAdministrationTargetFixture({ serverIdentityId: 'srv_identity-b', serverId: 'server-b', machineId: 'machine-2' });
         const installedPlugin = createInstalledPlugin({
             pluginId: 'acme.policy', title: 'Policy plugin', version: '1.0.0',
             install: { mode: 'managed_install', manifestVersion: '1', updatePolicy: 'allowed', trust: {
@@ -2832,23 +2127,22 @@ describe('PluginSettingsHomeScreen', () => {
                 distribution: { kind: 'npm', registryOrigin: 'https://registry.npmjs.org', packageName: '@acme/policy' },
             } },
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([installedPlugin]), refresh });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, { pluginId: installedPlugin.pluginId }));
         await act(async () => { await flushAsync(); await flushAsync(); });
         await act(async () => {
             screen.pressByTestId('settings.plugins.detail.acme.policy.updatePolicy:pinned');
             await flushAsync();
         });
-        expect(getActiveServerIdMock()).toBe('server-a');
+        expect(resolveServerProfileScopeIdForIdentifier(getActiveServerId())).toBe(initialHomeScope.serverId);
         await waitForHomeGovernance(() => expect(lifecycleHomes.requestsFor('/v1/actions/plugins.update_policy.set')).toEqual([
-            expect.objectContaining({ serverUrl: 'https://server-b.example.test', input: expect.objectContaining({
+            expect.objectContaining({ serverUrl: 'https://server-b', input: expect.objectContaining({
                 target: { kind: 'machine', machineId: 'machine-2' },
                 input: { machineId: 'machine-2', pluginId: 'acme.policy', policy: 'pinned' },
             }) }),
         ]));
-        await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledWith({ bypassCache: true }));
-        expect(invokeWithAlertsMock).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
+        expect(machineCapabilityInvokeRpc).not.toHaveBeenCalled();
     });
 
     it('does not refresh or report success when an admitted update-policy effect refuses the change', async () => {
@@ -2859,8 +2153,7 @@ describe('PluginSettingsHomeScreen', () => {
                 distribution: { kind: 'npm', registryOrigin: 'https://registry.npmjs.org', packageName: '@acme/policy' },
             } },
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: createMachineCapabilitiesState([installedPlugin]), refresh });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockResolvedValue({ ok: true, result: { ok: false, kind: 'plugins_update_policy_set',
             action: 'setUpdatePolicy', pluginId: installedPlugin.pluginId,
             change: { kind: 'failed', code: 'plugin-not-found', message: 'Installed plugin was not found' } } });
@@ -2871,7 +2164,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
         await waitForHomeGovernance(() => expect(lifecycleHomes.requestsFor('/v1/actions/plugins.update_policy.set')).toHaveLength(1));
-        expect(refresh).not.toHaveBeenCalled();
+        expect(capabilityRefreshRequests()).toHaveLength(0);
         await waitForHomeGovernance(() => expect(modalAlertMock).toHaveBeenCalledWith('common.error', expect.any(String)));
         expect(screen.getTextContent()).not.toContain('common.done');
     });
@@ -2893,16 +2186,9 @@ describe('PluginSettingsHomeScreen', () => {
                 version: '1.0.0',
                 rollbackAvailability: method === 'rollback' ? 'available' : 'unavailable',
             });
-            const initialState = createMachineCapabilitiesState([installedPlugin]);
-            let authoritativeState: MachineCapabilitiesState = initialState;
-            const refresh = vi.fn(() => {
-                authoritativeState = createMachineCapabilitiesState(createInstalledAfter(installedPlugin));
-            });
-            useMachineCapabilitiesCacheMock.mockReturnValue({
-                state: initialState,
-                refresh,
-            });
-            getMachineCapabilitiesCacheStateMock.mockImplementation(() => authoritativeState);
+            machineCapabilityDetectRpc.mockImplementation(({ payload }) => createCapabilitiesResponse(
+                payload.bypassCache ? createInstalledAfter(installedPlugin) : [installedPlugin],
+            ));
             lifecycleActionBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'outcomeUnknown',
                 error: 'The daemon may have committed the requested mutation' });
 
@@ -2918,18 +2204,15 @@ describe('PluginSettingsHomeScreen', () => {
 
             // STORE-INTENT-CHALLENGE CA-18: refresh presentation, never infer
             // the mutation's receipt from a matching installed inventory.
-            await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledExactlyOnceWith({ bypassCache: true }));
-            useMachineCapabilitiesCacheMock.mockReturnValue({ state: authoritativeState, refresh });
-            await screen.update(inAppPanes(React.createElement(PluginDetailScreen, { pluginId: installedPlugin.pluginId })));
+            await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
             expect(lifecycleActionBoundary).toHaveBeenCalledTimes(1);
-            expect(prefetchMachineCapabilitiesMock).not.toHaveBeenCalled();
-            expect(publishMachineContributionRegistryProjectionInvalidationMock).toHaveBeenCalledWith({
-                machineId: 'machine-1',
-                serverId: 'srv_identity-a',
-            }, 'refresh');
+            expect(readContentProjectionRevision()).toBeGreaterThan(initialContentProjectionRevision);
             expect(modalAlertMock).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle', expect.any(String));
             expect(modalAlertMock).not.toHaveBeenCalledWith('common.success', expect.anything());
-            expect(screen.findByTestId('settings.plugins.installed.operationSettlement')).toBeFalsy();
+            if (method !== 'uninstall') {
+                expect(screen.findRow('settings.plugins.installed.operationSettlement.row')?.props.title)
+                    .toBe('settingsPlugins.pluginChangeOutcomeUnknownTitle');
+            }
         },
     );
 
@@ -2940,17 +2223,12 @@ describe('PluginSettingsHomeScreen', () => {
             title: 'Installed Plugin',
             version: '1.0.0',
         });
-        const initialState = createMachineCapabilitiesState([installedPlugin]);
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: initialState,
-            refresh,
-        });
-        getMachineCapabilitiesCacheStateMock.mockReturnValue(initialState);
+        const initialState = createCapabilitiesResponse([installedPlugin]);
+        machineCapabilityDetectRpc.mockResolvedValue(initialState);
         if (failure === 'transport loss') {
             lifecycleActionBoundary.mockRejectedValueOnce(new TypeError('Failed to fetch'));
         } else {
-            const home = lifecycleHomes.findByServerUrl('https://server-a.example.test');
+            const home = lifecycleHomes.findByServerUrl('https://server-a');
             if (!home) throw new Error('Expected the lifecycle Home fixture');
             if (failure === 'canonical Action uncertainty') {
                 lifecycleHomes.answer(home.serverId, '/v1/actions/plugins.uninstall', { select: body => {
@@ -2976,14 +2254,13 @@ describe('PluginSettingsHomeScreen', () => {
         });
 
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.uninstall')).toHaveLength(1);
-        expect(refresh).toHaveBeenCalledExactlyOnceWith({ bypassCache: true });
-        expect(publishMachineContributionRegistryProjectionInvalidationMock).toHaveBeenCalledWith({
-            machineId: 'machine-1', serverId: 'srv_identity-a',
-        }, 'refresh');
+        expect(capabilityRefreshRequests()).toHaveLength(1);
+        expect(readContentProjectionRevision()).toBeGreaterThan(initialContentProjectionRevision);
         expect(modalAlertMock).not.toHaveBeenCalledWith('common.error', expect.anything());
         expect(modalAlertMock).not.toHaveBeenCalledWith('common.success', expect.anything());
         expect(modalAlertMock).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle', expect.any(String));
-        expect(screen.findByTestId('settings.plugins.installed.operationSettlement')).toBeFalsy();
+        expect(screen.findRow('settings.plugins.installed.operationSettlement.row')?.props.title)
+            .toBe('settingsPlugins.pluginChangeOutcomeUnknownTitle');
     });
 
     it('does not interpret a missing authoritative snapshot as a committed uninstall', async () => {
@@ -2992,14 +2269,9 @@ describe('PluginSettingsHomeScreen', () => {
             title: 'Installed Plugin',
             version: '1.0.0',
         });
-        const initialState = createMachineCapabilitiesState([installedPlugin]);
-        let authoritativeState: MachineCapabilitiesState = initialState;
-        const refresh = vi.fn(() => { authoritativeState = { status: 'not-supported' }; });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: initialState,
-            refresh,
-        });
-        getMachineCapabilitiesCacheStateMock.mockImplementation(() => authoritativeState);
+        machineCapabilityDetectRpc.mockImplementation(({ payload }) => payload.bypassCache
+            ? { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Method not found' }
+            : createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'outcomeUnknown',
             error: 'The daemon may have committed the requested mutation' });
 
@@ -3013,10 +2285,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledExactlyOnceWith({ bypassCache: true }));
-        useMachineCapabilitiesCacheMock.mockReturnValue({ state: authoritativeState, refresh });
-        await screen.update(inAppPanes(React.createElement(PluginDetailScreen, { pluginId: installedPlugin.pluginId })));
-        expect(prefetchMachineCapabilitiesMock).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
         expect(lifecycleActionBoundary).toHaveBeenCalledTimes(1);
         expect(modalAlertMock).not.toHaveBeenCalledWith('common.success', 'common.done');
         // Reconciliation could not read authoritative truth, so the uninstall
@@ -3030,10 +2299,7 @@ describe('PluginSettingsHomeScreen', () => {
             'settingsPlugins.pluginChangeOutcomeUnknownTitle',
             'settingsPlugins.pluginChangeOutcomeUnknownBody(action=settingsPlugins.uninstall,name=Installed Plugin,machine=machine-1,server=Server A)',
         );
-        expect(publishMachineContributionRegistryProjectionInvalidationMock).toHaveBeenCalledWith({
-            machineId: 'machine-1',
-            serverId: 'srv_identity-a',
-        }, 'refresh');
+        expect(readContentProjectionRevision()).toBeGreaterThan(initialContentProjectionRevision);
     });
 
     it('does not publish an ambiguous mutation to the replacement machine authority', async () => {
@@ -3043,15 +2309,7 @@ describe('PluginSettingsHomeScreen', () => {
             title: 'Installed Plugin',
             version: '1.0.0',
         });
-        const machineOneState: MachineCapabilitiesState = createMachineCapabilitiesState([installedPlugin]);
-        const machineTwoState = createMachineCapabilitiesState([installedPlugin]);
-        useMachineCapabilitiesCacheMock.mockImplementation(({ machineId }: Readonly<{ machineId: string | null }>) => ({
-            state: machineId === 'machine-1' ? machineOneState : machineTwoState,
-            refresh: vi.fn(),
-        }));
-        getMachineCapabilitiesCacheStateMock.mockImplementation((machineId: string) => (
-            machineId === 'machine-1' ? machineOneState : machineTwoState
-        ));
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockReturnValueOnce(mutation.promise);
 
         const RerenderablePluginDetailScreen = PluginDetailScreen as unknown as React.ComponentType<{
@@ -3069,12 +2327,12 @@ describe('PluginSettingsHomeScreen', () => {
         });
         await waitForHomeGovernance(() => expect(lifecycleActionBoundary).toHaveBeenCalledTimes(1));
 
-        setMachineAdministrationTargetFixture({
+        await setMachineAdministrationTargetFixture({
             serverIdentityId: 'srv_identity-b',
             serverId: 'server-b',
             machineId: 'machine-2',
         });
-        getActiveServerIdMock.mockReturnValue('server-b');
+        await selectActiveHome('server-b');
         await act(async () => {
             await screen.update(inAppPanes(React.createElement(RerenderablePluginDetailScreen, {
                 pluginId: installedPlugin.pluginId,
@@ -3093,27 +2351,23 @@ describe('PluginSettingsHomeScreen', () => {
 
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.uninstall')).toHaveLength(1);
         expect(modalAlertMock).not.toHaveBeenCalledWith('common.success', 'common.done');
-        expect(publishMachineContributionRegistryProjectionInvalidationMock).not.toHaveBeenCalled();
+        expect(readContentProjectionRevision()).toBe(initialContentProjectionRevision);
     });
 
     it('renders and edits hooks-only generic plugin settings from settingsById without leaking redacted values', async () => {
-        activeAccountScopeState.current = activeAccountLifetime.scope;
         const installedPlugin = createInstalledPlugin({
             pluginId: 'acme.hooks',
             title: 'Acme hooks',
             version: '1.0.0',
             enabled: true,
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh,
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 21,
+                familiesById: {},
                 installedPackagesById: {
                     'acme.hooks': {
                         id: 'acme.hooks',
@@ -3384,18 +2638,13 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: {
-                status: 'loading',
-                snapshot: createMachineCapabilitiesState([installedPlugin]).snapshot,
-            },
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'installed-plugin': {
                         id: 'installed-plugin',
@@ -3418,31 +2667,32 @@ describe('PluginSettingsHomeScreen', () => {
 
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, { pluginId: 'installed-plugin' }));
 
-        await act(async () => {
-            await flushAsync();
-            await flushAsync();
-        });
-
-        expect(screen.findRow('settings.plugins.detail.installed-plugin.header')).toBeTruthy();
-        expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+        const pending = createDeferred<MachineCapabilitiesResponse>();
+        try {
+            await refreshPresentedMachineTruth(() => {
+                machineCapabilityDetectRpc.mockReturnValue(pending.promise);
+            });
+            expect(screen.findRow('settings.plugins.detail.installed-plugin.header')).toBeTruthy();
+            expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+        } finally {
+            await act(async () => { pending.resolve(createCapabilitiesResponse([installedPlugin])); });
+        }
     });
 
     it('reuses the shared daemon projection cache on the detail screen when the scoped projection is already warm', async () => {
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([
                 createInstalledPlugin({
                     pluginId: 'installed-plugin',
                     title: 'Installed Plugin',
                     version: '1.0.0',
                 }),
-            ]),
-            refresh: vi.fn(),
-        });
+            ]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 7,
+                familiesById: {},
                 installedPackagesById: {
                     'installed-plugin': {
                         id: 'installed-plugin',
@@ -3472,7 +2722,7 @@ describe('PluginSettingsHomeScreen', () => {
             accountLifetime,
         });
 
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(1);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
 
         const screen = await renderInAppPanes(React.createElement(PluginDetailScreen, { pluginId: 'installed-plugin' }));
 
@@ -3482,7 +2732,7 @@ describe('PluginSettingsHomeScreen', () => {
         });
 
         expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledTimes(1);
+        expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
     });
 
     it('clears machine-scoped projection when the selected machine changes', async () => {
@@ -3493,16 +2743,7 @@ describe('PluginSettingsHomeScreen', () => {
             enabled: true,
         });
 
-        getActiveServerIdMock.mockReturnValue('server-a');
-        const machineOneCapabilityState = createMachineCapabilitiesState([installedPlugin]);
-        const machineTwoCapabilityState = createMachineCapabilitiesState([installedPlugin]);
-        useMachineCapabilitiesCacheMock.mockImplementation(({ machineId }: { machineId: string | null }) => ({
-            state: machineId === 'machine-1' ? machineOneCapabilityState : machineTwoCapabilityState,
-            refresh: vi.fn(),
-        }));
-        getMachineCapabilitiesCacheStateMock.mockImplementation((machineId: string) => (
-            machineId === 'machine-1' ? machineOneCapabilityState : machineTwoCapabilityState
-        ));
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         machineContributionRegistryProjectionDescribeMock.mockImplementation(async (machineId: string) => (
             machineId === 'machine-1'
                 ? {
@@ -3510,6 +2751,7 @@ describe('PluginSettingsHomeScreen', () => {
                     projection: {
                         v: 2,
                         generation: 12,
+                        familiesById: {},
                         installedPackagesById: {
                             'installed-plugin': {
                                 id: 'installed-plugin',
@@ -3528,9 +2770,7 @@ describe('PluginSettingsHomeScreen', () => {
                         diagnostics: [],
                     },
                 }
-                : {
-                    supported: false,
-                }
+                : { supported: false, reason: 'not-supported' }
         ));
 
         const RerenderablePluginSettingsHomeScreen = PluginSettingsHomeScreen as unknown as React.ComponentType<{
@@ -3550,19 +2790,19 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
             await flushAsync();
         });
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith('machine-1', expect.objectContaining({
-            // The read is routed to, and shared only within, this Home's
-            // Account; the RPC transport owns its deadline.
+        expect(projectionDescribeRpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1',
             serverId: 'server-a',
-            accountLifetime: expect.objectContaining({ scope: { serverId: 'srv_identity-a', accountId: 'account-a' } }),
+            accountId,
+            operationTimeoutMs: null,
         }));
 
-        setMachineAdministrationTargetFixture({
+        await setMachineAdministrationTargetFixture({
             serverIdentityId: 'srv_identity-b',
             serverId: 'server-b',
             machineId: 'machine-2',
         });
-        getActiveServerIdMock.mockReturnValue('server-b');
+        await selectActiveHome('server-b');
 
         await act(async () => {
             await screen.update(inAppPanes(React.createElement(RerenderablePluginSettingsHomeScreen, {
@@ -3572,11 +2812,11 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(machineContributionRegistryProjectionDescribeMock).toHaveBeenCalledWith('machine-2', expect.objectContaining({
-            // The read is routed to, and shared only within, this Home's
-            // Account; the RPC transport owns its deadline.
+        expect(projectionDescribeRpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-2',
             serverId: 'server-b',
-            accountLifetime: expect.objectContaining({ scope: { serverId: 'srv_identity-b', accountId: 'account-a' } }),
+            accountId,
+            operationTimeoutMs: null,
         }));
     });
 
@@ -3590,10 +2830,7 @@ describe('PluginSettingsHomeScreen', () => {
             enabled: true,
             rollbackAvailability: 'available',
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockImplementation(async ({ target }: { target: { machineId: string } }) => {
             const machineId = target.machineId;
             await (machineId === 'machine-1' ? machineOneAction.promise : machineTwoAction.promise);
@@ -3622,12 +2859,12 @@ describe('PluginSettingsHomeScreen', () => {
         });
         expect(findRollbackAction()?.disabled).toBe(true);
 
-        setMachineAdministrationTargetFixture({
+        await setMachineAdministrationTargetFixture({
             serverIdentityId: 'srv_identity-b',
             serverId: 'server-b',
             machineId: 'machine-2',
         });
-        getActiveServerIdMock.mockReturnValue('server-b');
+        await selectActiveHome('server-b');
         await act(async () => {
             await screen.update(inAppPanes(React.createElement(RerenderablePluginDetailScreen, {
                 pluginId: installedPlugin.pluginId,
@@ -3667,10 +2904,7 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh: vi.fn(),
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
         lifecycleActionBoundary.mockImplementation(async () => {
             await action.promise;
             return { ok: true, result: { ok: true, kind: 'plugins_disable', action: 'disable',
@@ -3713,17 +2947,14 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([installedPlugin]),
-            refresh,
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([installedPlugin]));
 
         let resolveProjection!: (value: Readonly<{
             supported: true;
             projection: Readonly<{
                 v: 2;
                 generation: number;
+                familiesById: Record<string, never>;
                 installedPackagesById: Readonly<Record<string, Readonly<{
                     id: string;
                     displayName: string;
@@ -3747,7 +2978,7 @@ describe('PluginSettingsHomeScreen', () => {
             if (machineId === 'machine-1') {
                 return await projectionPromise;
             }
-            return { supported: false };
+            return { supported: false, reason: 'not-supported' };
         });
 
         const RerenderablePluginSettingsHomeScreen = PluginSettingsHomeScreen as unknown as React.ComponentType<{
@@ -3776,6 +3007,7 @@ describe('PluginSettingsHomeScreen', () => {
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'installed-plugin': {
                         id: 'installed-plugin',
@@ -3810,17 +3042,14 @@ describe('PluginSettingsHomeScreen', () => {
             version: '1.0.0',
             enabled: true,
         });
-        const capabilityState = createMachineCapabilitiesState([installedPlugin]);
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: capabilityState,
-            refresh: vi.fn(),
-        });
-        getMachineCapabilitiesCacheStateMock.mockReturnValue(capabilityState);
+        const capabilityState = createCapabilitiesResponse([installedPlugin]);
+        machineCapabilityDetectRpc.mockResolvedValue(capabilityState);
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'com.acme.installed-plugin': {
                         id: 'com.acme.installed-plugin',
@@ -3920,11 +3149,7 @@ describe('PluginSettingsHomeScreen', () => {
             diagnostics: [],
         });
 
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([enabledPlugin, disabledPlugin]),
-            refresh,
-        });
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([enabledPlugin, disabledPlugin]));
         lifecycleActionBoundary.mockImplementation(async ({ actionId, input }: { actionId: string; input: { pluginId: string } }) => ({
             ok: true, result: { ok: true, kind: actionId.replaceAll('.', '_'), action: actionId.slice('plugins.'.length),
                 pluginId: input.pluginId, change: { kind: 'committed' } },
@@ -3947,7 +3172,7 @@ describe('PluginSettingsHomeScreen', () => {
             disableAction?.toggle();
             await flushAsync();
         });
-        await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(1));
         await waitForHomeGovernance(() => expect(findInstalledRowToggle(screen, 'disabled-plugin'))
             .toMatchObject({ action: 'enable', disabled: false }));
 
@@ -3955,7 +3180,7 @@ describe('PluginSettingsHomeScreen', () => {
             findInstalledRowToggle(screen, 'disabled-plugin')?.toggle();
             await flushAsync();
         });
-        await waitForHomeGovernance(() => expect(refresh).toHaveBeenCalledTimes(2));
+        await waitForHomeGovernance(() => expect(capabilityRefreshRequests()).toHaveLength(2));
 
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.disable')).toEqual([
             expect.objectContaining({ input: expect.objectContaining({ input: { machineId: 'machine-1', pluginId: 'existing-plugin' } }) }),
@@ -3963,17 +3188,13 @@ describe('PluginSettingsHomeScreen', () => {
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.enable')).toEqual([
             expect.objectContaining({ input: expect.objectContaining({ input: { machineId: 'machine-1', pluginId: 'disabled-plugin' } }) }),
         ]);
-        expect(refresh).toHaveBeenCalledTimes(2);
-        expect(refresh).toHaveBeenNthCalledWith(1, { bypassCache: true });
-        expect(refresh).toHaveBeenNthCalledWith(2, { bypassCache: true });
+        expect(capabilityRefreshRequests()).toHaveLength(2);
     });
 
 
     it('keeps unrelated plugin rows interactive while a plugin action is in flight', async () => {
         const deferred = createDeferred<void>();
-        const refresh = vi.fn();
-        useMachineCapabilitiesCacheMock.mockReturnValue({
-            state: createMachineCapabilitiesState([
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([
                 createInstalledPlugin({
                     pluginId: 'installed-plugin',
                     title: 'Installed Plugin',
@@ -3986,14 +3207,13 @@ describe('PluginSettingsHomeScreen', () => {
                     version: '1.0.0',
                     enabled: true,
                 }),
-            ]),
-            refresh,
-        });
+            ]));
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: true,
             projection: {
                 v: 2,
                 generation: 12,
+                familiesById: {},
                 installedPackagesById: {
                     'installed-plugin': {
                         id: 'installed-plugin',
@@ -4043,6 +3263,6 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(refresh).toHaveBeenCalledWith({ bypassCache: true });
+        expect(capabilityRefreshRequests()).toHaveLength(1);
     });
 });

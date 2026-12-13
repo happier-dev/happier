@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import {
     PluginWebhookActionInputSchemasV1,
@@ -8,16 +8,9 @@ import {
     PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 import { HappyError } from '@/utils/errors/errors';
-
-const resolveExecutionOrigin = vi.hoisted(() => vi.fn(() => null));
-const useFeatureEnabledMock = vi.hoisted(() => vi.fn<(featureId: string) => boolean>(() => true));
-
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: useFeatureEnabledMock,
-}));
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
@@ -47,22 +40,6 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate, translateLoose: translate });
 });
 
-vi.mock('@/sync/domains/plugins/availability/projection', () => ({
-    useActivePluginAccountAvailabilityReleaseClassifier: () => vi.fn(),
-}));
-
-vi.mock('@/sync/domains/machines/administration/usePluginExecutionOriginSelection', () => ({
-    usePluginMachineExecutionOriginSelection: () => ({
-        candidates: [],
-        state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['no_materialization'] },
-        selectedOrigin: null,
-        canExecute: false,
-        selectOrigin: vi.fn(),
-        clearOrigin: vi.fn(),
-        resolveExecutionOrigin,
-    }),
-}));
-
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock().module;
@@ -72,10 +49,25 @@ vi.mock('@/modal', async () => {
 // transform/initialization is not charged to an individual interaction test.
 await import('./PluginWebhookAdministrationScreen');
 
+const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } =
+    await import('@/sync/api/capabilities/serverFeaturesClient');
+
+function setWebhookFeature(enabled: boolean): void {
+    primeServerFeaturesSnapshot({
+        snapshot: {
+            status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true, webhooks: { enabled } } } }),
+        },
+    });
+}
+
+beforeEach(() => {
+    setWebhookFeature(true);
+});
+
 afterEach(() => {
     standardCleanup();
-    useFeatureEnabledMock.mockReset();
-    useFeatureEnabledMock.mockReturnValue(true);
+    resetServerFeaturesClientForTests();
 });
 
 const ENDPOINT_ID = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';

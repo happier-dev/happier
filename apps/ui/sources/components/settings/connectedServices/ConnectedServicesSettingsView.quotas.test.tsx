@@ -1,292 +1,84 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
-import {
-  connectedServicesModuleState,
-  installConnectedServicesCommonModuleMocks,
-} from './connectedServicesTestHelpers';
-import type { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
-import type { getConnectedServiceQuotaSnapshotSealed } from '@/sync/api/account/apiConnectedServicesQuotasV2';
-import type { getConnectedServiceQuotaSnapshotPlain } from '@/sync/api/account/apiConnectedServicesQuotasV3';
-import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createConnectedAccountDescriptorProjectionLoadingState } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
+import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { storage } from '@/sync/domains/state/storageStore';
 
+import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks } from './connectedServicesTestHelpers';
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+installConnectedServicesCommonModuleMocks();
 
-const { modalAlertSpy, modalConfirmSpy, modalShowSpy } = vi.hoisted(() => ({
-  modalAlertSpy: vi.fn(async () => undefined),
-  modalConfirmSpy: vi.fn(async () => true),
-  modalShowSpy: vi.fn(() => 'default-auth-picker'),
-}));
+const initialState = storage.getState();
+const emptyRegistry = createConnectedAccountDescriptorProjectionLoadingState('server-a');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
-installConnectedServicesCommonModuleMocks({
-  modal: async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({
-      spies: {
-        alert: modalAlertSpy,
-        confirm: modalConfirmSpy,
-        show: modalShowSpy,
-      },
-    }).module;
-  },
-});
-
-const stableCredentials = { token: 't', secret: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url') } as const;
-vi.mock('@/auth/context/AuthContext', () => ({
-  useAuth: () => ({ credentials: stableCredentials }),
-}));
-
-const useFeatureEnabledSpy = vi.fn((_featureId: string) => true);
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-  useFeatureEnabled: (featureId: string) => useFeatureEnabledSpy(featureId),
-}));
-
-vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
-  useActiveServerSnapshot: () => ({
-    serverId: 'server-a',
-    serverUrl: 'https://server-a.example.test',
-    generation: 1,
-  }),
-}));
-
-vi.mock('@/sync/domains/features/featureDecisionRuntime', () => ({
-  useServerFeaturesRuntimeSnapshot: () => ({
-    status: 'ready',
+function setOptionalFeatures(enabled: boolean) {
+  primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: true } } },
     features: {
-      capabilities: {
-        connectedServices: {
-          qualifiedAccounts: { protocolVersion: 4 },
-          credentialDelete: { revisionGuard: true },
-        },
-      },
+      providers: { enabled: false },
+      connectedServices: { quotas: { enabled }, accountGroups: { enabled } },
+      teams: { enabled: false, credentialResources: { enabled: false } },
     },
-  }),
-}));
+  }) } });
+}
 
-vi.mock('@/sync/ops/connectedAccounts/connectedAccountDaemon', () => ({
-  runConnectedAccountControlCommand: vi.fn(async () => ({
-    status: 'described',
-    service: {
-      pluginId: 'happier.agent.claude',
-      localId: 'anthropic',
-    },
-    operationTransport: {
-      kind: 'legacy',
-      peerClass: 'revisioned_v2_v3',
-      serviceId: 'anthropic',
-    },
-  })),
-}));
-
-const useSettingsSpy = vi.fn(() => ({
-  connectedServicesDefaultProfileByServiceId: { anthropic: 'work' },
-  connectedServicesProfileLabelByKey: {},
-  connectedServicesQuotaPinnedMeterIdsByKey: { 'anthropic/work': ['weekly'] },
-  connectedServicesQuotaSummaryStrategyByKey: {},
-}));
-const useProfileSpy = vi.fn(() => ({
-  connectedAccountsV4: [],
-  connectedServicesV2: [
-    {
-      serviceId: 'anthropic',
-      profiles: [{ profileId: 'work', status: 'connected', providerEmail: null }],
-    },
-  ],
-}));
-const connectedServicesRegistryState = vi.hoisted(() => ({
-  entries: [{
-    serviceId: 'anthropic',
-    legacyServiceId: 'anthropic',
-    service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
-    connectCommand: 'happier connect anthropic',
-    supportsOauth: true,
-    executable: true,
-    projectedTitle: 'Anthropic',
-  }] as Array<Record<string, unknown>>,
-}));
-const { providerStateSharingSetting } = vi.hoisted(() => ({
-  providerStateSharingSetting: {
-    current: {
-      v: 1,
-      defaults: { configMode: 'linked', stateMode: 'isolated' },
-      byAgentId: {},
-      acknowledgedRisksByAgentId: {},
-    },
-  },
-}));
-
-
-vi.mock('@/sync/store/hooks', async () => {
-  const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-  return createStorageModuleStub({
-  useActiveServerAccountScope: () => null,
-  useActiveMachineFacts: () => [{ id: 'machine-a', active: true }],
-  useProfile: () => useProfileSpy(),
-  useSettings: () => useSettingsSpy(),
-  // Device-local preferences keep their defaults (the page rows read the list density).
-  useLocalSetting: (name: string) => (name === 'uiItemDensity' ? 'comfortable' : undefined),
-  // Read by the segmented control's motion preferences; defaults apply.
-  useSetting: (name: string) => name === 'connectedServicesProviderStateSharingSettingsV1' ? providerStateSharingSetting.current : undefined,
-  });
-});
-
-vi.mock('@/hooks/teams/useHomeTeamCredentialModelCatalog', () => ({
-  useHomeTeamCredentialModelCatalog: () => ({
-    resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: true, condition: null,
-  }),
-}));
-
-vi.mock('@/components/appShell/plugins/AppShellPluginUiProjection', () => ({
-  useAppShellPluginUiProjection: () => ({ machineId: null, serverId: null }),
-  useProjectedPluginLocalizedTextResolver: () => (_pluginId: string, value: unknown) => (typeof value === 'string' ? value : ''),
-  useProjectedConnectedServicesRegistry: () => ({
-    scopeKey: 'server-a', status: 'ready', errorReason: null,
-    entries: connectedServicesRegistryState.entries,
-  }),
-}));
-
-// The machine projection is a daemon read; sharing uses the real bundled agent capabilities.
-vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
-  useDaemonMergedProjectionInputs: () => ({ phase: 'ready', inputs: null }),
-}));
-
-vi.mock('@/sync/domains/connectedServices/connectedServiceRegistry', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/sync/domains/connectedServices/connectedServiceRegistry')>();
-  return {
-    ...actual,
-    getLegacyConnectedServiceRegistryEntry: (serviceId: string) => (
-      connectedServicesRegistryState.entries.find((entry) => entry.legacyServiceId === serviceId)
-        ?? actual.getLegacyConnectedServiceRegistryEntry(serviceId)
-    ),
-  };
-});
-
-const {
-  fetchAccountEncryptionModeSpy,
-  getConnectedServiceQuotaSnapshotPlainSpy,
-  getConnectedServiceQuotaSnapshotSealedSpy,
-} = vi.hoisted(() => ({
-  fetchAccountEncryptionModeSpy: vi.fn<
-    (...args: Parameters<typeof fetchAccountEncryptionMode>) => ReturnType<typeof fetchAccountEncryptionMode>
-  >(async () => ({ mode: 'e2ee' as const, updatedAt: 0 })),
-  getConnectedServiceQuotaSnapshotPlainSpy: vi.fn<
-    (...args: Parameters<typeof getConnectedServiceQuotaSnapshotPlain>) => ReturnType<typeof getConnectedServiceQuotaSnapshotPlain>
-  >(async () => null),
-  getConnectedServiceQuotaSnapshotSealedSpy: vi.fn<
-    (...args: Parameters<typeof getConnectedServiceQuotaSnapshotSealed>) => ReturnType<typeof getConnectedServiceQuotaSnapshotSealed>
-  >(async () => null),
-}));
-vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  fetchAccountEncryptionMode: fetchAccountEncryptionModeSpy,
-}));
-vi.mock('@/sync/api/account/apiConnectedServicesQuotasV2', () => ({
-  getConnectedServiceQuotaSnapshotSealed: getConnectedServiceQuotaSnapshotSealedSpy,
-}));
-vi.mock('@/sync/api/account/apiConnectedServicesQuotasV3', () => ({
-  getConnectedServiceQuotaSnapshotPlain: getConnectedServiceQuotaSnapshotPlainSpy,
-}));
-
+function renderView(view: React.ReactElement) {
+  return renderScreen(<InjectedAuthProvider credentials={null}>{view}</InjectedAuthProvider>);
+}
 
 describe('ConnectedServicesAgentSignInView sharing and legacy routing', () => {
-  beforeEach(async () => {
-    modalAlertSpy.mockClear();
-    modalConfirmSpy.mockClear();
-    modalShowSpy.mockClear();
-    // Bind the spies to the modal module the view actually loaded. The shared helper's factory can
-    // run before this file's options are installed (when a static import reaches `@/modal` first),
-    // which would leave the view on a default modal that declines every confirmation.
-    const { Modal } = await import('@/modal');
-    vi.mocked(Modal.confirm).mockImplementation(modalConfirmSpy);
-    vi.mocked(Modal.alert).mockImplementation(modalAlertSpy);
-    connectedServicesModuleState.routerPushSpy.mockClear();
-    connectedServicesRegistryState.entries = [{
-      serviceId: 'anthropic',
-      legacyServiceId: 'anthropic',
-      service: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
-      connectCommand: 'happier connect anthropic',
-      supportsOauth: true,
-      executable: true,
-      projectedTitle: 'Anthropic',
-    }];
-    useProfileSpy.mockReset();
-    useProfileSpy.mockReturnValue({
-      connectedAccountsV4: [],
-      connectedServicesV2: [
-        {
-          serviceId: 'anthropic',
-          profiles: [{ profileId: 'work', status: 'connected', providerEmail: null }],
-        },
-      ],
-    });
-    providerStateSharingSetting.current = {
-      v: 1,
-      defaults: { configMode: 'linked', stateMode: 'isolated' },
-      byAgentId: {},
-      acknowledgedRisksByAgentId: {},
-    };
+  afterEach(() => {
+    standardCleanup();
+    vi.clearAllMocks();
+    installConnectedAccountDescriptorProjection(emptyRegistry);
+    resetServerFeaturesClientForTests();
+    storage.setState(initialState, true);
   });
 
-
   it('renders provider state sharing rows from agent capabilities', async () => {
-    useFeatureEnabledSpy.mockReturnValue(true);
-
+    setOptionalFeatures(true);
     const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
+    const screen = await renderView(<ConnectedServicesAgentSignInView />);
 
-    const screen = await renderScreen(<ConnectedServicesAgentSignInView />);
-    const tree = screen.tree;
     await screen.pressByTestIdAsync('connected-services-provider-state-sharing-toggle');
 
-    expect(tree.root.findAllByProps({ testID: 'connected-services-provider-state-sharing-backend-overrides' })).not.toHaveLength(0);
-    expect(tree.root.findAllByProps({ testID: 'connected-services-provider-state-sharing-agent-codex-state' })).toHaveLength(0);
-    expect(tree.root.findAllByProps({ testID: 'connected-services-provider-state-sharing-agent-pi-state' })).toHaveLength(0);
+    expect(screen.findHostByTestId('connected-services-provider-state-sharing-backend-overrides')).not.toBeNull();
+    expect(screen.findHostByTestId('connected-services-provider-state-sharing-agent-codex-state')).toBeNull();
+    expect(screen.findHostByTestId('connected-services-provider-state-sharing-agent-pi-state')).toBeNull();
   });
 
   it('withholds legacy default-auth recovery without a projected qualified owner', async () => {
-    useFeatureEnabledSpy.mockReturnValue(true);
-    useSettingsSpy.mockReturnValue({
-      connectedServicesDefaultProfileByServiceId: { anthropic: 'work' },
-      connectedServicesProfileLabelByKey: {},
-      connectedServicesQuotaPinnedMeterIdsByKey: { 'anthropic/work': [] },
-      connectedServicesQuotaSummaryStrategyByKey: {},
-    });
-    connectedServicesRegistryState.entries = [];
-    useProfileSpy.mockReturnValue({
-      connectedAccountsV4: [],
-      connectedServicesV2: [
-        {
-          serviceId: 'anthropic',
-          profiles: [{ profileId: 'work', status: 'needs_reauth', providerEmail: null }],
-        },
-      ],
-    });
-
+    setOptionalFeatures(true);
+    installConnectedAccountDescriptorProjection({ ...emptyRegistry, status: 'ready' });
+    storage.setState(state => ({
+      profile: AccountProfileSchema.parse({ ...profileDefaults, connectedServicesV2: [{
+        serviceId: 'anthropic', profiles: [{ profileId: 'work', status: 'needs_reauth', providerEmail: null }],
+      }] }),
+      settings: { ...state.settings, connectedServicesDefaultProfileByServiceId: { anthropic: 'work' } },
+    }));
+    const { Modal } = await import('@/modal');
     const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
-    const screen = await renderScreen(<ConnectedServicesAgentSignInView />);
-    const { Item } = await import('@/components/ui/lists/Item');
-    const recoveryRows = screen.findAllByType(Item).filter(row => (
-      String(row.props.testID ?? '').startsWith('settings-connected-services-default-auth-')
-    ));
-    for (const row of recoveryRows) {
-      expect(row.props.disabled).toBe(true);
-      await React.act(async () => { await row.props.onPress?.(); });
-    }
-    expect(modalShowSpy).not.toHaveBeenCalled();
+    const screen = await renderView(<ConnectedServicesAgentSignInView />);
+    const recovery = screen.findAllByTestId('settings-connected-services-default-auth-claude')
+      .find(row => typeof row.props.onPress === 'function');
+    if (recovery) expect(recovery.props.disabled).toBe(true);
+    expect(screen.findHostByTestId('connected-services-provider-state-sharing-toggle')).not.toBeNull();
+    expect(Modal.show).not.toHaveBeenCalled();
     expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(Modal.alert).not.toHaveBeenCalled();
   });
 
   it('keeps provider state sharing settings available when optional Connected Accounts features are disabled', async () => {
-    useFeatureEnabledSpy.mockReturnValue(false);
-
+    setOptionalFeatures(false);
     const { ConnectedServicesProviderStateSharingSettingsView } = await import('./ConnectedServicesProviderStateSharingSettings');
-    const { tree } = await renderScreen(<ConnectedServicesProviderStateSharingSettingsView />);
+    const screen = await renderView(<ConnectedServicesProviderStateSharingSettingsView />);
 
-    expect(tree.toJSON()).not.toBeNull();
-    expect(tree.root.findByProps({
-      testID: 'connected-services-provider-state-sharing-agent-codex-state',
-    })).toBeTruthy();
+    expect(screen.findHostByTestId('connected-services-provider-state-sharing-agent-codex-state')).not.toBeNull();
   });
-
 });

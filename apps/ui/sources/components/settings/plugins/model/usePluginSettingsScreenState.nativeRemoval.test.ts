@@ -129,8 +129,6 @@ async function renderRemovalOwner(
     const { Modal } = await import('@/modal');
     // Each scenario owns a fresh native presentation surface as well as its Home.
     Modal.hideAll();
-    vi.mocked(Modal.confirm).mockImplementation(boundary.confirm);
-    vi.mocked(Modal.alert).mockImplementation(boundary.alert);
     // Each scenario supplies a different daemon census. Give it its own Home so the real
     // capability cache cannot answer with the preceding scenario's still-fresh snapshot.
     const serverIdentityId = `srv_plugin_removal_${++scenario}`;
