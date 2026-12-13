@@ -92,6 +92,11 @@ function readAbsentReferenceCatalogFixture(path: string, init?: RequestInit): Re
 function credentialsFor(name: string): AuthCredentials {
     return { token: `e30.${Buffer.from(JSON.stringify({ sub: `account-${name}` })).toString('base64url')}.signature` };
 }
+/** Restore resolves once the transport is prepared; the socket dials, then publishes the observation. */
+async function connectedAccountObservation(credentials: AuthCredentials) {
+    await expect.poll(() => apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBeNull();
+    return apiSocket.getAccountEncryptionObservationBinding(credentials)!;
+}
 async function activateHome(name: string) {
     await disconnectActiveServerConnection();
     const profile = await upsertAndActivateServer({ serverUrl: `https://profile-home-${name}.example.test`, name });
@@ -154,8 +159,7 @@ describe('Profile catalog captured Account transport', () => {
     it('admits 300 Profile storage rows once at final projection disclosure', async () => {
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
         scope = await activateHome('warm-count');
-        const binding = apiSocket.getAccountEncryptionObservationBinding(credentialsFor('warm-count'));
-        if (!binding) throw new Error('Expected the connected Account observation');
+        const binding = await connectedAccountObservation(credentialsFor('warm-count'));
         await binding.read();
         const rows = Array.from({ length: 300 }, (_, index) => ({ ...page.rows[0], id: `profile-${index}`,
             content: { t: 'plain', v: ProfileRecordV1Schema.parse({ ...page.rows[0]!.content.v, id: `profile-${index}` }) } }));
@@ -786,8 +790,7 @@ describe('Profile catalog captured Account transport', () => {
     it('reads no full Settings document for a foreign write delivered over a connected socket', async () => {
         installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
         scope = await activateHome('socket-copy');
-        const binding = apiSocket.getAccountEncryptionObservationBinding(credentialsFor('socket-copy'));
-        if (!binding) throw new Error('Expected the connected Account observation');
+        const binding = await connectedAccountObservation(credentialsFor('socket-copy'));
         await binding.read();
         try {
             const { handleUpdateAccountSocketUpdate } = await import('@/sync/engine/account/syncAccount');
