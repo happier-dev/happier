@@ -1341,6 +1341,77 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
+    it("preserves Account sign-in claims when a key challenge replaces a current or expired bearer", async () => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://server-a.example.test/api",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_challenge_a",
+        });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+            const contentPublicKeySig = createContentKeyBinding(signing.secretKey, contentPublicKey);
+            async function redeem(replacement?: { accountId: string; token: string }): Promise<string> {
+                const issued = await app.inject({
+                    method: "POST",
+                    url: "/v1/auth/challenge",
+                    payload: replacement ? { expectedAccountId: replacement.accountId } : {},
+                });
+                expect(issued.statusCode).toBe(200);
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v1/auth",
+                    ...(replacement ? { headers: { authorization: `Bearer ${replacement.token}` } } : {}),
+                    payload: createKeyChallengeV2LoginPayload({
+                        challenge: issued.json() as KeyChallengeV2IssueResponse,
+                        signing,
+                        contentPublicKey,
+                        contentPublicKeySig,
+                        ...(replacement ? { expectedAccountId: replacement.accountId, requireExistingAccount: true } : {}),
+                    }),
+                });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ success: true, token: expect.any(String) });
+                return (response.json() as { token: string }).token;
+            }
+
+            function decodeClaims(token: string): { exp: number; stable: Record<string, unknown> } {
+                const { jti: _jti, iat: _iat, nbf: _nbf, exp, ...stable } = JSON.parse(
+                    Buffer.from(token.split(".")[1]!, "base64url").toString("utf8"),
+                ) as Record<string, unknown> & { exp: number };
+                return { exp, stable };
+            }
+
+            const token = await redeem();
+            const incumbent = await auth.verifyTokenForRoute(token);
+            expect(incumbent).toMatchObject({ authTokenKind: "account", signIn: { id: expect.any(String) } });
+            if (!incumbent) throw new Error("Expected an issued Account bearer");
+            const claims = decodeClaims(token);
+            const replacement = { accountId: incumbent.userId, token };
+
+            const currentRenewal = await redeem(replacement);
+            expect(currentRenewal !== token).toBe(true);
+            expect(decodeClaims(currentRenewal).stable).toEqual(claims.stable);
+
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(new Date((claims.exp + 60) * 1000));
+            await expect(auth.verifyTokenForRoute(token)).resolves.toBeNull();
+            const expiredRenewal = await redeem(replacement);
+            expect(decodeClaims(expiredRenewal).stable).toEqual(claims.stable);
+            await expect(auth.verifyTokenForRoute(expiredRenewal)).resolves.toMatchObject({
+                userId: incumbent.userId,
+                signIn: { id: incumbent.signIn?.id },
+            });
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
     it.each([
         { operationKind: "password_credential_mutation_v1", operationDigest: null },
         { operationKind: null, operationDigest: "digest-only" },

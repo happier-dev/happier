@@ -11,7 +11,8 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -87,26 +88,30 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         || credentials.custody === 'historical' || credentials.recoveryLocator) return;
 
     const accountId = parseToken(token);
-    const request = createServerFetchAtEndpoint({
-        endpointUrl: home.endpointUrl, serverId: home.serverId, credentials,
+    const credentialScopeKey = resolveAuthCredentialsScopeKey(credentials);
+    const requestFor = (current: AuthCredentials) => createServerFetchAtEndpoint({
+        endpointUrl: home.endpointUrl, serverId: home.serverId, credentials: current,
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
     });
     let signedRecipient: AccountPqCurrentBindingProof | undefined;
     if (home.verifyExistingRecipient) {
         const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
-        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
+        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
         if (currentness.mode !== 'e2ee' || currentness.rotatedContentKeyFingerprint) return;
         signedRecipient = currentness.signedXWingRecipient;
     }
     const recoverySecret = decodeBase64(credentials.secret, 'base64url');
+    let mutationCredentials: AuthCredentials = credentials;
     try {
-        await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => request(path, init, { retry: 'none' }, consume), {
+        await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => requestFor(mutationCredentials)(path, init, { retry: 'none' }, consume), {
             homeId: home.serverIdentityId, accountId, recoverySecret, signedRecipient,
             credentialIsCurrent: async () => {
                 const current = await readCredential();
-                return home.isCurrent?.() !== false && current?.token === token && 'secret' in current
-                    && current.secret === credentials.secret && current.custody !== 'historical' && !current.recoveryLocator;
+                if (home.isCurrent?.() === false || !current || resolveAuthCredentialsScopeKey(current) !== credentialScopeKey) return false;
+                // Each mutation uses the bearer from the scope check immediately preceding it.
+                mutationCredentials = current;
+                return true;
             },
         });
     } finally {

@@ -22,7 +22,14 @@ const browserStorage = await vi.hoisted(async () => {
     await import('@/auth/storage/tokenStorage.web.testHelpers');
   return { ...installLocalStorageMock(), backend: globalThis.localStorage };
 });
-const boundary = vi.hoisted(() => ({ request: vi.fn<RuntimeFetch>() }));
+const boundary = vi.hoisted(() => ({
+  request: vi.fn<RuntimeFetch>(),
+  beforeHybridLoad: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock('@noble/post-quantum/hybrid.js', async (importOriginal) => {
+  await boundary.beforeHybridLoad?.();
+  return importOriginal();
+});
 vi.mock('@/utils/system/runtimeFetch', () => {
   // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
   const mocked = {
@@ -187,6 +194,111 @@ describe('generated-key provisioning on a Plain Home', () => {
     vi.stubGlobal('localStorage', browserStorage.backend);
     browserStorage.store.clear();
     boundary.request.mockReset();
+  });
+
+  it('submits the prepared enrollment with the renewed bearer of the same original sign-in', async () => {
+    const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
+    const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+    const { deriveEd25519KeyPair } = await import('@happier-dev/protocol/crypto/ed25519');
+    const loading = Promise.withResolvers<void>();
+    const allowHybrid = Promise.withResolvers<void>();
+    boundary.beforeHybridLoad = async () => {
+      loading.resolve();
+      await allowHybrid.promise;
+    };
+
+    const bearer = (jti: string, exp: number) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
+      sub: newAccountId, sid: 'generated-sign-in', jti, exp, tokenEpoch: 0,
+      provenance: { v: 2, kind: 'account', authority: 'present_user', evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+    })), 'base64url')}.signature`;
+    const now = Math.floor(Date.now() / 1000);
+    const initialBearer = bearer('initial', now + 30 * 24 * 60 * 60);
+    const renewedBearer = bearer('renewed', now + 30 * 24 * 60 * 60 + 1);
+    const secret = new Uint8Array(32).fill(5);
+    const original = { token: initialBearer, secret: encodeBase64(secret, 'base64url') };
+    const signing = deriveEd25519KeyPair(secret);
+    const expected = { homeId, accountId: newAccountId, ed25519Pk: encodeBase64(signing.publicKey, 'base64url') };
+    signing.secretKey.fill(0);
+    const scope = { serverUrl: homeUrl, serverId: homeId };
+    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, scope, original)).toBe(true);
+
+    installHome('e2ee');
+    const working = boundary.request.getMockImplementation()!;
+    const operations: string[] = [];
+    let submittedWithRenewedBearer = false;
+    boundary.request.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const authorization = new Headers(init?.headers).get('Authorization');
+      if (path === '/v1/auth') {
+        const proof = JSON.parse(String(init?.body));
+        const replacesOriginal = authorization === `Bearer ${initialBearer}`
+          && proof.requireExistingAccount === true && proof.expectedAccountId === newAccountId;
+        return replacesOriginal ? json({ token: renewedBearer }) : json({ error: 'Invalid token' }, 401);
+      }
+      if (path !== '/v1/account/encryption' || init?.method !== 'PATCH') return await working(input, init);
+      const { operation, mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = JSON.parse(String(init.body));
+      operations.push(operation);
+      const facts = { ...expected, predecessorInstallations: [] };
+      if (operation === 'prepare_pq_enrollment') return json({ status: 'ready', ...facts });
+      submittedWithRenewedBearer = authorization === `Bearer ${renewedBearer}`;
+      const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+      if (!submittedWithRenewedBearer) return json({ error: 'Invalid token' }, 401);
+      if (!await verifyAccountPqEnrollmentV1(enrollment, expected)) return json({ error: 'Invalid proof' }, 400);
+      return json({ status: 'enrolled', enrollment });
+    });
+
+    const enrollment = enrollCreatedAccountPq({
+      canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+    }, initialBearer);
+    try {
+      await Promise.race([loading.promise, enrollment]);
+      expect(operations).toEqual(['prepare_pq_enrollment']);
+      const renewed = await refreshStoredCredentialsForServer({ ...scope, credentials: original, force: true });
+      expect(renewed?.token === renewedBearer).toBe(true);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, scope);
+      expect(stored?.token === renewedBearer && 'secret' in stored && stored.secret === original.secret).toBe(true);
+      allowHybrid.resolve();
+      await enrollment;
+      expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
+      expect(submittedWithRenewedBearer).toBe(true);
+    } finally {
+      allowHybrid.resolve();
+      await enrollment.catch(() => undefined);
+      boundary.beforeHybridLoad = undefined;
+    }
+  });
+
+  it('retires prepared enrollment when another sign-in replaces the original on the same Home', async () => {
+    const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
+    const { deriveEd25519KeyPair } = await import('@happier-dev/protocol/crypto/ed25519');
+    const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
+    const bearer = (sid: string) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
+      sub: newAccountId, sid, tokenEpoch: 0,
+      provenance: { v: 2, kind: 'account', authority: 'present_user', evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+    })), 'base64url')}.signature`;
+    const secret = new Uint8Array(32).fill(5);
+    const original = { token: bearer('first-sign-in'), secret: encodeBase64(secret, 'base64url') };
+    const replacement = { ...original, token: bearer('second-sign-in') };
+    expect(resolveAuthCredentialsScopeKey(original) !== resolveAuthCredentialsScopeKey(replacement)).toBe(true);
+    const signing = deriveEd25519KeyPair(secret);
+    const ed25519Pk = encodeBase64(signing.publicKey, 'base64url');
+    signing.secretKey.fill(0);
+    const scope = { serverId: homeId };
+    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, scope, original)).toBe(true);
+
+    const operations: string[] = [];
+    boundary.request.mockImplementation(async (_input, init) => {
+      const { operation } = JSON.parse(String(init?.body));
+      operations.push(operation);
+      if (operation !== 'prepare_pq_enrollment') return json({ error: 'Unexpected enrollment' }, 400);
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { ...scope, expectedCredentials: original }, replacement)).toBe(true);
+      return json({ status: 'ready', homeId, accountId: newAccountId, ed25519Pk, predecessorInstallations: [] });
+    });
+
+    await enrollCreatedAccountPq({
+      canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+    }, original.token);
+    expect(operations).toEqual(['prepare_pq_enrollment']);
   });
 
   it('keeps the key it registered as historical material, so a later Plain → E2EE conversion proves it instead of asking to restore', async () => {
