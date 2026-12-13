@@ -1160,43 +1160,48 @@ export const DeploymentEnvironmentDetail = React.memo(
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);
     const promotionTarget = activeReceipt && readDeploymentPromotionTarget(activeReceipt, detail, platform?.promote);
-    const environmentMenuActions = buildEnvironmentMenuActions({
-      onDuplicate: props.onDuplicate ? () => props.onDuplicate?.(detail) : undefined,
-      move: moveEligibility.kind === 'ready' ? {
-        kind: 'ready', open: () => showDeploymentMoveSheet({ detail, move: moveEligibility }),
-      } : moveEligibility,
-      onOpenHistory: activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state))
-        ? () => selectPage('history') : undefined,
-      onOpenSettings: () => selectPage('settings'),
-      maintenance: setMaintenance ? { on: maintenanceOn, toggle: () => setMaintenance(!maintenanceOn) } : undefined,
-      // The header opener for the Logs companion (ruling 11-08, option a): offered only while Logs is.
-      logs: logsOffered ? { open: navigation.companion.activeId === 'logs', toggle: () => {
-        if (navigation.companion.activeId === 'logs') navigation.companion.close();
-        else navigation.companion.open('logs');
-      } } : undefined,
-      deleteTitle: disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null,
-      onDelete: () => openDisposition(null),
-      deployProduction: props.promote && detail.environment.protection === 'nonProduction' && activeReceipt
-        && promotionTarget ? async () => {
+    const canOpenHistory = activeId !== null && history.result.items.some((receipt) => receipt.id !== activeId && isDeploymentRollbackSourceEligibleV1(receipt.state));
+    const canDeployProduction = Boolean(props.promote && detail.environment.protection === 'nonProduction' && activeReceipt && promotionTarget);
+    const isPinned = pinned.includes(detail.environment.id);
+    const environmentMenu = (
+      <EnvironmentHeaderMenu
+        canDuplicate={Boolean(props.onDuplicate)}
+        onDuplicate={() => props.onDuplicate?.(detail)}
+        moveReady={moveEligibility.kind === 'ready'}
+        onMove={() => {
+          if (moveEligibility.kind === 'ready') showDeploymentMoveSheet({ detail, move: moveEligibility });
+        }}
+        canOpenHistory={canOpenHistory}
+        onOpenHistory={() => selectPage('history')}
+        onOpenSettings={() => selectPage('settings')}
+        canToggleMaintenance={Boolean(setMaintenance)}
+        maintenanceOn={maintenanceOn}
+        onToggleMaintenance={() => setMaintenance?.(!maintenanceOn)}
+        logsOffered={logsOffered}
+        logsOpen={navigation.companion.activeId === 'logs'}
+        onToggleLogs={() => {
+          if (navigation.companion.activeId === 'logs') navigation.companion.close();
+          else navigation.companion.open('logs');
+        }}
+        deleteTitle={disposition.canDelete ? t('projects.deployments.menuDelete', { name: detail.content.name }) : null}
+        onDelete={() => openDisposition(null)}
+        canDeployProduction={canDeployProduction}
+        onDeployProduction={async () => {
+          if (!props.promote || !activeReceipt || !promotionTarget) return;
           const { showDeploymentPromotionSheet } = await import('./DeploymentPromotionSheet');
           showDeploymentPromotionSheet({
             controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
             sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
             production: { source: detail.environment, create: props.onCreateProduction },
             name: detail.content.name, version: servingVersion ?? activeReceipt.deployment.id,
-            promote: props.promote!, review,
+            promote: props.promote, review,
             onOpenReceipt: (environmentId, deploymentId) => props.onOpenPromotionReceipt?.(environmentId, deploymentId),
           });
-        } : undefined,
-      pin: { pinned: pinned.includes(detail.environment.id), toggle: () => {
-        void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !pinned.includes(detail.environment.id) });
-      } },
-    });
-    const environmentMenu = (
-      <PageHeaderMenu
-        triggerTestID="project-deployments.environment.menu"
-        accessibilityLabel={t('common.more')}
-        actions={environmentMenuActions}
+        }}
+        isPinned={isPinned}
+        onTogglePin={() => {
+          void pinProjectService({ serverId: props.serverId, environmentId: detail.environment.id, pinned: !isPinned });
+        }}
       />
     );
     const machineLabel = machineName(machineIds[0] ?? '');
@@ -2665,6 +2670,67 @@ function DeployMoreMenu(
   );
 }
 
+const EnvironmentHeaderMenu = React.memo(function EnvironmentHeaderMenu(props: Readonly<{
+  canDuplicate: boolean;
+  onDuplicate: () => void;
+  moveReady: boolean;
+  onMove: () => void;
+  canOpenHistory: boolean;
+  onOpenHistory: () => void;
+  onOpenSettings: () => void;
+  canToggleMaintenance: boolean;
+  maintenanceOn: boolean;
+  onToggleMaintenance: () => void;
+  logsOffered: boolean;
+  logsOpen: boolean;
+  onToggleLogs: () => void;
+  deleteTitle: string | null;
+  onDelete: () => void;
+  canDeployProduction: boolean;
+  onDeployProduction: () => void;
+  isPinned: boolean;
+  onTogglePin: () => void;
+}>) {
+  const onDuplicate = useEventCallback(props.onDuplicate);
+  const onMove = useEventCallback(props.onMove);
+  const onOpenHistory = useEventCallback(props.onOpenHistory);
+  const onOpenSettings = useEventCallback(props.onOpenSettings);
+  const onToggleMaintenance = useEventCallback(props.onToggleMaintenance);
+  const onToggleLogs = useEventCallback(props.onToggleLogs);
+  const onDelete = useEventCallback(props.onDelete);
+  const onDeployProduction = useEventCallback(props.onDeployProduction);
+  const onTogglePin = useEventCallback(props.onTogglePin);
+  const actions = React.useMemo(
+    () => buildEnvironmentMenuActions({
+      onDuplicate: props.canDuplicate ? onDuplicate : undefined,
+      onMove: props.moveReady ? onMove : undefined,
+      onOpenHistory: props.canOpenHistory ? onOpenHistory : undefined,
+      onOpenSettings,
+      maintenance: props.canToggleMaintenance ? { on: props.maintenanceOn, toggle: onToggleMaintenance } : undefined,
+      // The header opener for the Logs companion (ruling 11-08, option a): offered only while Logs is.
+      logs: props.logsOffered ? { open: props.logsOpen, toggle: onToggleLogs } : undefined,
+      deleteTitle: props.deleteTitle,
+      onDelete,
+      deployProduction: props.canDeployProduction ? onDeployProduction : undefined,
+      pin: { pinned: props.isPinned, toggle: onTogglePin },
+    }),
+    [
+      props.canDuplicate, props.moveReady, props.canOpenHistory, props.canToggleMaintenance,
+      props.maintenanceOn, props.logsOffered, props.logsOpen, props.deleteTitle,
+      props.canDeployProduction, props.isPinned,
+      onDuplicate, onMove, onOpenHistory, onOpenSettings, onToggleMaintenance,
+      onToggleLogs, onDelete, onDeployProduction, onTogglePin,
+    ],
+  );
+  return (
+    <PageHeaderMenu
+      triggerTestID="project-deployments.environment.menu"
+      accessibilityLabel={t('common.more')}
+      actions={actions}
+    />
+  );
+});
+
 /** The header's ⋯ (lab d1): the Environment's rare operations, each leading to the page that owns it. */
 function buildEnvironmentMenuActions(
   props: Readonly<{
@@ -2672,7 +2738,7 @@ function buildEnvironmentMenuActions(
     onOpenHistory?: () => void;
     onOpenSettings: () => void;
     onDuplicate?: () => void;
-    move: Readonly<{ kind: 'ready'; open: () => void }> | Extract<DeploymentMoveEligibility, { kind: 'unavailable' }>;
+    onMove?: () => void;
     /** The Logs companion beside the page: checked while it shows, and pressing again closes it. */
     logs?: Readonly<{ open: boolean; toggle: () => void }>;
     /** "Delete Staging…", last and destructive; null where this viewer cannot delete it. */
@@ -2694,8 +2760,8 @@ function buildEnvironmentMenuActions(
       onSelect: props.pin.toggle }] : []),
     ...(props.onDuplicate ? [{ id: 'duplicate', testID: 'project-deployments.environment.menu.duplicate',
       title: t('projects.deployments.copy.menu'), icon: 'copy' as const, onSelect: props.onDuplicate }] : []),
-    ...(props.move.kind === 'ready' ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
-      title: t('projects.deployments.move.menu'), icon: 'arrow-right' as const, onSelect: props.move.open }] : []),
+    ...(props.onMove ? [{ id: 'move', testID: 'project-deployments.environment.menu.move',
+      title: t('projects.deployments.move.menu'), icon: 'arrow-right' as const, onSelect: props.onMove }] : []),
     ...(props.logs ? [{ id: 'logs', testID: 'project-deployments.environment.menu.logs',
       title: t('projects.deployments.overviewStatus.logsTitle'), checked: props.logs.open,
       icon: 'article' as const, onSelect: props.logs.toggle }] : []),

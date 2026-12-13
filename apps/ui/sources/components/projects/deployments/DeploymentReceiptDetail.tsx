@@ -53,6 +53,7 @@ import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Modal } from '@/modal';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
@@ -240,8 +241,6 @@ export const DeploymentReceiptDetail = React.memo(
     );
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
     const { theme } = useUnistyles();
-    const [menuOpen, setMenuOpen] = React.useState(false);
-    const writeClipboard = useClipboardWrite(props.lifetime?.scope ?? props.controller?.scope, { enabled: menuOpen });
     const onBack = props.onBack;
     const backControl = usePageBackControl('project-deployments.receipt.back', onBack);
     const router = useRouter();
@@ -600,40 +599,34 @@ export const DeploymentReceiptDetail = React.memo(
     const pinned = cancelButton ?? againButton;
     const pressInPinnedBar = phone && (latestPress === 'cancel' ? cancelButton !== null
       : latestPress === 'deploy' && cancelButton === null && againButton !== null);
-    const copyReceiptLink = async (path: string) => {
-      const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
-      if (!copied) {
-        Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
-        return;
-      }
-      announceAccessibilityMessage(t('shareSheet.linkCopied'));
+    const canMenuCancel = canCancel && !cancelLeads;
+    const canMenuPromote = Boolean(environmentValue && promotionTarget && promote);
+    const hasMenu = canMenuCancel || Boolean(props.linkPath) || Boolean(props.environmentName) || canMenuPromote;
+    const onPromoteMenu = () => {
+      if (!environmentValue || !promotionTarget || !promote) return;
+      showDeploymentPromotionSheet({
+        controller: props.controller, serverId: props.serverId,
+        target: promotionTarget, initialDestination: promotionDestination.current,
+        ...(environmentValue.environment.protection === 'nonProduction'
+          ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
+        onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
+        sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
+        name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
+        promote, review: props.review,
+        onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
+      });
     };
-    const menuActions = buildReceiptMenuActions({
-      onCancel: canCancel && !cancelLeads ? pressCancel : undefined,
-      linkPath: props.linkPath,
-      onCopyLink: props.linkPath ? () => { void copyReceiptLink(props.linkPath!); } : undefined,
-      environmentName: props.environmentName,
-      onOpenEnvironment: onBack,
-      // A non-Production Environment promotes only to its Production: the item says so, as the sheet's title does.
-      promoteToProduction: environmentValue?.environment.protection === 'nonProduction',
-      onPromote: environmentValue && promotionTarget && promote
-        ? () => showDeploymentPromotionSheet({ controller: props.controller, serverId: props.serverId,
-            target: promotionTarget, initialDestination: promotionDestination.current,
-            ...(environmentValue.environment.protection === 'nonProduction'
-              ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
-            onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
-            sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
-            name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
-            promote, review: props.review,
-            onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
-          }) : undefined,
-    });
-    const menu = menuActions.length > 0 ? (
-      <PageHeaderMenu
-        triggerTestID="project-deployments.receipt.menu"
-        accessibilityLabel={t('common.more')}
-        actions={menuActions}
-        onOpenChange={setMenuOpen}
+    const menu = hasMenu ? (
+      <ReceiptHeaderMenu
+        clipboardScope={props.lifetime?.scope ?? props.controller?.scope}
+        canCancel={canMenuCancel}
+        onCancel={pressCancel}
+        linkPath={props.linkPath}
+        environmentName={props.environmentName}
+        onOpenEnvironment={onBack}
+        canPromote={canMenuPromote}
+        promoteToProduction={environmentValue?.environment.protection === 'nonProduction'}
+        onPromote={onPromoteMenu}
       />
     ) : undefined;
     // A failed deploy's notice offers its recovery choices on this, its one page; when the failure card already leads
@@ -1015,6 +1008,57 @@ function ReceiptForgeCi({ sha, projectSourceId, sourceRevision, projectSource, c
     </ItemGroup>
   );
 }
+
+const ReceiptHeaderMenu = React.memo(function ReceiptHeaderMenu(props: Readonly<{
+  clipboardScope: ServerAccountScope | undefined;
+  canCancel: boolean;
+  onCancel: () => void;
+  linkPath: string | null;
+  environmentName: string | null;
+  onOpenEnvironment: () => void;
+  canPromote: boolean;
+  promoteToProduction: boolean;
+  onPromote: () => void;
+}>) {
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const writeClipboard = useClipboardWrite(props.clipboardScope, { enabled: menuOpen });
+  const onCancel = useEventCallback(props.onCancel);
+  const onOpenEnvironment = useEventCallback(props.onOpenEnvironment);
+  const onPromote = useEventCallback(props.onPromote);
+  const onCopyLink = useEventCallback(() => {
+    if (!props.linkPath) return;
+    void (async (path: string) => {
+      const copied = await writeClipboard(`${resolvePublicShareApplicationBaseUrl()}${path}`);
+      if (!copied) {
+        Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
+        return;
+      }
+      announceAccessibilityMessage(t('shareSheet.linkCopied'));
+    })(props.linkPath);
+  });
+  const actions = React.useMemo(
+    () => buildReceiptMenuActions({
+      onCancel: props.canCancel ? onCancel : undefined,
+      linkPath: props.linkPath,
+      onCopyLink: props.linkPath ? onCopyLink : undefined,
+      environmentName: props.environmentName,
+      onOpenEnvironment,
+      // A non-Production Environment promotes only to its Production: the item says so, as the sheet's title does.
+      promoteToProduction: props.promoteToProduction,
+      onPromote: props.canPromote ? onPromote : undefined,
+    }),
+    [props.canCancel, props.linkPath, props.environmentName, props.promoteToProduction, props.canPromote, onCancel, onCopyLink, onOpenEnvironment, onPromote],
+  );
+  if (actions.length === 0) return null;
+  return (
+    <PageHeaderMenu
+      triggerTestID="project-deployments.receipt.menu"
+      accessibilityLabel={t('common.more')}
+      actions={actions}
+      onOpenChange={setMenuOpen}
+    />
+  );
+});
 
 /** The receipt header's ⋯ (lab d3): its link, and the Environment it belongs to. */
 function buildReceiptMenuActions(props: Readonly<{
