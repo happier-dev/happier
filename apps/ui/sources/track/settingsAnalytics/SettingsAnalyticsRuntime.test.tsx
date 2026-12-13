@@ -228,6 +228,35 @@ describe('SettingsAnalyticsRuntime', () => {
         expect(trackingMock.group).toHaveBeenLastCalledWith('device_user', 'anon-user:install-123', { local_setting__themePreference: 'light' });
     });
 
+    // Server features load after launch: until then their effective state is not known, and a
+    // launch must not send it as false and then as true again.
+    async function launchWhileServerFeaturesLoad() {
+        const ready = analyticsRuntimeState.mainSelectionSnapshot;
+        analyticsRuntimeState.mainSelectionSnapshot = { status: 'loading', serverIds: [], snapshotsByServerId: {} };
+        const tree = await launch();
+        analyticsRuntimeState.mainSelectionSnapshot = ready;
+        await act(async () => {
+            tree.update(<SettingsAnalyticsRuntime />);
+        });
+        return tree;
+    }
+
+    it('sends no identify on a later launch the same day while server features load', async () => {
+        (await launch()).unmount();
+        nowMs += 60 * 60 * 1000;
+        (await launchWhileServerFeaturesLoad()).unmount();
+
+        expect(trackingMock.identify).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends one identify when the daily full snapshot is taken while server features load', async () => {
+        (await launch()).unmount();
+        nowMs += DAY_MS;
+        (await launchWhileServerFeaturesLoad()).unmount();
+
+        expect(trackingMock.identify).toHaveBeenCalledTimes(2);
+    });
+
     it('sends the full snapshot again at most once a day', async () => {
         (await launch()).unmount();
         nowMs += DAY_MS - 1;

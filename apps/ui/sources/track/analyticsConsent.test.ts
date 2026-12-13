@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const posthog = vi.hoisted(() => ({
     options: null as Record<string, unknown> | null,
     calls: [] as Array<[string, ...unknown[]]>,
+    // What the SDK persists on the device across launches.
+    persistedDistinctId: null as string | null,
 }));
 
 vi.mock('posthog-react-native', () => ({
@@ -13,10 +15,27 @@ vi.mock('posthog-react-native', () => ({
         }
         optIn() { posthog.calls.push(['optIn']); }
         optOut() { posthog.calls.push(['optOut']); }
-        identify(...args: unknown[]) { posthog.calls.push(['identify', ...args]); }
+        identify(...args: unknown[]) {
+            posthog.calls.push(['identify', ...args]);
+            posthog.persistedDistinctId = args[0] as string;
+        }
+        getDistinctId() { return posthog.persistedDistinctId ?? 'generated-anonymous-id'; }
         register(...args: unknown[]) { posthog.calls.push(['register', ...args]); }
-        reset(...args: unknown[]) { posthog.calls.push(['reset', ...args]); }
+        reset(...args: unknown[]) {
+            posthog.calls.push(['reset', ...args]);
+            posthog.persistedDistinctId = null;
+        }
         capture(...args: unknown[]) { posthog.calls.push(['capture', ...args]); }
+    },
+}));
+
+// expo-constants is the platform boundary that carries the app version this bundle was built as.
+vi.mock('expo-constants', () => ({
+    default: {
+        statusBarHeight: 0,
+        expoConfig: { version: '1.2.3', extra: {} },
+        manifest: null,
+        manifest2: null,
     },
 }));
 
@@ -41,6 +60,7 @@ describe('analytics consent owner', () => {
         vi.resetModules();
         posthog.options = null;
         posthog.calls = [];
+        posthog.persistedDistinctId = null;
     });
 
     it('starts PostHog opted out, without lifecycle events (they carry the launch URL) or flag/config fetches', async () => {
@@ -53,6 +73,37 @@ describe('analytics consent owner', () => {
             preloadFeatureFlags: false,
             disableRemoteConfig: true,
         }));
+    });
+
+    it('labels every event with the app version and which client sent it', async () => {
+        await import('./tracking');
+        const customAppProperties = posthog.options?.customAppProperties as (props: Record<string, unknown>) => Record<string, unknown>;
+
+        // The SDK reads the version from expo-application, which has none on web and desktop.
+        expect(customAppProperties({ $device_type: 'Desktop', $app_version: null })).toEqual({
+            $device_type: 'Desktop',
+            $app_version: '1.2.3',
+            client_surface: 'web',
+        });
+        expect(customAppProperties({ $app_version: '9.9.9' })).toEqual(expect.objectContaining({ $app_version: '9.9.9' }));
+    });
+
+    it('sends each screen once per PostHog session', async () => {
+        await import('./tracking');
+        const beforeSend = posthog.options?.before_send as (event: { event: string; properties: Record<string, unknown> }) => unknown;
+        const screen = (name: string, sessionId: string) => beforeSend({
+            event: '$screen',
+            properties: { $screen_name: name, $session_id: sessionId },
+        });
+
+        expect(screen('home', 'session-1')).toBeTruthy();
+        expect(screen('session/:id', 'session-1')).toBeTruthy();
+        expect(screen('home', 'session-1')).toBeNull();
+        expect(screen('session/:id', 'session-1')).toBeNull();
+        expect(screen('home', 'session-2')).toBeTruthy();
+        // A capture the SDK could not attach to a session is still sent.
+        expect(screen('home', '')).toBeTruthy();
+        expect(screen('home', '')).toBeTruthy();
     });
 
     it('sends $screen events without person processing, and leaves every other event to the SDK', async () => {
@@ -119,6 +170,41 @@ describe('analytics consent owner', () => {
         expect(track.getTrackingAnonymousUserId()).toBeNull();
     });
 
+    it('does not identify again on a later launch when PostHog already has this person', async () => {
+        const first = await loadWithActiveServer('https://api.happier.dev');
+        first.track.initializeTracking('anon-1');
+        first.track.applyAnalyticsOptOut(false);
+
+        vi.resetModules();
+        posthog.calls = [];
+        const second = await loadWithActiveServer('https://api.happier.dev');
+        second.track.initializeTracking('anon-1');
+        second.track.applyAnalyticsOptOut(false);
+
+        expect(callsNamed('identify')).toEqual([]);
+        expect(second.track.getTrackingAnonymousUserId()).toBe('anon-1');
+    });
+
+    it('sends app_opened once per launch, only once analytics is allowed', async () => {
+        const { track } = await loadWithActiveServer('https://api.happier.dev');
+        track.initializeTracking('anon-1');
+        expect(callsNamed('capture')).toEqual([]);
+
+        track.applyAnalyticsOptOut(false);
+        track.applyAnalyticsOptOut(true);
+        track.applyAnalyticsOptOut(false);
+
+        expect(callsNamed('capture')).toEqual([['capture', 'app_opened']]);
+    });
+
+    it('sends no app_opened when the setting turns analytics off', async () => {
+        const { track } = await loadWithActiveServer('https://api.happier.dev');
+        track.initializeTracking('anon-1');
+        track.applyAnalyticsOptOut(true);
+
+        expect(callsNamed('capture')).toEqual([]);
+    });
+
     it('identifies once per allowed anon id, not on every repeated settings apply', async () => {
         const { track } = await loadWithActiveServer('https://api.happier.dev');
         track.initializeTracking('anon-1');
@@ -161,6 +247,7 @@ describe('account events around consent', () => {
     beforeEach(() => {
         vi.resetModules();
         posthog.calls = [];
+        posthog.persistedDistinctId = null;
     });
 
     it('holds account_created until the setting is applied, then sends it once after identify', async () => {
@@ -174,6 +261,7 @@ describe('account events around consent', () => {
 
         expect(posthog.calls.filter(([m]) => m === 'identify' || m === 'capture')).toEqual([
             ['identify', 'anon-1', { name: 'anon-1' }],
+            ['capture', 'app_opened'],
             ['capture', 'account_created'],
         ]);
     });

@@ -9,8 +9,11 @@ let identifiedAnonymousUserId: string | null = null;
 // The signed-in account's analytics setting, once applied. Until it is 'allowed' the client stays
 // opted out (it starts every launch opted out) and nothing is identified or registered.
 let consent: 'unknown' | 'allowed' | 'denied' = 'unknown';
-// Sign-up and restore fire before the account's setting is known; they wait for it here.
-let heldAccountEvents: Array<'account_created' | 'account_restored'> = [];
+type HeldEvent = 'app_opened' | 'account_created' | 'account_restored';
+// Events that fire before the account's setting is known wait for it here: the launch itself
+// (app_opened, without the launch URL PostHog's lifecycle events carry), sign-up and restore.
+// They are sent once analytics is allowed and dropped when it is not.
+let heldEvents: HeldEvent[] = ['app_opened'];
 let unsubscribeActiveServer: (() => void) | null = null;
 const trackingAnonymousUserIdListeners = new Set<() => void>();
 
@@ -22,6 +25,9 @@ function identifyIfAllowed() {
     if (!tracking || consent !== 'allowed' || !trackingAnonymousUserId) return;
     if (identifiedAnonymousUserId === trackingAnonymousUserId) return;
     identifiedAnonymousUserId = trackingAnonymousUserId;
+    // Every identify() is a billed $identify event. The SDK keeps the distinct id across launches
+    // (reset() at logout clears it), so a person PostHog already has is not identified again.
+    if (tracking.getDistinctId() === trackingAnonymousUserId) return;
     tracking.identify(trackingAnonymousUserId, { name: trackingAnonymousUserId });
 }
 
@@ -42,7 +48,7 @@ export function applyAnalyticsOptOut(optOut: boolean) {
     if (optOut) {
         tracking.optOut();
         consent = 'denied';
-        heldAccountEvents = [];
+        heldEvents = [];
         identifiedAnonymousUserId = null;
         if (wasAllowed) publishTrackingAnonymousUserIdChange();
         return;
@@ -55,8 +61,8 @@ export function applyAnalyticsOptOut(optOut: boolean) {
         publishTrackingAnonymousUserIdChange();
     }
     identifyIfAllowed();
-    const held = heldAccountEvents;
-    heldAccountEvents = [];
+    const held = heldEvents;
+    heldEvents = [];
     for (const event of held) tracking.capture(event);
 }
 
@@ -64,7 +70,7 @@ export function applyAnalyticsOptOut(optOut: boolean) {
 export function captureAccountEvent(event: 'account_created' | 'account_restored') {
     if (!tracking) return;
     if (consent === 'allowed') tracking.capture(event);
-    else if (consent === 'unknown') heldAccountEvents.push(event);
+    else if (consent === 'unknown') heldEvents.push(event);
 }
 
 /**
@@ -99,7 +105,7 @@ export function trackLogout() {
     // reset() also clears the persisted opt-in, so the client is opted out again until the
     // next account's setting is applied.
     consent = 'unknown';
-    heldAccountEvents = [];
+    heldEvents = [];
     publishTrackingAnonymousUserIdChange();
     tracking?.reset();
     // reset() drops the SDK's identity and $groups, so person and group properties are sent in full again.
