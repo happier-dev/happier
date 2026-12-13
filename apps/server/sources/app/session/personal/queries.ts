@@ -314,16 +314,17 @@ function sessionIdsWhere(...sets: ReadonlyArray<readonly string[]>): Prisma.Sess
  * participation (§4.3).
  */
 async function createSessionParticipationWhere(tx: Tx, accountId: string): Promise<readonly Prisma.SessionWhereInput[]> {
-    const [shares, authored, discussionAuthorship] = await Promise.all([
-        tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } }),
-        // Owned Sessions already match the ownership arm; transcript authorship
-        // only adds another Account's Session.
-        tx.sessionMessage.groupBy({
-            by: ["sessionId"],
-            where: { authorAccountId: accountId, session: { accountId: { not: accountId } } },
-        }),
-        createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId),
-    ]);
+    const shares = await tx.sessionGrant.findMany({
+        where: { principalKind: 'account', accountId: accountId },
+        select: { sessionId: true },
+    });
+    // Owned Sessions already match the ownership arm; transcript authorship
+    // only adds another Account's Session.
+    const authored = await tx.sessionMessage.groupBy({
+        by: ["sessionId"],
+        where: { authorAccountId: accountId, session: { accountId: { not: accountId } } },
+    });
+    const discussionAuthorship = await createSessionsWithHumanDiscussionAuthorshipWhere(tx, accountId);
     return [
         { accountId },
         { responsibleAccountId: accountId },
@@ -348,24 +349,28 @@ export async function createSessionListScopeWhere(params: Readonly<{
     // interest and organization facts. An explicit attention standing may add a
     // row; a negative one only removes its own contribution, and neither changes
     // tracking (L09B-I8).
-    const [participation, mentions, follows, once, pins, standings] = await Promise.all([
-        createSessionParticipationWhere(tx, accountId),
-        createSessionsWithDiscussionMentionWhere(tx, accountId),
-        readActiveFollowSessionIds(tx, accountId),
-        tx.accountSessionFollow.findMany({
-            where: { accountId, notifyOnce: { not: null }, sessionId: { not: null } }, select: { sessionId: true },
-        }),
-        tx.sessionPin.findMany({ where: { accountId }, select: { sessionId: true } }),
-        tx.sessionAttentionStanding.findMany({
-            where: { accountId, OR: [{ standing: true }, { remindAt: { not: null } }] }, select: { sessionId: true },
-        }),
-    ]);
+    const participation = await createSessionParticipationWhere(tx, accountId);
+    const mentions = await createSessionsWithDiscussionMentionWhere(tx, accountId);
+    const followRows = await tx.accountSessionFollow.findMany({
+        where: {
+            accountId,
+            sessionId: { not: null },
+            OR: [
+                { following: true, hasPersistentFollow: true },
+                { notifyOnce: { not: null } },
+            ],
+        },
+        select: { sessionId: true },
+    });
+    const pins = await tx.sessionPin.findMany({ where: { accountId }, select: { sessionId: true } });
+    const standings = await tx.sessionAttentionStanding.findMany({
+        where: { accountId, OR: [{ standing: true }, { remindAt: { not: null } }] }, select: { sessionId: true },
+    });
     return { OR: [
         ...participation,
         mentions,
         sessionIdsWhere(
-            follows,
-            once.flatMap(row => row.sessionId === null ? [] : [row.sessionId]),
+            followRows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]),
             pins.map(row => row.sessionId),
             standings.map(row => row.sessionId),
         ),
