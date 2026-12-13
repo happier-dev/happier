@@ -191,26 +191,42 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
             ...BUILT_IN_ROLES_V1.builder, name: 'Private Crew instructions', instructions: 'Consult my private readiness list.',
         } }));
+        expect(await reviewed(author, 'roles.get', { roleId })).toMatchObject({ roleId });
+        expect(await reader.executeReviewed('roles.get', { roleId }))
+            .toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
         const lead = { rowId: randomUUID(), as: 'session', roleId, label: 'Release lead', job: 'Check the release evidence' };
         const original = { name: 'Private release Crew', lead, members: [] };
         const originalId = await createCrew(author, { crew: original });
         const originalRead = await reviewed(author, read, { crewId: originalId });
+        expect(originalRead).toMatchObject({ crewId: originalId, crew: original });
+        if (!isRecord(originalRead) || !isRecord(originalRead.crew) || !isRecord(originalRead.crew.lead)) {
+            throw new Error('The saved Crew has no readable lead');
+        }
         const owner = { kind: 'team', teamId };
-        const attempt = { owner, crew: { ...original, name: 'Team release Crew' } };
-        fixture.takeRequestObservations();
-        expect(await author.executeReviewed(create, attempt)).toMatchObject({ ok: false,
-            errorCode: expect.stringMatching(/(?:role.*(?:not_shared|unavailable)|not_shared)/) });
-        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
-            .toEqual([]);
+        const draft = { ...originalRead.crew, name: 'Team release Crew' };
+        const selected = { owner, crew: { ...draft, lead: { ...originalRead.crew.lead, roleId: 'assistant' } } };
+        const creates = () => fixture.takeRequestObservations()
+            .filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts');
+        const teamCopies = () => reviewed(reader, 'crews.list' as ActionId, { sharedWithTeamId: teamId, search: draft.name });
+        const before = await teamCopies();
+        expect(before).toMatchObject({ items: [] });
 
-        const selected = { ...attempt, crew: { ...attempt.crew, lead: { ...lead, roleId: 'assistant' } } };
-        expect(await reader.executeReviewed(create, selected)).toMatchObject({ ok: false });
-        fixture.takeRequestObservations();
+        creates();
+        expect(await author.executeReviewed(create, { owner, crew: draft }))
+            .toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+        expect(creates()).toEqual([]);
+        expect(await reader.executeReviewed(create, selected))
+            .toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+        expect(await teamCopies()).toEqual(before);
+        expect(await reviewed(author, read, { crewId: originalId })).toEqual(originalRead);
+
+        creates();
         const copyId = await createCrew(author, selected);
         expect(copyId).not.toBe(originalId);
-        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
-            .toHaveLength(1);
-        expect(await reviewed(reader, read, { crewId: copyId })).toMatchObject({ crew: selected.crew });
+        expect(creates()).toHaveLength(1);
+        expect(await teamCopies()).toMatchObject({ items: [{ crewId: copyId, name: draft.name, owner }] });
+        expect(await reviewed(reader, read, { crewId: copyId }))
+            .toMatchObject({ crewId: copyId, crew: selected.crew, owner });
         expect(await reviewed(author, read, { crewId: originalId })).toEqual(originalRead);
 
         const readerMachine = await fixture.enrollDaemon(reader, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
