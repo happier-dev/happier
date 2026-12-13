@@ -634,7 +634,9 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         modelUpdatedAt: source.source.modelSelection?.updatedAt,
         capabilitySelection: readCapabilitySelectionCarrierV1(source.source),
         connectedServices: normalizeSessionAuthoringConnectedServices(resolveConnectedServicesFromAgentOptionState({
-            target: source.source.agentTarget ?? backendTarget,
+            // An inherited Agent (`agentTarget: null`) stays omitted, yet its option state was stored under the Agent the draft resolved.
+            target: source.source.agentTarget ?? backendTarget
+                ?? resolveCompatibilityAgentTarget(null, source.source.agentType),
             backendNewSessionOptionStateByTargetKey,
         })),
         terminal: null,

@@ -403,6 +403,19 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(() => buildSessionServerStartSpawnDraftV1FromAuthoringDraft({ draft,
             permissionMode: 'default', configurationUpdatedAtMs: 1 })).toThrow();
     });
+    it('keeps the stored connected-account binding of an inherited Agent through draft hydration', () => {
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: null });
+        const bindings = { 'happier.service.github/github': { source: 'connected', profileId: 'work' } };
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, preferredPersistedAgentId: 'codex',
+            backendNewSessionOptionStateByTargetKey: { 'agent:happier.agent.codex/codex': { connectedServicesBindingsByServiceId: bindings } } });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        expect(reopened.agentTarget).toBeNull();
+        expect(reopened.connectedServices).toEqual({ v: 2, bindingsByServiceId: bindings });
+    });
     it('retains Project files with its placement through reopen and both Session admission paths', () => {
         const sessionPlacement = { kind: 'machine' as const,
             target: { serverId: 'server-1', machineId: 'machine-1' },
