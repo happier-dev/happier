@@ -9639,6 +9639,7 @@ const zhHans: typeof en = {
         retentionCaps: '保留任务资源上限',
         rpc: '机器调用',
         liveActivity: 'Live Activities',
+        billing: '账单',
         voice: '语音',
         connectedServices: '已连接的服务',
         localServices: '本地服务',

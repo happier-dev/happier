@@ -9750,6 +9750,7 @@ const it: typeof en = {
         retentionCaps: 'Limiti di risorse per la conservazione',
         rpc: 'Chiamate alle macchine',
         liveActivity: 'Live Activities',
+        billing: 'Fatturazione',
         voice: 'Voce',
         connectedServices: 'Servizi collegati',
         localServices: 'Servizi locali',

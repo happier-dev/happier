@@ -9638,6 +9638,7 @@ const es: typeof en = {
         retentionCaps: 'Límites de recursos de conservación',
         rpc: 'Llamadas a máquinas',
         liveActivity: 'Live Activities',
+        billing: 'Facturación',
         voice: 'Voz',
         connectedServices: 'Servicios conectados',
         localServices: 'Servicios locales',

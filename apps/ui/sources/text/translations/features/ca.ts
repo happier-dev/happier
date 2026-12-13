@@ -9743,6 +9743,7 @@ const ca: typeof en = {
         retentionCaps: 'Límits de recursos de la retenció',
         rpc: 'Crides a les màquines',
         liveActivity: 'Live Activities',
+        billing: 'Facturació',
         voice: 'Veu',
         connectedServices: 'Serveis connectats',
         localServices: 'Serveis locals',

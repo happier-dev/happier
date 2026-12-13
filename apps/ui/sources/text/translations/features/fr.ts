@@ -9778,6 +9778,7 @@ const fr: typeof en = {
         retentionCaps: 'Plafonds de ressources de conservation',
         rpc: 'Appels aux machines',
         liveActivity: 'Live Activities',
+        billing: 'Facturation',
         voice: 'Voix',
         connectedServices: 'Services connectés',
         localServices: 'Services locaux',

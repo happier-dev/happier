@@ -9754,6 +9754,7 @@ const de: typeof en = {
         retentionCaps: 'Ressourcengrenzen für Aufbewahrung',
         rpc: 'Rechneraufrufe',
         liveActivity: 'Live Activities',
+        billing: 'Abrechnung',
         voice: 'Sprache',
         connectedServices: 'Verbundene Dienste',
         localServices: 'Lokale Dienste',

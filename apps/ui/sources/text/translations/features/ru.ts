@@ -9781,6 +9781,7 @@ const ru: typeof en = {
         retentionCaps: 'Ресурсные лимиты хранения',
         rpc: 'Вызовы машин',
         liveActivity: 'Live Activities',
+        billing: 'Оплата',
         voice: 'Голос',
         connectedServices: 'Подключённые сервисы',
         localServices: 'Локальные сервисы',

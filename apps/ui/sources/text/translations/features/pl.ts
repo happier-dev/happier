@@ -9772,6 +9772,7 @@ const pl: typeof en = {
         retentionCaps: 'Limity zasobów przechowywania',
         rpc: 'Wywołania maszyn',
         liveActivity: 'Live Activities',
+        billing: 'Rozliczenia',
         voice: 'Głos',
         connectedServices: 'Połączone usługi',
         localServices: 'Usługi lokalne',

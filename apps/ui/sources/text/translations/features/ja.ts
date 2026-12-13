@@ -9699,6 +9699,7 @@ const ja: typeof en = {
         retentionCaps: '保持処理のリソース上限',
         rpc: 'マシン呼び出し',
         liveActivity: 'Live Activities',
+        billing: '請求',
         voice: '音声',
         connectedServices: '接続済みサービス',
         localServices: 'ローカルサービス',

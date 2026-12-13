@@ -9659,6 +9659,7 @@ const zhHant: typeof en = {
         retentionCaps: '保留作業資源上限',
         rpc: '機器呼叫',
         liveActivity: 'Live Activities',
+        billing: '帳單',
         voice: '語音',
         connectedServices: '已連線的服務',
         localServices: '本機服務',
