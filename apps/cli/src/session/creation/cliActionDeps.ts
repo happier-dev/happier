@@ -42,6 +42,8 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import type { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { configuration } from '@/configuration';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { logger } from '@/ui/logger';
 import type { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
@@ -737,19 +739,56 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
 
       const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === executionTarget.machineId
         ? params.sessionSpawnDirectTargetTransport : undefined;
+      // The receiving daemon resolves unset facets once. UI preview values
+      // already sent by New Session are explicit choices; file policy locks
+      // still win at this canonical effect owner.
+      const admittedRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+      // A signed no-box request has public defaults authority, but no private
+      // Account reader. Never borrow the installed custodian's preferences.
+      const retainedDefaults = sourceContext !== undefined || retainedProviderId !== undefined;
+      const defaultsCustody = !retainedDefaults && canReadPrivateSessionDefaults(params.credentials, context)
+        ? resolveRequesterSavedSecretActionCustody({
+          authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
+          operationContext: params.savedSecretOperationContext,
+        }) : null;
+      const defaultsCredentials = defaultsCustody?.credentials ?? params.credentials;
+      const defaultsOperation = defaultsCustody?.operation;
+      const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
+      const needsMachineMetadata = !reviewedIsolation && !retainedDefaults;
+      const readTargetMachine = async () => {
+        const { ApiClient } = await import('@/api/api');
+        const api = await ApiClient.create(defaultsCredentials);
+        return await runWithServerHttpBaseUrl(machineReferenceServerUrl,
+          () => api.getMachine(executionTarget.machineId, {
+            ...(context?.externalActionExecutionAuthorization ? { authorization: context.externalActionExecutionAuthorization } : {}),
+            effectActionId: SESSION_SPAWN_NEW_ACTION_ID_V1, ...(signal ? { signal } : {}),
+          }));
+      };
+      // The signed and restricted routes may use different authority for capability
+      // negotiation and private content. An ordinary start reads one publication.
+      const shareMachinePublication = !directTargetTransport && needsMachineMetadata && !externalRequest
+        && readRestrictedMachineCredentialScope(defaultsCredentials.token) === undefined;
+      let targetMachine: Awaited<ReturnType<typeof readTargetMachine>> = null;
       let placementOriginSupported = Boolean(directTargetTransport);
       let authoringOriginSupported = Boolean(directTargetTransport);
       let secretReferenceOverlaySupported = Boolean(directTargetTransport);
       if (onboardingInput || !directTargetTransport) {
         let targetCapabilityProjection: Awaited<ReturnType<typeof readMachineOperationProtocolCapabilitiesV1>>;
         try {
-          const { readMachineOperationProtocolCapabilitiesV1 } = await import("@/api/machine/machineOperationProtocolCapabilities");
-          targetCapabilityProjection = await readMachineOperationProtocolCapabilitiesV1({
-            credentials: params.credentials,
-            machineId: executionTarget.machineId,
-            ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
-            ...(signal ? { signal } : {}),
-          });
+          if (shareMachinePublication) {
+            targetMachine = await readTargetMachine();
+            const capabilities = targetMachine?.operationProtocolCapabilities;
+            const revision = targetMachine?.operationProtocolCapabilitiesRevision;
+            targetCapabilityProjection = capabilities && revision != null ? { capabilities, revision } : null;
+          } else {
+            const { readMachineOperationProtocolCapabilitiesV1 } = await import("@/api/machine/machineOperationProtocolCapabilities");
+            targetCapabilityProjection = await readMachineOperationProtocolCapabilitiesV1({
+              credentials: params.credentials,
+              machineId: executionTarget.machineId,
+              ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
+              ...(signal ? { signal } : {}),
+            });
+          }
         } catch (error) {
           const failureCause = projectActionFailureCauseV1(error, 'session.target_capabilities');
           const spawnMayHaveBeenAccepted = hasPossiblyAcceptedSpawnNonce(error);
@@ -765,6 +804,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           }
           if (isAuthenticationError(error)) {
             return { type: 'error', code: 'permission_denied', retryable: false, failureCause };
+          }
+          if (shareMachinePublication && readRecord(error).code === 'machine_content_key_unavailable') {
+            return { type: 'error', code: 'target_unavailable', retryable: true, failureCause };
           }
           return { type: 'error', code: 'machine_offline', retryable: true, failureCause };
         }
@@ -824,20 +866,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         };
       }
 
-      // The receiving daemon resolves unset facets once. UI preview values
-      // already sent by New Session are explicit choices; file policy locks
-      // still win at this canonical effect owner.
-      const admittedRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
-      // A signed no-box request has public defaults authority, but no private
-      // Account reader. Never borrow the installed custodian's preferences.
-      const retainedDefaults = sourceContext !== undefined || retainedProviderId !== undefined;
-      const defaultsCustody = !retainedDefaults && canReadPrivateSessionDefaults(params.credentials, context)
-        ? resolveRequesterSavedSecretActionCustody({
-          authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
-          operationContext: params.savedSecretOperationContext,
-        }) : null;
-      const defaultsCredentials = defaultsCustody?.credentials ?? params.credentials;
-      const defaultsOperation = defaultsCustody?.operation;
       const retainedSettings = defaultsOperation?.readSnapshot();
       if (defaultsOperation && !retainedSettings) {
         return { type: 'error', code: 'permission_denied', retryable: false };
@@ -912,30 +940,26 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
         ...(signal ? { signal } : {}) });
       const { createSpawnConnectedServicesTeamResourceCatalogResolver } = await import('@/session/services/spawnConnectedServicesDefaults');
-      const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
       let openedMachineMetadata = reviewedIsolation?.metadata;
-      if (!reviewedIsolation && !sourceContext && retainedProviderId === undefined) {
+      if (needsMachineMetadata) {
         if (directTargetTransport?.readMachineMetadataSnapshot) {
           const snapshot = directTargetTransport.readMachineMetadataSnapshot();
           if (snapshot.status !== 'ready') return { type: 'error', code: 'target_unavailable', retryable: true };
           openedMachineMetadata = snapshot.metadata;
         } else {
           try {
-            const { ApiClient } = await import('@/api/api');
-            const api = await ApiClient.create(defaultsCredentials);
-            const machine = await runWithServerHttpBaseUrl(machineReferenceServerUrl,
-              () => api.getMachine(executionTarget.machineId, {
-                ...(context?.externalActionExecutionAuthorization ? { authorization: context.externalActionExecutionAuthorization } : {}),
-                effectActionId: 'session.spawn_new', ...(signal ? { signal } : {}),
-              }));
+            const machine = shareMachinePublication ? targetMachine : await readTargetMachine();
             if (!machine) return { type: 'error', code: 'target_unavailable', retryable: true };
             openedMachineMetadata = machine.metadata;
             if (!openedMachineMetadata || typeof openedMachineMetadata !== 'object' || Array.isArray(openedMachineMetadata)) {
               return { type: 'error', code: 'target_unavailable', retryable: true };
             }
-          } catch {
+          } catch (error) {
             signal?.throwIfAborted();
-            return { type: 'error', code: 'target_unavailable', retryable: true };
+            const failureCause = projectActionFailureCauseV1(error, 'session.target_metadata');
+            return isAuthenticationError(error)
+              ? { type: 'error', code: 'permission_denied', retryable: false, failureCause }
+              : { type: 'error', code: 'target_unavailable', retryable: true, failureCause };
           }
         }
       }
@@ -1721,7 +1745,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
-          await cleanupInitialTriggerCustody?.();
+          try {
+            await cleanupInitialTriggerCustody?.();
+          } catch (cleanupError) {
+            logger.warnLocalFile('[Session creation] Initial-trigger custody cleanup failed',
+              projectActionFailureCauseV1(cleanupError, 'session.initial_trigger_custody_cleanup'));
+          }
         }
         const initialTriggerRefusal = spawnErrorDetails.find(
           (detail) => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,

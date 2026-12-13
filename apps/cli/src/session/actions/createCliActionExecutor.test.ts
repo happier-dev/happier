@@ -229,6 +229,21 @@ const ACTIVATED_PLUGIN_ACTION_ID = 'acme.cli-activated-action.plugin/actions/rev
 const storedArtifacts = new Map<string, ReturnType<typeof ArtifactHttpReadV1Schema.parse>>();
 let machineCapabilitiesRevision = 1;
 
+function exposeMachineSpawnProtocolVersions(protocolVersions: readonly number[]) {
+  const post = mockAxiosPost.getMockImplementation();
+  if (!post) throw new Error('Expected the Home transport boundary fixture');
+  mockAxiosPost.mockImplementation(async (url: string, ...args: unknown[]) => {
+    if (new URL(url).pathname === '/v1/machines/read-batch') {
+      return { status: 200, data: { results: [{ machineId: 'machine-1', status: 'found', machine: {
+        id: 'machine-1', revokedAt: null, replacedByMachineId: null,
+        operationProtocolCapabilities: { sessionSpawn: { protocolVersions } },
+        operationProtocolCapabilitiesRevision: 1,
+      } }] } };
+    }
+    return post(url, ...args);
+  });
+}
+
 function acknowledgeArtifactCreate(body: unknown) {
   const input = ArtifactJsonCreateHttpInputV1Schema.parse(body);
   const artifact = ArtifactHttpReadV1Schema.parse({
@@ -511,7 +526,7 @@ type CliActionExecutorTestOverrides = Partial<Pick<
   Parameters<typeof createCliActionExecutor>[0],
   'happyHomeDir' | 'listContributedActionDefinitions' | 'pluginActionExecutionOwner' | 'rawSession'
   | 'serverIdentityId' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'
-  | 'token' | 'credentials'
+  | 'token' | 'credentials' | 'workflowRequesterCustody'
 >>;
 
 const unavailableAutomationNotices = [{ code: 'action_automations_not_checked',
@@ -856,6 +871,7 @@ describe('createCliActionExecutor', () => {
     mockAxiosPost.mockReset();
     mockAxiosPost.mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
+      if (path === '/v1/machines/read-batch') return { status: 404 };
       if (path === '/v1/home/governance/get') return { status: 200,
         data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
       throw new Error(`Unexpected Account fixture request: POST ${path}`);
@@ -2119,6 +2135,37 @@ describe('createCliActionExecutor', () => {
     expect(spawnMachineSession).not.toHaveBeenCalled();
   });
 
+  it('preserves a terminal initial-trigger refusal when its custody cleanup fails', async () => {
+    const cleanupOnFailure = vi.fn(async () => { throw new Error('test custody storage is unavailable'); });
+    const retainInitialTriggers = vi.fn(async () => ({ cleanupOnFailure }));
+    exposeMachineSpawnProtocolVersions([1, 2]);
+    spawnMachineSession.mockResolvedValue({
+      error: 'Session initial trigger admission was refused',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorDetail: { kind: 'session_creation_initial_trigger_refused', code: 'invalid_input' },
+    });
+
+    const result = await createPlainExecutor({
+      serverIdentityId: 'home-identity',
+      workflowRequesterCustody: { retain: async () => {}, retainInitialTriggers, retire: async () => {} },
+    }).execute('session.spawn_new', createSessionSpawnInput({
+      initialTriggers: [{
+        target: { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [{
+          kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+          input: { message: { kind: 'literal', value: 'Session started' } },
+        }] } },
+        trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
+      }],
+    }), { surface: 'cli', defaultSessionId: 'sess-1' });
+
+    expect(retainInitialTriggers).toHaveBeenCalledTimes(1);
+    expect(spawnMachineSession).toHaveBeenCalledTimes(1);
+    expect(cleanupOnFailure).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { type: 'error', code: 'invalid_input', retryable: false },
+    });
+  });
+
   it.each([
     { created: true, abort: false },
     { created: true, abort: true },
@@ -2364,7 +2411,8 @@ describe('createCliActionExecutor', () => {
     expect(requestSessionStop).not.toHaveBeenCalled();
   });
 
-  it('spawns a new session for an explicit qualified OpenCode Agent target', async () => {
+  it('spawns a qualified OpenCode Session with one Machine read after wake admission', async () => {
+    exposeMachineSpawnProtocolVersions([1]);
     const executor = createPlainExecutor();
     mockMachineSpawnSuccess('sess-opencode');
 
@@ -2498,6 +2546,15 @@ describe('createCliActionExecutor', () => {
       idOrPrefix: 'sess-rich',
       message: 'Hello rich session',
     }));
+    const exactMachineReads = mockAxiosGet.mock.calls
+      .filter(([url]) => new URL(url).pathname === '/v1/machines/machine-1');
+    expect(exactMachineReads.map(([, options]) => options?.headers?.Accept)).toEqual([
+      'application/json;happier-machine-projection=host-facts',
+      undefined,
+    ]);
+    const capabilityReads = mockAxiosPost.mock.calls.filter(([url, body]) =>
+      new URL(url).pathname === '/v1/machines/read-batch' && body.machineIds?.includes('machine-1'));
+    expect(capabilityReads).toHaveLength(0);
   });
 
   it('rejects session-agent session.permission_mode.set escalation before transport dispatch', async () => {
