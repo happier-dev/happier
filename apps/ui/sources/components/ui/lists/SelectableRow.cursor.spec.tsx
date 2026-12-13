@@ -89,9 +89,7 @@ describe('SelectableRow (web cursor)', () => {
     const styleFn = styleSource?.props.style;
     expect(typeof styleFn).toBe('function');
 
-    const resolved = styleFn({ pressed: false });
-    const styles = Array.isArray(resolved) ? resolved : [resolved];
-    expect(styles.some((s: any) => s && typeof s === 'object' && s.cursor === 'not-allowed')).toBe(true);
+    expect(flattenStyle(styleFn({ pressed: false })).cursor).toBe('not-allowed');
   });
 });
 

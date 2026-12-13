@@ -129,9 +129,30 @@ vi.mock('@/auth/context/AuthContext', () => ({
     }),
 }));
 
-vi.mock('@/components/account/auth/useAuthEntryOptions', () => ({
-    useAuthEntryOptions: () => authEntryOptionsState.current,
-}));
+// Welcome's one observation pairs the Home's options with the sign-in service they select. Only the Home's options
+// are the boundary here: the service entry below is the real owner, fed the target those options name.
+vi.mock('@/components/account/auth/useAuthEntryOptions', async () => {
+    const { useAccountServiceEntryOptions } = await import('@/components/account/auth/useAccountServiceEntryOptions');
+    return {
+        useAuthEntryOptions: () => authEntryOptionsState.current,
+        useWelcomeAuthEntryOptions: () => {
+            const authEntryOptions = authEntryOptionsState.current;
+            const accountServiceEntry = useAccountServiceEntryOptions(authEntryOptions.requestedHomeTarget
+                ? {
+                    kind: 'home',
+                    target: authEntryOptions.requestedHomeTarget,
+                    policy: authEntryOptions.signInServicePolicy,
+                    selfService: {
+                        endpointUrl: authEntryOptions.serverUrlForCopy,
+                        expectedServerIdentityId: authEntryOptions.observedHomeServerIdentityId,
+                        ...authEntryOptions.homeTransport,
+                    },
+                }
+                : { kind: 'none' });
+            return { authEntryOptions, accountServiceEntry, showSelectedSignInService: () => {} };
+        },
+    };
+});
 
 vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: (featureId: string, scope?: unknown) => ({

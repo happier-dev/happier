@@ -635,13 +635,14 @@ describe('DesktopActivityOverlayRoute', () => {
             expect(camera.findByTestId('desktop-activity-overlay-notch-seam')).not.toBeNull();
         });
 
-        it('adds the foot band and bottom-left seam only once the panel is open', async () => {
+        it('adds the rim only once the panel is open, which on light replaces the foot band', async () => {
             const screen = await renderRoute(createWindowState());
             expect(screen.findByTestId('desktop-activity-overlay-notch-foot')).toBeNull();
             expect(screen.findByTestId('desktop-activity-overlay-notch-rim')).toBeNull();
             await act(async () => { screen.pressByTestId('desktop-activity-overlay-collapsed'); });
             await flushHookEffects();
-            expect(flat(screen.findByTestId('desktop-activity-overlay-notch-foot')?.props.style).height).toBe(32);
+            // A floating role on the light top rim drops its bottom finish band (owner 2026-12-11, 79ae37ff05c).
+            expect(screen.findByTestId('desktop-activity-overlay-notch-foot')).toBeNull();
             expect(screen.findByTestId('desktop-activity-overlay-notch-rim')).not.toBeNull();
         });
 

@@ -81,17 +81,21 @@ describe('SelectionListVirtualizedSection focus parity (F4)', () => {
         scrollToIndex.mockClear();
         const { SelectionListVirtualizedSection } = await import('../SelectionListVirtualizedSection');
 
+        const { SelectionListExplicitRowFocusContext } = await import('../SelectionListOptionStateContext');
         const section = makeSection(60);
+        // The keyboard cursor paints only once the keyboard has put it on a row (U8 R2 E5), which the list owner provides.
         const screen = await renderScreen(
-            <SelectionListVirtualizedSection
-                section={section}
-                stepId="root"
-                rootTestID="sl"
-                selectedOptionIds={new Set<string>()}
-                focusedOptionId="opt-25" scrollTargetOptionId="opt-25"
-                onSelect={() => {}}
-                onPushStep={() => {}}
-            />,
+            <SelectionListExplicitRowFocusContext.Provider value>
+                <SelectionListVirtualizedSection
+                    section={section}
+                    stepId="root"
+                    rootTestID="sl"
+                    selectedOptionIds={new Set<string>()}
+                    focusedOptionId="opt-25" scrollTargetOptionId="opt-25"
+                    onSelect={() => {}}
+                    onPushStep={() => {}}
+                />
+            </SelectionListExplicitRowFocusContext.Provider>,
         );
 
         // Focus is visual state; selection remains the semantic row state

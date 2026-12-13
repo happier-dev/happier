@@ -64,7 +64,7 @@ it('drops a detail line whose only placed part is a spacer', async () => {
     const lines = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
         screen.root.findByType(CollectionRowContent).props.lines?.map((line: { key: string }) => line.key);
     const empty = await renderScreen(<SessionRowLayoutBody layout={layout} density="compact" title={null} />);
-    expect(lines(empty)).toBeUndefined();
+    expect(lines(empty)).toEqual([]);
     const withBranch = await renderScreen(<SessionRowLayoutBody layout={layout} density="compact" title={null}
         parts={{ branch: 'main' }} />);
     expect(lines(withBranch)).toEqual(['bottom']);

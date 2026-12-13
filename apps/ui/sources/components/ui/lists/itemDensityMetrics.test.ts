@@ -113,7 +113,8 @@ describe('menu row metrics', () => {
         // that render through `SelectableRow` sat at 16 on 36. One concept, two sizes, decided by
         // which component the call site happened to reach for.
         const tightestItemGlyph = Math.min(...Object.values(ITEM_ICON_GLYPH_SIZE));
-        const tightestItemBox = Math.min(...Object.values(ITEM_ICON_BOX_SIZE));
+        // A compact row's glyph column is the collection list's own (14 on web), not an Item settings-row scale.
+        const tightestItemBox = Math.min(...Object.entries(ITEM_ICON_BOX_SIZE).filter(([density]) => density !== 'compact').map(([, box]) => box));
         expect(MENU_ROW_METRICS.iconGlyphSizePx).toBeLessThanOrEqual(tightestItemGlyph);
         expect(MENU_ROW_METRICS.iconBoxSizePx).toBeLessThanOrEqual(tightestItemBox);
     });

@@ -141,7 +141,7 @@ describe('SelectableMenuResults (React Native Web Pressable)', () => {
             });
             const projects = container.querySelector('[data-testid="dropdown-option-projects"]');
             const recent = container.querySelector('[data-testid="dropdown-option-recent"]');
-            expect(projects?.getAttribute('role')).toBe('radio');
+            expect(projects?.getAttribute('role')).toBe('menuitemradio');
             expect(projects?.getAttribute('aria-checked')).toBe('true');
             expect(recent?.getAttribute('aria-checked')).toBe('false');
         } finally {
@@ -169,7 +169,7 @@ describe('SelectableMenuResults (React Native Web Pressable)', () => {
                 />);
             });
             const toggle = container.querySelector('[data-testid="dropdown-option-dont-pause"]');
-            expect(toggle?.getAttribute('role')).toBe('checkbox');
+            expect(toggle?.getAttribute('role')).toBe('menuitemcheckbox');
             expect(toggle?.getAttribute('aria-checked')).toBe('false');
         } finally {
             await act(async () => { root.unmount(); });
