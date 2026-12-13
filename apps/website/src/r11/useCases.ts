@@ -200,7 +200,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Run the changes side by side',
-                detail: 'Start the other two changes the same way. Each runs in its own worktree, so branches never collide, and My work shows them side by side. A session can also hand parts to other agents and bring their results together.',
+                detail: 'Start the other two changes the same way. Each runs in its own worktree, so branches never collide, and My work shows them side by side. A session can also hand parts to other agents and bring their results together. File related sessions under a Section such as Release, or start them in a folder inside their Project.',
                 featureSlug: '/features/agents',
                 featureLabel: 'Agents & subagents',
                 shot: {
@@ -901,7 +901,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Start the session on an online machine',
-                detail: 'Open New Session on your phone, choose the devbox that is online and the checkout-web repository, and describe the fix. The session runs on the machine, not the phone.',
+                detail: 'Open New Session on your phone, choose the devbox that is online and the checkout-web repository, and describe the fix. Choose a folder under Where it’s listed so you can find the session again from your phone. The session runs on the devbox.',
                 featureSlug: '/features/mobile',
                 featureLabel: 'Mobile & tablet',
                 shot: {

@@ -694,7 +694,7 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 const organizeHTML = () => `<div class="ssx__info ssx__info--wide" data-quiet>
     <h3>Choose how much detail you see, and keep a long list in order</h3>
-    <p>Show each tool call as its name, a one-line summary or full detail. Pin, tag and color sessions, and save views as spaces. Your arrangement follows you to your phone.</p>
+    <p>Show each tool call as its name, a one-line summary or full detail. Keep related sessions in nested folders, pin the ones you return to, and save filtered views as spaces. Your arrangement follows you to your phone.</p>
   </div>
   <div class="ssx__duo">
     <div class="sx-tlw" data-tl data-level="1">
@@ -1809,8 +1809,8 @@ export default {
           text: 'Pin the sessions you keep coming back to, tag them across projects, give a project or a single session a color, and save filtered views as spaces. The arrangement you build on your laptop is the one you see on your phone.',
           points: [
             '<b>Choose what each row shows.</b> Pick a preset or arrange row fields in View options.',
-            '<b>Sections without moving work.</b> Filing a session changes your list, not where it runs.',
-            '<b>Removing never loses sessions.</b> They move up to the parent; deleting a tag leaves sessions alone.',
+            '<b>File work in folders.</b> Nest folders under a Section or a Project. Drag a session in, use Move to, or choose Where it’s listed before sending.',
+            '<b>Keep the work when you remove a folder.</b> Its contents move up a level. Archive all sessions covers the whole branch.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
           ],
           pic: {

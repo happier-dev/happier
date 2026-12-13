@@ -3,45 +3,55 @@ title: Organizing sessions
 description: Folders, tags, pins, colors and multi-select — how to keep a long session list navigable, and what carries across your devices.
 ---
 
-Once you are running more than a handful of sessions, the list becomes the
-problem. Happier gives you four ways to impose order on it, and all four are
-stored on the server, so the arrangement you build on your laptop is the one you
-see on your phone.
+File sessions under Sections and folders, then use spaces, tags, pins, and
+colors to find the work you need. Your arrangement syncs across the devices
+signed in to the same Account on the same Home.
 
-Folder-based clients have folders on by default, unless their server operator
-has disabled `sessions.folders`. The 0.3 development section model below uses
-the server's ordinary Sessions availability, with no separate folder switch.
+## Sections and folders
 
-## Sections in 0.3 development
+A **Section** is a root folder in your Sessions list. Use a Section for work
+that spans Projects or machines. Open its menu and choose **New folder** to add
+a folder, then repeat from that folder’s menu to add another level. Drag a
+folder to reorder it among its siblings or move it under another folder.
 
-The unreleased 0.3 organization model uses named, icon-bearing sections across
-an Account on one Home. A section can hold sessions from different projects and
-machines. Filing a session changes your arrangement, not its directory or where
-it runs. Two Homes keep separate sections even when their names match. To file
-a session, open its row menu and choose **Move to section**.
+Use **New folder** in a Project group to make a folder for that Project. Its
+subfolders share the same Project. The list refuses a move there from another
+Project. Filing changes where a session appears in your list. The session keeps
+its Project, directory, and machine.
 
-Existing folder identities, names and assignments carry into sections. Nested
-folder data remains readable without rewriting private content. A locked name
-stays unavailable with its membership intact; it does not turn into an empty
-section you can overwrite.
+### Move sessions and start work in a folder
 
-Removing a section keeps every session and every child section. Its own sessions
-and direct legacy children move to its parent; removing a root section returns
-its own sessions to their projects. Archive all uses exact section membership,
-including sessions outside the loaded list, and reports failed or unknown
-outcomes separately. These are different operations: removal changes your
-organization, while archive changes the member sessions.
+- Drag a session onto a folder, or open the session’s row menu and use the
+  **Move to section** command. Choose a destination in the folder tree and
+  confirm the move. Select several sessions to move them together.
+- To start work in a folder, open its menu and choose **New session here**.
+  The composer shows the destination under **Where it’s listed**. You can also
+  choose a folder there before sending an ordinary new session.
+- To file a Workflow, open its row menu in the Workflows library and choose
+  its destination. A Workflow can sit in a Section or a folder inside it.
 
-An acknowledged move can offer Undo. Undo checks the current assignment first,
-so it preserves a move made since that acknowledgement. A write with an unknown
-outcome offers no Undo. A section chosen before a new session starts remains
-selected when you change machine or directory within the same Account; changing
-Home or Account requires that selection to be checked again.
+Folders retain their nesting when you upgrade from 0.2. If a folder’s former
+parent is missing or archived, the folder appears at the top of its group so
+you can move it again.
 
-This describes 0.3 development source, not a released-client availability claim.
-A 0.3 client connected to an older 0.2 Home still encounters that Home's recursive
-folder removal, which can remove nested folder definitions too. Upgrade the Home
-to obtain nonrecursive section removal.
+### Remove or archive a folder’s contents
+
+Removing a folder moves its direct sessions and child folders up one level.
+When you remove a Section, its direct sessions return to their Projects and
+its child folders become Sections. Review what will move in the confirmation.
+
+**Archive all sessions** archives the sessions in the folder and all of its
+subfolders, including sessions outside the current view. The confirmation shows
+the scope. If some sessions could not be archived, check the reported results
+before trying again.
+
+### Ask an Agent to file a session
+
+Give the Agent the session and the full destination, for example “File my last
+session under Release / Hotfixes.” A full path distinguishes folders with the
+same name. The Agent can list folders to find that path and file the session
+using the same Project rule as the picker. Use **Undo** on an acknowledged move
+while the session is still at that destination.
 
 ## Saved spaces in 0.3 development
 
@@ -80,32 +90,11 @@ remain unavailable rather than becoming an authoritative zero or a match.
 These interfaces are still being integrated in development source; this is not
 a released-client availability claim.
 
-## Folders
-
-Folders group sessions the way directories group files, and they nest.
-
-- Create, rename, move and delete them, and nest one inside another.
-- Assign a session by dragging it onto a folder, or through the session's
-  context menu.
-- Drag a session onto the workspace root to take it out of a folder without
-  putting it in another.
-- Focus a folder to see only its contents, with breadcrumbs back out.
-- Collapse folders you are not working in.
-
-**Deleting a folder does not delete its sessions.** They move up to the parent
-folder, or to the workspace root if the folder was top level. There is no
-variant that discards the contents, which is deliberate — a mis-click on a
-folder should never lose work.
-
-Drag and drop works the same way on web, iOS and Android, including
-drag-scrolling when the target is off screen. If the server rejects a change
-you made while offline, the move rolls back rather than silently diverging.
-
 ## Tags
 
-Tags cut across folders. A session lives in exactly one folder but can carry
-several tags, so tags are the right tool for a state or a theme that spans
-projects — `needs-review`, `flaky`, `customer-x`.
+Tags cut across Sections and folders. A session can carry
+several tags for states or themes that span projects, such as
+`needs-review`, `flaky`, or `customer-x`.
 
 Filter by one tag or several at once. Deleting a tag removes it from every
 session that carried it and leaves the sessions alone.
