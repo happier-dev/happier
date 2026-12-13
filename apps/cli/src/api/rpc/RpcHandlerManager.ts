@@ -1333,7 +1333,7 @@ export class RpcHandlerManager {
                     return { authorization, invocation: opened.invocation };
                 };
                 nextPhase('requester_preparation');
-                const prepared = await timeWebLatencyPhase('machineRpc.requesterPreparation', () => protectedRequester
+                const prepared = await timeWebLatencyPhase('machineRpc.requesterPreparation', async () => protectedRequester
                     ? openProtectedInvocation() : this.prepareRequesterAccountContext!({ authorization: callerInputAuthorization!,
                     purpose: finitePreparation && installation && preparationRequest?.success
                         ? { kind: 'workspace_sync_prepare', controller: { machineId: this.scopePrefix, installationId: installation.installationId },
