@@ -48,6 +48,7 @@ import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModa
 type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
 type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
 type ComparisonDocument = Document | Readonly<{ yaml: string }>;
+type ReadComparisonFile = (options?: Readonly<{ afterSaveConflict?: boolean }>) => Promise<ComparisonDocument | null>;
 
 export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
@@ -105,16 +106,21 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [attempt, lifetime, seed]);
-    const save = async (definition?: WorkflowDefinitionV1, upgradeLegacy = false) => {
+    const save = async ({ definition, upgradeLegacy = false, compareConflict }: Readonly<{
+        definition?: WorkflowDefinitionV1;
+        upgradeLegacy?: boolean;
+        compareConflict?: () => void;
+    }> = {}) => {
         if (!baseline || saving.current || !isCurrent()) return false;
         if (upgradeLegacy && baseline.editability?.issue.code !== 'legacy_run_when_requires_save') return false;
         if (definition && baseline.editability !== undefined) return false;
         saving.current = true;
         setPending(true);
+        let value = yaml;
         try {
             await editor.current?.flushPendingChange();
             if (!isCurrent()) return false;
-            const value = editor.current?.getValue() ?? yaml;
+            value = editor.current?.getValue() ?? yaml;
             const result = await saveRepositoryWorkflowEditorDefinition({ ...seed, accountLifetime: lifetime,
                 expectedHash: baseline.digest, content: definition ? { definition } : { yaml: value },
                 changed: upgradeLegacy || (definition ? visualDirty : value !== baseline.yaml) });
@@ -133,7 +139,14 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             setRun(false);
             return true;
         } catch (error) {
-            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
+            if (isCurrent()) {
+                const problem = resolveRepositoryWorkflowProblem(error);
+                setFailure(problem);
+                if (problem.code === 'currentness_conflict' && !upgradeLegacy) {
+                    if (compareConflict) compareConflict();
+                    else void compareYamlWithFile(value, { afterSaveConflict: true });
+                }
+            }
             return false;
         } finally {
             saving.current = false;
@@ -162,7 +175,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         retry();
     };
     /** The file as it is on disk now, for comparing an unsaved draft with it (never adopted as the baseline). */
-    const readFile = async (): Promise<ComparisonDocument | null> => {
+    const readFile: ReadComparisonFile = async (options) => {
         if (!isCurrent()) return null;
         try {
             const current = await getRepositoryWorkflow({ ...seed, accountLifetime: lifetime });
@@ -173,15 +186,14 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             if (details && typeof details === 'object' && 'yaml' in details && typeof details.yaml === 'string') {
                 return { yaml: details.yaml };
             }
-            setFailure(resolveRepositoryWorkflowProblem(error));
+            if (!options?.afterSaveConflict) setFailure(resolveRepositoryWorkflowProblem(error));
             return null;
         }
     };
-    // The YAML editor's draft is text, so its comparison with the file is the text comparison.
-    const compareYamlWithFile = async () => {
-        const current = await readFile();
+    const compareYamlWithFile = async (localYaml: string, options?: Parameters<ReadComparisonFile>[0]) => {
+        const current = await readFile(options);
         if (current === null) return;
-        showTextComparison({ oldText: current.yaml, newText: editor.current?.getValue() ?? yaml, filePath: path,
+        showTextComparison({ oldText: current.yaml, newText: localYaml, filePath: path,
             subtitle: t('workflows.destination.repository.compareFileSubtitle') });
     };
     // The route lends a non-current lifetime only while the same Account's credential is being rechecked, so
@@ -212,11 +224,12 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-legacy-read-only"
                 title={t(`workflows.issue.${baseline.editability.issue.code}`)}
                 action={baseline.editability.issue.code === 'legacy_run_when_requires_save'
-                    ? { label: t('common.save'), disabled, onPress: () => { void save(undefined, true); } }
+                    ? { label: t('common.save'), disabled, onPress: () => { void save({ upgradeLegacy: true }); } }
                     : { label: t('workflows.destination.repository.yaml'), disabled, onPress: switchMode }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
-        onSave={save} onRun={() => { if (isCurrent()) setRun(true); }}
+        onSave={(definition, compareConflict) => save({ definition, compareConflict })}
+        onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
             { id: 'yaml', title: t('workflows.destination.repository.yaml'), disabled: dirty || disabled, onSelect: switchMode },
             ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
@@ -232,7 +245,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             {baseline ? <>
                 {!run ? <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.compareFile')}
                     testID="workflow-repository-editor:compare-file" disabled={!yamlDirty || !authorized}
-                    onPress={() => { void compareYamlWithFile(); }} /> : null}
+                    onPress={() => { void compareYamlWithFile(editor.current?.getValue() ?? yaml); }} /> : null}
                 <RoundButton size="small" display="inverted" title={t(run ? 'common.back' : 'workflows.start.start')}
                     testID="workflow-repository-editor:run" disabled={disabled || dirty} onPress={() => { if (isCurrent()) setRun(!run); }} />
                 {!run ? <>
@@ -266,16 +279,16 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     pending: boolean;
     authorized: boolean;
     setDirty: (dirty: boolean) => void;
-    onSave: (definition: WorkflowDefinitionV1) => Promise<boolean>;
+    onSave: (definition: WorkflowDefinitionV1, compareConflict: () => void) => Promise<boolean>;
     onRun: () => void;
-    readFile: () => Promise<ComparisonDocument | null>;
+    readFile: ReadComparisonFile;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
     const [baseline] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
         draftId: props.seed.workflow, name: props.title, definition: props.baseline.document.definition,
     }));
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(baseline));
-    const validation = React.useRef<WorkflowDraftValidation | null>(null);
+    const readValidation = React.useRef<(() => WorkflowDraftValidation) | null>(null);
     const [selected, setSelected] = React.useState<string | null>(null);
     const isPhone = useDeviceType() === 'phone';
     const [view, setView] = React.useState<WorkflowEditorView>(() => resolveDefaultWorkflowEditorView(isPhone));
@@ -285,11 +298,11 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [comparison, setComparison] = React.useState<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>(null);
     useWorkflowDraftComparison({ comparison, title: t('workflows.destination.repository.compareFile'),
         testIDPrefix: 'workflow-repository-editor', onRequestClose: () => setComparison(null) });
-    const compareWithFile = useEventCallback(async () => {
-        const current = await props.readFile();
+    const compareWithFile = useEventCallback(async (options?: Parameters<ReadComparisonFile>[0]) => {
+        const current = await props.readFile(options);
         if (current === null) return;
         if (!('document' in current)) {
-            const definition = validation.current?.normalizedDefinition;
+            const definition = readValidation.current?.().normalizedDefinition;
             const yaml = definition
                 ? await serializeWorkflowDocumentYamlV1({ ...props.baseline.document, definition })
                 : (await import('yaml')).stringify({ ...props.baseline.document,
@@ -323,9 +336,12 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         authoringFacts={host.authoringFacts} composerScope={host.composerScope}
         existingSessions={host.existingSessions} sessionOptionsStatus={host.sessionOptionsStatus}
         onRetrySessionOptions={host.retrySessionOptions} onSessionOptionsDemandChange={host.onSessionOptionsDemandChange}
-        onValidationChange={result => { validation.current = result; }}
+        onValidationChange={(_result, readCurrent) => { readValidation.current = readCurrent; }}
         onSave={props.dirty && editable ? () => {
-            if (validation.current?.valid && validation.current.normalizedDefinition) void props.onSave(validation.current.normalizedDefinition);
+            const validation = readValidation.current?.();
+            if (validation?.valid && validation.normalizedDefinition) {
+                void props.onSave(validation.normalizedDefinition, () => { void compareWithFile({ afterSaveConflict: true }); });
+            }
         } : undefined}
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
         runPending={props.dirty || props.pending || !props.authorized}

@@ -502,7 +502,7 @@ export type WorkflowEditorBodyProps = Readonly<{
      */
     composerSeeds?: readonly AuthoringComposerSeed[];
     /** The page's canonical validation, including the facts only its live composers hold. */
-    onValidationChange?: (validation: WorkflowDraftValidation) => void;
+    onValidationChange?: (validation: WorkflowDraftValidation, readCurrent: () => WorkflowDraftValidation) => void;
     /** Lets a host invoke a page command under the page's own eligibility. */
     commandsRef?: React.Ref<WorkflowEditorCommands | null>;
     /**
@@ -954,16 +954,19 @@ function sameWorkflowValidation(left: WorkflowDraftValidation, right: WorkflowDr
 
 /** A host that gates on validation hears each change before paint. */
 function WorkflowEditorValidationPublisher(props: Readonly<{
-    draftStore: WorkflowEditorDraftStore; readValidation: ReadWorkflowEditorValidation; onValidationChange: (validation: WorkflowDraftValidation) => void;
+    draftStore: WorkflowEditorDraftStore;
+    readValidation: ReadWorkflowEditorValidation;
+    onValidationChange: NonNullable<WorkflowEditorBodyProps['onValidationChange']>;
 }>) {
     const validation = useWorkflowEditorSelector(props.draftStore, props.readValidation, sameWorkflowValidation);
+    const readCurrent = useEventCallback(() => props.readValidation(props.draftStore.get()));
     const { onValidationChange } = props;
     const lastPublishedRef = React.useRef<WorkflowDraftValidation | null>(null);
     React.useLayoutEffect(() => {
         if (lastPublishedRef.current !== null && sameWorkflowValidation(lastPublishedRef.current, validation)) return;
         lastPublishedRef.current = validation;
-        onValidationChange(validation);
-    }, [onValidationChange, validation]);
+        onValidationChange(validation, readCurrent);
+    }, [onValidationChange, readCurrent, validation]);
     return null;
 }
 

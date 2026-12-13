@@ -831,6 +831,66 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('opens the repository save-conflict comparison and retains the unsaved draft', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/conflict.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const openingDigest = 'a'.repeat(64);
+        const diskDigest = 'b'.repeat(64);
+        const definition = savedAgentDefinition();
+        const writes: unknown[] = [];
+        let reads = 0;
+        const readBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => {
+                reads += 1;
+                const onDisk = writes.length === 0 ? definition : { ...definition, blocks: [{ ...definition.blocks[0]!, id: 'disk-step' }] };
+                return { workflow, path, digest: writes.length === 0 ? openingDigest : diskDigest, consent: 'review_required',
+                    document: { kind: 'happier.workflow', version: 1, definition: onDisk }, yaml: 'version: 1\n' };
+            },
+        });
+        const writeBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
+            execute: input => {
+                writes.push(input);
+            },
+            failure: () => ({ errorCode: 'currentness_conflict', error: 'currentness_conflict',
+                details: { errorCode: 'hash_mismatch' } }),
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...readBoundary,
+            async handle(url, init) { return await readBoundary.handle(url, init) ?? writeBoundary.handle(url, init); } });
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            const draft = body().props.draftStore.get();
+            const localDraft = { ...draft, blocks: [{ ...draft.blocks[0]!, id: 'local-step' }] };
+            await act(async () => body().props.onChange(localDraft));
+            expect(body().props.onSave).toBeTypeOf('function');
+            await act(async () => body().props.onSave());
+            await waitForHomeGovernance(() => expect({ writes: writes.length,
+                refusal: screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error').map(card => card.props.reason),
+            }).toMatchObject({ writes: 1 }));
+            expect(writes[0]).toMatchObject({ workflow, expectedHash: openingDigest, definition: { blocks: [{ id: 'local-step' }] } });
+            await waitForHomeGovernance(() => expect(screen.root.findAll(node =>
+                node.props.testID === 'workflow-repository-editor-comparison-sheet').length).toBeGreaterThan(0));
+            expect(reads).toBe(2);
+            expect(body().props.draftStore.get()).toEqual(localDraft);
+            expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     beforeEach(async () => {
         routeBoundary.params = {};
         routeBoundary.platform = 'ios';
