@@ -155,7 +155,7 @@ describe('ArtifactsBrowser single-pass classification contract', () => {
     const screen = await renderScreen(element());
     try {
       expect(counters.resolveOrgCalls).toBe(N);
-      artifacts = artifacts.map((row, index) => index === 0 ? { ...row, body: 'Opened body' } : row);
+      artifacts = artifacts.map((row, index) => index === 0 && row.isDecrypted ? { ...row, body: 'Opened body' } : row);
       await screen.update(element());
       expect(counters.resolveOrgCalls).toBe(N + 1);
     } finally { await screen.unmount(); }
