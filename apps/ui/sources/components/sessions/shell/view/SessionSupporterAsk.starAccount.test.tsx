@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { MMKV } from 'react-native-mmkv';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -23,6 +24,7 @@ await loadSyncSingletonForTests();
 const account = createProviderSettingsAccountHarness();
 const { t } = await import('@/text');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
 const { createConstantSessionSurfacePresenceSignal } =
   await import('../sessionSurfacePresence');
 const { publishSessionSupporterAskSignal } =
@@ -239,6 +241,7 @@ it('does not ask again on this device for another Account once the person closed
   await act(async () => {
     first.screen.pressByTestId('session-supporter-ask-close');
   });
+  expect(getPersistenceStorage().getString('ui-state:plan-offer-dismissals-v1:supporter.ask.star')).toBe('true');
   await first.screen.unmount();
   vi.useRealTimers();
   // The same device opens another Account on another Home.
@@ -259,4 +262,30 @@ it('does not ask again on this device for another Account once the person closed
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); });
   expect(second.machineCalls).toHaveLength(0);
   expect(second.screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+});
+
+it('keeps a 0.2 dismissal scoped to the Account that closed the ask', async () => {
+  const accountId = 'star-upgraded-account';
+  const legacy = new MMKV();
+  legacy.set(`supporter.ask.${accountId}.star`, true);
+  const first = await showStarAsk(
+    accountId,
+    { status: 'unstarred', login: 'ada', source: 'github' },
+    { status: 'starred' },
+    { expectCard: false },
+  );
+  await vi.waitFor(() => expect(getPersistenceStorage().getString(`ui-state:plan-offer-dismissals-v1:supporter.ask.${accountId}.star`)).toBe('true'));
+  expect(first.machineCalls).toHaveLength(0);
+  expect(first.screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
+  await first.screen.unmount();
+  vi.useRealTimers();
+  await account.reset();
+
+  const second = await showStarAsk(
+    'star-upgraded-other-account',
+    { status: 'unstarred', login: 'ada', source: 'github' },
+    { status: 'starred' },
+  );
+  expect(second.machineCalls.map((call) => call.actionId)).toEqual([GITHUB_STAR_STATUS_ACTION_ID_V1]);
+  await second.screen.unmount();
 });

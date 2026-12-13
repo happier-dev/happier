@@ -1,5 +1,3 @@
-import { MMKV } from 'react-native-mmkv';
-
 import {
   GITHUB_STAR_ACTION_ID_V1,
   GITHUB_STAR_STATUS_ACTION_ID_V1,
@@ -13,6 +11,7 @@ import { log } from '@/log';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
+import { rememberSupporterAskCloseOnDevice, type SupporterAsk } from '@/sync/domains/state/planOfferDismissalUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isMachineCustodyRefusal } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -23,24 +22,11 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
  * Plans & Supporters both read the Machine's status, star as the account they were shown, and
  * record the close here.
  */
-export type SupporterAsk = 'star' | 'supporter_prompt';
 export type GithubStarAnswer =
   | Readonly<{ status: 'starred' }>
   | Extract<GithubStarStatusResultV1, { status: 'unstarred' }>;
 
 const execute = createFrontDoorActionExecute();
-let markers: MMKV | undefined;
-
-// A close is the person's answer on this device, whichever Home or Account they open next.
-function markerKey(ask: SupporterAsk) {
-  return `supporter.ask.${ask}`;
-}
-
-/** This device's record of closed asks; throws where device storage is unavailable. */
-export function isSupporterAskClosedOnDevice(ask: SupporterAsk): boolean {
-  markers ??= new MMKV();
-  return markers.getBoolean(markerKey(ask)) === true;
-}
 
 function actionContext({ scope }: ActiveServerAccountScopeLifetime) {
   return {
@@ -55,8 +41,7 @@ export async function closeSupporterAsk(
   ask: SupporterAsk,
 ) {
   try {
-    markers ??= new MMKV();
-    markers.set(markerKey(ask), true);
+    rememberSupporterAskCloseOnDevice(ask);
   } catch {
     log.log('Unable to save supporter ask close on this device');
   }

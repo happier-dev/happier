@@ -10,7 +10,7 @@ export function usesVolatileBrowserStorage(): boolean {
     return isDemoRuntimeInstalled() || isEmbedWindowContext();
 }
 
-type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'delete' | 'getAllKeys' | 'clearAll'> & {
+type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'getBoolean' | 'delete' | 'getAllKeys' | 'clearAll'> & {
     trim?: () => void;
 };
 
@@ -40,6 +40,10 @@ function createMemoryStorage(): PersistenceStorage {
         getString: (key) => {
             const value = values.get(key);
             return typeof value === 'string' ? value : undefined;
+        },
+        getBoolean: (key) => {
+            const value = values.get(key);
+            return typeof value === 'boolean' ? value : undefined;
         },
         delete: (key) => { values.delete(key); },
         getAllKeys: () => Array.from(values.keys()),
@@ -87,6 +91,7 @@ function wrapPersistenceStorage(storage: MMKV, options: Readonly<{ measure: bool
             });
             return value;
         },
+        getBoolean: (key) => storage.getBoolean(key),
         delete: (key) => {
             if (!hasStoredKey(storage, key)) return;
             storage.delete(key);

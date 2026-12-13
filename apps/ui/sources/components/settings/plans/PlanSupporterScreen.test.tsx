@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AccountPlanResponseV1, PlanDefinitionV1 } from '@happier-dev/protocol';
+import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -14,6 +14,8 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
@@ -239,6 +241,43 @@ describe('PlanSupporterScreen', () => {
     afterEach(() => {
         Platform.OS = platformOS;
         resetRuntimeFetch();
+    });
+
+    it('honors a stored Backup Vault offer dismissal for its exact checkout', async () => {
+        const accountId = 'vault-offer-dismissal-account';
+        const checkoutId = '8e6d11a5-a9e1-4f2c-8d55-300a20f21746';
+        const otherCheckout = '8e6d11a5-a9e1-4f2c-8d55-300a20f21747';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Checkout Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { body: freeOnCloud([]) });
+        const reads: string[] = [];
+        for (const id of [checkoutId, otherCheckout]) {
+            homes.answer(serverId, BACKUP_VAULT_CHECKOUT_EMAIL_PATH.replace(':checkoutId', id), { select: () => {
+                reads.push(id);
+                return { body: { email: null } };
+            } });
+        }
+        const key = `ui-state:plan-offer-dismissals-v1:vault-checkout-email-offered:${serverAccountScopedResourceKey({ accountId, serverId }, checkoutId)}`;
+        getPersistenceStorage().set(key, 'true');
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} vaultCheckoutId={checkoutId} />);
+            await flush();
+            await screen.update(<PlanSupporterScreen plans supporter={false} vaultCheckoutId={otherCheckout} />);
+            await vi.waitFor(() => expect(reads).toContain(otherCheckout));
+            expect(reads).toEqual([otherCheckout]);
+            await screen.unmount();
+        } finally {
+            getPersistenceStorage().delete(key);
+            binding.dispose();
+        }
     });
 
     it('opens the selected Backup Vault offer from the account catalog in the browser', async () => {

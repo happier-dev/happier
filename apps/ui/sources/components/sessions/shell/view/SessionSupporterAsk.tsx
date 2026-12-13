@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 
-import { closeSupporterAsk, isSupporterAskClosedOnDevice, readGithubStarStatus, starHappierOnGitHub } from '@/components/plans/githubStar/githubStarFlow';
+import { closeSupporterAsk, readGithubStarStatus, starHappierOnGitHub } from '@/components/plans/githubStar/githubStarFlow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -18,6 +18,7 @@ import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pen
 import { subscribeSessionSupporterAskSignal } from '@/sync/domains/session/realtime/sessionSupporterAskSignal';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { isSupporterAskClosedOnDevice } from '@/sync/domains/state/planOfferDismissalUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { tracking } from '@/track';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
@@ -93,7 +94,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
             if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'supporter') !== true) return;
 
             try {
-                if (isSupporterAskClosedOnDevice('supporter_prompt')) return;
+                if (isSupporterAskClosedOnDevice('supporter_prompt', lifetime.scope.accountId)) return;
             } catch {
                 return;
             }
@@ -111,7 +112,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 },
                 prepare: async (signal) => {
                     const due = await fetchSupporterAsk(signal);
-                    if (!due || signal.aborted || isSupporterAskClosedOnDevice(due)) return null;
+                    if (!due || signal.aborted || isSupporterAskClosedOnDevice(due, lifetime.scope.accountId)) return null;
                     if (due === 'supporter_prompt') return { kind: due };
                     const result = await readGithubStarStatus(lifetime, machineId, signal);
                     if (signal.aborted) return null;
