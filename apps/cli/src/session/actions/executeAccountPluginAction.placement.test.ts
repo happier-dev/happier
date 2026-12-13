@@ -898,3 +898,116 @@ it('keeps a plugin caller’s requested schema section through its bound Machine
             schemaSection: { path: '/outputSchema/definitions/value', schema: { type: 'string' } } } });
     } finally { await fixture.dispose(); }
 });
+
+it('replays a same-Account Workflow policy approval for an Account-target contributed Action in the Account runtime without falling through to Machine dispatch', async () => {
+    const accountId = 'workflow-account-replay-owner';
+    const serverId = 'workflow-account-replay-home';
+    const machineId = 'workflow-account-replay-machine';
+    const endpoint = 'http://workflow-account-replay.test';
+    const app = fastify();
+    const authored = await registerAuthoredAccountActionRelease(app, accountId);
+    const action = { pluginId: authored.pluginId, localId: 'echo' };
+    const settings = setActionApprovalOverride({
+        settings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        actionId: 'action.invoke',
+        surface: 'agent',
+        approvalRequired: true,
+    });
+    registerAccountHomeHttp(app, { accountId, serverId, settings: { actionsSettingsV1: settings } });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    const machineFixture = await createAuthoredAdmittedPluginRuntimeFixture({
+        coldStart: true,
+        plugins: [{
+            manifest: createPluginManifestV2Fixture({
+                id: authored.pluginId,
+                contributes: {
+                    actions: [{
+                        id: 'echo', title: 'Echo', scopes: ['global'], surfaces: ['agent', 'cli'],
+                        dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+                        inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+                        resultSchema: { type: 'object', properties: { key: { type: 'string' }, surface: { type: 'string' } }, required: ['key', 'surface'] },
+                    }],
+                },
+            }),
+            files: { 'daemon.mjs': 'export function activate() {}' },
+        }],
+    });
+    try {
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const credentials: StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
+        const list = createCommittedContributedActionDefinitionLister({
+            tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: machineFixture.controller }),
+        });
+        const executor = createCliActionExecutor({
+            token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
+            runtimeActionMachineId: machineId,
+            pluginActionExecutionOwner: 'current_process',
+            accountPluginActions: true,
+            listContributedActionDefinitions: list,
+            invokeContributedAction: createCommittedContributedActionInvoker({
+                acquireRuntimeRegistryLease: () => machineFixture.controller.acquireRuntimeRegistry(),
+            }),
+            isApprovalExecutionOriginCurrent: async () => true,
+        });
+        const workflowContext = {
+            surface: 'agent' as const,
+            authority: 'account_automation' as const,
+            serverId,
+            serverIdentityId: serverId,
+            runtimeAccountId: accountId,
+            executionRunTargetMachineId: machineId,
+            actionRequestId: 'workflow-step-request-1',
+            actionCaller: {
+                kind: 'workflowRun' as const,
+                runId: 'run-account-replay-1',
+                authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+                authenticatedStarterV1: { requestRef: 'run-account-replay-1', requester: { serverId, accountId } },
+            },
+        };
+        const prepared = await executor.prepare('action.invoke', { action, input: { key: 'from-workflow' } }, workflowContext);
+        expect(prepared.kind).toBe('ready');
+        if (prepared.kind !== 'ready') throw new Error('Expected prepared invocation');
+        const created = await prepared.invocation.run();
+        expect(created, JSON.stringify(created)).toMatchObject({
+            ok: true,
+            result: { kind: 'approval_request_created', actionId: 'action.invoke', artifactId: expect.any(String) },
+        });
+        const artifactId = (created as { ok: true; result: { artifactId: string } }).result.artifactId;
+
+        // Approve and replay through the daemon's approved-replay path (no externalActionExecutionAuthorization).
+        const decided = await executor.execute('approval.request.decide',
+            { artifactId, decision: 'approve' },
+            { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId, runtimeAccountId: accountId });
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+        const replayed = await executor.replayApprovedApprovalRequest({
+            artifactId,
+            callerAuthority: 'present_user',
+        });
+        expect(replayed, JSON.stringify(replayed)).toMatchObject({
+            ok: true,
+            result: {
+                status: 'executed',
+                execution: { ok: true, result: { key: 'from-workflow', surface: 'agent' } },
+            },
+        });
+
+        // Cross-Account refusal: replayAccountPluginAction never borrows the host Account for another runtimeAccountId.
+        const { replayAccountPluginAction } = await import('./executeAccountPluginAction');
+        const crossAccount = await replayAccountPluginAction(
+            { credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint },
+            { action, input: { key: 'foreign' }, context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'other-account' } },
+        );
+        expect(crossAccount).toEqual({
+            matched: true,
+            result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' },
+        });
+    } finally {
+        restore();
+        await app.close();
+        await machineFixture.dispose();
+        resetActiveAccountSettingsSnapshotForTests();
+    }
+});

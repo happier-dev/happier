@@ -244,12 +244,17 @@ export function createCliActionHost(params: CliActionExecutorParams):
       serverIdentityId: params.serverIdentityId,
       readingMachineId: params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId,
       operationContext: params.savedSecretOperationContext, serverHttpBaseUrl: params.serverHttpBaseUrl, isCredentialCurrent: params.isCredentialCurrent }) : undefined);
+  const hasBoundMachineAction = (reference: NonNullable<ReturnType<typeof readPluginActionExecutionReference>>) => {
+    if (!params.invokeContributedAction) return false;
+    const id = formatQualifiedPluginActionId(reference);
+    return params.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id)?.executionPlacement === 'machine';
+  };
   const invokeHostContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.invokeContributedAction
     ?? (params.pluginActionExecutionOwner === 'current_process' ? undefined
       : async (request) => pluginExecutor.invokeContributedAction(request));
   const invokeContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.accountPluginActions
     ? async request => {
-        if (request.context.approvedActionReplay && request.context.externalActionExecutionAuthorization) {
+        if (request.context.approvedActionReplay && !hasBoundMachineAction(request.action)) {
           const { replayAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
           const replay = readRoutedAccountPluginActionResult(await replayAccountPluginAction(params, request));
           if (replay) return replay;
@@ -501,11 +506,6 @@ export function createCliActionHost(params: CliActionExecutorParams):
     },
   );
   const base = harness.executor;
-  const hasBoundMachineAction = (reference: NonNullable<ReturnType<typeof readPluginActionExecutionReference>>) => {
-    if (!params.invokeContributedAction) return false;
-    const id = formatQualifiedPluginActionId(reference);
-    return params.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id)?.executionPlacement === 'machine';
-  };
   const isDetachedAgentAction = (context?: ActionExecutorContext) =>
     context?.surface === 'agent' && context.runtimeRunId !== undefined;
   const executeInCurrentProcess: NonNullable<Parameters<typeof createDaemonPluginActionExecutor>[0]['executeInCurrentProcess']> =

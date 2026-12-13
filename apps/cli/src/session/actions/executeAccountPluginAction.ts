@@ -70,7 +70,12 @@ export function executeAccountPluginAction(params: AccountPluginActionRequest): 
 export function replayAccountPluginAction(host: AccountPluginActionRuntimeRequest['host'],
   invocation: Parameters<AccountActionInvoker>[0]): Promise<CurrentProcessPluginActionExecutionAttempt> {
   const { action, input, context } = invocation;
-  if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return Promise.resolve({ matched: false });
+  const hostAccountId = host.credentials ? readAccountIdFromToken(host.credentials.token) : null;
+  if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+    && typeof context.runtimeAccountId === 'string' && context.runtimeAccountId.length > 0
+    && context.runtimeAccountId !== hostAccountId) {
+    return Promise.resolve({ matched: true, result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' } });
+  }
   return withAccountPluginActionRuntime({ host, actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action, input }, context },
     async (runtime, credentials) => ({
       matched: true, result: await createAccountActionInvoker(runtime, {
