@@ -2010,10 +2010,11 @@ function PluginSurfaceHostMount(props: Readonly<(
         ?? (!hasEmbeddedRendererMount ? readPluginUiAccountExecutableOrigin(descriptor) : null),
     [hasEmbeddedRendererMount, descriptor, targetedBinding]);
     const layoutPresented = useLayoutPresentationActive();
-    // Declarative presentation and embedded renderers already have an admitted
-    // declaration. Their Account Actions and Resources acquire execution on use.
+    // A cold bundled placement carries the declarative renderer's identity and
+    // omits its model. Acquire it only when the surface is presented.
     const needsAccountExecutionDeclaration = !hasEmbeddedRendererMount && accountExecutionOrigin !== null
-        && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb');
+        && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb'
+            || (renderer.kind === 'declarative' && renderer.model === undefined));
     const availabilityReader = useActivePluginAccountAvailabilityReader(mountedPluginId, { exact: true, observeOnly: !layoutPresented });
     const [declarationLoad, setDeclarationLoad] = React.useState<Readonly<{
         reader: PluginAccountAvailabilityReader;

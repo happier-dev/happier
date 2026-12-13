@@ -197,14 +197,41 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const pointlessDeclaration = { ...uiDeclaration, pluginId: pointlessManifest.id, normalizedManifest: pointlessManifest,
         entriesById: projectPluginPortableUiDeclarationsV1(pointlessManifest, [artifactGraph, accountGraph]),
         declaredExecution: { daemonActions: true, contributionPoints: false } };
-    return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [uiDeclaration, pointlessDeclaration].map(declaration => ({
+    const widgetManifest = PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, id: 'happier.cold-widget-fixture', version: manifest.version,
+        displayName: 'Cold widget fixture', runtime: { apiVersion: 1 },
+        contributes: { ui: {
+            renderers: [{ id: 'chart', kind: 'declarative', root: { kind: 'text', text: 'Admitted widget model' } }],
+            views: [{ id: 'chart', container: 'widget', target: { kind: 'app' }, renderer: 'chart',
+                sizeDeclaration: { sizes: ['small'], defaultSize: 'small' }, title: 'Chart' }],
+        } },
+    });
+    const widgetDeclaration = {
+        pluginId: widgetManifest.id, pluginVersion: widgetManifest.version, displayName: 'Cold widget fixture',
+        packageName: '@happier-dev/plugins-cold-widget-fixture',
+        entriesById: projectPluginPortableUiDeclarationsV1(widgetManifest, []),
+        normalizedManifest: widgetManifest, artifactGraphs: [],
+        declaredExecution: { daemonActions: false, contributionPoints: false },
+    };
+    const { projectBundledPluginUiFirstPaintDeclaration } = await import(
+        '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'
+    );
+    const widgetDiscovery = await projectBundledPluginUiFirstPaintDeclaration(widgetDeclaration);
+    return { BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [...[uiDeclaration, pointlessDeclaration].map(declaration => ({
         ...declaration, normalizedManifest: undefined, presentationManifest: declaration.normalizedManifest,
         loadDeclaration: async () => {
             packaged.declarationLoads.push(declaration.pluginId);
             await packaged.declarationRead;
             return declaration;
         },
-    })),
+    })), {
+        ...widgetDiscovery,
+        loadDeclaration: async () => {
+            packaged.declarationLoads.push(widgetDeclaration.pluginId);
+            await packaged.declarationRead;
+            return widgetDeclaration;
+        },
+    }],
         BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [artifactGraph, accountGraph].map((graph, index) => ({
         pluginId: manifest.id, releaseVersion: manifest.version, artifactId: graph.artifactId, tier: graph.tier,
         digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 1 }],
@@ -377,6 +404,53 @@ it('presents a retryable declaration read failure on a cold Account route and ad
             expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending')).toBeNull();
         });
     } finally {
+        read.resolve(undefined);
+        await screen.unmount();
+    }
+});
+
+it('loads the declarative model once when a cold bundled widget is presented', async () => {
+    const pluginId = 'happier.cold-widget-fixture';
+    const placementId = `surfacePlacement:${pluginId}:chart`;
+    const read = createDeferred<void>();
+    packaged.declarationLoads.length = 0;
+    packaged.declarationRead = read.promise;
+    await account.restore({ machines: [], features: enabledPluginFeatures, serverIdentityId: 'srv_bundled_account_page' });
+    const scope = storage.getState().profileScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [],
+    } });
+    const reader = readPluginAccountAvailability(scope);
+    expect(reader.readCurrentAccountExecution(pluginId)).toMatchObject({
+        kind: 'unavailable', code: 'plugin_ui_declaration_pending',
+    });
+    const coldRenderer = reader.readAccountUiProjection()?.surfacePlacementsById[placementId]?.renderer;
+    expect(coldRenderer).toMatchObject({ kind: 'declarative' });
+    expect(coldRenderer).not.toHaveProperty('model');
+    function Widget() {
+        const shell = useAppShellPluginUiProjection(value => value);
+        const placement = shell.pluginUiProjection?.surfacePlacementsById[placementId];
+        return placement ? <PluginSurfacePlacementHost placement={placement} pluginUiProjection={shell.pluginUiProjection}
+            inlineMount={{ role: 'widget', presentation: 'content' }}
+            machineId={null} serverId={scope.serverId} platform="web" projectionInteractionEnabled={shell.interactionEnabled} /> : null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionProvider>
+        <Widget />
+    </AppShellPluginUiProjectionProvider></AppPaneProvider>);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-declarative_model_unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending')).toBeTruthy();
+            expect(packaged.declarationLoads).toEqual([pluginId]);
+        });
+        await act(async () => { read.resolve(undefined); });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-plugin_ui_declaration_pending')).toBeNull();
+            expect(screen.findAllByProps({ children: 'Admitted widget model' })).not.toHaveLength(0);
+        });
+        expect(packaged.declarationLoads).toEqual([pluginId]);
+    } finally {
+        packaged.declarationRead = null;
         read.resolve(undefined);
         await screen.unmount();
     }
