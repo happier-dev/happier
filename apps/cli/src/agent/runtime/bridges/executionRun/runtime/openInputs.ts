@@ -308,6 +308,12 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     modelId?: string;
     modelSelectionSource?: ResolvedExecutionRunChildSelection['modelSelectionSource'];
     modelSelection?: PersonalSessionModelRef | null;
+    /** Matching attached Session metadata, absent when the selected runner differs. */
+    sessionMetadata?: import('@/api/types').Metadata | null;
+    /** Exact prepared Provider descriptor options, absent when Provider applicability is unknown. */
+    providerModelOptions?: readonly Readonly<{ id: string }>[],
+    /** Already-admitted Session projection; Run preserves it through every open. */
+    configuration?: AgentSessionConfigurationSnapshot;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     acpSessionModeId?: string;
     permissionMode: string;
