@@ -9,7 +9,7 @@ import type { TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageBulkSelectedEntryV1 } from '../ui/list/bulkSelectionEntries.js';
 import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
-import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageHandoffStartInputV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
@@ -36,16 +36,17 @@ function sourceFacts(contributions: TriageEntrySessionSourceFactsV1, entryRef: T
 /** Reproject only facts already carried by this press; this never authorizes a fresh provider effect. */
 export function readTriageRetainedEntrySessionFactsV1(
     selected: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }>,
-    inputs: readonly TriageStartEntrySessionInputV1[],
+    inputs: readonly (Pick<TriageHandoffStartInputV1, 'destination'> & Partial<Pick<TriageHandoffStartInputV1, 'entryRef' | 'display' | 'delivery'>>)[],
     contributions: TriageEntrySessionSourceFactsV1 | null,
 ): (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>) | null {
     const key = triageEntryRowKey(selected.entryRef);
-    const input = inputs.find((candidate) => triageEntryRowKey(candidate.entryRef) === key
+    const input = inputs.find((candidate) => (candidate.entryRef !== undefined && triageEntryRowKey(candidate.entryRef) === key)
         || candidate.delivery?.attachments.some((entry) => triageEntryRowKey(entry.entryRef) === key));
     if (input === undefined) return null;
     const attachment = input.delivery?.attachments.find((entry) => triageEntryRowKey(entry.entryRef) === key);
     if (attachment !== undefined && attachment.sourceInstanceId !== selected.sourceInstanceId) return null;
     const display = attachment?.display ?? input.display;
+    if (display === undefined) return null;
     const materialization = input.destination.kind === 'new' ? input.destination.materialization : undefined;
     const preparation = materialization?.kind === 'reviewWorkspace' ? materialization.request : undefined;
     if (preparation !== undefined && preparation.instance.instance.sourceInstanceId !== selected.sourceInstanceId) return null;

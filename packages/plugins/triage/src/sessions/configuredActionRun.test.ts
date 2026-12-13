@@ -1839,14 +1839,17 @@ describe('configured action execution through the shared Session owner', () => {
                 }
                 effects.push(triageBoundaryActionId(id));
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', appliesTo: ['pullRequest'], workspaceMode: 'pull_request' }] };
-                if (triageBoundaryActionId(id) === 'entries/reobserve-v1') return { kind: 'observed', entryRef: selected.entryRef,
+                if (triageBoundaryActionId(id) === 'entries/reobserve-v1') {
+                    if (sourceWithdrawn) return { kind: 'unavailable' };
+                    return { kind: 'observed', entryRef: selected.entryRef,
                     observation: { sourceInstanceId: selected.sourceInstanceId, observedAtMs: 1, outcome: { kind: 'present', locator,
                         snapshot: testkitSnapshot({ reviewRevision: { baseSha: TESTKIT_OBSERVED_REVISION.baseSha, headSha: TESTKIT_OBSERVED_REVISION.headSha,
                             nativeRevision: TESTKIT_OBSERVED_REVISION.nativeRevision } }), viewer: testkitViewer(), repository: sourceRepository } } };
+                }
                 if (triageBoundaryActionId(id) === 'entries/read-detail-v1') return { kind: 'read', instance: testkitConfiguredInstance(), linkedSessions: [] };
                 if (triageBoundaryActionId(id) === TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1) {
                     expect(value).toMatchObject({ session: { serverId: 'server-a', sessionId: 'session-a' }, entryRef: selected.entryRef });
-                    return { kind: 'verified', checkout: acceptedWorkspace.checkout };
+                    return sourceWithdrawn ? { kind: 'unavailable' } : { kind: 'verified', checkout: acceptedWorkspace.checkout };
                 }
                 if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
                 if (id === 'session.message.send') {

@@ -51,29 +51,19 @@ export function createTriageRunConfiguredActionHandler() {
                 seenSelected.add(key);
                 return true;
             });
-            const entries: Array<TriageConfiguredActionRunRequestV1['entries'][number]> = [];
-            if (selected.length > 0) {
-                try {
-                    const sourceContext = await readConfiguredSourceContext(context);
-                    if (context.signal.aborted) return finish({ kind: 'cancelled' });
-                    if (sourceContext.targetedContributions === null) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' });
-                    const resolvedFacts = await Promise.all(
-                        selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, sourceContext.targetedContributions!, context.signal)),
-                    );
-                    if (context.signal.aborted) return finish({ kind: 'cancelled' });
-                    for (const facts of resolvedFacts) {
-                        if (facts === null) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' });
-                        entries.push(facts);
-                    }
-                } catch (error) {
-                    if (context.signal.aborted) return finish({ kind: 'cancelled' });
-                    throw error;
-                }
-            }
+            const readEntries = async () => {
+                if (selected.length === 0) return [];
+                const { targetedContributions } = await readConfiguredSourceContext(context);
+                if (context.signal.aborted || targetedContributions === null) return null;
+                const entries = await Promise.all(
+                    selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, targetedContributions, context.signal)),
+                );
+                return entries.every((facts) => facts !== null) ? entries : null;
+            };
             // Only the canonical Action front door supplies these exact targets.
             const resolved = context.sessionTargetsV1;
             return TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredHandoffV1(host, input.handoff, {
-                entries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
+                entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
             }));
         }

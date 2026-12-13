@@ -30,7 +30,7 @@ import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDes
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { startEntrySession, resumeEntrySessionStart, type TriageEntrySessionStartResultV1, type TriageEntrySessionPendingPhaseV1 } from './entrySessionOrchestrator.js';
 import { materializationWorkspaceFacts, type TriageEntrySessionWorkspaceFactsV1, type TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
-import type { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
+import { readTriageRetainedEntrySessionFactsV1, type readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import type { TriageSessionActionInvokerV1, TriageSessionActionIdV1 } from './entrySessionOpen.js';
 import { TriageLinkEntryToSessionActionResultV1Schema, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
@@ -81,7 +81,7 @@ function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
 export async function runTriageConfiguredHandoffV1(
     host: HandoffHost,
     input: TriageSessionHandoffInputV1,
-    options: Readonly<{ entries: HandoffEntries; signal: AbortSignal; session?: ActionSessionAddressV1;
+    options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntries | null>); signal: AbortSignal; session?: ActionSessionAddressV1;
         resumeStart?: TriageConfiguredStartRecoveryV1; mintCreationKey?: () => string }>,
 ): Promise<TriageHandoffRunConfiguredActionResultV1> {
     const finish = (
@@ -103,6 +103,27 @@ export async function runTriageConfiguredHandoffV1(
     };
     const cancellation = { signal: options.signal };
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
+    const selected = input.context.kind === 'entry' ? input.context.entry : undefined;
+    const retained = options.resumeStart?.state.kind === 'handoff' ? options.resumeStart as TriageHandoffStartRecoveryV1 : undefined;
+    const pending = retained?.state.pending;
+    // A null binding records a PR Fix already dispatched through ordinary Session input.
+    // Its pending open means the original checkout and link phases have settled.
+    const retainedDirectFix = selected !== undefined && input.task === 'fix' && input.sessionChoice.kind === 'existing'
+        && retained?.state.input.workspaceMode === 'pull_request' && retained.state.configuredFixWatchBindingId === null
+        && retained.state.uncertainPhase === 'send' && pending?.phase === 'openPending'
+        ? { pending, facts: readTriageRetainedEntrySessionFactsV1(selected, [retained.state.input], null) } : undefined;
+    let entries: HandoffEntries | null;
+    try {
+        entries = retainedDirectFix !== undefined
+            ? retainedDirectFix.facts === null ? null : [{ ...retainedDirectFix.facts, workflowSubject: 'pullRequest' }]
+            : typeof options.entries === 'function' ? await options.entries() : options.entries;
+    } catch (error) {
+        if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
+        throw error;
+    }
+    if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
+    if (entries === null) return unavailable('evidenceInvalid');
+
     let configured: Awaited<ReturnType<typeof resolveTriageConfiguredActionForExecutionV1>>;
     try {
         configured = await resolveTriageConfiguredActionForExecutionV1(host, input.configuredActionId, undefined, cancellation);
@@ -126,11 +147,10 @@ export async function runTriageConfiguredHandoffV1(
     const nativeSubject = healthRead === undefined ? undefined : input.context.kind === 'failure'
         ? triageFailureSubjectEntryV1(input.context.subject) : input.context.kind === 'healthAlert'
             ? triageHealthAlertEntryV1(input.context) : undefined;
-    const selected = input.context.kind === 'entry' ? input.context.entry : undefined;
     const needsEntryIndex = selected !== undefined || input.evidence.some((evidence) => evidence.kind === 'entry' || evidence.kind === 'alertEntry');
     const entriesByKey = needsEntryIndex ? new Map<string, HandoffEntries[number]>() : undefined;
     if (entriesByKey !== undefined) {
-        for (const entry of options.entries) {
+        for (const entry of entries) {
             const key = `${entry.sourceInstance.sourceInstanceId}\u0000${triageEntryRowKey(entry.entryRef)}`;
             if (!entriesByKey.has(key)) entriesByKey.set(key, entry);
         }
@@ -365,7 +385,6 @@ export async function runTriageConfiguredHandoffV1(
     let verifiedReviewWorkspace: true | undefined;
     if (input.sessionChoice.kind === 'existing' && existing === undefined) return unavailable('sessionUnavailable');
     if (options.resumeStart !== undefined && options.resumeStart.state.kind !== 'handoff') return unavailable('scopeMismatch');
-    const retained = options.resumeStart as TriageHandoffStartRecoveryV1 | undefined;
     if (retained !== undefined && (retained.state.handoff.configuredActionId !== input.configuredActionId
         || JSON.stringify(retained.state.handoff) !== JSON.stringify(input)
         || retained.state.input.workspaceMode !== action.workspaceMode
@@ -390,7 +409,7 @@ export async function runTriageConfiguredHandoffV1(
         if (eligibility.kind === 'workspace') {
             const accepted = eligibility.workspace;
             if (suppliedWorkspace !== undefined && !sameWorkspace(suppliedWorkspace, accepted.checkout)) return unavailable('scopeMismatch');
-            if (action.workspaceMode === 'pull_request') {
+            if (action.workspaceMode === 'pull_request' && retainedDirectFix === undefined) {
                 if (primary === undefined || reviewWorkspacePreparation === undefined) return targetUnavailable('existing_session_review_preparation_missing');
                 const verified = TriageVerifyExistingReviewWorkspaceResultV1Schema.safeParse(await host.executeAction(
                     { pluginId: 'happier.triage', localId: TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 }, { v: 1, session: existing,
@@ -411,12 +430,12 @@ export async function runTriageConfiguredHandoffV1(
             || currentAgent.identity.pluginId !== agent.agentTarget.identity.pluginId
             || currentAgent.identity.localId !== agent.agentTarget.identity.localId
             || currentAgent.definitionId !== agent.agentTarget.definitionId)) return unavailable('agentMismatch');
-        if (delivery === 'compose') {
+        if (delivery === 'compose' && retainedDirectFix === undefined) {
             let noInput = false;
             const composed = await composeSessionInputHandoffV1(existing, { text: promptText ?? '' }, async () => {
                 const result = await composeSessionInputV1({ host, sessionId: existing.sessionId, signal: options.signal,
                     buildInput: () => {
-                        const plan = planTriageActionDeliveryV1({ delivery: 'compose', promptText, entries: options.entries, attachments: attachment });
+                        const plan = planTriageActionDeliveryV1({ delivery: 'compose', promptText, entries, attachments: attachment });
                         return plan.kind === 'compose' ? { ...plan, attachments: [...plan.attachments] } : { kind: 'none' };
                     },
                 });
@@ -459,7 +478,7 @@ export async function runTriageConfiguredHandoffV1(
         if (existing === undefined && (delivery === 'compose'
             || (directSettlement === undefined && action.workspaceMode !== 'pull_request'))) {
             const composed = await requestTriageNewSessionAuthoringV1(host, {
-                entries: options.entries, attachments: attachment, promptText, profileId: action.profileId,
+                entries, attachments: attachment, promptText, profileId: action.profileId,
                 ...(linkEntry === undefined ? {} : { linkEntry }),
                 // The configurator shows the record as saved, not this handoff's delivery or Profile choice.
                 actionDefault: triageActionDefaultSeedV1(configured.action), checkoutIntent: checkout, signal: options.signal,
@@ -487,14 +506,14 @@ export async function runTriageConfiguredHandoffV1(
             if (projected.status !== 'settled') return targetUnavailable('new_session_destination_refused', projected.reason);
             destination = projected.destination;
         }
-        custody = { entries: options.entries.map((entry) => ({ entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId })),
+        custody = { entries: entries.map((entry) => ({ entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId })),
             state: { kind: 'handoff', handoff: input,
                 serverId: destination.kind === 'new' ? destination.spawn.executionTarget.serverId : existing!.serverId,
                 input: { workspaceMode: action.workspaceMode,
                     ...(linkEntry === undefined ? {} : { entryRef: linkEntry.entryRef, display: linkEntry.display }), destination,
                     delivery: { kind: 'send', text: promptText ?? undefined, returnResult: true,
                         idempotencyKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(),
-                        attachments: options.entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
+                        attachments: entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
                             sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label })),
                         ...(forgeEvidence === undefined ? {} : { forgeEvidence }) } } } };
     }
@@ -517,7 +536,7 @@ export async function runTriageConfiguredHandoffV1(
         if (id === 'session.message.send' && isConfiguredPullRequestFix) {
             const unavailableFix = () => new PluginError({ code: 'triage_configured_fix_unavailable',
                 message: 'Retain this Fix input and retry when its original delivery target is available.', retryable: true });
-            if (!knownSession || !reviewWorkspacePreparation
+            if (!knownSession || (reviewWorkspacePreparation === undefined && retainedDirectFix === undefined)
                 || !('message' in value) || !('idempotencyKey' in value) || typeof value.idempotencyKey !== 'string') throw unavailableFix();
             const watch = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1 };
             const watchOptions = { signal: options.signal, sessionAddress: knownSession };
@@ -526,13 +545,13 @@ export async function runTriageConfiguredHandoffV1(
             options.signal.throwIfAborted();
             if (watchState.kind !== 'ready' || watchState.sessionId !== knownSession.sessionId) throw unavailableFix();
 
-            const sourceUrl = reviewWorkspacePreparation.lastKnownLocator.webUrl;
+            const sourceUrl = (reviewWorkspacePreparation?.lastKnownLocator ?? primary?.lastKnownLocator)?.webUrl;
             const matchingBindings = watchState.bindings.filter(({ link }) =>
                 (repository === undefined || link.provider === repository.kind)
                 && (sourceUrl === undefined || link.url === sourceUrl));
             if (matchingBindings.length > 1 || (sourceUrl === undefined && matchingBindings.length > 0)) throw unavailableFix();
             const binding = matchingBindings[0];
-            if (!binding && !verifiedReviewWorkspace) throw unavailableFix();
+            if (!binding && !verifiedReviewWorkspace && retainedDirectFix === undefined) throw unavailableFix();
             const bindingId = binding?.bindingId ?? null;
             // A retry must stay with the owner that may already have accepted the input.
             // Older uncertain PR Fix receipts could only have dispatched through Watch.
@@ -542,6 +561,7 @@ export async function runTriageConfiguredHandoffV1(
             configuredFixWatchBindingId = bindingId;
             if (!binding) result = await dispatchSessionAction();
             else {
+                if (reviewWorkspacePreparation === undefined) throw unavailableFix();
                 const request = SessionPullRequestConfiguredFixInputV1Schema.parse({ kind: 'deliverConfiguredFix', sessionId: knownSession.sessionId,
                     bindingId: binding.bindingId, expectedRevision: binding.revision,
                     pullRequest: { repository: binding.link.repository, number: binding.link.number }, expectedHeadSha: reviewWorkspacePreparation.observed.headSha,
@@ -566,7 +586,13 @@ export async function runTriageConfiguredHandoffV1(
         } };
     let result: TriageEntrySessionStartResultV1;
     try {
-        if (custody.state.pending !== undefined && invocation.destination.kind === 'new') {
+        if (retainedDirectFix !== undefined && knownSession !== null && existingWorkspace !== undefined) {
+            result = await resumeEntrySessionStart(deps, {
+                pending: { type: 'openPending', sessionId: knownSession.sessionId,
+                    disposition: retainedDirectFix.pending.disposition, workspace: existingWorkspace },
+                serverId: knownSession.serverId, delivery: invocation.delivery, finalOpen: 'suppressed',
+            });
+        } else if (custody.state.pending !== undefined && invocation.destination.kind === 'new') {
             const pending = custody.state.pending;
             const materialization = invocation.destination.materialization;
             if (materialization.kind === 'reviewWorkspace') return targetUnavailable('retained_review_workspace_unsupported');

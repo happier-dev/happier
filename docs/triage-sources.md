@@ -1686,7 +1686,9 @@ An exact Watch match delegates delivery to Channels' `deliverConfiguredFix`
 with the verified head and prepared Session attachments. Channels checks the
 native head and owns Watch send and start accounting. The host's
 immediate-caller attachment rule preserves Triage's declaring-plugin identity.
-A retry of an uncertain send stays with its original delivery owner.
+A retry of an uncertain send stays with its original delivery owner. When the
+ordinary Session input Action took the dispatch, the retry uses the retained
+entry attachment and delivery identity even if the Triage source is withdrawn.
 
 The local-reproduction
 control opens the admitted source's existing local form with the Session's accepted
