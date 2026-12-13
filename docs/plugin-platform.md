@@ -1766,6 +1766,12 @@ ports. The host runtime adapter uses
 currentness and callback policy before invoking the provider's
 `runtime.materialize`. A decrypting credential reader is not a materializer.
 
+During a Cloud Session launch, the daemon carries the exact admitted Account
+reference for Agent purposes that declare only HTTP-header materialization. The
+runtime supplies that reference to the existing purpose-bound credential
+materializer when it opens the Session. No HTTP credential bytes enter runner
+bootstrap.
+
 Account and daemon Action hosts consume `connectedAccountPurposeBindings` through
 the shared declared-operand reader. An explicit Account operand binds that
 Action's purpose for the invocation; it does not require a separate saved default.

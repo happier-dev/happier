@@ -16,6 +16,7 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceCredentialRecordV1, ConnectedServiceId, QualifiedConnectedAccountPurposeBindingV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import {
   resolveConnectedAccountRequestAuthCapabilityPath,
@@ -288,7 +289,26 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     if (!connectedAccountsOwner && !params.nativeHomeOnly) {
       throw new Error('Connected Account launch authority is unavailable');
     }
-    const materializedAccountsByPurposeKey = new Map<string, AgentSessionConnectedAccountSelection>();
+    const identity = contribution?.identity;
+    const sessionAccountsByPurposeKey = new Map<string, AgentSessionConnectedAccountSelection>();
+    if (!params.legacyV021 && identity && snapshot && isCloudRuntimeDescriptor(params.runtimeDescriptorV1)) {
+      // HTTP-only purposes acquire credentials in the admitted runtime. Carry
+      // their exact selected identity so the runtime can request that account.
+      const agentId = resolveAgentContributionQualifiedId(identity);
+      const requestTimePurposeKeys = new Set((snapshot.authorizedPurposes ?? [])
+        .filter(({ purpose, materializationKinds }) => materializationKinds?.length === 1
+          && materializationKinds[0] === 'httpHeaders'
+          && resolveAgentContributionQualifiedId(purpose.consumer) === agentId)
+        .map(({ purpose }) => qualifiedPurposeKey(purpose)));
+      for (const { purpose, target } of snapshot.bindings) {
+        const key = qualifiedPurposeKey(purpose);
+        if (target.kind !== 'account' || !requestTimePurposeKeys.has(key)) continue;
+        sessionAccountsByPurposeKey.set(key, Object.freeze({
+          purpose: purpose.purpose,
+          account: Object.freeze({ service: Object.freeze({ ...target.account.service }), accountId: target.account.accountId }),
+        }));
+      }
+    }
     // Every Connected Account materialization of this launch reports what it may write into the
     // Agent's env or runtime home; the launch owner keeps those values out of the transcript.
     const secretValues = new Set<string>();
@@ -321,7 +341,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             && qualifiedPurposeKey(binding.purpose) === purposeKey),
           accountSettings: params.accountSettings ?? null,
         });
-        materializedAccountsByPurposeKey.set(purposeKey, Object.freeze({
+        sessionAccountsByPurposeKey.set(purposeKey, Object.freeze({
           purpose: input.purpose.purpose,
           ...(materialization.usageAccountScope === undefined ? {} : { usageAccountScope: materialization.usageAccountScope }),
           ...(accountStatusConsented ? { accountStatusConsented: true as const } : {}),
@@ -331,7 +351,6 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       }
       return materialization;
     };
-    const identity = contribution?.identity;
     const currentRuntime = identity
       ? lease.registry.pluginFinalPolicyCurrentRuntimesById?.get(identity.pluginId)
       : null;
@@ -940,8 +959,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         selectedMaterials: Object.freeze(agentSelectedMaterials),
         ...(memberAccountSettingsApplication ? { accountSettingsApplication: memberAccountSettingsApplication } : {}),
       }) } : {}),
-      ...(materializedAccountsByPurposeKey.size > 0
-        ? { sessionConnectedAccounts: Object.freeze([...materializedAccountsByPurposeKey.values()]) }
+      ...(sessionAccountsByPurposeKey.size > 0
+        ? { sessionConnectedAccounts: Object.freeze([...sessionAccountsByPurposeKey.values()]) }
         : {}),
       ...(launchEnvironment.unsetEnvKeys.length > 0 ? { unsetEnvKeys: launchEnvironment.unsetEnvKeys } : {}),
       targetMaterializedRoot,

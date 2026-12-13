@@ -571,7 +571,7 @@ it.each([
 });
 
 beforeAll(async () => {
-  const agentIds = ['claude', 'codex', 'cursor', 'gemini', 'opencode', 'pi', 'antigravity', 'fx'] as const;
+  const agentIds = ['claude', 'codex', 'cursor', 'devin', 'droid', 'gemini', 'opencode', 'pi', 'antigravity', 'fx'] as const;
   const pluginIds = [...agentIds.map(localId => `happier.agent.${localId}`), 'happier.voice.openai'];
   const bundled = loadEnabledBundledPluginLocatorResult({ pluginIds });
   const projected = projectLoadedPluginContributes({
@@ -976,6 +976,50 @@ describe('materializeConnectedServicesForSpawn', () => {
     } finally {
       bindingLease?.dispose();
       await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { agentId: 'devin', serviceId: 'devin-cloud-account', purpose: 'devin-rest', cloud: true },
+    { agentId: 'droid', serviceId: 'factory-cloud', purpose: 'factory-cloud', cloud: true },
+    { agentId: 'devin', serviceId: 'devin-cloud-account', purpose: 'devin-rest', cloud: false },
+  ] as const)('projects the admitted $agentId HTTP credential identity only for Cloud launch (cloud: $cloud)', async ({ agentId, serviceId, purpose, cloud }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-cloud-launch-binding-'));
+    const consumer = { pluginId: `happier.agent.${agentId}`, localId: agentId };
+    const service = { pluginId: consumer.pluginId, localId: serviceId };
+    const account = { service, accountId: 'requester-selected' };
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer, service, purpose, accountId: 'installed-account-default',
+      materializeAccount: async () => { throw new Error('HTTP credentials must be acquired by the admitted Session'); },
+    });
+    const credentials = { token: 'fixture-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    let prepared: Awaited<ReturnType<typeof prepareDaemonConnectedServices>> | undefined;
+    try {
+      prepared = await prepareDaemonConnectedServices({
+        options: { directory: root, connectedServices: { v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+        } }, ...(cloud ? { runtimeDescriptorV1: { v: 1, agentId, agent: { source: 'cloud' } } } : {}),
+          requesterWorkAttributionV1: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' } },
+        normalizedExistingSessionId: '', requestedSessionId: 'cloud-session', effectiveResume: '', catalogAgentId: agentId,
+        credentials, api: await ApiClient.create(credentials), activeServerDir: join(root, 'server'),
+        connectedServicesMaterializationBaseDir: join(root, 'materialized'), connectedServiceRefreshCoordinator: null,
+        connectedAccountsOwner: fixture.owner, processEnv: {}, isAccountRuntimeCurrent: async () => true,
+        pluginRuntimeRegistry: runtimeFixture!.registry, activatePurposeBindings: fixture.owner.activatePurposeBindings,
+        qualifiedConnectedAccountApi: { listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({
+          service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'token',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, scopes: [], }],
+        }), readGroup: async () => { throw new Error('Profile launch must not read a group'); } },
+      });
+      expect(prepared).toMatchObject({ ok: true });
+      if (!prepared.ok) throw new Error('Expected the selected Account to be admitted');
+      expect(prepared.sessionConnectedAccounts).toEqual(cloud ? [{ purpose, account }] : undefined);
+    } finally {
+      if (prepared?.ok) {
+        await prepared.auth?.materializationPurposeLease?.dispose();
+        await prepared.auth?.cleanupOnExit?.();
+      }
       await rm(root, { recursive: true, force: true });
     }
   });
