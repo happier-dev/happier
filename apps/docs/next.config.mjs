@@ -17,6 +17,8 @@ const config = {
   turbopack: {
     root: repoRoot,
   },
+  // Cloudflare serves the exported files directly, without a Next.js image optimizer.
+  images: { unoptimized: true },
   /**
    * docs.happier.dev is a fully static export served by Cloudflare Workers.
    *
