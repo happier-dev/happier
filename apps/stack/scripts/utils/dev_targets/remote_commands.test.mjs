@@ -2558,12 +2558,17 @@ test('login shell package chains expose the same nested demand and phase ownersh
 
 test('compound build:packages then raw Vitest retains producer-before-payload admission', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const command = 'pnpm run build:packages @happier-dev/protocol @happier-dev/plugin-sdk && pnpm --dir apps/cli exec vitest run --config vitest.config.ts scripts/build-owned/bundledPlugins/typescriptModuleInspection.test.ts -t "inspects the Codex authored manifest within the worker heap budget"';
-  const policy = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', command], { repoRoot, cwd: repoRoot });
-  assert.equal(policy.heavyClass, 'validation', 'the coordinator delegates compilation to its targets');
-  assert.equal(policy.selfPublisher, '1', 'producer preparation cannot inherit test capacity');
-  assert.ok(policy.admissionScript, 'the raw test must acquire its own admission after preparation');
-  assert.doesNotMatch(policy.admissionScript, /'--local'/, 'the consumer retains AUTO target placement');
+  const producer = 'pnpm run build:packages @happier-dev/protocol @happier-dev/plugin-sdk';
+  const suite = 'pnpm --dir apps/cli exec vitest run --config vitest.config.ts';
+  const focused = `${suite} scripts/build-owned/bundledPlugins/typescriptModuleInspection.test.ts -t "inspects the Codex authored manifest within the worker heap budget"`;
+  for (const [consumer, admissionClass] of [[focused, 'focused-validation-cli'], [suite, 'compilation']]) {
+    const policy = await commandPolicy.resolvePackageCommandPolicy(['sh', '-c', `${producer} && ${consumer}`], { repoRoot, cwd: repoRoot });
+    assert.equal(policy.heavyClass, admissionClass, 'the leaf selection determines the chain demand');
+    assert.equal(policy.placement, 'primary-only', 'the producer coordinator stays on the controller');
+    assert.equal(policy.selfPublisher, '1', 'producer preparation cannot inherit test capacity');
+    assert.equal(policy.admissionScript, `${producer} && '/bin/sh' './apps/stack/bin/hstack-exec' '--' ${consumer}`,
+      'the consumer acquires its own AUTO placement after the producer settles');
+  }
 });
 
 test('multiline build batches place their known producer prefix before any payload starts', async t => {
