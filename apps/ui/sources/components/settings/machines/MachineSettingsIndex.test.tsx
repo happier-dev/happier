@@ -384,6 +384,23 @@ it.each(['rail', 'settings'] as const)('opens fleet Updates and Activity in the 
   expect(opened().some(href => typeof href === 'string' && href.startsWith('/settings/'))).toBe(false);
 });
 
+it('puts the phone view switch at the end of the count line, so the purpose and the counts read together (lab mIdxp)', async () => {
+  const ReactNative = await import('react-native');
+  const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+  try {
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('live', 'Live', 'live.local')] }]);
+    const tree = await renderPage();
+    const switchesIn = (root: { findAll: typeof tree.findAll }) => root.findAll(node => typeof node.props?.testID === 'string'
+      && node.props.testID.startsWith('machines.index.view'));
+    await waitForHomeGovernance(() => expect(switchesIn(tree).length).toBeGreaterThan(0));
+    const countLine = tree.findAll(node => node.props?.testID === 'machines.index.header:countLine')[0];
+    expect(countLine).toBeTruthy();
+    expect(switchesIn(countLine!).length).toBeGreaterThan(0);
+  } finally {
+    dimensions.mockRestore();
+  }
+});
+
 it('gives every phone index row one anatomy: the name alone on line 1, its one status line (work or presence) on line 2', async () => {
   const ReactNative = await import('react-native');
   // The window is the boundary that makes this a phone.
@@ -879,9 +896,10 @@ describe('All machines (the Settings door index)', () => {
         node.props?.testID === 'machines.index.header' &&
         typeof node.props?.title === 'string',
     )[0]!;
-    // The Needs-you row carries its reason once; the header describes the rest of the fleet.
+    // The Needs-you row names the machine and its reason once; the header keeps the page's purpose (lab mIdx), never a
+    // lead sentence that says the same thing again (UI-FIDELITY R3-14).
     expect(header.props.title).toBe('settings.machines');
-    expect(header.props.description).not.toContain('machineAttention.phrases.diskFull');
+    expect(header.props.description).toBe('settingsMachines.pageDescription');
     // This file mocks Item, so the row's one action is read from the row it belongs to.
     const row = tree.findAll(
       (node) => node.props?.testID === 'machines.needs-you.srv_a.machine-a1',
@@ -915,7 +933,6 @@ describe('All machines (the Settings door index)', () => {
     const text = await import('@/text');
     const translate = vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) => {
       const values = params && typeof params === 'object' ? params as Readonly<Record<string, unknown>> : {};
-      if (key === 'machineAttention.fleet.sentenceOne') return `${key} ${values.phrase}`;
       if (key.startsWith('machineAttention.fleet.')) return `${getPreferredLanguage()} ${key} ${values.count ?? ''}`;
       if (key === 'machineAttention.words.servicesFailing') return `${key} ${values.count}`;
       return key;
@@ -932,8 +949,9 @@ describe('All machines (the Settings door index)', () => {
       await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: rows }]);
       const tree = await renderPage();
       const header = () => tree.findAll(node => node.props?.testID === 'machines.index.header' && typeof node.props?.title === 'string')[0]!;
+      // Needs you names the 40 machines, so the header keeps the page's purpose and never recomputes a fleet sentence.
       const initialDescription = header().props.description;
-      expect(initialDescription).toContain('machineAttention.fleet.sentenceOne');
+      expect(initialDescription).toBe('settingsMachines.pageDescription');
       await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.search:toggle'
         && typeof node.props?.onPress === 'function')[0]!.props.onPress());
       rank.mockClear(); look.mockClear(); title.mockClear(); description.mockClear();
@@ -958,25 +976,22 @@ describe('All machines (the Settings door index)', () => {
         ], false, { sourceServerId: 'srv_a' }));
       };
       const needsRow = (id: string) => tree.findAll(node => node.props?.testID === `machines.needs-you.srv_a.${id}`);
-      expect(initialDescription).toContain('machineAttention.fleet.count 40');
       expect(needsRow('worker-0').length).toBeGreaterThan(0);
       reset();
       await changeDaemon('worker-0', () => rows[399]!.daemonState);
-      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
-      expect(header().props.description).toContain('machineAttention.fleet.count 39');
+      expect(counts()).toEqual({ ranks: 0, look: 0, titles: 0, descriptions: 0 });
+      expect(header().props.description).toBe(initialDescription);
       expect(needsRow('worker-0')).toHaveLength(0);
 
       reset();
       await changeDaemon('worker-399', row => ({ ...row.daemonState, managedServices: { running: 2, failing: 1 } }));
-      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
-      expect(header().props.description).toContain('machineAttention.fleet.count 40');
+      expect(counts()).toEqual({ ranks: 0, look: 0, titles: 0, descriptions: 0 });
       expect(needsRow('worker-399').length).toBeGreaterThan(0);
 
       reset();
       const nextLanguage = originalLanguage === 'fr' ? 'de' : 'fr';
       await act(async () => commitPreferredLanguage(nextLanguage));
-      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
-      expect(header().props.description).toContain(`${nextLanguage} machineAttention.fleet.count 40`);
+      expect(counts()).toEqual({ ranks: 0, look: 0, titles: 0, descriptions: 0 });
       expect(needsRow('worker-399').length).toBeGreaterThan(0);
 
       await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));

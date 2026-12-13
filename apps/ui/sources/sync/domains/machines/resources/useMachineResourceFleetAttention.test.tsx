@@ -228,7 +228,7 @@ describe('always-on Machine resource attention', () => {
         } finally { await hook.unmount(); inputs.mockRestore(); compare.mockRestore(); visit.mockRestore(); }
     });
 
-    it('updates both sentences that name a singleton after its disk label changes', async () => {
+    it('updates the fleet title that names a singleton after its disk label changes', async () => {
         const base = resourceMachine('studio', 'calm');
         const disk = (volumeLabel: string) => ({ level: 'look', reasons: [{ kind: 'disk_nearly_full', key: 'disk',
             metric: 'disk', level: 'look', nextStep: 'free_up_space', since: 1, volumeId: 'data', volumeLabel }] });
@@ -237,23 +237,22 @@ describe('always-on Machine resource attention', () => {
         const { publishMachineInventoryForTest: publishInventory } = await import('@/dev/testkit/harness/machinePresence');
         await publishInventory({ serverId, accountId: 'resource-account' }, [machine]);
         const { useMachineAttention } = await import('./useMachineAttention');
-        const { describeFleetTitle, describeFleetDescription } = await import('@/components/machines/summary/machineResourceSentences');
+        const { describeFleetTitle } = await import('@/components/machines/summary/machineResourceSentences');
         const groups = [{ serverId, accountScope: { serverId, accountId: 'resource-account' },
             serverName: '', status: 'idle' as const, machines: storage.getState().machineListByServerId[serverId] ?? [] }];
         const hook = await renderHook(() => useMachineAttention(groups));
         const sentences = () => {
-            const { lookKeys, entriesByKey, reportingCount, onlineCount } = hook.getCurrent();
-            const input = { reportingCount, lookCount: lookKeys?.length, lookSubject: entriesByKey?.get(lookKeys[0]!) };
-            return [describeFleetTitle(input), describeFleetDescription({ ...input, titleShown: false, onlineCount, nowMs: Date.now() })];
+            const { lookKeys, entriesByKey, reportingCount } = hook.getCurrent();
+            return describeFleetTitle({ reportingCount, lookCount: lookKeys?.length, lookSubject: entriesByKey?.get(lookKeys[0]!) });
         };
         try {
             const previous = hook.getCurrent().lookKeys;
-            expect(sentences()).toEqual([expect.stringContaining('/older'), expect.stringContaining('/older')]);
+            expect(sentences()).toContain('/older');
             await act(async () => storage.getState().applyMachines([{ ...machine, daemonStateVersion: machine.daemonStateVersion + 1,
                 daemonState: { ...machine.daemonState, resources: { ...machine.daemonState.resources, attention: disk('/newer') } } }],
             false, { sourceServerId: serverId, sourceAccountId: 'resource-account' }));
             expect(hook.getCurrent().lookKeys).toBe(previous);
-            expect(sentences()).toEqual([expect.stringContaining('/newer'), expect.stringContaining('/newer')]);
+            expect(sentences()).toContain('/newer');
         } finally { await hook.unmount(); }
     });
 

@@ -57,7 +57,7 @@ export function buildTemporaryComputerSelectionRows(input: Readonly<{
                 : {}),
             disabled: true,
             ...(input.unavailableText ? { unavailableText: input.unavailableText } : {}),
-            ...(input.availability.status === 'unavailable'
+            ...(input.availability.status === 'unavailable' && !waitsForRateLimitReset(input.availability)
                 ? { onRetry: input.retry ?? input.availability.retry }
                 : {}),
             // This explanatory row has no open step while its publication
@@ -83,4 +83,13 @@ export function buildTemporaryComputerSelectionRows(input: Readonly<{
     }));
 
     return rows;
+}
+
+/**
+ * A rate limit that names its reset: the row says "Can't check … until 01:31 AM", and a Retry before then cannot
+ * succeed. Once that time passes the Retry is offered again.
+ */
+function waitsForRateLimitReset(availability: Extract<TemporaryComputerAvailability, { status: 'unavailable' }>): boolean {
+    const failure = availability.publicationFailure;
+    return failure?.reason === 'rate_limited' && failure.resetAtMs != null && failure.resetAtMs > Date.now();
 }

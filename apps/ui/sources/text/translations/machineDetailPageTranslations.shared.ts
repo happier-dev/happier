@@ -874,7 +874,6 @@ export const english = {
         fleet: {
             calm: "All calm",
             count: ({ count }: { count: number }) => `${count} machines need a look`,
-            sentenceOne: ({ phrase }: { phrase: string }) => `${phrase}.`,
             sentenceTwo: ({ first, second }: { first: string; second: string }) => `${first} and ${second}.`,
             sentenceMore: ({ first, second, count }: { first: string; second: string; count: number }) => `${first}, ${second} and ${count} more.`,
             sameReason: ({ word, count }: { word: string; count: number }) => `${word} on ${count} machines.`,

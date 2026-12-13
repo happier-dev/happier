@@ -299,7 +299,6 @@ function AllMachinesIndexBody() {
     const { lookKeys, lookMembership, rankedMembership, entriesByKey } = attention;
     const needsYouKeys = view === 'grid' ? lookMembership : NO_ATTENTION_MEMBERS;
     const lookCount = lookKeys.length;
-    const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
         const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
             ...(tab ? { tab } : {}) }) as never));
@@ -317,17 +316,17 @@ function AllMachinesIndexBody() {
     const [answered, setAnswered] = React.useState(false);
     if (!answerPending && !answered) setAnswered(true);
     const holding = answerPending && !answered;
-    // With Needs you shown the title gives way, so the description carries its own lead.
+    // While Needs you lists machines it names each with its reason, so the header keeps the page's purpose (lab mIdx)
+    // instead of a sentence that says the same again.
     const { fleetTitle, fleetDescription } = React.useMemo(() => {
         void language;
-        if (holding) return { fleetTitle: null, fleetDescription: null };
-        const sentenceInputs = { lookCount, lookSubject, reportingCount: attention.reportingCount };
-        const titleShown = lookCount === 0;
+        if (holding || lookCount > 0) return { fleetTitle: null, fleetDescription: null };
+        const sentenceInputs = { lookCount, reportingCount: attention.reportingCount };
         return {
-            fleetTitle: titleShown ? describeFleetTitle(sentenceInputs) : null,
-            fleetDescription: describeFleetDescription({ ...sentenceInputs, onlineCount: attention.onlineCount, nowMs: Date.now(), titleShown }),
+            fleetTitle: describeFleetTitle(sentenceInputs),
+            fleetDescription: describeFleetDescription({ ...sentenceInputs, onlineCount: attention.onlineCount, nowMs: Date.now() }),
         };
-    }, [attention.onlineCount, attention.reportingCount, holding, language, lookCount, lookSubject]);
+    }, [attention.onlineCount, attention.reportingCount, holding, language, lookCount]);
     const items = useMachineCollectionPresenceRows(holding ? NO_ITEMS : answeredItems);
     const presence = React.useMemo(() => partitionMachineCollectionRailRows(items, true), [items]);
     const fleetCount = holding ? 0 : collection.machineCount;
@@ -543,7 +542,7 @@ function passThroughPageScroller(children: React.ReactNode): React.ReactNode {
 
 /** The fleet in one header: what it is, how many machines and how much work, and List | Grid at the right. */
 const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<{
-    /** The fleet in one sentence ("2 machines need a look"), leading the purpose line; `null` while no machine reports. */
+    /** The fleet in one sentence ("All calm"), leading the purpose line; `null` while no machine reports or Needs you names them. */
     sentence: string | null;
     description: string | null;
     /** `null` during the first load, so the count lands once with its groups. */
@@ -557,7 +556,7 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
     /** The page's add, lent to the phone bar's "+" (the title row's "+" is `addMenu`). */
     create: PageCreateAction | null;
     search: MainScreenSearch | null;
-    /** List | Grid stands under the title on a phone (lab `rm` Fp), beside the add on a wide page. */
+    /** List | Grid ends the count line on a phone (lab mIdxp), beside the add on a wide page. */
     phone: boolean;
 }>) {
     const language = usePreferredLanguage();
@@ -610,7 +609,8 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
             actions={props.phone ? undefined : viewSwitch}
             create={props.create}
             createTrigger={props.addMenu}
-            band={props.phone && viewSwitch ? <View style={stylesheet.phoneViewSwitch}>{viewSwitch}</View> : undefined}
+            // A phone's List | Grid ends the count line, so the purpose and the counts read together (lab mIdxp).
+            countTrailing={props.phone ? viewSwitch : undefined}
         />
     );
 });
@@ -956,9 +956,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     // The dashboard follows the machines as the page's next section: one section gap below the table or grid.
     afterMachines: {
         paddingTop: PAGE_LIST_METRICS.sectionGapPx,
-    },
-    phoneViewSwitch: {
-        alignSelf: 'flex-start',
     },
     empty: {
         paddingTop: theme.space.s8,

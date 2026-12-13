@@ -81,11 +81,6 @@ describe('machine sentences (MPG-28)', () => {
         expect(describeFleetTitle({ subjects: [failing, fleet[1]!], reportingCount: 2 })).toBe('2 machines need a look');
         expect(describeFleetDescription({ subjects: [failing, fleet[1]!], reportingCount: 2, onlineCount: 2, nowMs: NOW })).toBeNull();
         expect(describeFleetTitle({ subjects: [{ ...failing, failingServices: 1 }], reportingCount: 1 })).toBe('eadc has a failing service');
-        // With no title above it (the Needs-you list shows), the sentence carries its own antecedent (TH MB-2).
-        expect(describeFleetDescription({ subjects: [failing, fleet[1]!, quiet], reportingCount: 3, onlineCount: 5, nowMs: NOW, titleShown: false }))
-            .toBe('2 machines need a look. Nothing on the other 3 machines online needs you.');
-        expect(describeFleetDescription({ subjects: [failing, fleet[1]!], reportingCount: 2, onlineCount: 2, nowMs: NOW, titleShown: false }))
-            .toBe('2 machines need a look.');
     });
 
     it('names the machine and reason in the rail tooltip, or counts several that need you', () => {

@@ -46,6 +46,25 @@ describe('Temporary computer destination rows', () => {
         });
     });
 
+    it('offers no Retry while the publication rate limit names a reset still ahead, and offers it once that time passes', () => {
+        const retry = vi.fn();
+        const rateLimited = (resetAtMs: number): TemporaryComputerAvailability => ({
+            status: 'unavailable', reason: 'request_failed', retry,
+            publicationFailure: { reason: 'rate_limited', resetAtMs },
+        });
+        const build = (availability: TemporaryComputerAvailability) => buildTemporaryComputerSelectionRows({
+            serverId: 'server-a', availability, selectedTarget: null, launchBlockText: null,
+            unavailableText: "Can't check for temporary computers until 01:31 AM.", onSelect: vi.fn(),
+        });
+
+        // "Can't check until 01:31" beside a Retry that cannot succeed before then says two things.
+        const waiting = build(rateLimited(Date.now() + 10 * 60_000));
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0]).toMatchObject({ disabled: true, unavailableText: "Can't check for temporary computers until 01:31 AM." });
+        expect(waiting[0]?.onRetry).toBeUndefined();
+        expect(build(rateLimited(Date.now() - 1_000))[0]?.onRetry).toBe(retry);
+    });
+
     it('keeps the pending artifact check visible without offering a redundant retry', () => {
         const rows = buildTemporaryComputerSelectionRows({
             serverId: 'server-a',

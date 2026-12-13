@@ -242,19 +242,15 @@ function describeFleetLookTitle({ count, subject }: ReturnType<typeof readFleetL
  * that need a look and the Needs-you rows beneath name each with its reason, so the sentence never names them again.
  */
 export function describeFleetDescription(input: FleetLookSource & Readonly<{
-    titleShown?: boolean; reportingCount: number; onlineCount: number; nowMs: number;
+    reportingCount: number; onlineCount: number; nowMs: number;
 }>): string | null {
     if (input.reportingCount === 0) return null;
-    const look = readFleetLook(input);
-    const lookCount = look.count;
-    // A surface without a title leads with the fleet title, which can name a single Machine.
-    const lead = input.titleShown === false && lookCount > 0
-        ? t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) }) : null;
+    const lookCount = readFleetLook(input).count;
     const calmOnline = Math.max(0, input.onlineCount - lookCount);
-    const calm = calmOnline === 0 ? null : lookCount === 0
+    if (calmOnline === 0) return null;
+    return lookCount === 0
         ? t('machineAttention.fleet.allOnlineCalm', { count: calmOnline })
         : t('machineAttention.fleet.otherOnlineCalm', { count: calmOnline });
-    return [lead, calm].filter(Boolean).join(' ') || null;
 }
 
 /** What the guard did, as one line ("Guard freed 410 MB on edge-1"). */
