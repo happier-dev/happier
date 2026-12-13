@@ -18,7 +18,7 @@ vi.mock('react-native-unistyles', async () =>
 
 afterEach(() => standardCleanup());
 
-const { MachineSecurityGradeSummary } =
+const { MachineSecurityGradeSummary, machineSecurityGradeSays, machineSecurityGradeView } =
   await import('./MachineSecurityGradeSummary');
 const { t } = await import('@/text');
 
@@ -53,13 +53,14 @@ const failing = (): MachineSecurityInspectResultV1 => ({
 async function render(
   view: React.ComponentProps<typeof MachineSecurityGradeSummary>['view'],
   canFix = true,
+  liveUpdates: React.ComponentProps<typeof MachineSecurityGradeSummary>['updates'] = view.kind === 'ready' ? view.result.updates : updates,
 ) {
   const onFix = vi.fn();
   const onRecover = vi.fn();
   const screen = await renderScreen(
     <MachineSecurityGradeSummary
       view={view}
-      updates={updates}
+      updates={liveUpdates}
       machineName="shop-prod"
       fix={{ onFix, onRecover, onRecheck: vi.fn(), busy: false, canFix, canRecheck: true }}
     />,
@@ -184,6 +185,7 @@ describe('Machine Security grade summary', () => {
   it('names each Not checked row by its check, says its own evidence gap and offers its recovery Action', async () => {
     const result: MachineSecurityInspectResultV1 = {
       ...failing(),
+      updates: { status: 'unavailable', reason: 'updates_observation_unavailable' },
       rows: [
         { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable',
           recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
@@ -391,5 +393,73 @@ describe('Machine Security grade summary', () => {
     });
     const passAfterDrift = driftedScreen.findByTestId('machine-security-grade-pass');
     expect(passAfterDrift?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates')).toEqual([]);
+  });
+
+  it('unifies unread-to-gap and gap-to-unread transitions across gradeView, gradeSays, and repair entitlement', async () => {
+    const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true };
+    const drifted = { status: 'drifted' as const, pendingSecurity: 3, pendingAll: 5, rebootNeeded: false };
+    const unavailable = { status: 'unavailable' as const, reason: 'updates_observation_unavailable' as const };
+
+    // 1. Old unread row + fresh drifted counts -> To fix + section suppressed (repair only when canManage).
+    const staleUnread = {
+      grade: { kind: 'graded' as const, band: 'B' as const },
+      updates: unavailable,
+      rows: [
+        { check: 'osUpdates' as const, state: 'unread' as const, reason: 'updates_observation_unavailable' as const },
+        { check: 'firewall' as const, state: 'pass' as const },
+      ],
+    };
+    const managedUnreadToGap = machineSecurityGradeView(
+      { status: 'ready', projection: staleUnread, failure: null, refresh: vi.fn(), updates: { observation: drifted } },
+      { machineId: 'shop-prod', canManage: true },
+    );
+    expect(machineSecurityGradeSays(managedUnreadToGap).updates).toBe(true);
+    const readOnlyUnreadToGap = machineSecurityGradeView(
+      { status: 'ready', projection: staleUnread, failure: null, refresh: vi.fn(), updates: { observation: drifted } },
+      { machineId: 'shop-prod', canManage: false },
+    );
+    expect(machineSecurityGradeSays(readOnlyUnreadToGap).updates).toBe(true);
+    if (readOnlyUnreadToGap.kind !== 'ready') throw new Error('Expected ready view');
+    const readOnlyOsRow = readOnlyUnreadToGap.result.rows.find((row) => row.check === 'osUpdates');
+    expect(readOnlyOsRow).toMatchObject({ check: 'osUpdates', state: 'fail', risk: 'gap' });
+    expect(readOnlyOsRow && 'repair' in readOnlyOsRow ? readOnlyOsRow.repair : undefined).toBeUndefined();
+
+    const unreadToGapScreen = await renderScreen(
+      <MachineSecurityGradeSummary view={managedUnreadToGap} machineName="shop-prod" machineId="shop-prod" updates={drifted} fix={fix} />,
+    );
+    expect(unreadToGapScreen.findByTestId('machine-security-grade.tile')?.props.accessibilityLabel)
+      .toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
+    expect(unreadToGapScreen.findByTestId('machine-security-grade-fail')?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+    expect(unreadToGapScreen.findByTestId('machine-security-grade-unread')).toBeNull();
+    expect(unreadToGapScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeTruthy();
+    await unreadToGapScreen.unmount();
+
+    // 2. Old fail row + non-null unverifiable observation -> unread + section unsuppressed (no To fix, no repair).
+    const staleFail = {
+      grade: { kind: 'graded' as const, band: 'C' as const },
+      updates: drifted,
+      rows: [
+        {
+          check: 'osUpdates' as const,
+          state: 'fail' as const,
+          risk: 'gap' as const,
+          repair: { actionId: 'machines.setup.plan' as const, target: { machineId: 'shop-prod' }, inputHints: { scope: 'security' as const } },
+        },
+        { check: 'firewall' as const, state: 'pass' as const },
+      ],
+    };
+    const gapToUnread = machineSecurityGradeView(
+      { status: 'ready', projection: staleFail, failure: null, refresh: vi.fn(), updates: { observation: unavailable } },
+      { machineId: 'shop-prod', canManage: true },
+    );
+    expect(machineSecurityGradeSays(gapToUnread).updates).toBe(false);
+    const gapToUnreadScreen = await renderScreen(
+      <MachineSecurityGradeSummary view={gapToUnread} machineName="shop-prod" machineId="shop-prod" updates={unavailable} fix={fix} />,
+    );
+    expect(gapToUnreadScreen.findByTestId('machine-security-grade.tile')?.props.accessibilityLabel)
+      .toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
+    expect(gapToUnreadScreen.findByTestId('machine-security-grade-fail')).toBeNull();
+    expect(gapToUnreadScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
+    expect(gapToUnreadScreen.findByTestId('machine-security-grade-unread')?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
   });
 });

@@ -93,7 +93,9 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
     failure: adminRun.state.kind === 'failed' ? resolveActionExecutionErrorMessage(adminRun.state.failure,
       t('machineDetailPage.security.grade.checkAsAdministratorFailed')) : null,
   };
-  const gradeView = security.status === 'unsupported' ? null : machineSecurityGradeView(security);
+  const gradeView = security.status === 'unsupported'
+    ? null
+    : machineSecurityGradeView(security, { machineId: machine.id, canManage: !needsManage });
   const needsManage = !canManage;
   if (page === 'network') {
     return (

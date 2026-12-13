@@ -37,7 +37,7 @@ export type MachineSecurityGradeView =
   | Readonly<{ kind: 'reading' }>
   | Readonly<{ kind: 'offline' }>
   | Readonly<{ kind: 'failed'; message: string; onRetry: () => void }>
-  | Readonly<{ kind: 'ready'; result: Result }>;
+  | Readonly<{ kind: 'ready'; result: Result; gradeStale?: boolean }>;
 
 /**
  * Check as administrator (P20-R05): the one control that reads the protected facts, in its own operation. Its
@@ -54,13 +54,31 @@ export type MachineSecurityAdministratorCheckControl = Readonly<{
 export type MachineSecurityFixControls = MachineSecurityRepairControls;
 
 /** The view for the tab's one Security read (`useMachineSecurityObservation`). */
-export function machineSecurityGradeView(security: Readonly<{
-  status: 'reading' | 'offline' | 'failed' | 'ready' | 'unsupported';
-  projection: Result | null;
-  failure: unknown;
-  refresh: () => Promise<void> | void;
-}>): MachineSecurityGradeView {
-  if (security.status === 'ready' && security.projection) return { kind: 'ready', result: security.projection };
+export function machineSecurityGradeView(
+  security: Readonly<{
+    status: 'reading' | 'offline' | 'failed' | 'ready' | 'unsupported';
+    projection: Result | null;
+    failure: unknown;
+    refresh: () => Promise<void> | void;
+    updates?: Readonly<{ observation: MachineUpdatesObservation | null }>;
+  }>,
+  options?: Readonly<{ machineId?: string; canManage?: boolean }>,
+): MachineSecurityGradeView {
+  if (security.status === 'ready' && security.projection) {
+    if (security.updates === undefined) return { kind: 'ready', result: security.projection };
+    const projectedRows = security.projection.rows.map((row) =>
+      projectOsUpdatesRowWithLiveUpdates(row, security.updates!.observation, {
+        machineId: options?.machineId,
+        canManage: options?.canManage ?? false,
+      }),
+    );
+    const gradeStale = projectedRows.some((row, index) => row.state !== security.projection!.rows[index]?.state);
+    return {
+      kind: 'ready',
+      result: gradeStale ? { ...security.projection, rows: projectedRows } : security.projection,
+      gradeStale,
+    };
+  }
   if (security.status === 'offline') return { kind: 'offline' };
   if (security.status === 'failed') {
     return { kind: 'failed', message: resolveActionExecutionErrorMessage(security.failure, t('common.requestFailed')),
@@ -81,25 +99,39 @@ export function machineSecurityGradeSays(view: MachineSecurityGradeView): Machin
 
 const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 
-function projectGradeRowWithLiveUpdates(
+function projectOsUpdatesRowWithLiveUpdates(
   row: Row,
   updates: MachineUpdatesObservation | null,
-  machineId?: string,
+  options: Readonly<{ machineId?: string; canManage: boolean }>,
 ): Row {
   if (row.check !== 'osUpdates') return row;
   if (updates === null) {
     return row.state === 'unread' ? row : { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable' };
   }
-  if (updates.status === 'satisfied' && (updates.pendingSecurity ?? 0) === 0 && row.state === 'fail') {
-    return { check: 'osUpdates', state: 'pass' };
-  }
-  if ((updates.pendingSecurity ?? 0) > 0 && row.state === 'pass') {
+  // Mirror apps/cli/src/machines/security/projectMachineSecurity.ts:95-128 classification semantics.
+  const fresh = updates.status === 'satisfied' || updates.status === 'drifted';
+  const pendingAll = fresh ? updates.pendingAll : undefined;
+  const pendingSecurity = fresh ? updates.pendingSecurity : undefined;
+  if (pendingSecurity !== undefined && pendingSecurity > 0) {
+    if (row.state === 'fail') return row;
     return {
       check: 'osUpdates', state: 'fail', risk: 'gap',
-      ...(machineId ? { repair: { actionId: 'machines.setup.plan', target: { machineId }, inputHints: { scope: 'security' } } } : {}),
+      ...(options.canManage && options.machineId
+        ? { repair: { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, target: { machineId: options.machineId }, inputHints: { scope: 'security' } } }
+        : {}),
     };
   }
-  return row;
+  if (pendingSecurity === 0 || pendingAll === 0) {
+    return row.state === 'pass' ? row : { check: 'osUpdates', state: 'pass' };
+  }
+  const reason: UnreadRow['reason'] = fresh
+    ? 'security_updates_unclassified'
+    : updates.status === 'unsupported'
+      ? 'updates_unsupported'
+      : updates.reason && updates.reason !== 'required_fact_unavailable'
+        ? updates.reason
+        : 'updates_observation_unavailable';
+  return row.state === 'unread' && row.reason === reason ? row : { check: 'osUpdates', state: 'unread', reason };
 }
 
 /**
@@ -128,8 +160,15 @@ export function MachineSecurityGradeSummary(
       />
     );
   }
-  const projectedRows = view.result.rows.map((row) => projectGradeRowWithLiveUpdates(row, props.updates, props.machineId));
-  const gradeStale = projectedRows.some((row, index) => row.state !== view.result.rows[index]?.state);
+  const projectedRows = view.gradeStale !== undefined
+    ? view.result.rows
+    : view.result.rows.map((row) => projectOsUpdatesRowWithLiveUpdates(row, props.updates, {
+      machineId: props.machineId,
+      canManage: props.fix.canFix,
+    }));
+  const gradeStale = view.gradeStale !== undefined
+    ? view.gradeStale
+    : projectedRows.some((row, index) => row.state !== view.result.rows[index]?.state);
   const visible = projectedRows.filter(
     (row) => row.state !== 'inapplicable',
   );
