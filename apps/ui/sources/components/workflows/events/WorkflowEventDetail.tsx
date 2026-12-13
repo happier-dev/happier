@@ -12,6 +12,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Item } from '@/components/ui/lists/Item';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -124,6 +125,10 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
           />
         );
       })}
+      {props.presentation.technicalLines ? (
+        <TechnicalDetailsDisclosure testID={`${props.testID}:technical`}
+          title={t('workflows.run.technicalDetails')} lines={props.presentation.technicalLines} />
+      ) : null}
       {props.active && props.scope && fact.kind === 'pluginEvent' ? (
         <CountedDisclosureItem key={serverAccountScopedResourceKey(props.scope, fact.key)}
           title={t('automations.detail.runDetail.payload')} testID={`${props.testID}:payload`}>

@@ -6,7 +6,7 @@ import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from 
 import { AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -17,6 +17,7 @@ import {
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
+import { arePluginContributionIdentitiesEqual } from './pluginEventAutomationCurrentness';
 import type { AutomationDefinition } from './automationTypes';
 
 type PluginEventTriggerDetail = Extract<
@@ -67,6 +68,18 @@ export type PluginEventAutomationEditSeed = Readonly<{
     maximumObservationAgeMs: number | null;
     defaultApprovalProfileId?: string | null;
 }>;
+
+/** Joins an authorized current source to the exact retained occurrence that named it. */
+export function matchesPluginEventAutomationEditSeed(
+    seed: PluginEventAutomationEditSeed,
+    reference: Readonly<{ automationId: string; cause: Extract<AutomationRunCause, { triggerKind: 'pluginEvent' }> }>,
+): boolean {
+    return seed.automationId === reference.automationId
+        && seed.triggerId === reference.cause.triggerId
+        && seed.expectedTriggerRevision === reference.cause.triggerRevision
+        && seed.sourceSelectorId === reference.cause.evidence.sourceSelectorId
+        && arePluginContributionIdentitiesEqual(seed.eventRef, reference.cause.evidence.eventRef);
+}
 
 export type HealthCheckMonitorPlacementEditSeed = Readonly<{
     automationId: string;

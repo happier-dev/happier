@@ -32,6 +32,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { useWorkflowPluginEventSourceLabel } from '../presentation/useWorkflowPluginEventSourceLabel';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 export type WorkflowEventFactLine = Readonly<{
@@ -57,6 +58,7 @@ export type WorkflowEventPresentation = Readonly<{
   needsYou: boolean;
   sessionMachineId?: string | null;
   lines: readonly WorkflowEventFactLine[];
+  technicalLines?: readonly WorkflowEventFactLine[];
   open: Readonly<{ label: string; href: string }> | null;
   /** Exact immutable causes from the retained page; names stay with the Run label owner. */
   runsStarted: readonly WorkflowRunSummaryV1[];
@@ -165,6 +167,11 @@ export function useWorkflowEventPresentation(
   );
   const executionTitle = executionSource === null ? null
     : resolveExecutionRunTitle(executionHeaders.owner?.read(executionSource).run ?? {});
+  const pluginSource = useWorkflowPluginEventSourceLabel(
+    fact?.kind === 'pluginEvent' && showDetails ? fact : null,
+    areServerAccountScopesEqual(scope, lifetime?.scope) ? lifetime : null,
+    active && showDetails,
+  );
   const needsRun = fact?.kind === 'run' && executionSource === null;
   const run = useWorkflowRun(needsRun ? fact.runId : null, {
     scope,
@@ -183,8 +190,13 @@ export function useWorkflowEventPresentation(
       case 'pluginEvent':
         return {
           fact, runsStarted, glyph: 'lightning', agentId: null, rowTitle: null, needsYou: false,
-          title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef), subtitle: null,
-          lines: [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'), value: fact.cause.evidence.sourceSelectorId }],
+          title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef),
+          subtitle: pluginSource.kind === 'ready' ? pluginSource.label : null,
+          lines: showDetails ? [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'),
+            value: pluginSource.kind === 'ready' ? pluginSource.label
+              : t(pluginSource.kind === 'loading' ? 'common.loading' : 'automations.form.trigger.sourceUnavailable') }] : [],
+          technicalLines: [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'),
+            value: fact.cause.evidence.sourceSelectorId, mono: true }],
           open: {
             label: t('workflows.events.openRun'),
             href: createWorkflowRunRoute({ kind: 'occurrence', automationId: fact.automationId, runId: fact.runId }, serverId),
@@ -306,7 +318,7 @@ export function useWorkflowEventPresentation(
         };
       }
     }
-  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns]);
+  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails]);
 }
 
 type SessionEvent = Extract<WorkflowActivityFact, { kind: 'session' }>['event'];

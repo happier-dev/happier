@@ -24,7 +24,7 @@ import {
 import { formatTriggerSummary, lowerTriggerSentenceStart, readSessionLifecycleKind } from '@/components/workflows/triggers/formatTriggerSummary';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
 
@@ -141,11 +141,7 @@ export function readWorkflowPluginEventDraftIntent(
   fact: Extract<WorkflowActivityFact, { kind: 'pluginEvent' }>,
   seed: PluginEventAutomationEditSeed,
 ): Pick<WorkflowDefinitionDraftSeed, 'trigger' | 'definition' | 'project' | 'retainedEvent' | 'eventEditSeed'> | null {
-  if (seed.automationId !== fact.automationId
-    || seed.triggerId !== fact.cause.triggerId
-    || seed.expectedTriggerRevision !== fact.cause.triggerRevision
-    || seed.sourceSelectorId !== fact.cause.evidence.sourceSelectorId
-    || !arePluginContributionIdentitiesEqual(seed.eventRef, fact.cause.evidence.eventRef)) return null;
+  if (!matchesPluginEventAutomationEditSeed(seed, fact)) return null;
   const starter = getWorkflowStarterExamplesV1().find(example => example.eventSeed !== undefined
     && arePluginContributionIdentitiesEqual(example.eventSeed.eventRef, seed.eventRef));
   const retained = {

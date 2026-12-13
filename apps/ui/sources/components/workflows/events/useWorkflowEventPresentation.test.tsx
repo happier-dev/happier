@@ -7,7 +7,10 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -23,19 +26,24 @@ import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executi
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowActivityProjection } from '@/sync/engine/workflows/workflowActivityProjection';
+import { createSocketApplyFrameScheduler } from '@/sync/engine/sessions/socketApplyFrame';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 
-import { useWorkflowEventPresentation } from './useWorkflowEventPresentation';
+import { useWorkflowEventFact, useWorkflowEventPresentation } from './useWorkflowEventPresentation';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 
 await initializeRealAppRuntimeForTests();
+const { WorkflowOccurrenceRunDetails } = await import('../run/WorkflowOccurrenceRunContent');
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let disposeExecutor: (() => void) | undefined;
@@ -64,6 +72,10 @@ beforeEach(async () => {
   sessionRequest = async () => undefined;
   workflowResponse = async actionId => { throw new Error(`Unexpected Workflow HTTP request: ${actionId}`); };
   run = executionRun('Review the deployment changes');
+  await connectEventAccount();
+});
+
+async function connectEventAccount() {
   // Only Home HTTP and the Machine Socket SDK are fixtures; lifetime, Action admission and header reads stay real.
   const relay = await createExternalActionAccountHttpBoundary({ serverUrl: 'http://event-native-run.test',
     serverIdentityId: 'srv_event_native_run', accountId: 'event-account', machineId: source.machineId,
@@ -103,8 +115,210 @@ beforeEach(async () => {
   await new Promise<void>(resolve => {
     const stop = apiSocket.onStatusChange(status => { if (status === 'connected') { queueMicrotask(() => stop()); resolve(); } });
   });
+}
+afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
+
+const pluginCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
+  triggerId: 'repository-event', triggerRevision: 1, occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', occurredAt: 200,
+  evidence: { eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/customer-portal/build-ready' },
+    sourceSelectorId: '11111111-1111-4111-8111-111111111111' } });
+if (pluginCause.kind !== 'trigger' || pluginCause.triggerKind !== 'pluginEvent') throw new Error('Expected plugin cause');
+const pluginFact = { key: 'repository-event', kind: 'pluginEvent', automationId: 'repository-workflow', runId: 'repository-run',
+  sourceRevision: 1, occurredAt: 200, coverage: 'retained', cause: pluginCause } as const satisfies WorkflowActivityFact;
+
+function installPluginSource(displayLabel: string | null) {
+  const definition = AutomationDefinitionDetailSchema.parse({ id: pluginFact.automationId, name: 'Repository review', description: null,
+    enabled: true, targetType: 'existingSession', existingSessionId: 'review-session', templateVersion: 1,
+    templateCiphertext: '{}', lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+    triggers: [{ id: pluginCause.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      kind: 'pluginEvent', eventRef: pluginCause.evidence.eventRef, sourceSelectorId: pluginCause.evidence.sourceSelectorId,
+      sourceContractVersion: 1, sourceStatus: null, sourceCatalogStatus: null,
+      observation: { kind: 'checkpointedPull', watcher: { machineId: source.machineId, machineInstallationId: 'event-installation',
+        pluginId: pluginCause.evidence.eventRef.pluginId, materializationId: 'repository-watcher' } },
+      triggerDefinitionEnvelope: displayLabel === null ? '{}' : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, automationId: pluginFact.automationId, triggerId: pluginCause.triggerId, triggerRevision: 1,
+          triggerKind: 'pluginEvent', eventRef: pluginCause.evidence.eventRef, sourceSelectorId: pluginCause.evidence.sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: 'repository:42', sourceConfig: {}, displayLabel,
+          filter: null, maximumObservationAgeMs: null } })) }],
+  });
+  const sourceReads: string[] = [];
+  sessionRequest = async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v3/automations/${pluginFact.automationId}`) { sourceReads.push(path); return Response.json(definition); }
+    if (path === '/v1/account/encryption/currentness') sourceReads.push(path);
+    return undefined;
+  };
+  return sourceReads;
+}
+
+it('names the selected Event from its authorized MCP source while list rows do no private reads', async () => {
+  const sourceReads = installPluginSource('Acme · Customer portal');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const { sync } = await import('@/sync/sync');
+  const seeds = await sync.getAutomationPluginEventEditSeeds([{ automationId: pluginFact.automationId,
+    triggerId: pluginCause.triggerId }], undefined, { accountLifetime: lifetime });
+  expect(seeds?.[0]?.source.displayLabel).toBe('Acme · Customer portal');
+  sourceReads.length = 0;
+  // Observe real private openings: pushed Account currentness can satisfy them without another HTTP read.
+  const sourceOpenings = vi.spyOn(sync, 'getAutomationPluginEventEditSeeds');
+  // Frame delivery is the OS boundary; projection and scheduling/retention stay real.
+  const scheduler = createSocketApplyFrameScheduler({ requestFrame: () => () => {}, isPainting: () => true });
+  const projection = createWorkflowActivityProjection(scheduler);
+  const summary = createWorkflowRunSummaryFixture({ id: pluginFact.runId, state: 'running',
+    origin: { kind: 'automation', automationId: pluginFact.automationId, cause: pluginCause } });
+  projection.applyRetained([summary]);
+  scheduler.flushNow();
+  const eventKey = projection.getKeys()[0]!;
+  const hook = await renderHook(({ details, key }: { details: boolean; key: string }) => {
+    const observed = useWorkflowEventFact(projection, key);
+    return useWorkflowEventPresentation(observed, lifetime.scope, undefined, true, details);
+  }, { initialProps: { details: false, key: eventKey } });
+  expect(sourceReads).toEqual([]);
+  expect(sourceOpenings).not.toHaveBeenCalled();
+  await hook.rerender({ details: true, key: eventKey });
+  await expect.poll(() => hook.getCurrent()?.subtitle).toBe('Acme · Customer portal');
+  expect(hook.getCurrent()?.lines).toContainEqual(expect.objectContaining({ key: 'source', value: 'Acme · Customer portal' }));
+  expect(hook.getCurrent()).toMatchObject({ technicalLines: [expect.objectContaining({ value: pluginCause.evidence.sourceSelectorId })] });
+  expect(sourceOpenings).toHaveBeenCalledTimes(1);
+  const selected = projection.getRow(eventKey);
+  await act(async () => {
+    // The real summary decoder reconstructs cause; projection retention keeps this Event's identity.
+    projection.applyRetained([createWorkflowRunSummaryFixture({ ...summary, revision: 2 })]);
+    projection.apply([{ key: 'another-machine-event', kind: 'machine', machineId: 'another-machine',
+      event: 'online', sourceRevision: 1, occurredAt: 400, coverage: 'live' }]);
+    scheduler.flushNow();
+  });
+  expect(projection.getRow(eventKey)).toBe(selected);
+  await hook.rerender({ details: true, key: eventKey });
+  expect(sourceOpenings).toHaveBeenCalledTimes(1);
+  const nextCause = { ...pluginCause, occurrenceKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA' };
+  await act(async () => {
+    projection.applyRetained([createWorkflowRunSummaryFixture({ ...summary, id: 'next-repository-run',
+      origin: { kind: 'automation', automationId: pluginFact.automationId, cause: nextCause } })]);
+    scheduler.flushNow();
+  });
+  await hook.rerender({ details: true, key: `pluginEvent:${nextCause.occurrenceKey}` });
+  await expect.poll(() => sourceOpenings.mock.calls.length).toBe(2);
+  await act(async () => {
+    await connection?.dispose();
+    connection = undefined;
+    await connectEventAccount();
+  });
+  expect(captureActiveServerAccountScopeLifetime()).not.toBe(lifetime);
+  await expect.poll(() => hook.getCurrent()?.subtitle).toBe('Acme · Customer portal');
+  // The retired binding's answer is not reused by the new Account lifetime.
+  expect(sourceOpenings).toHaveBeenCalledTimes(3);
+  await hook.unmount();
+  projection.dispose();
 });
-afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; });
+
+it('shows the same authorized source on the linked Run and keeps its id in technical details', async () => {
+  installPluginSource('Acme · Customer portal');
+  const sourceRequest = sessionRequest;
+  let row = createAutomationRunFixture({ id: pluginFact.runId, automationId: pluginFact.automationId,
+    cause: pluginCause, triggerId: pluginCause.triggerId, state: 'succeeded' });
+  const detail = AutomationV3RunDetailSchema.parse({ ...row, triggerEvidenceEnvelope: null,
+    executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
+    legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null,
+    executionNativeSidechainId: null, events: [] });
+  sessionRequest = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v3/automations/${pluginFact.automationId}/runs/${pluginFact.runId}`) return Response.json(detail);
+    if (path === `/v3/automations/${pluginFact.automationId}/runs`) return Response.json({ runs: [row], nextCursor: null });
+    return sourceRequest(url, init);
+  };
+  const { sync } = await import('@/sync/sync');
+  await sync.fetchAutomationRuns(pluginFact.automationId);
+  const sourceOpenings = vi.spyOn(sync, 'getAutomationPluginEventEditSeeds');
+  const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: pluginFact.automationId, runId: pluginFact.runId }}
+    serverId={null} active />);
+  await expect.poll(() => screen.getTextContent()).toContain('Acme · Customer portal');
+  expect(sourceOpenings).toHaveBeenCalledTimes(1);
+  const runKey = workflowRunStoreKey(row.id, captureActiveServerAccountScopeLifetime()!.scope);
+  const previousCause = getStorage().getState().workflowRunsById[runKey]?.automation?.cause;
+  expect(previousCause).toEqual(pluginCause);
+  await act(async () => {
+    row = createAutomationRunFixture({ ...row, revision: row.revision + 1, updatedAt: row.updatedAt + 1 });
+    await sync.fetchAutomationRuns(pluginFact.automationId);
+  });
+  const nextCause = getStorage().getState().workflowRunsById[runKey]?.automation?.cause;
+  expect(nextCause).toEqual(previousCause);
+  expect(nextCause).not.toBe(previousCause);
+  expect(sourceOpenings).toHaveBeenCalledTimes(1);
+  expect(screen.getTextContent()).not.toContain(pluginCause.evidence.sourceSelectorId);
+  await screen.pressByTestIdAsync('automation-run-cause-technical.header');
+  expect(screen.getTextContent()).toContain(pluginCause.evidence.sourceSelectorId);
+  await screen.unmount();
+});
+
+it('shows the authorized source on the retained MCP Event detail page and preserves its occurrence Run link', async () => {
+  installPluginSource('Customer portal MCP');
+  const sourceRequest = sessionRequest;
+  const row = createAutomationRunFixture({ id: pluginFact.runId, automationId: pluginFact.automationId,
+    cause: pluginCause, triggerId: pluginCause.triggerId, state: 'succeeded' });
+  const detail = AutomationV3RunDetailSchema.parse({ ...row, triggerEvidenceEnvelope: null,
+    executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
+    legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null,
+    executionNativeSidechainId: null, events: [] });
+  sessionRequest = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v3/automations/${pluginFact.automationId}/runs/${pluginFact.runId}`) return Response.json(detail);
+    return sourceRequest(url, init);
+  };
+  const summary = createWorkflowRunSummaryFixture({ id: pluginFact.runId, state: 'running',
+    origin: { kind: 'automation', automationId: pluginFact.automationId, cause: pluginCause } });
+  workflowResponse = async actionId => {
+    if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+    expect(actionId).toBe('workflow.run.list');
+    return { ok: true, result: { runs: [summary], metadataByRunId: {}, projection: 'activity' } };
+  };
+  const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+  const screen = await renderScreen(<WorkflowEventDetailPage eventKey={`pluginEvent:${pluginCause.occurrenceKey}`} />);
+  await expect.poll(() => screen.getTextContent()).toContain('Customer portal MCP');
+  expect(screen.getTextContent()).not.toContain(pluginCause.evidence.sourceSelectorId);
+  await screen.pressByTestIdAsync('workflow-events:detail:open');
+  const route = new URL(routerPush.mock.lastCall?.[0], 'http://event-native-run.test');
+  expect(route.pathname).toBe(`/workflows/runs/${pluginFact.runId}`);
+  expect(route.searchParams.get('target')).toBe('occurrence');
+  expect(route.searchParams.get('automationId')).toBe(pluginFact.automationId);
+  expect(route.searchParams.get('serverId')).toBe(captureActiveServerAccountScopeLifetime()!.scope.serverId);
+  await screen.pressByTestIdAsync('workflow-events:detail:technical.header');
+  expect(screen.getTextContent()).toContain(pluginCause.evidence.sourceSelectorId);
+  await screen.unmount();
+});
+
+it('uses an honest unavailable source when its private definition cannot be opened', async () => {
+  installPluginSource(null);
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const hook = await renderHook(() => useWorkflowEventPresentation(pluginFact, lifetime.scope, undefined, true, true));
+  await expect.poll(() => hook.getCurrent()?.lines.find(line => line.key === 'source')?.value)
+    .toBe(t('automations.form.trigger.sourceUnavailable'));
+});
+
+it('never opens a retained source for a different Account', async () => {
+  const sourceReads = installPluginSource('Private connection');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const { sync } = await import('@/sync/sync');
+  const sourceOpenings = vi.spyOn(sync, 'getAutomationPluginEventEditSeeds');
+  const hook = await renderHook(() => useWorkflowEventPresentation(pluginFact,
+    { ...lifetime.scope, accountId: 'another-account' }, undefined, true, true));
+  await flushHookEffects();
+  expect(sourceOpenings).not.toHaveBeenCalled();
+  expect(hook.getCurrent()?.lines.find(line => line.key === 'source')?.value)
+    .toBe(t('automations.form.trigger.sourceUnavailable'));
+  expect(hook.getCurrent()?.subtitle).toBeNull();
+  expect(sourceReads).toEqual([]);
+});
+
+it('does not name a retained Event when its trigger revision no longer matches', async () => {
+  installPluginSource('New connection');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const retained = { ...pluginFact, cause: { ...pluginCause, triggerRevision: 0 } };
+  const hook = await renderHook(() => useWorkflowEventPresentation(retained, lifetime.scope, undefined, true, true));
+  await expect.poll(() => hook.getCurrent()?.lines.find(line => line.key === 'source')?.value)
+    .toBe(t('automations.form.trigger.sourceUnavailable'));
+  expect(hook.getCurrent()?.subtitle).not.toBe('New connection');
+});
 
 it('names a retained native cause through the exact Run header and preserves its frozen evidence and route', async () => {
   const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -425,6 +639,8 @@ it('keeps one checked subject when moving between Session, Machine and Project r
 it('waits for the selected event read despite a connected socket, then distinguishes failure from settled absence', async () => {
   const page = createDeferred<void>();
   let failed = false;
+  // Keep retry jitter deterministic; this case verifies recovery rather than its randomized delay.
+  vi.spyOn(Math, 'random').mockReturnValue(0);
   workflowResponse = async actionId => {
     expect(actionId).toBe('workflow.run.list');
     await page.promise;

@@ -45,6 +45,7 @@ import { TriggerFromActivityEvent } from '@/components/workflows/triggers/Trigge
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 import { getHostedDataViewRenewalReason, HostedDataViewRunResult } from './HostedDataViewRunResult';
+import { useWorkflowPluginEventSourceLabel } from '../presentation/useWorkflowPluginEventSourceLabel';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { formatPrivateDetailFailure, formatStructuredPrivateDetail, WorkflowEventPayload } from './WorkflowEventPayload';
 
@@ -558,7 +559,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const managedRunId = currentDetail?.detail.workflowRun?.workflowRunId
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
-        runId: managedRunId, occurrenceDetails: <WorkflowOccurrenceRunFacts detail={detail} />,
+        runId: managedRunId, occurrenceDetails: <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />,
     });
 
     return (
@@ -767,7 +768,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                         </ItemGroup>
-                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} />
+                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active} />
                         {privateContent ? (
                             <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
                         ) : null}
@@ -853,11 +854,16 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
     </>;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
+    accountLifetime: ServerAccountScopeLifetime | null;
+    active: boolean;
 }>): React.ReactElement {
+    const sourceReference = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
+        ? { automationId: run.automationId, cause: run.cause } : null;
+    const sourceLabel = useWorkflowPluginEventSourceLabel(sourceReference, accountLifetime, active);
     const unknownDate = t('automations.detail.unknownDate');
     const occurrenceKey = run?.cause.kind === 'trigger' || run?.cause.kind === 'conversation'
         ? run.cause.occurrenceKey
@@ -910,6 +916,10 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 showChevron={false}
                                 mode="info"
                             />
+                            {sourceReference ? <Item title={t('automations.detail.runMeta.sourceTitle')}
+                                detail={sourceLabel.kind === 'ready' ? sourceLabel.label
+                                    : t(sourceLabel.kind === 'loading' ? 'common.loading' : 'automations.form.trigger.sourceUnavailable')}
+                                showChevron={false} mode="info" /> : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -961,7 +971,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail }: Readonly<{ detail: OccurrenceDetail }>): React.ReactElement {
+function WorkflowOccurrenceRunFacts({ detail, active }: Readonly<{ detail: OccurrenceDetail; active: boolean }>): React.ReactElement {
     const { run, currentDetail, loading, loadFailed, refresh } = detail;
     return <>
         {loadFailed ? <AttentionBanner testID="automation-run-detail-stale-refresh-error"
@@ -973,7 +983,7 @@ function WorkflowOccurrenceRunFacts({ detail }: Readonly<{ detail: OccurrenceDet
             {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
-            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts />
+            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
@@ -990,5 +1000,5 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     active: boolean;
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
-    return <WorkflowOccurrenceRunFacts detail={detail} />;
+    return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />;
 }
