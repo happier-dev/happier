@@ -6,8 +6,8 @@ description: Happier's working method and taste for designing and building user-
 # Happier UI craft
 
 ## Every UI change: look, compare, fix (mandatory, before commit)
-1. Open the reference: the lab scene image (not a board) or the shipped/0.2 screen.
-2. Render your change while building: the surface's `/dev` specimen for each state you touch
+1. Open the reference: the lab scene image (not a board) or the shipped/0.2 screen. Use the **current approved scene for this surface**, named in the plan or tracker together with what it supersedes and what earlier requirements still apply. A newer lab can replace only part of an older one, and authority comes from the latest approved decision for the surface, not the newest file. If no current scene is named, ask the design owner before building. When an approved design changes, the design owner notifies the implementation, visual-acceptance and QA owners. They update the named reference and reopen only the affected visual and interaction checks.
+2. Before building the rest, render one representative, difficult screen (populated, with real states) and compare it, so a wrong reading of the design is caught before it spreads. Then render your change while building: the surface's `/dev` specimen for each state you touch
    (add the state there if missing), then the real page in its shell.
 3. For visual sign-off, capture the page inside the running Happier shell on repo-dev or a QA
    export at 1440×900 and 390×844, each in light and dark. Keep the real iframe, CSP, sidebar and
