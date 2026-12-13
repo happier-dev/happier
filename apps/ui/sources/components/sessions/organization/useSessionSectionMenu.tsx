@@ -10,12 +10,16 @@ import {
 } from './sessionSectionIcons';
 
 /**
- * A section's "…" menu, the same wherever a section is managed (the list's group header, Settings →
- * Sessions → Sections): rename, change icon, optional reordering/new session, archive all and remove.
+ * A section's or folder's "…" menu, the same wherever it is managed (the list's group header, Settings →
+ * Sessions → Sections), in the lab's order (fFolders-secmenu, fFolders-folmenu): what you can make here (New session
+ * here, New folder), then edits (Rename, Change icon for a section, Move up and down), then Archive all and the
+ * destructive Remove section / Delete folder. A folder takes no icon of its own: it always draws the folder glyph.
  * Each choice calls its host's handler; the writes stay with the section Actions.
  */
 export function useSessionSectionMenu(
   props: Readonly<{
+    /** A Section (the list's top level) or a folder inside a Section or a Project. Defaults to a Section. */
+    kind?: 'section' | 'folder';
     icon: string | null;
     /** A locked name cannot be renamed or re-iconed; remove and archive work by id. */
     displayLocked: boolean;
@@ -37,6 +41,7 @@ export function useSessionSectionMenu(
   onSelect: (itemId: string) => Promise<void>;
 }> {
   const { theme } = useUnistyles();
+  const folder = props.kind === 'folder';
   const actionsDisabled = props.disabled === true || props.displayLocked;
   const iconColor = actionsDisabled
     ? theme.colors.text.tertiary
@@ -55,21 +60,24 @@ export function useSessionSectionMenu(
   const hasMoveDown = Boolean(props.onMoveDown);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
-      ...(canChooseDestination ? [{
-        id: 'move-to', title: t('sessionsList.moveFolder'),
-        icon: <Icon name="folder" size={16} color={iconColor} />,
-        disabled: actionsDisabled, category: 'edit',
+      ...(hasNewSession ? [{
+        id: 'new-session', title: t('sessionsList.sectionNewSessionHere'),
+        icon: <Icon name="plus" size={16} color={iconColor} />,
+        disabled: actionsDisabled, category: 'create',
       }] : []),
-      ...(hasMoveUp ? [{ id: 'move-up', title: t('common.moveUp'), disabled: actionsDisabled, category: 'edit' }] : []),
-      ...(hasMoveDown ? [{ id: 'move-down', title: t('common.moveDown'), disabled: actionsDisabled, category: 'edit' }] : []),
+      ...(hasNewFolder ? [{
+        id: 'new-folder', title: t('sessionsList.newFolderDefaultName'),
+        icon: <Icon name="folder-plus" size={16} color={iconColor} />,
+        disabled: props.disabled === true, category: 'create',
+      }] : []),
       {
         id: 'rename',
-        title: t('common.rename'),
+        title: folder ? t('sessionsList.renameFolder') : t('sessionsList.renameSection'),
         icon: <Icon name="pencil-simple" size={16} color={iconColor} />,
         disabled: actionsDisabled,
         category: 'edit',
       },
-      {
+      ...(folder ? [] : [{
         id: 'icon',
         title: t('sessionsList.sectionChangeIcon'),
         icon: <Icon name={sectionIcon} size={16} color={iconColor} />,
@@ -91,28 +99,22 @@ export function useSessionSectionMenu(
             checked: choice === sectionIcon,
           })),
         },
-      },
-      ...(hasNewFolder ? [{
-        id: 'new-folder', title: t('sessionsList.newFolderDefaultName'),
-        icon: <Icon name="folder-plus" size={16} color={iconColor} />,
-        disabled: props.disabled === true, category: 'edit',
+      }]),
+      ...(canChooseDestination ? [{
+        id: 'move-to', title: t('sessionsList.moveFolder'),
+        icon: <Icon name="folder" size={16} color={iconColor} />,
+        disabled: actionsDisabled, category: 'edit',
       }] : []),
-      ...(hasNewSession
-        ? [
-            {
-              id: 'new-session',
-              title: t('sessionsList.sectionNewSessionHere'),
-              icon: <Icon name="plus" size={16} color={iconColor} />,
-              disabled: actionsDisabled,
-              category: 'edit',
-            },
-          ]
-        : []),
+      // Reordering stays a menu choice: the keyboard's only way to move a section without dragging.
+      ...(hasMoveUp ? [{ id: 'move-up', title: t('common.moveUp'),
+        icon: <Icon name="arrow-up" size={16} color={iconColor} />, disabled: actionsDisabled, category: 'edit' }] : []),
+      ...(hasMoveDown ? [{ id: 'move-down', title: t('common.moveDown'),
+        icon: <Icon name="arrow-down" size={16} color={iconColor} />, disabled: actionsDisabled, category: 'edit' }] : []),
       ...(hasArchiveAll
         ? [
             {
               id: 'archive-all',
-              title: t('sessionsList.sectionArchiveAll'),
+              title: folder ? t('sessionsList.folderArchiveAll') : t('sessionsList.sectionArchiveAllInSection'),
               icon: <Icon name="archive" size={16} color={archiveIconColor} />,
               disabled: archiveDisabled,
               category: 'remove',
@@ -121,15 +123,10 @@ export function useSessionSectionMenu(
         : []),
       {
         id: 'remove',
-        title: t('sessionsList.removeSection'),
-        subtitle: t('sessionsList.removeSectionDetail'),
-        icon: (
-          <Icon
-            name="minus-circle"
-            size={16}
-            color={theme.colors.text.secondary}
-          />
-        ),
+        title: folder ? t('sessionsList.deleteFolder') : t('sessionsList.removeSection'),
+        // The title takes the danger tone; the glyph stays ink (DESIGN.md: colour means state, glyphs stay ink).
+        icon: <Icon name="trash" size={16} color={theme.colors.text.secondary} />,
+        destructive: true,
         category: 'remove',
       },
     ],
@@ -138,6 +135,7 @@ export function useSessionSectionMenu(
       archiveDisabled,
       archiveIconColor,
       canChooseDestination,
+      folder,
       hasArchiveAll,
       hasNewSession,
       hasNewFolder,

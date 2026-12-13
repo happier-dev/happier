@@ -74,6 +74,8 @@ export type DropdownMenuItem = Readonly<{
     disabled?: boolean;
     /** An irreversible operation (delete, clear): the row's title takes the danger tone. */
     destructive?: boolean;
+    /** Tree nesting in levels (a folder under its section): the row's content steps in, its fill keeps the full row. */
+    treeDepth?: number;
     /** Current choice state, independent of keyboard highlight. */
     checked?: boolean;
     /** The empty trigger's placeholder ("Choose a branch"). Only actual choices appear in the menu. */
@@ -708,6 +710,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                 ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
                 : item.icon ?? null,
             rowContainerStyle: item.rowContainerStyle,
+            ...(item.treeDepth ? { treeDepth: item.treeDepth } : {}),
             // A field's choices are values like the one its box shows: one line each, cut at the field's width.
             ...(fieldAnchored ? { rowTitleLines: 1 } : {}),
             ...(item.destructive ? { rowTitleStyle: { color: theme.colors.state.danger.textForeground } } : {}),

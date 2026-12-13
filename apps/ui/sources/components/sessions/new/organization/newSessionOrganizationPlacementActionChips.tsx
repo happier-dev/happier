@@ -147,26 +147,30 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
         : null;
     const sectionLabel = params.sectionAddress === null ? t('sessionsList.noSection')
         : selected ? resolveSessionSectionChoiceLabel(selected, { unavailableLabel }).title : unavailableLabel;
+    const folderOption = ({ section, depth }: Readonly<{ section: SessionSection; depth: number }>) => buildSessionFolderSelectionListOption({
+        id: section.address.sectionId,
+        label: resolveSessionSectionChoiceLabel(section, { unavailableLabel }).choiceLabel,
+        icon: () => normalizeNodeForView(<Icon name={resolveSessionSectionIcon(section.display.status === 'available'
+            ? section.display.value.icon : null, { folder: depth > 0 || Boolean(section.project) })}
+            size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
+        onSelect: () => params.onSectionSelect(section.address),
+    }, depth);
+    const groups = groupSessionFolderSelectionTargets(choices);
     const sectionRoot: SelectionListStep = {
         id: 'new-session-section-root',
         title: t('sessionsList.sectionTitle'),
+        inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
         sections: [
-            { kind: 'static', id: 'new-session-unfiled', options: [
-                { id: NO_SECTION_OPTION_ID, label: t('sessionsList.noSection'),
-                    icon: () => normalizeNodeForView(<Icon name="folder" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
-                    onSelect: () => params.onSectionSelect(null) },
-            ] },
-            ...groupSessionFolderSelectionTargets(choices).map(({ group, targets }) => ({
-                kind: 'static' as const, id: `new-session-folders:${group?.key ?? 'sections'}`,
-                title: group?.title ?? t('sessionsList.sectionsMenuTitle'),
-                options: targets.map(({ section, depth }) => buildSessionFolderSelectionListOption({
-                    id: section.address.sectionId,
-                    label: resolveSessionSectionChoiceLabel(section, { unavailableLabel }).choiceLabel,
-                    icon: () => normalizeNodeForView(<Icon name={resolveSessionSectionIcon(section.display.status === 'available'
-                        ? section.display.value.icon : null)} size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
-                    onSelect: () => params.onSectionSelect(section.address),
-                }, depth)),
-            })),
+            {
+                kind: 'static',
+                id: 'new-session-no-section',
+                options: [{ id: NO_SECTION_OPTION_ID, label: t('sessionsList.noSection'),
+                    icon: () => normalizeNodeForView(<Icon name="list" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
+                    onSelect: () => params.onSectionSelect(null) }],
+            },
+            ...groups.map(({ group, targets }) => ({ kind: 'static' as const,
+                id: `new-session-folders:${group?.key ?? 'sections'}`,
+                title: group?.title ?? t('sessionsList.sectionsMenuTitle'), options: targets.map(folderOption) })),
             ...(params.onSectionCreate ? [{ kind: 'static' as const, id: 'new-session-section-actions', options: [{
                 id: 'new-session-create-section', label: t('sessionsList.newSectionEllipsis'),
                 icon: () => normalizeNodeForView(<Icon name="plus" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
@@ -190,8 +194,10 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
             controlId: 'organization',
             title: t('sessionsList.sectionTitle'),
             label: sectionLabel,
-            icon: resolveSessionSectionIcon(selected?.display.status === 'available' ? selected.display.value.icon : null),
-            maxWidthCap: 520,
+            icon: resolveSessionSectionIcon(selected?.display.status === 'available' ? selected.display.value.icon : null,
+                { folder: Boolean(selected && (selected.parentId || selected.project)) }),
+            // Section and folder names are short: the list stays compact under its chip, like tags.
+            maxWidthCap: 360,
             rootStep: sectionRoot,
             selectedOptionId: params.sectionAddress?.sectionId ?? NO_SECTION_OPTION_ID,
             chosen: params.sectionAddress !== null,

@@ -23,11 +23,14 @@ export const SESSION_SECTION_ICON_CHOICES: readonly IconName[] = [
   'sparkle',
 ];
 
+/** A folder (one level or more below a Section, or a Project's folder) draws the folder glyph (lab fFolders). */
+export const SESSION_FOLDER_ICON: IconName = 'folder';
+
+/** A Section draws its chosen icon; a folder takes no icon of its own and always draws the folder glyph. */
 export function resolveSessionSectionIcon(
   icon: string | null | undefined,
+  options?: Readonly<{ folder?: boolean }>,
 ): IconName {
-  return (
-    SESSION_SECTION_ICON_CHOICES.find((choice) => choice === icon) ??
-    SESSION_SECTION_DEFAULT_ICON
-  );
+  if (options?.folder === true) return SESSION_FOLDER_ICON;
+  return SESSION_SECTION_ICON_CHOICES.find((choice) => choice === icon) ?? SESSION_SECTION_DEFAULT_ICON;
 }

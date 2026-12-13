@@ -166,6 +166,16 @@ describe('qualified Session Section selection', () => {
         await screen.unmount();
     });
 
+    it('keeps the current place in its tree, dimmed and saying it is already there', async () => {
+        const screen = await renderScreen(<ModalProvider children={null} />);
+        await act(async () => { void openSessionFolderSelection({ sourceLabel: 'One session', serverId: 'home', sections,
+            value: { serverId: 'home', sectionId: 'id:with:separators' } }); });
+        const current = screen.findByTestId('session-folder-selection:root:option:session.section.move:section:id:with:separators');
+        expect(current?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('Already here');
+        await screen.unmount();
+    });
+
     it('creates a qualified first Section with no existing choices', async () => {
         const screen = await renderScreen(<ModalProvider children={null} />);
         const address = { serverId: 'home', sectionId: 'first' };

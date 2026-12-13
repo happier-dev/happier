@@ -39,6 +39,8 @@ export type SelectableMenuItem = Readonly<{
     left?: React.ReactNode;
     right?: React.ReactNode;
     hasSubmenu?: boolean;
+    /** Tree nesting in levels: the row's content steps in by the shared tree step while its fill keeps the full row. */
+    treeDepth?: number;
     disabled?: boolean;
     /** Current choice state, independent of keyboard highlight. */
     checked?: boolean;

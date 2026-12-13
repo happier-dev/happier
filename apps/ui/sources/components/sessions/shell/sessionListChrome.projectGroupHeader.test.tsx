@@ -564,8 +564,8 @@ describe('ProjectGroupHeader menu items', () => {
 
         const latestMenuProps = dropdownMenuSpy.mock.calls.at(-1)?.[0] as any;
         const ids = (latestMenuProps?.items ?? []).map((item: any) => item.id);
-        // Lab `clsections:custom` menu: the edits, then Archive all and Remove under one hairline.
-        expect(ids).toEqual(['move-up', 'move-down', 'rename', 'icon', 'new-session', 'archive-all', 'remove']);
+        // Lab `fFolders-secmenu`: what you make here, then the edits, then Archive all and Remove under one hairline.
+        expect(ids).toEqual(['new-session', 'rename', 'icon', 'move-up', 'move-down', 'archive-all', 'remove']);
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
         const iconItem = latestMenuProps.items.find((item: any) => item.id === 'icon');
@@ -574,7 +574,7 @@ describe('ProjectGroupHeader menu items', () => {
             expect.objectContaining({ id: 'icon:eye', checked: false }),
         ]));
         expect(latestMenuProps.items.find((item: any) => item.id === 'remove'))
-            .toEqual(expect.objectContaining({ subtitle: 'sessionsList.removeSectionDetail' }));
+            .toEqual(expect.objectContaining({ category: 'remove', destructive: true }));
 
         await act(async () => {
             await latestMenuProps?.onSelect?.('rename');

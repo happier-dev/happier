@@ -56,10 +56,15 @@ export function readSessionFolderMemberNames(serverId: string, memberKeys: reado
 
 export function confirmSessionFolderArchive(title: string, count: number | undefined): Promise<boolean> {
   return Modal.confirm(t('sessionsList.sectionArchiveAll'),
-    count === undefined ? title : t('sessionsList.folderArchiveConfirm', { count }));
+    count === undefined ? title : t('sessionsList.folderArchiveConfirm', { count }),
+    { confirmText: t('sessionInfo.archive'), cancelText: t('common.cancel') });
 }
 
-/** Remove asks once (P5 F4): its sessions move to the parent section, or back to their projects. */
+/**
+ * Remove asks once (P5 F4, lab fFolders-del). A folder (inside a Section or a Project) is deleted: one sentence names
+ * its subfolders and counts its sessions that move up into its parent, and that nothing is deleted with it. A Section
+ * is removed: its sessions return to their projects. Both confirm with the destructive verb they name.
+ */
 export async function confirmSessionSectionRemoval(
   title: string,
   section: SessionSection | undefined,
@@ -68,27 +73,28 @@ export async function confirmSessionSectionRemoval(
   remove: () => Promise<void>,
   projectTitle?: string,
 ): Promise<boolean> {
+  const name = title || t('common.unavailable');
   const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
     && folder.address.sectionId === section?.parentId);
   const parentName =
     parent ? resolveSessionSectionDisplayTitle(parent.display) : projectTitle;
   const childNames = section ? folders.filter(folder => folder.address.serverId === section.address.serverId
     && folder.parentId === section.address.sectionId).map(folder => resolveSessionSectionDisplayTitle(folder.display)) : [];
+  if (parentName) {
+    return await Modal.confirm(
+      t('sessionsList.deleteFolderConfirmTitle', { name }),
+      [t('sessionsList.deleteFolderConfirmDescription', {
+        folders: childNames, sessionCount: sessionNames.length, name, parent: parentName,
+      }), ...sessionNames].join('\n'),
+      { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove },
+    );
+  }
   const contents = [...childNames, ...sessionNames];
-  const description = parentName
-    ? t('sessionsList.removeNestedSectionConfirmDescription', { parent: parentName })
-    : t('sessionsList.removeSectionConfirmDescription');
+  const description = t('sessionsList.removeSectionConfirmDescription');
   return await Modal.confirm(
-    t('sessionsList.removeSectionConfirmTitle', {
-      name: title || t('common.unavailable'),
-    }),
+    t('sessionsList.removeSectionConfirmTitle', { name }),
     contents.length ? [description, ...contents].join('\n') : description,
-    {
-      confirmText: t('sessionsList.removeSectionConfirm'),
-      cancelText: t('common.cancel'),
-      destructive: true,
-      beforeConfirm: remove,
-    },
+    { confirmText: t('sessionsList.removeSection'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove },
   );
 }
 

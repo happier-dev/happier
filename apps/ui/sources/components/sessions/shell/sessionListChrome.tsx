@@ -661,7 +661,11 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
         ? resolveSessionSectionDisplayTitle(props.item.displayState) : props.title;
     const actionsDisabled = props.disabled || displayLocked;
     const actionReach = groupActionHitReach(theme.space.s4);
-    const sectionIcon = resolveSessionSectionIcon(props.icon);
+    // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
+    const treeLevel = resolveSessionListTreeLevel(props.item);
+    // A folder is any level below the Section edge: it draws the folder glyph and takes the folder's menu (lab fFolders).
+    const isFolder = treeLevel > 0;
+    const sectionIcon = resolveSessionSectionIcon(props.icon, { folder: isFolder });
     const dropTarget = React.useMemo(() => {
         if (!props.item.workspace || !props.item.folderId) return null;
         return {
@@ -679,6 +683,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
         onRegister: props.onRegisterDropTarget,
     });
     const { items: menuItems, onSelect: handleMenuSelect } = useSessionSectionMenu({
+        kind: isFolder ? 'folder' : 'section',
         icon: props.icon, displayLocked, disabled: props.disabled, memberCount: props.memberCount,
         onRename: props.onRename, onChangeIcon: props.onChangeIcon, onRemove: props.onRemove,
         onNewSession: props.onNewSession, onNewFolder: props.onNewFolder, onArchiveAll: props.onArchiveAll,
@@ -710,8 +715,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const sectionKey = props.item.folderId ?? props.title;
     const headerTestId = `session-folder-header-${sectionKey}`;
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
-    // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
-    const treeIndentPx = resolveSessionListTreeLevel(props.item) * resolveHappierCollectionTreeChildIndentPx();
+    const treeIndentPx = treeLevel * resolveHappierCollectionTreeChildIndentPx();
     return (
         <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}
             style={treeIndentPx > 0 ? { paddingLeft: treeIndentPx } : undefined}>

@@ -181,6 +181,11 @@ export interface ItemProps {
      */
     bottomElementInset?: 'row' | 'text';
     /**
+     * A tree row's nesting: its content starts this much further in while its fill, hover and selection keep the
+     * row's full width (lab fFolders: a picked subfolder's fill runs edge to edge). Callers pass levels × the tree step.
+     */
+    treeIndentPx?: number;
+    /**
      * Render `bottomElement` below the row's Pressable instead of inside it. Use this when the bottom
      * content holds its own controls (a repair button, a link): each keeps its own activation and the
      * row never nests one button inside another on React Native Web.
@@ -961,6 +966,7 @@ function ItemRow(props: ItemProps & Readonly<{
         subtitleAccessory,
         bottomElement,
         bottomElementInset,
+        treeIndentPx,
         bottomElementOutsidePressable = false,
         titleAccessory,
         titleQualifier,
@@ -1859,7 +1865,7 @@ function ItemRow(props: ItemProps & Readonly<{
         hovered: isHovered,
     });
     // Where the row's text starts: its own leading padding, then its glyph column.
-    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity])
+    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + (treeIndentPx ?? 0)
         + (hasLeading ? (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight : 0);
     const listRuleStartPx = !listRuleShown ? 0
         : isPageRow && flatDividerInset !== null ? flatDividerInset.marginStart
@@ -2380,10 +2386,12 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
+    const treeIndentNode = React.useMemo(() => (treeIndentPx ? <View style={{ width: treeIndentPx }} /> : null), [treeIndentPx]);
     const content = React.useMemo(() => (
         <>
             <View style={[containerCore, containerPadding, style]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>
                 {underlay}
+                {treeIndentNode}
                 {renderRowContent()}
             </View>
 
@@ -2400,6 +2408,7 @@ function ItemRow(props: ItemProps & Readonly<{
         measuresRowWidth,
         renderRowContent,
         style,
+        treeIndentNode,
         underlay,
     ]);
     const splitRightElementOutsidePressable = Boolean(
@@ -2528,6 +2537,7 @@ function ItemRow(props: ItemProps & Readonly<{
             <>
                 <View style={[containerCore, style, resolveInteractiveRowStyle(isSplitPrimaryPressed, isSplitPrimaryFocused)]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>
                     {underlay}
+                    {treeIndentNode}
                     {withOutsideLeading(<ListOptionPressable
                         readsListOptionSetSize={readsListOptionSetSize}
                         readsListOptionPosition={readsListOptionPosition}

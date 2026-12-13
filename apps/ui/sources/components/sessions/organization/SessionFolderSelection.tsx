@@ -7,9 +7,12 @@ import { buildSessionFolderSelectionListOption, useSessionFolderProjectDisplay }
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { t } from '@/text';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from './sessionSectionMoveMenu';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 export type SessionSectionChooserProps = Readonly<{
     sourceLabel: string;
+    /** The moved thing's name (quoted in the title) or a count of a selection ("3 selected sessions"). */
+    sourceLabelKind?: 'name' | 'selection';
     serverId: string;
     value: SectionAddress | null;
     sections: readonly SessionSection[];
@@ -51,49 +54,57 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
         }
     });
     const rootStep = buildSessionFolderMoveSelectionStep({
-        title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }), items,
+        title: resolveSessionFolderSelectionTitle(props), items,
         disabledReason: props.disabledReason, busy,
     });
-    return <SelectionList rootStep={rootStep}
+    return <SelectionList rootStep={rootStep} optionPresentation="menu"
         onSelect={select}
         onRequestClose={props.onCancel}
         keyboardHintsEnabled={false} disableTransitions testID="session-folder-selection" />;
 }
 
-type FolderMoveItem = ReturnType<typeof buildSessionSectionMoveMenuItems>[number];
-
 export function buildSessionFolderMoveSelectionStep(params: Readonly<{
     title: string;
-    items: readonly FolderMoveItem[];
+    items: readonly DropdownMenuItem[];
     disabledReason?: string;
     busy?: boolean;
     readRefusal?: (id: string) => string | null;
 }>): SelectionListStep {
-    const grouped = new Map<string | undefined, FolderMoveItem[]>();
-    for (const item of params.items) {
-        const group = grouped.get(item.category);
-        if (group) group.push(item);
-        else grouped.set(item.category, [item]);
-    }
     return {
         id: 'root',
         title: params.title,
         inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
         emptyStateLabel: params.disabledReason ?? t('sessionsList.moveSheetEmpty'),
-        sections: [...grouped].map(([title, choices], index) => ({
-            kind: 'static', id: `folders:${index}`, ...(title ? { title } : {}),
-            options: choices.map(item => {
+        // The menu's groups (Sections, the Project, then New section…), each under its own title.
+        sections: groupSessionFolderMoveItems(params.items).map((group, index) => ({
+            kind: 'static', id: `folders:${index}`, ...(group.title ? { title: group.title } : {}),
+            options: group.items.map(item => {
                 const refusal = item.checked ? null : params.readRefusal?.(item.id);
-                return buildSessionFolderSelectionListOption({
-                    id: item.id, label: item.title,
+                return buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
                     disabled: Boolean(params.busy || params.disabledReason || refusal || item.disabled || item.checked),
                     ...(refusal ? { subtitle: refusal } : {}),
-                    ...(item.checked ? { rightAccessory: t('sessionsList.moveSheetDisabledCurrent') } : {}),
-                    ...(item.icon ? { icon: item.icon } : {}),
-                }, item.depth);
+                    // The current place stays in the tree, dimmed and saying so (lab fFolders-moveto).
+                    ...(item.checked ? { rightAccessory: t('sessionsList.moveSheetAlreadyHere') } : {}),
+                    ...(item.icon ? { icon: item.icon } : {}) }, item.treeDepth);
             }),
         })),
     };
+}
+
+function resolveSessionFolderSelectionTitle(params: Pick<SessionSectionChooserProps, 'sourceLabel' | 'sourceLabelKind'>): string {
+    return params.sourceLabelKind === 'selection'
+        ? t('sessionsList.moveSheetTitleSelection', { item: params.sourceLabel })
+        : t('sessionsList.moveSheetTitle', { item: params.sourceLabel });
+}
+
+function groupSessionFolderMoveItems(items: readonly DropdownMenuItem[]): { title?: string; items: DropdownMenuItem[] }[] {
+    const groups: { title?: string; items: DropdownMenuItem[] }[] = [];
+    for (const item of items) {
+        const last = groups.at(-1);
+        if (last && last.title === item.category) last.items.push(item);
+        else groups.push({ ...(item.category ? { title: item.category } : {}), items: [item] });
+    }
+    return groups;
 }
 
 /** Undefined cancels; null is an explicit Back to project choice. */
@@ -109,7 +120,7 @@ export function openSessionFolderSelection(params: Omit<SessionSectionChooserPro
         };
         modalId = Modal.show({
             component: SessionSectionChooser,
-            chrome: { kind: 'card', title: t('sessionsList.moveSheetTitle', { item: params.sourceLabel }) },
+            chrome: { kind: 'card', title: resolveSessionFolderSelectionTitle(params) },
             closeOnBackdrop: true,
             onRequestClose: () => settle(undefined),
             props: { ...params, onChange: settle, onCancel: () => settle(undefined) },

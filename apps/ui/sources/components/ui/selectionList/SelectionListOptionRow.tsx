@@ -487,8 +487,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   });
   const isMenu = optionPresentation === 'menu';
   const isSection = optionPresentation === 'section';
+  const treeIndentPx = props.option.treeDepth ? props.option.treeDepth * resolveHappierCollectionTreeChildIndentPx() : 0;
   const wrapperStyle = [
-    props.option.treeDepth ? { marginStart: props.option.treeDepth * resolveHappierCollectionTreeChildIndentPx() } : null,
+    // A custom body moves whole; an `Item` row moves only its content, so its fill keeps the full row (lab fFolders).
+    treeIndentPx && props.option.content !== undefined ? { marginStart: treeIndentPx } : null,
     isMenu ? menuStyles.container : null,
     isSection ? menuStyles.section : null,
     ...(isCard
@@ -500,7 +502,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       : []),
   ];
   const cardWrapperProps =
-    isCard || isMenu || isSection || props.option.treeDepth
+    isCard || isMenu || isSection || (treeIndentPx > 0 && props.option.content !== undefined)
       ? { style: wrapperStyle }
       : {};
   // In card mode the trailing accessory leaves the row's flow entirely and
@@ -706,6 +708,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
             props.option.keepChevronWithAccessory === true || disclosureExpanded !== undefined
           }
           webRole="presentation"
+          {...(treeIndentPx > 0 ? { treeIndentPx } : {})}
           {...itemInsetAndTextProps}
           {...itemBottomProps}
         />
@@ -831,6 +834,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         accessibilitySetSize={
           optionAria.role === 'option' && !listPublishesSetSize ? optionAria['aria-setsize'] : undefined
         }
+        {...(treeIndentPx > 0 ? { treeIndentPx } : {})}
         {...itemInsetAndTextProps}
         {...itemBottomProps}
       />

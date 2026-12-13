@@ -2138,6 +2138,7 @@ export function useSessionListViewStateFromPaneState(
         }));
         const selected = await openSessionFolderSelection({
             sourceLabel: t('sessionsList.selectionMoveSheetSourceLabel', { count: targets.length }),
+            sourceLabelKind: 'selection',
             serverId: destinationServerId, sections: organizationListViewState.sections,
             value: null, currentSectionIds: currentFolderIds,
             projectTitle: projectTitles.size === 1 ? [...projectTitles][0] ?? null : null,

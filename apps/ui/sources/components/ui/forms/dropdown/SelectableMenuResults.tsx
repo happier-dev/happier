@@ -13,9 +13,9 @@ import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRow
 import type { SelectableMenuCategory, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuItemSource } from './selectableMenuTypes';
 import { Text } from '@/components/ui/text/Text';
 import type { ScrollItemLayoutHandler, ScrollViewportSource } from '@/components/ui/scroll/useScrollRectIntoView';
-import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { MENU_ROW_METRICS, MENU_ROW_SHAPE } from '@/components/ui/lists/itemDensityMetrics';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
-import { HAPPIER_MENU_ROW_TEXT, HappierSegmentedChoice, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_MENU_ROW_TEXT, HappierSegmentedChoice, resolveHappierCollectionTreeChildIndentPx, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiHostPalette } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 type RowFrameStyle = React.ComponentProps<typeof View>['style'];
@@ -969,9 +969,11 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             ),
                         };
                     }
+                    const treeIndentPx = item.treeDepth ? item.treeDepth * resolveHappierCollectionTreeChildIndentPx() : 0;
                     const itemNode = rowKind === 'item' ? (
                         <Item
                             {...(props.itemProps ?? {})}
+                            {...(treeIndentPx > 0 ? { treeIndentPx } : {})}
                             // A dropdown row is a menu row, whatever density the user has chosen.
                             rowRole="menu"
                             pressableStyle={[
@@ -1014,7 +1016,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             accessibilityRole={item.checked === undefined ? undefined : checkRole}
                             webRole={item.checked === undefined ? undefined : menuCheckRole}
                             accessibilityChecked={item.checked}
-                            containerStyle={item.rowContainerStyle}
+                            // A nested choice steps its content in from the menu's text edge; its fill keeps the full row.
+                            containerStyle={treeIndentPx > 0
+                                ? [item.rowContainerStyle, { paddingLeft: MENU_ROW_SHAPE.paddingHorizontal + treeIndentPx }]
+                                : item.rowContainerStyle}
                             titleStyle={item.rowTitleStyle}
                             titleLines={item.rowTitleLines}
                             subtitleLines={item.rowSubtitleLines}

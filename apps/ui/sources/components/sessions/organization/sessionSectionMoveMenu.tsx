@@ -8,7 +8,7 @@ import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTarget
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { t } from '@/text';
 
-import { resolveSessionSectionIcon } from './sessionSectionIcons';
+import { SESSION_FOLDER_ICON, resolveSessionSectionIcon } from './sessionSectionIcons';
 
 /** Where a Move to section choice files the Session(s): a section, New section…, or back to its project. */
 export type SessionSectionMoveChoice =
@@ -52,11 +52,13 @@ export type SessionSectionMoveMenuInput = Readonly<{
 }>;
 
 /**
- * The one Move to section choice list (lab `clsections:menu`): this Home's sections with their icons under
- * "Sections", then New section… and Back to {project}. The row menu draws it as a submenu and bulk move offers
- * the same choices, so every entry point files through the same places with the same names.
+ * The one Move to section choice list (lab `fFolders-moveto`): this Home's sections and their folders under
+ * "Sections", then the moved Session's project as its own group (Back to {project}, then that Project's folders one
+ * step in), then New section…. A Section draws its icon and a folder the folder glyph. The row menu draws it as a
+ * submenu and the Move to… dialog and bulk move offer the same choices, so every entry point files through the same
+ * places with the same names.
  */
-export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): (DropdownMenuItem & { depth?: number })[] {
+export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): DropdownMenuItem[] {
     const projectTitle = input.projectTitle?.trim() || null;
     const rows = projectSessionFolderSelectionTargets(input.sections, input.serverId, input.project, {
         includeAllProjects: input.entityKind === 'workflow',
@@ -64,26 +66,34 @@ export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuIn
     const groups = groupSessionFolderSelectionTargets(rows);
     const allIn = (sectionId: string | null) => input.currentSectionIds.length > 0
         && input.currentSectionIds.every((current) => current === sectionId);
-    const items: (DropdownMenuItem & { depth?: number })[] = groups.flatMap(({ targets }) => targets.map(({ section, title, depth, group }) => ({
+    const projectCategory = input.entityKind === 'workflow' ? null : projectTitle;
+    const toItem = ({ section, title, depth }: (typeof rows)[number], category: string, treeDepth: number): DropdownMenuItem => ({
         id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
         title,
-        depth,
-        category: group.title,
-        icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null)}
-            color={input.iconColor} />,
+        category,
+        ...(treeDepth > 0 ? { treeDepth } : {}),
+        icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null,
+            { folder: depth > 0 || Boolean(section.project) })} color={input.iconColor} />,
         ...(allIn(section.address.sectionId) ? { checked: true } : {}),
-    })));
+    });
+    const items: DropdownMenuItem[] = groups.filter(entry => entry.group?.kind === 'sections')
+        .flatMap(entry => entry.targets.map(row => toItem(row, row.group.title, row.depth)));
+    items.push({
+        id: PROJECT_ITEM_ID,
+        title: input.unassignedLabel ?? (projectTitle
+            ? t('sessionsList.moveToProjectNamed', { project: projectTitle })
+            : t('sessionsList.moveToWorkspaceRoot')),
+        ...(projectCategory ? { category: projectCategory } : {}),
+        icon: <MoveIcon name={SESSION_FOLDER_ICON} color={input.iconColor} />,
+        ...(allIn(null) ? { disabled: true, checked: true } : {}),
+    });
+    for (const entry of groups) {
+        if (entry.group?.kind !== 'project') continue;
+        for (const row of entry.targets) items.push(toItem(row, row.group.title, row.depth + Number(Boolean(projectCategory))));
+    }
     if (input.canCreate) {
         items.push({ id: NEW_ITEM_ID, title: t('sessionsList.newSectionEllipsis'),
             icon: <MoveIcon name="plus" color={input.iconColor} /> });
     }
-    items.push({
-        id: PROJECT_ITEM_ID,
-        title: input.unassignedLabel ?? (input.projectTitle?.trim()
-            ? t('sessionsList.moveToProjectNamed', { project: input.projectTitle.trim() })
-            : t('sessionsList.moveToWorkspaceRoot')),
-        icon: <MoveIcon name="folder" color={input.iconColor} />,
-        ...(allIn(null) ? { disabled: true, checked: true } : {}),
-    });
     return items;
 }
