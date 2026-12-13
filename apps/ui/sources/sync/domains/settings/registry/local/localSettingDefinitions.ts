@@ -39,15 +39,6 @@ const localSettingInputs = {
         description: 'Supporter pass finish on this device',
         storageScope: 'local',
     },
-    leavingFootDismissals: {
-        schema: z.catch(z.record(z.string(), z.object({
-            leavingThrough: z.optional(z.int()),
-            policyStartsAt: z.optional(z.int()),
-        })), {}),
-        default: {},
-        description: 'Dismissed session leaving notices on this device, by Home',
-        storageScope: 'local',
-    },
     chatLinkOpenLocation: {
         schema: z.catch(z.enum(['browser', 'embedded', 'managed']), 'browser'),
         default: 'browser',

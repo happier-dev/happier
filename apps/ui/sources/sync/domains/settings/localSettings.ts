@@ -83,6 +83,7 @@ const deprecatedLocalSettingKeys = [
     'keyboardShortcutOverridesV1',
     'sessionsListStorageTab',
     'sessionsListStorageFilter',
+    'leavingFootDismissals',
     ...RETIRED_DESKTOP_OVERLAY_SETTING_KEYS,
     'desktopOverlayShowWhenRunning',
     'desktopOverlayShowWhenAttentionRequired',

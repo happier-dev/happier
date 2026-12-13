@@ -1,7 +1,5 @@
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
-import { storage } from '@/sync/domains/state/storageStore';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 
 type LeavingFootDismissal = Readonly<{ leavingThrough?: number; policyStartsAt?: number }>;
 
@@ -21,13 +19,11 @@ const leavingFootDismissalState = createPersistentUiState<LeavingFootDismissal>(
 
 export function useLeavingFootDismissal(serverId: string): LeavingFootDismissal | undefined {
     const key = resolveServerProfileScopeIdForIdentifier(serverId);
-    const persisted = usePersistentUiStateValue(leavingFootDismissalState, key);
-    const legacy = useLocalSetting('leavingFootDismissals', dismissals => dismissals[key]);
-    return persisted ?? legacy;
+    return usePersistentUiStateValue(leavingFootDismissalState, key);
 }
 
 export function writeLeavingFootDismissal(serverId: string, patch: LeavingFootDismissal): void {
     const key = resolveServerProfileScopeIdForIdentifier(serverId);
-    const existing = leavingFootDismissalState.read(key) ?? storage.getState().localSettings.leavingFootDismissals[key];
+    const existing = leavingFootDismissalState.read(key);
     leavingFootDismissalState.set(key, { ...existing, ...patch });
 }

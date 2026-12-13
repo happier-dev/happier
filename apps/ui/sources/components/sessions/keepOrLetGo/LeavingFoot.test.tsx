@@ -12,7 +12,8 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { localSettingsParse } from '@/sync/domains/settings/localSettings';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import {
     getLeavingSessionsEntry,
@@ -20,7 +21,6 @@ import {
     resetLeavingSessionsResourceForTests,
     retireLeavingSessions,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { loadLocalSettings } from '@/sync/domains/state/persistence';
 import { storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
@@ -56,7 +56,6 @@ describe('LeavingFoot', () => {
     beforeEach(async () => {
         resetLeavingSessionsResourceForTests();
         resetServerFeaturesClientForTests();
-        storage.getState().applyLocalSettings({ leavingFootDismissals: {} });
         reads = { leaving: 0, features: 0, other: 0 };
         featuresPayload = createRootLayoutFeaturesResponse();
         leavingResponse = () => new Response(JSON.stringify(leavingPage([leavingRow('s1', 3), leavingRow('s2', 5)])), { status: 200 });
@@ -114,10 +113,18 @@ describe('LeavingFoot', () => {
         };
     }
 
-    it('keeps a dismissal across a reload on this device and shows again for a newer batch', async () => {
+    it('ignores a retired settings dismissal and keeps an explicit dismissal until a newer batch', async () => {
         await signInForDismissal();
         const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
         await flush();
+        expect(screen.findByTestId('leaving-foot')).not.toBeNull();
+
+        const home = resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId);
+        await act(async () => {
+            storage.setState({ localSettings: localSettingsParse({
+                leavingFootDismissals: { [home]: { leavingThrough: NOW + 100 * DAY_MS } },
+            }) });
+        });
         expect(screen.findByTestId('leaving-foot')).not.toBeNull();
 
         await act(async () => {
@@ -126,13 +133,10 @@ describe('LeavingFoot', () => {
         await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).toBeNull());
         await screen.unmount();
 
-        // Reload: memory starts empty and is rebuilt from this device's persisted local settings.
-        storage.setState({ localSettings: { ...localSettingsDefaults } });
-        storage.setState({ localSettings: loadLocalSettings() });
         resetLeavingSessionsResourceForTests();
-        const reloaded = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
+        const remounted = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
         await flush();
-        expect(reloaded.findByTestId('leaving-foot')).toBeNull();
+        expect(remounted.findByTestId('leaving-foot')).toBeNull();
 
         // A session that crossed into the window since: a newer batch asks again.
         leavingResponse = () => new Response(
@@ -142,8 +146,8 @@ describe('LeavingFoot', () => {
         await act(async () => {
             await refreshLeavingSessions();
         });
-        expect(reloaded.findByTestId('leaving-foot')).not.toBeNull();
-        expect(reloaded.getTextContent()).toContain('3 sessions leaving');
+        expect(remounted.findByTestId('leaving-foot')).not.toBeNull();
+        expect(remounted.getTextContent()).toContain('3 sessions leaving');
     });
 
     it('retires leaving rows on logout even if an old response arrives after a new read', async () => {

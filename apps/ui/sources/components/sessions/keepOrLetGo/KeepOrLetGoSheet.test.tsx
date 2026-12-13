@@ -100,7 +100,6 @@ describe('KeepOrLetGoSheet', () => {
     beforeEach(async () => {
         resetLeavingSessionsResourceForTests();
         resetServerFeaturesClientForTests();
-        storage.getState().applyLocalSettings({ leavingFootDismissals: {} });
         requests = [];
         plansEnabled = false;
         planUsage = 3;
@@ -176,7 +175,9 @@ describe('KeepOrLetGoSheet', () => {
         await flush();
         expect(screen.findAll((node) => node.props.testID === 'keep-or-let-go-all-set').length).toBeGreaterThan(0);
         expect(requests.filter((request) => !request.url.includes('/v1/features'))).toEqual([]);
-        expect(storage.getState().localSettings.leavingFootDismissals).toEqual({});
+        const dismissal = await renderHook(() => useLeavingFootDismissal(getActiveServerSnapshot().serverId));
+        expect(dismissal.getCurrent()).toBeUndefined();
+        await dismissal.unmount();
     });
 
     it('opens 40 leaving sessions with one list read and builds only the top two previews', async () => {
