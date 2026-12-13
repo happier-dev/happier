@@ -23798,6 +23798,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             agent: "Agent",
             repliesAsJson: ({ count }) => count === 1 ? `Odpowiada w JSON · 1 pole` : `Odpowiada w JSON · ${count} pola`,
             usesWorkflows: ({ value }) => `Używa ustawień przepływu · ${value}`,
+            inheritedFromWorkflow: "Odziedziczone z workflow",
+            moreOptions: "Więcej opcji",
             insertValue: ({ label }) => `Wstaw · ${label}`,
             codeReceives: "Otrzymuje input, steps, trigger, tools, happier i mcp. Zwraca JSON.",
             codeMachine: "Twoja maszyna",

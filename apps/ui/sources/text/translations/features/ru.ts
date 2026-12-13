@@ -23809,6 +23809,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             agent: "Агент",
             repliesAsJson: ({ count }) => count === 1 ? `Отвечает в JSON · 1 поле` : `Отвечает в JSON · ${count} поля`,
             usesWorkflows: ({ value }) => `Как в процессе · ${value}`,
+            inheritedFromWorkflow: "Унаследовано от workflow",
+            moreOptions: "Другие параметры",
             insertValue: ({ label }) => `Вставить · ${label}`,
             codeReceives: "Получает input, steps, trigger, tools, happier и mcp. Возвращает JSON.",
             codeMachine: "Ваша машина",

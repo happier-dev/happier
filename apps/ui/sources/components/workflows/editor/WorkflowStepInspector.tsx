@@ -55,6 +55,13 @@ export function WorkflowStepTimeoutField(props: Readonly<{
 export const WORKFLOW_ENGINE_FIELD_IDS = Object.freeze(['agentTarget', 'modelSelection', 'acpSessionModeId', 'sessionConfigOptionOverrides'] as const satisfies readonly SessionAuthoringFieldId[]);
 export const WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE = Object.freeze(WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS.filter(
     (field) => !(WORKFLOW_ENGINE_FIELD_IDS as readonly string[]).includes(field)));
+/**
+ * The Step tab's split of those fields (lab round 7b): the policy a step usually takes from the workflow, shown as its
+ * own field once changed and otherwise behind "Inherited from workflow"; the rest stays behind "More options".
+ */
+export const WORKFLOW_STEP_POLICY_FIELD_IDS = Object.freeze(['permissionMode', 'approvalProfileId', 'profileId', 'transcriptStorage'] as const satisfies readonly SessionAuthoringFieldId[]);
+export const WORKFLOW_STEP_MORE_FIELD_IDS = Object.freeze(WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE.filter(
+    (field) => !(WORKFLOW_STEP_POLICY_FIELD_IDS as readonly string[]).includes(field)));
 
 /** Whether a step chooses its own engine (role, Agent, model, mode or effort) rather than the workflow's. */
 export function isWorkflowStepEngineOverridden(step: WorkflowStep): boolean {

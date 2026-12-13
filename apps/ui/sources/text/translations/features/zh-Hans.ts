@@ -23646,6 +23646,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             agent: "智能体",
             repliesAsJson: ({ count }) => `以 JSON 回复 · ${count} 个字段`,
             usesWorkflows: ({ value }) => `使用工作流的设置 · ${value}`,
+            inheritedFromWorkflow: "继承自工作流",
+            moreOptions: "更多选项",
             insertValue: ({ label }) => `插入 · ${label}`,
             codeReceives: "接收 input、steps、trigger、tools、happier 和 mcp，并返回 JSON。",
             codeMachine: "你的机器",

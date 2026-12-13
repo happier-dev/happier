@@ -23666,6 +23666,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             agent: "代理",
             repliesAsJson: ({ count }) => `以 JSON 回覆 · ${count} 個欄位`,
             usesWorkflows: ({ value }) => `使用工作流程的設定 · ${value}`,
+            inheritedFromWorkflow: "繼承自工作流程",
+            moreOptions: "更多選項",
             insertValue: ({ label }) => `插入 · ${label}`,
             codeReceives: "接收 input、steps、trigger、tools、happier 和 mcp，並傳回 JSON。",
             codeMachine: "你的機器",

@@ -30,9 +30,16 @@ import {
 import { t } from '@/text';
 
 import type { WorkflowInspectorProps } from '../WorkflowInspector';
+import { useSessionAuthoringFieldSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { WorkflowStepWhoChips } from '../WorkflowBlockOptions';
-import { withoutWorkflowStepEngine } from '../WorkflowStepInspector';
-import { WorkflowStepEngineChip } from '../WorkflowStepCardChips';
+import {
+  WORKFLOW_STEP_MORE_FIELD_IDS,
+  WORKFLOW_STEP_POLICY_FIELD_IDS,
+  withoutWorkflowStepEngine,
+} from '../WorkflowStepInspector';
+import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
+import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
 import { formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 import { WorkflowStepPrompt } from '../WorkflowStepEditor';
 import { workflowEditorStyles } from '../workflowEditorStyles';
@@ -46,9 +53,10 @@ import { resolveWorkflowPromptReferenceStates } from '../workflowPromptSuggestio
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 
 /**
- * The Step I/O overlay's Step tab (Plan D `OD-D3`): who runs the step (its Agent on one Option A row, then its
- * Session settings as the chip set), the prompt in the real composer, and the Result's shape as one line that leads
- * to Output › Result. The prompt edits the same custody entry as the step's card; while the overlay is open the card
+ * The Step I/O overlay's Step tab (Plan D `OD-D3`): who runs the step (its Agent on one Option A row, then the
+ * Session settings it changed), the prompt in the real composer, and the Result's shape as one line that leads
+ * to Output › Result. The rest of its Session settings close the tab as two quiet disclosures (lab round 7b):
+ * "Inherited from workflow" and "More options". The prompt edits the same custody entry as the step's card; while the overlay is open the card
  * shows its picture, so one composer is live.
  */
 export function WorkflowStepIoStepTab(
@@ -224,18 +232,93 @@ function StepTabBody(
           </WorkflowFieldPair>
         </View>
       </View>
-      <View style={styles.chipsSection}>
-        <WorkflowStepWhoChips
-          {...props.inspector}
-          draft={draft}
-          onChange={(next) => onChange(next)}
-          step={step}
-          subject={{ kind: 'block', blockId: step.id }}
-          title={null}
-          testIDPrefix={`${testIDPrefix}-step`}
-        />
-      </View>
+      <StepSessionFields
+        inspector={props.inspector}
+        draft={draft}
+        step={step}
+        effective={effective}
+        onChange={onChange}
+        testIDPrefix={testIDPrefix}
+      />
     </ScrollView>
+  );
+}
+
+/**
+ * The step's Session settings beside its engine: a policy field it changed is its own field under the Agent; the
+ * policy it takes from the workflow and the rarely changed rest are the two disclosures, each summarised while closed.
+ */
+function StepSessionFields(
+  props: Readonly<{
+    inspector: Omit<WorkflowInspectorProps, 'draft' | 'subject'>;
+    draft: WorkflowEditorDraft;
+    step: WorkflowStep;
+    effective: ReturnType<typeof resolveEffectiveWorkflowStepExecution>;
+    onChange: (next: WorkflowEditorDraft) => void;
+    testIDPrefix: string;
+  }>,
+): React.ReactElement {
+  const { inspector, draft, step, onChange, testIDPrefix } = props;
+  const changedKey = listWorkflowStepSessionChanges(step).join('|');
+  const [ownPolicy, inheritedPolicy] = React.useMemo(() => {
+    const changed = new Set(changedKey.split('|'));
+    return [
+      WORKFLOW_STEP_POLICY_FIELD_IDS.filter((field) => changed.has(field)),
+      WORKFLOW_STEP_POLICY_FIELD_IDS.filter((field) => !changed.has(field)),
+    ];
+  }, [changedKey]);
+  const facts = inspector.authoringFacts === undefined ? {} : { facts: inspector.authoringFacts };
+  const inheritedSummary = useSessionAuthoringFieldSummary({ fields: inheritedPolicy, values: props.effective, ...facts });
+  const moreSummary = useSessionAuthoringFieldSummary({ fields: WORKFLOW_STEP_MORE_FIELD_IDS, values: props.effective, ...facts });
+  const changeDisclosure = inspector.onChangeGroupDisclosure === undefined
+    ? {}
+    : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string) => (
+    <WorkflowStepWhoChips
+      {...inspector}
+      draft={draft}
+      onChange={onChange}
+      step={step}
+      subject={{ kind: 'block', blockId: step.id }}
+      title={null}
+      fields={fields}
+      testIDPrefix={prefix}
+    />
+  );
+  return (
+    <>
+      {ownPolicy.length === 0 ? null : (
+        <View style={styles.chipsSection}>{chips(ownPolicy, `${testIDPrefix}-step`)}</View>
+      )}
+      <View style={styles.disclosures}>
+        {inheritedPolicy.length === 0 ? null : (
+          <WorkflowInspectorGroup
+            groupId={`block:${step.id}:inherited`}
+            title={t('workflows.run.stepIo.inheritedFromWorkflow')}
+            summary={inheritedSummary.join(' · ')}
+            attention={false}
+            valueSet={false}
+            disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
+            {...changeDisclosure}
+            testID={`${testIDPrefix}-step-inherited`}
+          >
+            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`)}
+          </WorkflowInspectorGroup>
+        )}
+        <WorkflowInspectorGroup
+          groupId={`block:${step.id}:more`}
+          title={t('workflows.run.stepIo.moreOptions')}
+          summary={moreSummary.join(' · ')}
+          attention={false}
+          valueSet={false}
+          disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
+          {...changeDisclosure}
+          testID={`${testIDPrefix}-step-more`}
+        >
+          {chips(WORKFLOW_STEP_MORE_FIELD_IDS, `${testIDPrefix}-step-more`)}
+        </WorkflowInspectorGroup>
+      </View>
+    </>
   );
 }
 
@@ -269,6 +352,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   chipsSection: {
     paddingTop: theme.space.s16,
+  },
+  // The groups' own inset puts their titles on the Settings tab's edge ("Where it runs").
+  disclosures: {
+    marginTop: theme.space.s16,
+    borderTopWidth: RNStyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.default,
   },
   meta: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));

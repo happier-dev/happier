@@ -50,6 +50,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
@@ -859,9 +860,14 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
 /**
  * Who runs the step: the step's Session settings beside its engine as one compact chip set (owner-approved round
  * 1116b A), each chip opening its own picker, quiet while inherited and marked once changed. Step options lead with
- * it; the Step I/O overlay's Step tab shows it under the Agent field.
+ * it; the Step I/O overlay's Step tab shows it in parts (changed policy, then its two disclosures).
  */
-export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{ step: WorkflowStep; title?: string | null }>): React.ReactElement {
+export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
+    step: WorkflowStep;
+    title?: string | null;
+    /** A subset of the fields beside the engine (the Step tab splits them into its disclosures). */
+    fields?: readonly SessionAuthoringFieldId[];
+}>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
     const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
@@ -873,7 +879,7 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{ 
             <BareSectionContent><View testID={`${testIDPrefix}-session-chips`}>
                 <SessionAuthoringControls
                     presentation="chips"
-                    fields={WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE}
+                    fields={props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE}
                     values={effectiveExecution}
                     overriddenFields={changedSessionFields}
                     engineChipBeside

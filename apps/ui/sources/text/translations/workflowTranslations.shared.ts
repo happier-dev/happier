@@ -1003,6 +1003,8 @@ export const en = {
             agent: "Agent",
             repliesAsJson: ({ count }: { count: number }) => count === 1 ? `Replies as JSON · 1 field` : `Replies as JSON · ${count} fields`,
             usesWorkflows: ({ value }: { value: string }) => `Uses the workflow's · ${value}`,
+            inheritedFromWorkflow: "Inherited from workflow",
+            moreOptions: "More options",
             insertValue: ({ label }: { label: string }) => `Insert · ${label}`,
             codeReceives: "Gets input, steps, trigger, tools, happier and mcp. Returns JSON.",
             codeMachine: "Your machine",

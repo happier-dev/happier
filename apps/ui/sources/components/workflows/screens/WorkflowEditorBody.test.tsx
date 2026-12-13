@@ -1613,7 +1613,8 @@ describe('workflow editor body', () => {
 
     it('uses the shared Session authoring controls for workflow defaults and the step options', async () => {
         const harness = await loadHarness();
-        const screen = await renderBody(harness, { selectedBlockId: 'analyze' });
+        const screen = await renderBody(harness, { selectedBlockId: 'analyze',
+            inspectorGroupDisclosure: new Map<string, boolean>([...OPEN_SETTINGS_GROUPS, ['block:analyze:where', true], ['block:analyze:more', true]]) });
 
         expect(screen.findByTestId('workflow-editor-header-engine')).not.toBeNull();
         // Step options never render as a document column beside the steps.
@@ -1627,13 +1628,20 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-inspector-workspace-row')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-inspector-session-chips')).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
-        // Round 1116b A (FIN-DESIGN-ACCEPT-2 F3): the Session settings stay one compact chip set, each chip opening
-        // its own picker, under the step's Agent row.
-        expect(screen.findByTestId('workflow-editor-step-io-step-session-chips')).not.toBeNull();
+        // Lab round 7b (I19, I23): a step that changes none of its Session settings shows them as two quiet
+        // disclosures closing the tab, "Inherited from workflow" (its policy) and "More options" (the rest, Connected
+        // services among them), each summarised while closed; no chip set stands under the Agent row.
+        expect(screen.findByTestId('workflow-editor-step-io-step-session-chips')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io-step-inherited')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io-step-more')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.run.stepIo.inheritedFromWorkflow');
+        expect(screen.getTextContent()).toContain('workflows.run.stepIo.moreOptions');
         const { SessionAuthoringControls } = await import('@/components/sessions/authoring/controls/SessionAuthoringControls');
-        const sessionControls = screen.root.findAllByType(SessionAuthoringControls)
-            .filter((node) => node.props.testIDPrefix === 'workflow-editor-step-io-step-control');
-        expect(sessionControls.map((node) => node.props.presentation)).toEqual(['chips']);
+        const sessionFields = (prefix: string) => screen.root.findAllByType(SessionAuthoringControls)
+            .filter((node) => node.props.testIDPrefix === prefix).map((node) => node.props.fields);
+        expect(sessionFields('workflow-editor-step-io-step-control')).toEqual([]);
+        expect(sessionFields('workflow-editor-step-io-step-more-control')[0]).toContain('connectedServices');
+        expect(sessionFields('workflow-editor-step-io-step-more-control')[0]).not.toContain('permissionMode');
         await screen.pressByTestIdAsync('workflow-editor-step-io-close');
         expect(screen.findByTestId('workflow-editor-inspector-options')).toBeNull();
     });

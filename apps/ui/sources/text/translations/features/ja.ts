@@ -23706,6 +23706,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             agent: "エージェント",
             repliesAsJson: ({ count }) => `JSON で返答 · ${count} フィールド`,
             usesWorkflows: ({ value }) => `ワークフローの設定を使用 · ${value}`,
+            inheritedFromWorkflow: "ワークフローから継承",
+            moreOptions: "その他のオプション",
             insertValue: ({ label }) => `挿入 · ${label}`,
             codeReceives: "input、steps、trigger、tools、happier、mcp を受け取り、JSON を返します。",
             codeMachine: "あなたのマシン",
