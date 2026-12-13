@@ -558,9 +558,9 @@ describe('retained Environment service recovery on first use', () => {
         }
     });
 
-    it.skipIf(process.platform !== 'linux').each([
+    it.skipIf(process.platform !== 'linux').for([
         ['running', undefined], ['stopped', undefined], ['stopped', 'mixed-service-sources'],
-    ] as const)('restores the retained Compose exporter when it is %s at daemon start (%s)', async (nativeState, sourceCase) => {
+    ] as const)('restores the retained Compose exporter when it is %s at daemon start (%s)', async ([nativeState, sourceCase], { signal }) => {
         const receiver = createServer((request, response) => {
             if (request.url === '/flush') response.statusCode = 200;
             response.end('collector after restart');
@@ -592,22 +592,22 @@ describe('retained Environment service recovery on first use', () => {
             } else {
                 await recovery.promise;
             }
+            let socketPath: string;
             if (nativeState === 'stopped') {
                 await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
                 await fixture.startExporter();
-                await vi.waitFor(async () => {
-                    const socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
-                    const status = await new Promise<number | undefined>((resolve, reject) => {
-                        get({ socketPath, path: '/flush', agent: false }, response => {
-                            response.resume();
-                            response.once('end', () => resolve(response.statusCode));
-                            response.once('error', reject);
-                        }).once('error', reject);
-                    });
-                    expect(status).toBe(200);
+                socketPath = await fixture.docker.waitForRunningPrivateRelaySocketPath(exporter.hostname, signal);
+                const status = await new Promise<number | undefined>((resolve, reject) => {
+                    get({ socketPath, path: '/flush', agent: false, signal }, response => {
+                        response.resume();
+                        response.once('end', () => resolve(response.statusCode));
+                        response.once('error', reject);
+                    }).once('error', reject);
                 });
+                expect(status).toBe(200);
+            } else {
+                socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
             }
-            const socketPath = await fixture.docker.readPrivateRelaySocketPath(exporter.hostname);
             expect(await readRelayHttpBody(socketPath)).toBe('collector after restart');
             if (fixture.workerSourcePath) {
                 expect(await fixture.listMachine()).toMatchObject({ kind: 'snapshot', services: expect.arrayContaining([

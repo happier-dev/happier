@@ -34,6 +34,12 @@ export async function createOwnServerDockerBoundary(directory: string, options?:
         await writeFile(nextPath, JSON.stringify(value));
         await rename(nextPath, statePath);
     };
+    const readPrivateRelay = async (hostname: string) => {
+        const state = JSON.parse(await readFile(statePath, 'utf8')) as { privateRelays?: Readonly<Record<string, {
+            name: string; directory: string; running: boolean;
+        }>> };
+        return Object.values(state.privateRelays ?? {}).find(row => row.name === hostname);
+    };
     await writeFile(statePath, JSON.stringify({ images: {}, tags: {}, containers: [], networks: [], volumes: [], health: {}, imageHealth: {},
         engineId: options?.engineId ?? 's0-docker-engine', operatingSystem: options?.operatingSystem ?? 'Ubuntu 24.04.3 LTS',
         runtimeInventoryFailure: options?.runtimeInventoryFailure ?? false,
@@ -1466,12 +1472,36 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             }));
         },
         async readPrivateRelaySocketPath(hostname: string): Promise<string> {
-            const state = JSON.parse(await readFile(statePath, 'utf8')) as { privateRelays?: Readonly<Record<string, {
-                name: string; directory: string;
-            }>> };
-            const relay = Object.values(state.privateRelays ?? {}).find(row => row.name === hostname);
+            const relay = await readPrivateRelay(hostname);
             if (!relay) throw new Error('fixture_private_relay_missing');
             return join(relay.directory, 'forward.sock');
+        },
+        async waitForRunningPrivateRelaySocketPath(hostname: string, signal: AbortSignal): Promise<string> {
+            signal.throwIfAborted();
+            const watcher = watch(directory);
+            let onAbort: (() => void) | undefined;
+            try {
+                return await new Promise<string>((resolve, reject) => {
+                    onAbort = () => reject(signal.reason);
+                    signal.addEventListener('abort', onAbort, { once: true });
+                    watcher.on('error', reject);
+                    const read = async () => {
+                        try {
+                            const relay = await readPrivateRelay(hostname);
+                            if (relay?.running) resolve(join(relay.directory, 'forward.sock'));
+                        } catch (error) {
+                            reject(error);
+                        }
+                    };
+                    watcher.on('change', (_event, file) => {
+                        if (String(file) === 'docker-state.json') void read();
+                    });
+                    void read();
+                });
+            } finally {
+                watcher.close();
+                if (onAbort) signal.removeEventListener('abort', onAbort);
+            }
         },
         /** Post-detach native output, including one secret split across stdout/stderr. */
         async emitRuntimeLogFromEnvironment(service: string, name: string): Promise<void> {
