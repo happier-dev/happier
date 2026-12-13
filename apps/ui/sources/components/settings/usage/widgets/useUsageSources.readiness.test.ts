@@ -5,10 +5,13 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 const account = createProviderSettingsAccountHarness();
 let reads = 0;
+let discoveryReads = 0;
+let statusReads = 0;
 // Only the daemon Socket transport is replaced; mounted credential resolution,
 // Action admission, scoped Machine RPC and source parsing all remain real.
 installDisconnectedServerSocketBoundary(socket => {
@@ -17,7 +20,9 @@ installDisconnectedServerSocketBoundary(socket => {
         if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
         if (!payload || typeof payload !== 'object' || !('method' in payload)
             || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Invalid Socket request');
-        if (!payload.method.endsWith(':usage.sources.discover')) throw new Error('Unexpected Machine RPC');
+        if (payload.method.endsWith(':usage.sources.discover')) discoveryReads++;
+        else if (payload.method.endsWith(':usage.sources.get')) statusReads++;
+        else throw new Error('Unexpected Machine RPC');
         reads++;
         return { ok: true, result: { sources: [] } };
     });
@@ -65,4 +70,47 @@ it('starts each Sources revisit only after mounted Account binding, without a fa
         await hook.unmount();
     }
     expect(reads).toBe(2);
+});
+
+
+it('shares one discovery and one published update across aligned placements until the last retires', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const rpc = createProviderSettingsHarness();
+    await account.restore({ machines: rpc.state.machines, currentAccount: true });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime).not.toBeNull();
+    discoveryReads = 0;
+    statusReads = 0;
+    const mount = () => renderHook(() => useUsageSourcesController({
+        machineId: 'machine-a', lifetime, discoverWhileOnline: true,
+    }));
+    const first = await mount();
+    const second = await mount();
+    await vi.waitFor(() => {
+        expect(first.getCurrent().snapshot.loaded).toBe(true);
+        expect(second.getCurrent().snapshot.loaded).toBe(true);
+    });
+    const initial = discoveryReads;
+    const publish = () => publishHomeAccountChange(lifetime!.scope.serverId, [], {
+        usageSourcesMachineIds: ['machine-a'],
+    });
+    await act(async () => { publish(); });
+    await vi.waitFor(() => {
+        expect(statusReads).toBeGreaterThan(0);
+        expect(first.getCurrent().snapshot.pending).toEqual([]);
+        expect(second.getCurrent().snapshot.pending).toEqual([]);
+    });
+    const shared = statusReads;
+    await first.unmount();
+    await act(async () => { publish(); });
+    await vi.waitFor(() => {
+        expect(statusReads).toBeGreaterThan(shared);
+        expect(second.getCurrent().snapshot.pending).toEqual([]);
+    });
+    const surviving = statusReads - shared;
+    await second.unmount();
+    await act(async () => { publish(); });
+    expect({ initial, shared, surviving, retired: statusReads - shared - surviving }).toEqual({
+        initial: 1, shared: 1, surviving: 1, retired: 0,
+    });
 });

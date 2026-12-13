@@ -1,7 +1,8 @@
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, UsageSourceDeleteLocalSettlementV1Schema,
+import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, USAGE_SOURCE_DISMISSALS_KV_KEY,
+    UsageSourceDeleteLocalSettlementV1Schema,
     type UsageSourceDeleteLocalSettlementV1, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
     type UsageSourceActionId, type UsageSourceActionInputById, type UsageSourceActionOutputById, type UsageSourceDateRangeV1,
     type UsageSourcesActionListV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -63,12 +64,19 @@ export function readUsageSourcesLastKnown(lifetime: ServerAccountScopeLifetime |
 
 /** Mounted UI state only. The Action owner admits effects; the Machine owns capture/status. */
 
-export function createUsageSourcesController(options: Readonly<{
+type UsageSourcesExecutor = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
+type UsageSourcesControllerOptions = Readonly<{
     machineId: string;
     lifetime: ServerAccountScopeLifetime;
     credentials?: AuthCredentials;
-    executor?: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
-}>): UsageSourcesController {
+    executor?: UsageSourcesExecutor;
+}>;
+
+export function createUsageSourcesController(options: UsageSourcesControllerOptions): UsageSourcesController {
+    return createUsageSourcesOwner(options).controller;
+}
+
+function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared = false) {
     const target = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[USAGE_SOURCE_DISCOVER_ACTION_ID].parse({
         serverId: options.lifetime.scope.serverId, machineId: options.machineId,
     });
@@ -154,7 +162,8 @@ export function createUsageSourcesController(options: Readonly<{
             dismissalReadWarning: sourceId === undefined ? undefined : snapshot.dismissalReadWarning });
     };
 
-    async function run<K extends UsageSourceActionId>(actionId: K, input: UsageSourceActionInputById[K], callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> {
+    async function run<K extends UsageSourceActionId>(actionId: K, input: UsageSourceActionInputById[K],
+        callerContext?: ActionExecutorContext, invoke: UsageSourcesExecutor['execute'] = execute): Promise<ActionExecuteResult> {
         if (!current()) return failure('action_account_scope_changed');
         subscribeWake();
         const sourceId = 'sourceId' in input ? input.sourceId : undefined;
@@ -171,8 +180,10 @@ export function createUsageSourcesController(options: Readonly<{
         publish({ ...snapshot, pending: [...operations.values()], error: null, approval: null, machineReadFailed: false });
         try {
             let discovered: UsageSourcesActionListV1 | undefined;
-            const result = await execute(actionId, input, {
-                ...(callerContext ?? { surface: 'ui' as const }),
+            const result = await invoke(actionId, input, {
+                ...(callerContext ?? (shared && invoke === execute
+                    ? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const
+                    : { surface: 'ui' as const })),
                 serverId: target.serverId, expectedAccountId: options.lifetime.scope.accountId,
                 signal: controller.signal,
                 ...(actionId === USAGE_SOURCE_DISCOVER_ACTION_ID && callerContext ? {
@@ -264,35 +275,77 @@ export function createUsageSourcesController(options: Readonly<{
         };
         const offHome = subscribeHomeAccountChange(requestRefresh,
             { serverIds: [target.serverId], usageSourcesMachineIds: [target.machineId], reconnect: 'refresh' });
-        const key = buildUsageSourceDismissalsKvKey(target.machineId);
-        const offDismissals = options.credentials ? subscribeKvPrefixChanges(key, changes => {
-            if (changes.some(change => change.key === key || change.key === null)) requestRefresh();
+        const legacyKey = buildUsageSourceDismissalsKvKey(target.machineId);
+        const offDismissals = options.credentials ? subscribeKvPrefixChanges(USAGE_SOURCE_DISMISSALS_KV_KEY, changes => {
+            if (changes.some(change => change.key === USAGE_SOURCE_DISMISSALS_KV_KEY
+                || change.key === legacyKey || change.key === null)) requestRefresh();
         }, { credentials: options.credentials, shouldContinue: current }) : undefined;
         unsubscribeWake = () => { offHome(); offDismissals?.(); };
     }
     retirement = options.lifetime.onRetire(dispose);
     if (!current()) retirement.dispose();
-    return {
+    const bind = (invoke: UsageSourcesExecutor['execute'] = execute): UsageSourcesController => ({
         disclosure: USAGE_SOURCE_CONSENT_DISCLOSURE,
         getSnapshot: () => { current(); return snapshot; },
         subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        discover: callerContext => run(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext),
+        discover: callerContext => run(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext, invoke),
         refresh: sourceId => {
             const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
-            // Retry restarts the Machine's existing consented capture lifetime;
-            // status/push reads remain passive and never grant disabled consent.
+            // Retry restarts the Machine's consented capture; passive reads never grant consent.
             return source?.consent === 'enabled' && (source.status === 'unavailable' || source.status === 'error')
-                ? run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true })
-                : run(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
+                ? run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true }, undefined, invoke)
+                : run(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) }, undefined, invoke);
         },
-        setConsent: (sourceId, enabled) => run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }),
-        notNow: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }),
-        restore: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId, dismissed: false }),
-        setRoot: (sourceId, root, callerContext) => run(USAGE_SOURCE_ROOT_SET_ACTION_ID, { ...target, sourceId, root }, callerContext),
-        stop: sourceId => run(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }),
+        setConsent: (sourceId, enabled) => run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }, undefined, invoke),
+        notNow: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }, undefined, invoke),
+        restore: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId, dismissed: false }, undefined, invoke),
+        setRoot: (sourceId, root, callerContext) => run(USAGE_SOURCE_ROOT_SET_ACTION_ID, { ...target, sourceId, root }, callerContext, invoke),
+        stop: sourceId => run(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }, undefined, invoke),
         deleteHistory: (sourceId, dateRange) => run(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...target, sourceId,
-            ...(dateRange === undefined ? {} : { dateRange }) }),
+            ...(dateRange === undefined ? {} : { dateRange }) }, undefined, invoke),
         stopWatching,
         dispose,
+    });
+    let watchers = 0;
+    return {
+        controller: bind(),
+        bind,
+        watch() {
+            if (watchers++ === 0) {
+                subscribeWake();
+                void run(USAGE_SOURCE_DISCOVER_ACTION_ID, target);
+            }
+            return () => { if (--watchers === 0) stopWatching(); };
+        },
+    };
+}
+
+
+type MountedSources = {
+    options: UsageSourcesControllerOptions;
+    owner: ReturnType<typeof createUsageSourcesOwner>;
+    placements: number;
+};
+const mountedSources = new WeakMap<ServerAccountScopeLifetime, Set<MountedSources>>();
+
+export function acquireUsageSourcesPlacement(options: UsageSourcesControllerOptions, invoke: UsageSourcesExecutor['execute']) {
+    const placements = mountedSources.get(options.lifetime) ?? new Set<MountedSources>();
+    let entry = [...placements].find(({ options: existing }) => existing.machineId === options.machineId
+        && existing.credentials?.token === options.credentials?.token && existing.executor?.execute === options.executor?.execute);
+    if (!entry) {
+        entry = { options, owner: createUsageSourcesOwner(options, true), placements: 0 };
+        placements.add(entry);
+        mountedSources.set(options.lifetime, placements);
+    }
+    const mounted = entry;
+    mounted.placements++;
+    return {
+        controller: mounted.owner.bind(invoke),
+        watch: mounted.owner.watch,
+        dispose() {
+            if (--mounted.placements !== 0) return;
+            placements.delete(mounted);
+            mounted.owner.controller.dispose();
+        },
     };
 }

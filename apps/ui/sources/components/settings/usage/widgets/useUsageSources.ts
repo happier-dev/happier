@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createUsageSourcesController, type UsageSourcesController, type UsageSourcesSnapshot } from './usageSourcesController';
+import { acquireUsageSourcesPlacement, type createUsageSourcesController, type UsageSourcesController, type UsageSourcesSnapshot } from './usageSourcesController';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
@@ -25,7 +25,7 @@ type MountedController = Readonly<{
     machineId: string;
     lifetime: ServerAccountScopeLifetime;
     execute: NonNullable<UsageSourcesHookOptions['executor']>['execute'];
-    controller: UsageSourcesController;
+    placement: ReturnType<typeof acquireUsageSourcesPlacement>;
 }>;
 
 /** The mounted leaf owns subscription/disposal. Visible demand explicitly calls discover/refresh. */
@@ -50,23 +50,25 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
     useEffect(() => {
         if (!lifetime) { setMounted(null); return; }
         // Creation after commit avoids leaking lifetime subscriptions from a discarded render.
-        const controller = createUsageSourcesController({ machineId, lifetime, executor: { execute }, ...(credentials ? { credentials } : {}) });
-        setMounted({ machineId, lifetime, execute, controller });
-        return () => controller.dispose();
-    }, [machineId, lifetime, execute, credentials]);
+        const placement = acquireUsageSourcesPlacement({
+            machineId, lifetime, ...(options.executor ? { executor: { execute } } : {}), ...(credentials ? { credentials } : {}),
+        }, execute);
+        setMounted({ machineId, lifetime, execute, placement });
+        return placement.dispose;
+    }, [machineId, lifetime, execute, credentials, options.executor !== undefined]);
     // The next render cannot label the previous Machine/Account's rows as its own,
     // even before the effect retires the old controller.
-    const controller = mounted?.machineId === machineId && mounted.lifetime === lifetime && mounted.execute === execute
-        ? mounted.controller : null;
+    const placement = mounted?.machineId === machineId && mounted.lifetime === lifetime && mounted.execute === execute
+        ? mounted.placement : null;
+    const controller = placement?.controller ?? null;
     const snapshot = useSyncExternalStore(controller?.subscribe ?? subscribeUnavailable,
         controller?.getSnapshot ?? readUnavailable, controller?.getSnapshot ?? readUnavailable);
     const presented = useLayoutPresentationActive();
     const discover = options.discoverWhileOnline === true;
     useEffect(() => {
-        if (!controller || !presented || !discover || !ready) return;
-        void controller.discover();
-        return controller.stopWatching;
-    }, [controller, presented, discover, ready]);
+        if (!placement || !presented || !discover || !ready) return;
+        return placement.watch();
+    }, [placement, presented, discover, ready]);
     return { controller, snapshot, ready };
 }
 
