@@ -1,5 +1,5 @@
 import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -966,6 +966,8 @@ export async function waitForExecutionRun(
                 const matchesRequest = disposition === 'observation_timeout'
                     || condition === disposition
                     || condition === 'change' && disposition === 'snapshot'
+                    || condition === 'needs_attention' && disposition === 'terminal'
+                        && executionRunAttentionWaitEndsAtTerminal(value.result, observationTimeoutMs)
                     || condition === 'terminal_or_needs_attention' && (disposition === 'terminal' || disposition === 'needs_attention');
                 if (!matchesRequest) return { ok: false, code: 'execution_run_wait_result_invalid',
                     message: 'Execution run wait response does not match the requested condition' };

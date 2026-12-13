@@ -76,6 +76,13 @@ function readExecutionRunStatus(value: unknown): unknown {
   return (run as Readonly<Record<string, unknown>>).status;
 }
 
+/** An ended ephemeral Run cannot produce a later request for attention. */
+export function executionRunAttentionWaitEndsAtTerminal(value: unknown, timeoutMs: number | null): boolean {
+  if (timeoutMs !== null || !value || typeof value !== 'object' || !('run' in value)) return false;
+  const run = value.run;
+  return !!run && typeof run === 'object' && 'retentionPolicy' in run && run.retentionPolicy === 'ephemeral';
+}
+
 /** Attention facts are projected by the host from its current request store. */
 export function executionRunNeedsAttention(value: unknown): boolean {
   if (!value || typeof value !== 'object' || !('run' in value)) return false;
@@ -133,7 +140,8 @@ export async function waitForExecutionRunTerminal<TData, TFailure extends Execut
     if (condition !== 'terminal' && executionRunNeedsAttention(data)) {
       return { ok: true, status: 'running', disposition: 'needs_attention', result: data };
     }
-    return condition !== 'needs_attention' && isExecutionRunTerminalStatus(status)
+    return isExecutionRunTerminalStatus(status)
+      && (condition !== 'needs_attention' || executionRunAttentionWaitEndsAtTerminal(data, timeoutMs))
       ? { ok: true, status, result: data } : null;
   };
 

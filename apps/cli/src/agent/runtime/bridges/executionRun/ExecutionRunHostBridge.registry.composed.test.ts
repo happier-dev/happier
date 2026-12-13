@@ -516,6 +516,37 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('ends an unbounded public attention wait when an ephemeral Run has finished', async () => {
+    await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const actions = createExecutionRunRpcActionExecutor({ manager: fixture.bridge!,
+        context: { cwd: fixture.directory, sessionId: fixture.session.sessionId }, isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const caller = { surface: 'rpc', authority: 'present_user' } as const;
+      const started = await actions.execute('execution.run.start', {
+        sessionId: fixture.session.sessionId, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+        instructions: 'Complete without an Ask.', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        permissionMode: 'read_only', modelSelection: null, connectedServices: null,
+      }, caller);
+      if (!started.ok) throw new Error(JSON.stringify(started));
+      const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+      const address = { sessionId: fixture.session.sessionId, runId };
+      await native.waitForInputs(1);
+      const observed = actions.execute('execution.run.wait', { ...address, condition: 'needs_attention' },
+        { ...caller, signal: AbortSignal.timeout(3_000) });
+      native.complete('Finished.');
+      await expect(observed).resolves
+        .toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
+      await expect(actions.execute('execution.run.wait', { ...address, condition: 'needs_attention' },
+        { ...caller, signal: AbortSignal.timeout(3_000) })).resolves
+        .toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
+      await expect(actions.execute('execution.run.wait', { ...address, condition: 'needs_attention', timeoutSeconds: 1 }, caller))
+        .resolves.toMatchObject({ ok: true, result: { status: 'succeeded', disposition: 'observation_timeout' } });
+    } });
+  });
+
   it('preserves the configured ACP definition id through actual subprocess execution and public state', async () => {
     await withAdmittedSessionRun({ runtimePluginIds: ['happier.agent.custom-acp'], acpCatalog(directory) {
       const script = writeAcpTestAgentScript({ dir: directory, fileName: 'registry-acp-agent.mjs', source: `
