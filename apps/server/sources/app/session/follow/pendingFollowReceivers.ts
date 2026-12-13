@@ -29,25 +29,23 @@ type ReceiverScope = Omit<Parameters<typeof observePendingSessionFollowForInacti
 export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScope): Promise<SessionFollowPendingReceiversResponseV1> {
     const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
     if (!account || !isActiveHomeAccountStatus(account.status)) return { ok: true, v: 1, sessionIds: [] };
-    const [edges, stalledByDestination] = await Promise.all([
-        tx.sessionFollowEdge.findMany({
-            where: { destinationSession: { accountId: input.accountId, archivedAt: null } },
-            select: {
-                sourceKey: true, sourceSessionId: true, sourceDiscussionId: true,
-                sourceExecutionRunSessionId: true, sourceExecutionRunMachineId: true,
-                sourceExecutionRunId: true, sourceWorkflowRunId: true,
-                relation: true, policyJson: true,
-                destinationSessionId: true, deliveredTranscriptSeq: true, deliveredReadyEventSeq: true,
-                deliveredAgentStateVersion: true, deliveredTurnId: true, deliveredTurnStatus: true,
-                destinationSession: {
-                    select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, deliveryMutes: true },
-                },
-                sourceSession: { select: { id: true, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, archivedAt: true } },
-                sourceDiscussion: { select: { messageSeq: true, archivedAt: true } },
+    const edges = await tx.sessionFollowEdge.findMany({
+        where: { destinationSession: { accountId: input.accountId, archivedAt: null } },
+        select: {
+            sourceKey: true, sourceSessionId: true, sourceDiscussionId: true,
+            sourceExecutionRunSessionId: true, sourceExecutionRunMachineId: true,
+            sourceExecutionRunId: true, sourceWorkflowRunId: true,
+            relation: true, policyJson: true,
+            destinationSessionId: true, deliveredTranscriptSeq: true, deliveredReadyEventSeq: true,
+            deliveredAgentStateVersion: true, deliveredTurnId: true, deliveredTurnStatus: true,
+            destinationSession: {
+                select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, deliveryMutes: true },
             },
-        }),
-        readPendingStalledSessionFollowSourcesByDestinationInTx(tx, { accountId: input.accountId }),
-    ]);
+            sourceSession: { select: { id: true, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, archivedAt: true } },
+            sourceDiscussion: { select: { messageSeq: true, archivedAt: true } },
+        },
+    });
+    const stalledByDestination = await readPendingStalledSessionFollowSourcesByDestinationInTx(tx, { accountId: input.accountId });
 
     const candidates = new Set<string>(stalledByDestination.keys());
     const knownDestinations = new Map<string, Readonly<{
@@ -111,11 +109,12 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
 
     // Admit the single (accountId, machineId, installationId) custody tuple and
     // current Home identity once across the entire reconnect cohort.
-    const [machineAdmission, homeId] = await Promise.all([
-        resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId }),
-        readCurrentServerIdentityId(process.env, tx),
-    ]);
-    if (machineAdmission.kind !== 'admitted' || machineAdmission.installationId !== input.installationId || !homeId) {
+    const machineAdmission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
+    if (machineAdmission.kind !== 'admitted' || machineAdmission.installationId !== input.installationId) {
+        return { ok: true, v: 1, sessionIds: [] };
+    }
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) {
         return { ok: true, v: 1, sessionIds: [] };
     }
     const homeMatchedCandidates = placedCandidates.filter(

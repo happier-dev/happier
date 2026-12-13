@@ -75,9 +75,9 @@ import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from 
 import { readUnsafeSessionFollowAccessEdgesInTx, type SessionFollowAccessEdge } from './sessionFollowAccessEdges';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
-import { resolveWorkflowRunAccessInTx } from '@/app/workflows/workflowRunAccess';
+import { resolveReadableWorkflowRunAccountsInTx } from '@/app/workflows/workflowRunAccess';
 import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
-import { canReadFollowSourceInTx, readExecutionRunFollowMachineAdmissionInTx } from './followSourceAdmission';
+import { canReadFollowSourceInTx, canReadFollowSourcesInTx, readExecutionRunFollowMachineAdmissionInTx } from './followSourceAdmission';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
@@ -108,7 +108,7 @@ import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowRunFailureUnseen } from '@/app/workflows/workflowRunAttention';
 import type { Fastify } from '@/app/api/types';
-import { projectOtherFollowSourceInTx, readAdmittedExecutionRunFollowProjectionInTx, hasPendingRunFollowOccurrenceInTx,
+import { loadOtherFollowSourceProjectionStateInTx, projectOtherFollowSourceInTx, readAdmittedExecutionRunFollowProjectionInTx, hasPendingRunFollowOccurrenceInTx,
     readExecutionRunFollowProjectionFrontiers, type SessionFollowProjectionEdge } from './sessionFollowSourceProjection';
 import { readStoredPolicy } from './storedSessionFollowPolicy';
 export { attachDiscussionFollowSourceInTx, detachDiscussionFollowSourceInTx,
@@ -197,10 +197,14 @@ async function mayInjectOtherFollowSourceInTx(tx: Tx, input: Readonly<{
         return [...accounts].every(accountId => access.get(machineId)?.get(accountId) != null);
     }
     const workflowRunId = input.source.runId;
-    const accesses = await Promise.all([...accounts].map(actorAccountId => resolveWorkflowRunAccessInTx(tx, {
-        actorAccountId, runId: workflowRunId,
-    })));
-    return accesses.every(Boolean);
+    const row = await tx.automationRun.findUnique({
+        where: { id: workflowRunId },
+        select: { id: true, accountId: true, sourceArtifactId: true, visibleTeamId: true, workflowCustodyState: true },
+    });
+    if (!row) return false;
+    const readableByRunId = await resolveReadableWorkflowRunAccountsInTx(tx, [row], new Map([[row.id, accounts]]));
+    const readable = readableByRunId.get(row.id);
+    return readable !== undefined && readable.size === accounts.size;
 }
 
 type SessionFollowSourceRunnerInput = Readonly<{
@@ -220,56 +224,56 @@ async function admitSessionFollowSourceForRunnerInTx(
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
-    const [custody, rule, edge, sourceRead, destination, accountActive, authentication] = await Promise.all([
-        input.request.localInputId ? readAdmittedSessionFollowInputInTx(tx, {
-            principal: input.principal, accountId, sourceSessionId: input.request.sourceSessionId,
-            destinationSessionId: input.destinationSessionId, localInputId: input.request.localInputId, readMuted,
-        }) : null,
-        input.request.relation === 'rule' ? readStalledSessionFollowRulesInTx(tx, {
-            accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
-        }).then(rules => rules[0] ?? null) : null,
-        input.request.localInputId || input.request.relation === 'rule' ? null : tx.sessionFollowEdge.findUnique({
-            where: { destinationSessionId_sourceSessionId_relation: {
-                destinationSessionId: input.destinationSessionId,
-                sourceSessionId: input.request.sourceSessionId,
-                relation: input.request.relation ?? 'follower',
-            } },
-            select: EDGE_SELECT,
-        }).then(readSessionEdge),
-        assertSessionFollowSourceReadInTx(tx, {
-            principal: input.principal,
-            sourceSessionId: input.request.sourceSessionId,
-            edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
-        }),
-        loadSession(tx, input.destinationSessionId),
-        isActingAccountActive(tx, accountId),
-        resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal),
-    ]);
-    if (input.request.localInputId ? !custody : !edge && !rule) return null;
+    const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
+        principal: input.principal, accountId, sourceSessionId: input.request.sourceSessionId,
+        destinationSessionId: input.destinationSessionId, localInputId: input.request.localInputId, readMuted,
+    }) : null;
+    if (input.request.localInputId && !custody) return null;
     if (custody && !custody.nativeAccepted && custody.effectiveDelivery === null) return null;
+    const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
+        accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
+    }))[0] ?? null : null;
+    const edge = input.request.localInputId || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
+        where: { destinationSessionId_sourceSessionId_relation: {
+            destinationSessionId: input.destinationSessionId,
+            sourceSessionId: input.request.sourceSessionId,
+            relation: input.request.relation ?? 'follower',
+        } },
+        select: EDGE_SELECT,
+    }));
+    if (!input.request.localInputId && !edge && !rule) return null;
     if (edge?.relation === 'manager' && edge.attachedAt.getTime() !== input.request.attachedAt) return null;
+    const sourceRead = await assertSessionFollowSourceReadInTx(tx, {
+        principal: input.principal,
+        sourceSessionId: input.request.sourceSessionId,
+        edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
+    });
     if (!sourceRead.ok) return null;
-    if (!destination || destination.accountId !== accountId || destination.archivedAt !== null || !accountActive) return null;
-    const [canSubmit, muted, source] = await Promise.all([
-        canSubmitDestinationInput(tx, accountId, input.destinationSessionId, authentication),
-        readMuted({ senderSessionId: input.request.sourceSessionId,
-            source: { kind: 'session', sessionId: input.request.sourceSessionId } }),
-        tx.session.findUnique({
-            where: { id: input.request.sourceSessionId },
-            select: withSessionContentSelect({
-                ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
-                id: true, encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true,
-                archivedAt: true, active: true,
-                thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
-                latestTurnId: true, lastRuntimeIssue: true,
-                agentStateVersion: true, agentState: true, pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
-                pendingRequestObservedAt: true, pendingCount: true, pendingBlockedCount: true,
-                runtimeActivityState: true, runtimeActivityActiveCount: true,
-            }),
-        }).then(decodeSessionStoredContent),
-    ]);
+    const destination = await loadSession(tx, input.destinationSessionId);
+    if (!destination || destination.accountId !== accountId || destination.archivedAt !== null) return null;
+    const accountActive = await isActingAccountActive(tx, accountId);
+    if (!accountActive) return null;
+    const authentication = await resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal);
+    const canSubmit = await canSubmitDestinationInput(tx, accountId, input.destinationSessionId, authentication);
     if (!canSubmit) return null;
+    const muted = await readMuted({
+        senderSessionId: input.request.sourceSessionId,
+        source: { kind: 'session', sessionId: input.request.sourceSessionId },
+    });
     if (muted !== false) return null;
+    const source = decodeSessionStoredContent(await tx.session.findUnique({
+        where: { id: input.request.sourceSessionId },
+        select: withSessionContentSelect({
+            ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+            id: true, encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true,
+            archivedAt: true, active: true,
+            thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
+            latestTurnId: true, lastRuntimeIssue: true,
+            agentStateVersion: true, agentState: true, pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
+            pendingRequestObservedAt: true, pendingCount: true, pendingBlockedCount: true,
+            runtimeActivityState: true, runtimeActivityActiveCount: true,
+        }),
+    }));
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
     const publication = projectSessionTranscriptPublicationPreview(source, source);
     // The Runner reports the observation it is hydrating, but those sequence
@@ -825,6 +829,28 @@ export async function listSessionFollowSources(input: Readonly<{
         const candidateSourceSessionIds = pageSessionEdges.flatMap(({ edge }) => edge ? [edge.sourceSessionId] : []);
         const readableSourceIds = await resolveReadableSessionIdsInTx(tx, input.accountId, candidateSourceSessionIds, input.authentication);
         const sourceSessionsById = await loadSessionsById(tx, [...readableSourceIds]);
+        const otherSourcesByKey = new Map<string, OtherFollowSource>();
+        for (const { row, edge } of pageSessionEdges) {
+            if (edge) continue;
+            const source = sourceForSessionFollowEdgeV1(row);
+            if (source && source.kind !== 'session') otherSourcesByKey.set(row.sourceKey, source);
+        }
+        const readableOtherSourceKeys = otherSourcesByKey.size > 0
+            ? await canReadFollowSourcesInTx(tx, {
+                accountId: input.accountId,
+                sources: [...otherSourcesByKey.values()],
+                authentication: input.authentication,
+            })
+            : new Set<string>();
+        const admittedOtherSources: OtherFollowSource[] = [];
+        for (const source of otherSourcesByKey.values()) {
+            if (readableOtherSourceKeys.has(sourceKeyForSessionFollowSourceV1(source))) {
+                admittedOtherSources.push(source);
+            }
+        }
+        const preloadedOtherSources = admittedOtherSources.length > 0
+            ? await loadOtherFollowSourceProjectionStateInTx(tx, admittedOtherSources)
+            : undefined;
         const visible: FollowSourceRelationV1[] = [];
         for (const { row, edge } of pageSessionEdges) {
             if (edge) {
@@ -833,10 +859,9 @@ export async function listSessionFollowSources(input: Readonly<{
                 const dormant = destination.archivedAt !== null || source === null || source.archivedAt !== null;
                 visible.push(projectSource(edge, source, dormant));
             } else {
-                const source = sourceForSessionFollowEdgeV1(row);
-                if (!source || source.kind === 'session' || !await canReadOtherFollowSourceInTx(tx, {
-                    accountId: input.accountId, source, authentication: input.authentication })) continue;
-                const projected = await projectOtherFollowSourceInTx(tx, row, destination.archivedAt !== null);
+                const source = otherSourcesByKey.get(row.sourceKey);
+                if (!source || !readableOtherSourceKeys.has(sourceKeyForSessionFollowSourceV1(source))) continue;
+                const projected = await projectOtherFollowSourceInTx(tx, row, destination.archivedAt !== null, undefined, preloadedOtherSources);
                 if (projected) {
                     visible.push(projected);
                     if (source.kind === 'execution_run') runEdges.set(row.sourceKey, row);
@@ -850,11 +875,15 @@ export async function listSessionFollowSources(input: Readonly<{
         const runFrontiers = await readExecutionRunFollowProjectionFrontiers({ ...input, sources: captured.value.sources });
         if (!runEdges.size) return captured;
         return inReadSnapshot(async tx => {
-            const sources = await Promise.all(captured.value.sources.map(async source => {
-                if (!('source' in source) || source.source.kind !== 'execution_run') return source;
+            const sources: FollowSourceRelationV1[] = [];
+            for (const source of captured.value.sources) {
+                if (!('source' in source) || source.source.kind !== 'execution_run') {
+                    sources.push(source);
+                    continue;
+                }
                 const edge = runEdges.get(sourceKeyForSessionFollowSourceV1(source.source));
-                return edge ? { ...source, ...await readAdmittedExecutionRunFollowProjectionInTx(tx, edge, runFrontiers.get(edge.sourceKey)) } : source;
-            }));
+                sources.push(edge ? { ...source, ...await readAdmittedExecutionRunFollowProjectionInTx(tx, edge, runFrontiers.get(edge.sourceKey)) } : source);
+            }
             return { ...captured, value: { ...captured.value, sources } };
         });
     } });
@@ -933,12 +962,15 @@ export async function listOtherSessionFollowers(input: Readonly<{
             input.authentication,
         );
         const destinationsById = await loadSessionsById(tx, [...readableDestinationIds]);
+        const preloadedOtherSources = destinationsById.size > 0
+            ? await loadOtherFollowSourceProjectionStateInTx(tx, [input.source])
+            : undefined;
         const sources: FollowSourceRelationV1[] = [];
         for (const row of rows) {
             if (!readableDestinationIds.has(row.destinationSessionId)) continue;
             const destination = destinationsById.get(row.destinationSessionId);
             if (!destination) continue;
-            const projected = await projectOtherFollowSourceInTx(tx, row, destination.archivedAt !== null);
+            const projected = await projectOtherFollowSourceInTx(tx, row, destination.archivedAt !== null, undefined, preloadedOtherSources);
             if (projected) {
                 sources.push(projected);
                 if (input.source.kind === 'execution_run') runEdges.set(row.destinationSessionId, row);
@@ -949,11 +981,18 @@ export async function listOtherSessionFollowers(input: Readonly<{
     }, materialize: async captured => {
         if (!captured.ok) return captured;
         const runFrontiers = await readExecutionRunFollowProjectionFrontiers({ ...input, sources: captured.value.sources });
-        const sources = runEdges.size ? await inReadSnapshot(tx => Promise.all(captured.value.sources.map(async row => {
-            if (!('source' in row) || row.source.kind !== 'execution_run') return row;
-            const edge = runEdges.get(row.destinationSessionId);
-            return edge ? { ...row, ...await readAdmittedExecutionRunFollowProjectionInTx(tx, edge, runFrontiers.get(edge.sourceKey)) } : row;
-        }))) : captured.value.sources;
+        const sources = runEdges.size ? await inReadSnapshot(async tx => {
+            const projected: FollowSourceRelationV1[] = [];
+            for (const row of captured.value.sources) {
+                if (!('source' in row) || row.source.kind !== 'execution_run') {
+                    projected.push(row);
+                    continue;
+                }
+                const edge = runEdges.get(row.destinationSessionId);
+                projected.push(edge ? { ...row, ...await readAdmittedExecutionRunFollowProjectionInTx(tx, edge, runFrontiers.get(edge.sourceKey)) } : row);
+            }
+            return projected;
+        }) : captured.value.sources;
         try {
             const page = pageFollowListV1({ scope: JSON.stringify([input.accountId, 'followers',
                     sourceKeyForSessionFollowSourceV1(input.source)]), rows: sources,
@@ -1137,23 +1176,23 @@ async function prepareSessionFollowSourceKeyPreparerInTx(
     input: SessionFollowSourceKeyPreparerInput,
 ): Promise<SessionFollowSourceResult<Readonly<{ destinationRuntimeAccountId: string }>>> {
     if (!await isActingAccountActive(tx, input.accountId)) return { ok: false, error: "account_inactive" };
-    const [source, destination, edge, admittedInput] = await Promise.all([
-        loadSession(tx, input.sourceSessionId),
-        loadSession(tx, input.destinationSessionId),
-        input.localInputId !== undefined ? null : tx.sessionFollowEdge.findFirst({
-            where: {
-                destinationSessionId: input.destinationSessionId,
-                sourceSessionId: input.sourceSessionId,
-                relation: { in: ['follower', 'manager'] },
-            },
-            select: EDGE_SELECT,
-        }).then(readSessionEdge),
-        input.localInputId === undefined ? null : readAdmittedSessionFollowInputInTx(tx, {
-            accountId: input.accountId, sourceSessionId: input.sourceSessionId,
-            destinationSessionId: input.destinationSessionId, localInputId: input.localInputId,
-            authority: { kind: 'account', authentication: input.authentication },
-        }),
-    ]);
+    const source = await loadSession(tx, input.sourceSessionId);
+    if (!source) return { ok: false, error: "session_not_found" };
+    const destination = await loadSession(tx, input.destinationSessionId);
+    if (!destination) return { ok: false, error: "session_not_found" };
+    const edge = input.localInputId !== undefined ? null : readSessionEdge(await tx.sessionFollowEdge.findFirst({
+        where: {
+            destinationSessionId: input.destinationSessionId,
+            sourceSessionId: input.sourceSessionId,
+            relation: { in: ['follower', 'manager'] },
+        },
+        select: EDGE_SELECT,
+    }));
+    const admittedInput = input.localInputId === undefined ? null : await readAdmittedSessionFollowInputInTx(tx, {
+        accountId: input.accountId, sourceSessionId: input.sourceSessionId,
+        destinationSessionId: input.destinationSessionId, localInputId: input.localInputId,
+        authority: { kind: 'account', authentication: input.authentication },
+    });
     const rule = !edge && !admittedInput && input.localInputId === undefined
         ? (await readStalledSessionFollowRulesInTx(tx, { accountId: input.accountId,
             destinationSessionId: input.destinationSessionId, sourceSessionId: input.sourceSessionId }))[0] : null;
@@ -1840,11 +1879,13 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
             configuringAccountId: input.accountId, authentication: input.authentication, ...pair,
         })).ok) return null;
     } else {
-        const [sourceTarget, receiverTarget] = await Promise.all([
-            source.accountId === input.accountId ? readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null,
-            readCurrentCommittedSessionInputMachineTargetInTx(tx, pair.destinationSessionId),
-        ]);
-        if (![sourceTarget, receiverTarget].some(target => target?.accountId === input.accountId && target.machineId === input.sourceMachineId)) return null;
+        const sourceTarget = source.accountId === input.accountId
+            ? await readCurrentCommittedSessionInputMachineTargetInTx(tx, source.id) : null;
+        const matchedSourceTarget = sourceTarget?.accountId === input.accountId && sourceTarget.machineId === input.sourceMachineId;
+        if (!matchedSourceTarget) {
+            const receiverTarget = await readCurrentCommittedSessionInputMachineTargetInTx(tx, pair.destinationSessionId);
+            if (!(receiverTarget?.accountId === input.accountId && receiverTarget.machineId === input.sourceMachineId)) return null;
+        }
     }
     const readMuted = input.readMuted ?? createDeliveryMuteReaderInTx(tx, { accountId: input.accountId,
         receiver: { kind: 'session', sessionId: pair.destinationSessionId } });

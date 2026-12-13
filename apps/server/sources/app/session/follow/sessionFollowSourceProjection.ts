@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { deriveSessionFollowInputLocalIdV1, deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1, type RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRelationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { Fastify } from '@/app/api/types';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { hasCanonicalFollowProviderInputAcceptanceInTx } from './providerInputAcceptance';
 import { isExecutionRunFollowFrontierWitnessCurrentInTx, readCurrentExecutionRunFollowSource, type ExecutionRunFollowFrontierWitness } from './executionRunFollowSource';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
@@ -83,9 +85,57 @@ export async function readAdmittedExecutionRunFollowProjectionInTx(tx: Tx, edge:
     return { sourceAvailability: 'available', hasPendingUpdates: pending };
 }
 
+export type PreloadedOtherFollowSourceState = Readonly<{
+    discussionsById?: ReadonlyMap<string, Readonly<{ archivedAt: Date | null; messageSeq: number }>>;
+    workflowRunsById?: ReadonlyMap<string, Readonly<{ workflowCustodyState: string | null; revision: number }>>;
+}>;
+
+/** Batch-load non-Session projection metadata once via portable chunks (serial inside tx). */
+export async function loadOtherFollowSourceProjectionStateInTx(
+    tx: Tx,
+    sources: readonly Exclude<FollowSourceRefV1, { kind: 'rule' | 'session' }>[],
+): Promise<PreloadedOtherFollowSourceState> {
+    const discussionIds = new Set<string>();
+    const workflowRunIds = new Set<string>();
+    for (const source of sources) {
+        if (source.kind === 'discussion') discussionIds.add(source.discussionId);
+        else if (source.kind === 'workflow_run') workflowRunIds.add(source.runId);
+    }
+    const discussionsById = new Map<string, Readonly<{ archivedAt: Date | null; messageSeq: number }>>();
+    if (discussionIds.size > 0) {
+        for (const ids of portableQueryChunks({ values: [...discussionIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.discussion.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, archivedAt: true, messageSeq: true },
+            });
+            for (const row of rows) {
+                discussionsById.set(row.id, { archivedAt: row.archivedAt, messageSeq: row.messageSeq });
+            }
+        }
+    }
+    const workflowRunsById = new Map<string, Readonly<{ workflowCustodyState: string | null; revision: number }>>();
+    if (workflowRunIds.size > 0) {
+        for (const ids of portableQueryChunks({ values: [...workflowRunIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.automationRun.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, workflowCustodyState: true, revision: true },
+            });
+            for (const row of rows) {
+                workflowRunsById.set(row.id, { workflowCustodyState: row.workflowCustodyState, revision: row.revision });
+            }
+        }
+    }
+    return { discussionsById, workflowRunsById };
+}
+
 /** One content-free projection for public set/get/list and reverse inspection. */
-export async function projectOtherFollowSourceInTx(tx: Tx, edge: SessionFollowProjectionEdge,
-    destinationArchived: boolean, executionRunFrontier?: ExecutionRunFollowFrontierWitness): Promise<FollowSourceRelationV1 | null> {
+export async function projectOtherFollowSourceInTx(
+    tx: Tx,
+    edge: SessionFollowProjectionEdge,
+    destinationArchived: boolean,
+    executionRunFrontier?: ExecutionRunFollowFrontierWitness,
+    preloaded?: PreloadedOtherFollowSourceState,
+): Promise<FollowSourceRelationV1 | null> {
     const source = sourceForSessionFollowEdgeV1(edge);
     if (!source || source.kind === 'session') return null;
     const policy = readStoredPolicy(edge.policyJson);
@@ -94,14 +144,18 @@ export async function projectOtherFollowSourceInTx(tx: Tx, edge: SessionFollowPr
     let pending: boolean | null = null;
     let archived = false;
     if (source.kind === 'discussion') {
-        const row = await tx.discussion.findUnique({ where: { id: source.discussionId },
-            select: { archivedAt: true, messageSeq: true } });
+        const row = preloaded?.discussionsById !== undefined
+            ? (preloaded.discussionsById.get(source.discussionId) ?? null)
+            : await tx.discussion.findUnique({ where: { id: source.discussionId },
+                select: { archivedAt: true, messageSeq: true } });
         available = row !== null;
         archived = row?.archivedAt != null;
         pending = row ? row.messageSeq > edge.deliveredTranscriptSeq : null;
     } else if (source.kind === 'workflow_run') {
-        const row = await tx.automationRun.findUnique({ where: { id: source.runId },
-            select: { workflowCustodyState: true, revision: true } });
+        const row = preloaded?.workflowRunsById !== undefined
+            ? (preloaded.workflowRunsById.get(source.runId) ?? null)
+            : await tx.automationRun.findUnique({ where: { id: source.runId },
+                select: { workflowCustodyState: true, revision: true } });
         available = row?.workflowCustodyState !== null && row !== null;
         pending = available && row && edge.deliveredWorkflowRunRevision !== null
             ? row.revision > edge.deliveredWorkflowRunRevision : null;

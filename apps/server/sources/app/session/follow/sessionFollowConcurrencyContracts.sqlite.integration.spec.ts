@@ -22,6 +22,7 @@ function instrumentTxConcurrency(tx: Tx, options: Readonly<{ delayModels?: reado
     let maxInFlightTotal = 0;
     const inFlightByKey = new Map<string, number>();
     const maxInFlightByKey = new Map<string, number>();
+    const totalByKey = new Map<string, number>();
     const activeModels = new Set<string>();
     const overlappedPairs = new Set<string>();
     const delayModels = new Set(options.delayModels ?? ['sessionFollowEdge', 'session', 'account', 'userKVStore', 'automationRun']);
@@ -38,6 +39,7 @@ function instrumentTxConcurrency(tx: Tx, options: Readonly<{ delayModels?: reado
                 const key = `${modelName}.${op}`;
                 inFlightTotal += 1;
                 maxInFlightTotal = Math.max(maxInFlightTotal, inFlightTotal);
+                totalByKey.set(key, (totalByKey.get(key) ?? 0) + 1);
                 const nextKeyCount = (inFlightByKey.get(key) ?? 0) + 1;
                 inFlightByKey.set(key, nextKeyCount);
                 maxInFlightByKey.set(key, Math.max(maxInFlightByKey.get(key) ?? 0, nextKeyCount));
@@ -85,6 +87,7 @@ function instrumentTxConcurrency(tx: Tx, options: Readonly<{ delayModels?: reado
         stats: () => ({
             maxInFlightTotal,
             maxFor: (key: string) => maxInFlightByKey.get(key) ?? 0,
+            totalFor: (key: string) => totalByKey.get(key) ?? 0,
             overlapped: (a: string, b: string) => overlappedPairs.has([a, b].sort().join('+')),
         }),
     };
@@ -106,7 +109,7 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
         else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previousStoragePolicy;
     });
 
-    it('R3-5: readPendingFollowReceiversInTx overlaps edge/stalled scans and batch-admits placed candidates without per-destination session.findUnique fanout', async () => {
+    it('R3-5: readPendingFollowReceiversInTx executes edge/stalled scans serially in tx and batch-admits placed candidates without per-destination session.findUnique fanout', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -160,11 +163,12 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
             v: 1,
             sessionIds: destinations.map(d => d.id).sort(),
         });
-        expect(stats.overlapped('sessionFollowEdge', 'userKVStore')).toBe(true);
+        expect(stats.maxInFlightTotal).toBe(1);
+        expect(stats.overlapped('sessionFollowEdge', 'userKVStore')).toBe(false);
         expect(stats.maxFor('session.findUnique')).toBe(0);
     });
 
-    it('Blueprint B2: admitSessionFollowSourceForRunnerInTx overlaps independent admission reads in parallel waves', async () => {
+    it('Blueprint B2: admitSessionFollowSourceForRunnerInTx executes admission reads serially in tx', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await db.session.create({
             data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', seq: 1 },
@@ -206,10 +210,10 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
 
         expect(result).not.toBeNull();
         expect(result?.source.id).toBe(source.id);
-        expect(stats.maxInFlightTotal).toBeGreaterThanOrEqual(3);
+        expect(stats.maxInFlightTotal).toBe(1);
     });
 
-    it('Blueprint B3: mayInjectOtherFollowSourceInTx evaluates workflow_run recipient access concurrently', async () => {
+    it('Blueprint B3: mayInjectOtherFollowSourceInTx batches workflow_run recipient access serially in tx', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const viewerA = await db.account.create({ data: { encryptionMode: 'plain' } });
         const viewerB = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -259,6 +263,8 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
             return { stats: instrumented.stats() };
         });
 
-        expect(stats.maxFor('automationRun.findUnique')).toBeGreaterThanOrEqual(3);
+        expect(stats.maxInFlightTotal).toBe(1);
+        // 1 read in canReadFollowSourceInTx + 1 batched audience read in mayInjectOtherFollowSourceInTx (vs 1 + A = 4 previously)
+        expect(stats.totalFor('automationRun.findUnique')).toBe(2);
     });
 });
