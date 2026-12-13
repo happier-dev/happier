@@ -72,6 +72,7 @@ jobs:
             /** @type {Array<{name: string, color: string, description: string}>} */
             const labels = [
               { name: 'roadmap', color: '5319e7', description: 'Include on the public roadmap project.' },
+              { name: 'supporter', color: 'f4ce82', description: 'Thank you for supporting Happier.' },
 
               { name: 'priority:p0', color: 'b60205', description: 'Drop-everything priority.' },
               { name: 'priority:p1', color: 'd93f0b', description: 'High priority.' },

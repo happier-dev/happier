@@ -1,0 +1,40 @@
+name: Supporter label
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  label:
+    if: github.repository == 'happier-dev/happier'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Thank opted-in supporters
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const login = context.payload.sender?.login?.toLowerCase();
+            if (!login) return;
+
+            const response = await fetch('https://stats.happier.dev/supporters.json');
+            if (!response.ok) throw new Error('Public supporter data is unavailable.');
+            const feed = await response.json();
+            const labels = feed?.githubLabels;
+            if (feed?.schemaVersion !== 1 || !Array.isArray(labels) || !labels.every((value) => typeof value === 'string')) {
+              throw new Error('Public supporter data has an unexpected format.');
+            }
+            if (!labels.some((value) => value.toLowerCase() === login)) return;
+
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.issue.number,
+              labels: ['supporter'],
+            });

@@ -18,6 +18,7 @@ Happier separates issue evidence transport, triage routing, deep diagnosis, GitH
 | Approved source correction | `.agents/skills/happier-implement` |
 | Correction availability across source, dev, and stable (including historical preview labels) | release workflows through `scripts/pipeline/github/reconcile-issue-stage.mjs` |
 | Whose response or action is currently required on an issue or PR | `.github/workflows/issue-needs-handoff.yml` through `scripts/pipeline/github/reconcile-issue-needs.mjs` |
+| Supporter recognition on newly opened issues and PRs | `.github/workflows/supporter-label.yml` using the public Supporter opt-in list |
 
 The maintainer CLI deliberately does not own an `issue triage` reviewer, prompt generator, classifier, or coding-agent assignment command. Skills are the diagnosis doctrine; maintainer tooling is bounded evidence and reproduction transport.
 
@@ -190,6 +191,12 @@ The initial allowlist is deliberately limited to `needs:*`, `type:*`, and `prior
 Agent-authored comments continue to require the exact or bounded standing authority in `.agents/skills/happier-github-ops` and should keep the `needs:*` label change conceptually separate from the public text. Hidden directives are primarily a manual saved-reply affordance, and they must not be appended after an agent comment's final `_Posted on behalf of @<local-gh-login>._` line.
 
 The workflow's job-scoped token is a second narrow pre-authorized exception to the interactive authorization rule. It authorizes only the three transitions above. Editing this policy or broadening its allowlist is a production behavior change and requires the normal repository review and test gates.
+
+## Supporter label
+
+When a person opens an issue or pull request in `happier-dev/happier`, the Supporter label workflow matches the event sender's GitHub login against `githubLabels` in the public Supporter feed. The person opts in before that verified login is published. The workflow adds the `supporter` label using the built-in job token. It reads event metadata and the public feed, with no checkout or private lookup.
+
+This pre-authorized operation covers one label on the newly opened item. The label is a thank-you and carries no triage or release priority. The repository's label bootstrap catalog owns its definition.
 
 ## Milestones and release intent
 

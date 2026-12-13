@@ -193,6 +193,17 @@ const exceptions = {
       && (job.permissions ?? workflow.permissions)?.issues === 'write' && job.steps.filter((step) => actionName(step.uses) === 'actions/checkout')
         .every((step) => step.with?.ref === '${{ github.event.repository.default_branch }}' && step.with?.['persist-credentials'] === false),
   },
+  'supporter-label.yml/label': {
+    rules: ['actor-admission'], reason: 'Opened issue and PR metadata may receive the supporter label using the public opt-in list.',
+    matches: (workflow, job) => Object.keys(events(workflow)).length === 2
+      && events(workflow).issues?.types?.join() === 'opened' && events(workflow).pull_request_target?.types?.join() === 'opened'
+      && job.if === "github.repository == 'happier-dev/happier'" && onlyBuiltinToken(workflow, job)
+      && workflow.env === undefined && job.env === undefined
+      && Object.keys(job.permissions ?? {}).length === 2
+      && job.permissions.issues === 'write' && job.permissions['pull-requests'] === 'write'
+      && job.steps?.length === 1 && job.steps[0].env === undefined
+      && actionName(job.steps[0].uses) === 'actions/github-script' && job.steps[0].with?.['github-token'] === '${{ github.token }}',
+  },
   'nightly-dev.yml/advance_source_issues_to_dev': {
     rules: ['actor-admission'], reason: 'Nightly trusted-control bookkeeping writes only issue stage facts.',
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined

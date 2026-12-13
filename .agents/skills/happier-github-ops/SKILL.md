@@ -79,12 +79,13 @@ Under a standing grant:
 - stop for a material product/design decision, scope expansion, contradictory human direction, missing identity/permission, or an action class not included in the grant;
 - treat merge, close, release, branch deletion, force push/history rewrite, and similarly consequential actions as excluded unless the grant names that action and any deciding conditions explicitly. A condition-bound standing grant may authorize them without a later ceremonial prompt.
 
-There are only two pre-authorized exceptions, both repository-owned and documented in `docs/issue-triage.md`:
+The repository-owned pre-authorized label writers are documented in `docs/issue-triage.md`:
 
 - release automation may move a pre-release snapshot forward to the verified target `stage:*` after the owning release verifier succeeds, including a higher-channel release that bypasses a lower channel; this permits only the exact label add/remove operation performed by `scripts/pipeline/github/reconcile-issue-stage.mjs`;
-- issue/PR handoff automation may perform the bounded label transitions in [handoff policy](../../../docs/issue-triage.md#pull-request-handoff-and-disposition): issue opening/reopening and external responses, non-draft PR opening/reopening/readiness/current-head updates, author conversation responses, closed/merged PR label cleanup, and exact allowlisted human project-side saved-reply directives. This permits only incremental label operations through `scripts/pipeline/github/reconcile-issue-needs.mjs`, never closure or semantic review decisions.
+- issue/PR handoff automation may perform the bounded label transitions in [handoff policy](../../../docs/issue-triage.md#pull-request-handoff-and-disposition): issue opening/reopening and external responses, non-draft PR opening/reopening/readiness/current-head updates, author conversation responses, closed/merged PR label cleanup, and exact allowlisted human project-side saved-reply directives. This permits only incremental label operations through `scripts/pipeline/github/reconcile-issue-needs.mjs`, never closure or semantic review decisions;
+- Supporter recognition automation may add `supporter` to a newly opened issue or PR in `happier-dev/happier` when the event sender appears in the verified public opt-in list. This permits only the operation in [Supporter label policy](../../../docs/issue-triage.md#supporter-label).
 
-Neither exception authorizes comments, closure, assignment, issue edits, arbitrary labels, backward stage transitions, or any other mutation. Interactive agents still require exact or bounded standing authority; they do not gain implicit write authority from saved-reply syntax.
+Each exception authorizes only its documented label operations. Interactive agents still require exact or bounded standing authority, including when a saved reply is involved.
 
 Before an authorized mutation:
 
