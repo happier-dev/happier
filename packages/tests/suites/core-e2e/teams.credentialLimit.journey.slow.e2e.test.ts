@@ -3,13 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
-import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
@@ -18,6 +18,9 @@ import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/te
 import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema,
   PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '../../../../apps/cli/src/providers/broker/applicationProjection';
 import { readSessionTeamCredentialResourceCatalog } from '../../../../apps/cli/src/session/services/sessionTeamCredentialCatalog';
@@ -28,15 +31,16 @@ import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 
-it('TH.J3 keeps the admitted Team broker job across a limit edit, refuses its next request at the ceiling, and ends it on membership removal', async () => {
+async function exerciseTeamCredentialJourney(journey: 'broker-limit' | 'direct' | 'preset' | 'crew') {
+  const useSavedPreset = journey === 'preset' || journey === 'crew';
+  const dbProvider = journey === 'broker-limit' ? 'postgres' : 'sqlite';
   const testDir = createRunDirs({ runLabel: 'team-credential-limit' }).testDir(randomUUID());
   const nativeDir = join(testDir, 'native');
   await mkdir(nativeDir, { recursive: true });
   // Only the third-party native catalog and Agent processes are deterministic.
   // All sharing, Session creation, broker signing/admission and withdrawal use
-  // the real CLI executor, Home, PostgreSQL and enrolled daemons.
+  // the real CLI executor, Home database and enrolled daemons.
   const musePath = join(nativeDir, 'muse');
   const recording = await readMuseLoginRecording();
   await writeFile(musePath, `#!${process.execPath}
@@ -47,11 +51,13 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
 `, { mode: 0o755 });
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: 'credential-limit',
     captureEnvironmentKeys: [], logFullStdin: true });
-  const postgres = await startDatabaseWorkbenchPostgres();
+  const fixtureDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+  const postgres = dbProvider === 'postgres' && !fixtureDatabaseUrl ? await startDatabaseWorkbenchPostgres() : undefined;
   let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
   try {
-    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', serverEnv: {
-      DATABASE_URL: postgres.homeDatabaseUrl,
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
+      observeActionRequests: useSavedPreset, advertiseRequestObservationEndpoint: useSavedPreset, serverEnv: {
+      ...(dbProvider === 'postgres' ? { DATABASE_URL: fixtureDatabaseUrl ?? postgres?.homeDatabaseUrl } : {}),
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     } });
     const owner = await fixture.createAccount('limit-owner');
@@ -59,18 +65,20 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const nativeEnv = { HAPPIER_MUSE_PATH: musePath, MUSE_INSTALL_DIR: nativeDir,
       PATH: [nativeDir, process.env.PATH].filter(Boolean).join(delimiter),
       HAPPIER_CLAUDE_PATH: agent.executablePath, META_API_KEY: '', ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '' };
-    for (const account of [owner, member]) await upsertEncryptedAccountSettingsV2({ baseUrl: fixture.server.baseUrl,
-      token: account.auth.token, secret: account.auth.accountSigningSeed,
-      settings: { claudeUnifiedTerminalEnabled: false, claudeRemoteAgentSdkEnabled: true,
-        claudeRemoteSettingSourcesV2: ['user', 'project', 'local'] } });
     const hub = await fixture.enrollDaemon(owner, { env: nativeEnv });
     const worker = await fixture.enrollDaemon(member, { env: nativeEnv });
-    const control = await fixture.assertKnownGoodSessionControl(member, worker);
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    await fixture.assertKnownGoodMachineControl(member, worker);
+    const controlStart = await member.executeAsPerson('session.spawn_new', { executionTarget: worker.target,
+      agentTarget, directory: { kind: 'path', path: worker.workspaceDir }, terminal: { mode: 'plain' } });
+    if (!controlStart.ok) throw new Error(`The member's control Session refused: ${controlStart.errorCode}`);
+    const control = SessionSpawnNewActionResultV1Schema.parse(controlStart.result);
+    if (control.type !== 'success') throw new Error(`The member's control Session settled as ${control.type}`);
     const prompt = 'Confirm the credential-limit journey reaches its enrolled Agent.';
-    expect(await member.execute('session.message.send', { sessionId: control.sessionId, message: prompt }))
-      .toMatchObject({ ok: true });
+    const executeMember = await fixture.resolveSessionControlExecute(member, worker);
+    expect(await executeMember('session.message.send', { sessionId: control.sessionId, message: prompt, reply: 'none' }))
+      .toMatchObject({ ok: true, result: { status: 'accepted' } });
     await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt), { invocationId: 'credential-limit' });
-    console.info('TH.J3 known-good CLI/Home/PostgreSQL/daemon/Agent control passed');
     const act = async (account: typeof owner, actionId: ActionId, input: unknown) => {
       const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
       if (!result.ok) throw new Error(`${actionId} refused (${result.errorCode}); cause=${JSON.stringify(result.failureCause)}`);
@@ -88,26 +96,31 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const metadata = { displayName: 'Synthetic journey Muse', providerIdentity: { accountId: ref.accountId } };
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
       payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'synthetic-limit-journey-key' } }, metadata, now: Date.now() });
+    const currentness = await fetchJson<unknown>(new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, fixture.server.baseUrl).href, {
+      headers: { Authorization: `Bearer ${owner.credentials.token}` },
+    });
+    expect(currentness.status).toBe(200);
+    const { mode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse(currentness.data);
+    const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
+    if (mode !== 'e2ee' || !material) throw new Error('The Team credential fixture requires the owner’s Account content material');
     const imported = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, {
       method: 'POST', headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
-        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-          material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload, randomBytes }),
+        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
+          kind: 'credential', accountMode: mode, material, payload, randomBytes }),
         metadata, expectedCredentialRevision: null })),
     });
-    expect(imported.status).toBe(200);
+    expect(imported.status, `Credential import ${isRecord(imported.data) ? imported.data.error : ''}`).toBe(200);
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
     const candidate = TeamCredentialSourceCandidateListOutputV1Schema.parse(await act(owner, 'teams.credentials.sources.list', { teamId }))
       .candidates.find(row => row.source.kind === 'connected_account' && row.source.target.account.accountId === ref.accountId);
     if (!candidate) throw new Error('Imported Muse source is absent from real custodian discovery');
     const resourceId = randomUUID();
-    const labelKey = new Uint8Array(randomBytes(32));
-    const displayName = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
-      value: 'Journey credential', dataKey: labelKey, randomBytes,
-      recipients: [{ accountId: ownerId, account: owner }, { accountId: memberId, account: member }].map(({ accountId, account }) => ({
-        accountId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
-          recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }),
-      })) });
+    const displayName = await prepareCliPrivateLabel({ endpoint: fixture.actionServerApiUrl, token: owner.auth.token,
+      accountId: ownerId, accountMode: mode, homeId: fixture.serverId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, owner: { kind: 'team', teamId },
+      binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Journey credential' });
     const resource = TeamCredentialResourceSummaryV1Schema.parse(await act(owner, 'teams.credentials.create', {
       teamId, resourceId, displayName, source: candidate.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
       sessionUsePolicy: 'personal_allowed', brokerPlacement: { kind: 'machine', machineId: hub.target.machineId },
@@ -124,15 +137,82 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
       homeDomainAction: request => act(member, request.actionId, request.input) });
     const model = resources.flatMap(row => row.providerModels).find(row => row.availability === 'available');
     if (!model) throw new Error(`Real recipient catalog has no available Team model: ${JSON.stringify(resources.map(row => row.readiness))}`);
+    if (journey === 'direct') return;
     const { kind: _kind, ...teamModelRef } = model.selection;
-    const spawned = SessionSpawnNewActionResultV1Schema.parse(await act(member, 'session.spawn_new', {
-      executionTarget: worker.target, directory: { kind: 'path', path: worker.workspaceDir },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...teamModelRef } },
+    const spawnInput = {
+      executionTarget: worker.target, directory: { kind: 'path' as const, path: worker.workspaceDir }, agentTarget,
+      modelSelection: { v: 2 as const, updatedAt: Date.now(), ref: { source: 'team_resource' as const, ...teamModelRef } },
       connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
       capabilitySelection: { mcp: { managedServersEnabled: false, happierToolsEnabled: false,
         forceIncludeServerIds: [], forceExcludeServerIds: [] } },
-    }));
+    };
+    let presetStart: { executionTarget: typeof worker.target; directory: typeof spawnInput.directory;
+      terminal: typeof spawnInput.terminal; presetId: string } | undefined;
+    let savedPreset: unknown;
+    const readPreset = 'session_presets.read' as ActionId;
+    if (useSavedPreset) {
+      const declaration = resolveManagedProviderBrokerPurpose({ registry, application: model.application, service });
+      if (!declaration) throw new Error('The loaded provider does not declare the selected connected account purpose');
+      const presetId = randomUUID();
+      const now = Date.now();
+      const result = await act(member, 'session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+        v: 3, id: presetId, name: 'Team review account', createdAt: now, updatedAt: now,
+        preferredAgentTargetKey: model.application.agentTargetKey,
+        preferredModelSelection: spawnInput.modelSelection,
+        connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
+          choice: { account: 'team', resourceId } }],
+      } });
+      expect(result).toMatchObject({ status: 'updated', id: presetId });
+      savedPreset = await act(member, readPreset, { id: presetId });
+      presetStart = { executionTarget: worker.target, directory: spawnInput.directory, terminal: spawnInput.terminal, presetId };
+    }
+    if (journey === 'crew') {
+      if (!presetStart) throw new Error('The saved Team credential Preset was not opened');
+      const setup = { kind: 'preset', presetId: presetStart.presetId, presetName: 'Team review account' };
+      const lead = { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Coordinate the release' };
+      const reviewer = { rowId: 'review', as: 'session', roleId: 'reviewer', job: 'Read the release diff', setup };
+      const builder = { rowId: 'build', as: 'session', roleId: 'builder', job: 'Prepare the release' };
+      async function createCrew(crew: unknown) {
+        const result = await act(member, 'crews.create' as ActionId, { crew });
+        if (!isRecord(result) || typeof result.crewId !== 'string') throw new Error('The Crew has no identity');
+        return result.crewId;
+      }
+      const leadNeedsCredential = await createCrew({ name: 'Team review lead', lead: { ...lead, setup }, members: [] });
+      const memberNeedsCredential = await createCrew({ name: 'Team review member', lead, members: [reviewer, builder] });
+      await act(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
+      const birthPlacement = { executionTarget: worker.target, directory: spawnInput.directory, terminal: spawnInput.terminal };
+      const refusal = { ok: false, errorCode: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' } };
+      const readObservations = fixture.takeRequestObservations;
+      const births = () => readObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions');
+      births();
+      expect(await member.executeAsPerson('session.spawn_new', { ...birthPlacement, crewId: leadNeedsCredential }))
+        .toMatchObject(refusal);
+      expect(births()).toEqual([]);
+
+      const start = await member.executeAsPerson('session.spawn_new', { ...birthPlacement, crewId: memberNeedsCredential });
+      if (!start.ok) throw new Error(`The lead without the missing credential refused: ${start.errorCode}`);
+      const started = SessionSpawnNewActionResultV1Schema.parse(start.result);
+      expect(started.type).toBe('success');
+      if (started.type !== 'success') throw new Error('The lead without the missing credential did not start');
+      expect(births()).toHaveLength(1);
+      const source = { sessionId: started.sessionId, logPath: agent.logPath };
+      expect(await fixture.executeSessionMcpAction(member, source, 'session.spawn_new', { crewRowId: reviewer.rowId },
+        { waitForTerminal: true })).toMatchObject(refusal);
+      expect(births()).toEqual([]);
+      expect(await fixture.executeSessionMcpAction(member, source, 'session.spawn_new', { crewRowId: builder.rowId },
+        { waitForTerminal: true })).toMatchObject({ ok: true, result: { type: 'success' } });
+      expect(births()).toHaveLength(1);
+      expect(await act(member, readPreset, { id: presetStart.presetId })).toEqual(savedPreset);
+      return;
+    }
+    const start = await member.executeAsPerson('session.spawn_new', presetStart ?? spawnInput);
+    if (!start.ok) {
+      const refusal = SessionSpawnNewActionResultV1Schema.safeParse(start.details).data;
+      const codes = refusal?.type === 'error'
+        ? [refusal.launchError?.code, refusal.providerError?.code] : [];
+      throw new Error(`The member's Team credential start refused: ${[start.errorCode, ...codes].filter(Boolean).join(', ')}`);
+    }
+    const spawned = SessionSpawnNewActionResultV1Schema.parse(start.result);
     expect(spawned.type).toBe('success');
     if (spawned.type !== 'success') throw new Error('The real Team-model Session failed to start');
     const post = async (token: string, path: string, body: unknown) => {
@@ -147,6 +227,23 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const opened = ProviderBrokerOpenResponseV1Schema.parse(await post(member.credentials.token, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, openRequest));
     expect(opened.ok, 'The same real broker fixture must admit before its refusal counts').toBe(true);
     if (!opened.ok) throw new Error(`Broker open refused (${opened.reasonCode})`);
+    if (presetStart) {
+      await act(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
+      fixture.takeRequestObservations();
+      expect(await member.executeAsPerson('session.spawn_new', presetStart)).toMatchObject({
+        ok: false, errorCode: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' },
+      });
+      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+        .toEqual([]);
+      const own = await member.executeAsPerson('session.spawn_new', { ...presetStart,
+        connectedServices: spawnInput.connectedServices, modelSelection: null });
+      if (!own.ok) throw new Error(`The member's one-start override refused: ${own.errorCode}`);
+      expect(SessionSpawnNewActionResultV1Schema.parse(own.result)).toMatchObject({ type: 'success' });
+      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+        .toHaveLength(1);
+      expect(await act(member, readPreset, { id: presetStart.presetId })).toEqual(savedPreset);
+      return;
+    }
     const admit = async () => ProviderBrokerRequestAdmissionResponseV1Schema.parse(await post(owner.credentials.token,
       PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, { v: 1, authority: opened.authority,
         expectedResourceRevision: resource.revision, requestId: randomUUID(),
@@ -160,9 +257,22 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     // Editing the same limit retains the request already recorded in its window.
     // The next request must expose usage refusal rather than stale authority.
     expect(await admit()).toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+
     await act(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
     expect(await admit()).toMatchObject({ ok: false, reasonCode: 'operation_not_current' });
   } finally {
-    try { await fixture?.stop(); } finally { await postgres.stop(); }
+    try { await fixture?.stop(); } finally { await postgres?.stop(); }
   }
-}, 0);
+}
+
+it('TH.J3 keeps the admitted Team broker job across a limit edit, refuses its next request at the ceiling, and ends it on membership removal',
+  () => exerciseTeamCredentialJourney('broker-limit'), 0);
+
+it('F16 discovers an available Team model after an ordinary native launch',
+  () => exerciseTeamCredentialJourney('direct'), 0);
+
+it.fails('refuses a withdrawn Preset credential before birth and leaves the saved choice intact after a one-start override (Presets and Crews F16, PC-SPINE U1/U5 and PC-TEAM U3)',
+  () => exerciseTeamCredentialJourney('preset'), 0);
+
+it.fails('refuses a Crew lead without the selected credential and leaves unrelated member starts available (Presets and Crews F16, PC-SPINE U1/U5, Presets and Crews U3, PC-TEAM U3)',
+  () => exerciseTeamCredentialJourney('crew'), 0);
