@@ -3463,16 +3463,21 @@ class Sync {
             const credentials = this.credentials;
             const fetchCredentials = scoped ? { token: scoped.token, secret: '' } : credentials;
             if (!fetchCredentials) throw new Error('Sync credentials not available');
+            if (context.scope === 'active') context.assertCurrent();
             const hydrationResult = await fetchSessionByIdWithServerScope({
                 sessionId,
                 serverId,
                 context,
+                includeTurnsProjection: false,
                 activeCredentials: fetchCredentials,
                 activeEncryption: this.encryption,
                 sessionDataKeys: scoped ? new Map() : this.sessionDataKeys,
                 sessionDataKeyEnvelopes: scoped ? undefined : this.sessionDataKeyEnvelopes,
                 activeRequest: (path, init) => apiSocket.request(path, init),
-                applySessions: (sessions) => { if (!scoped) this.applySessions(sessions); },
+                applySessions: context.scope === 'active' ? (sessions) => {
+                    context.assertCurrent();
+                    this.applySessions(sessions);
+                } : undefined,
                 getExistingSession: scoped ? undefined : (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                 log,
             });
@@ -3552,7 +3557,8 @@ class Sync {
                     if (!currentSession?.serverId
                         || !areServerProfileIdentifiersEquivalent(currentSession.serverId, scoped.targetServerId)) return;
                     state.applySessions([{ ...currentSession, metadataVersion, metadata }]);
-                } else if (currentSession) {
+                } else if (context.scope === 'active' && currentSession) {
+                    context.assertCurrent();
                     this.applySessions([{ ...currentSession, metadataVersion, metadata }]);
                 }
             },

@@ -41,7 +41,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
     it('uses the active socket when the preferred owner server is active', async () => {
         resolvePreferredServerIdForSessionIdSpy.mockReturnValue('server-a');
         getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a' });
-        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 4000 });
+        resolveContextSpy.mockResolvedValue({ scope: 'active', assertCurrent: () => {}, timeoutMs: 4000 });
         emitWithAckSpy.mockResolvedValue({ result: 'success' });
 
         const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
@@ -65,11 +65,41 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         expect(createSocketSpy).not.toHaveBeenCalled();
     });
 
+    it.each(['server', 'account'])('refuses to emit a prepared metadata update after its active %s changes', async (part) => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previousScope = storage.getState().profileScope;
+        getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', generation: 1 });
+        storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+        try {
+            const { resolveServerScopedSessionContext } = await vi.importActual<typeof import('./resolveServerScopedSessionContext')>(
+                './resolveServerScopedSessionContext',
+            );
+            const context = await resolveServerScopedSessionContext({ serverId: 'server-a' });
+            if (part === 'server') {
+                getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', generation: 2 });
+            } else {
+                storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-b' } });
+            }
+
+            const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
+            await expect(emitSessionMetadataUpdateWithServerScope({
+                sessionId: 'session-1',
+                expectedVersion: 3,
+                metadata: 'prepared metadata',
+                context,
+            })).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+            expect(emitWithAckSpy).not.toHaveBeenCalled();
+            expect(createSocketSpy).not.toHaveBeenCalled();
+        } finally {
+            storage.setState({ profileScope: previousScope });
+        }
+    });
+
     it('rejects an active metadata update when the ack never settles before the resolved timeout', async () => {
         vi.useFakeTimers();
         resolvePreferredServerIdForSessionIdSpy.mockReturnValue('server-a');
         getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a' });
-        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 10 });
+        resolveContextSpy.mockResolvedValue({ scope: 'active', assertCurrent: () => {}, timeoutMs: 10 });
         emitWithAckSpy.mockImplementation((_event: string, _payload: unknown, opts?: { timeoutMs?: number }) => {
             if (typeof opts?.timeoutMs !== 'number') {
                 return new Promise<never>(() => {});

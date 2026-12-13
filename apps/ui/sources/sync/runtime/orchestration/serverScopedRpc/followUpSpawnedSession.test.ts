@@ -44,7 +44,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         });
         const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
-            resolveContext: async () => ({ scope: 'active', timeoutMs: 5_000 }),
+            resolveContext: async () => ({ scope: 'active', assertCurrent: () => {}, timeoutMs: 5_000 }),
             activeSync: { refreshSessions: async () => {}, patchSessionMetadata },
             getStoredSession: () => session,
             ensureSessionVisibleForMessageRoute: async () => { session = { id: 'new-session' } as Session; },
@@ -126,6 +126,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -204,6 +205,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -275,7 +277,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
                     presence: 'online',
                     share: null,
                 } as unknown as Session;
-                applySessions([session]);
+                applySessions?.([session]);
                 return { ok: true, session: null };
             },
         });
@@ -333,7 +335,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
                 },
             }),
             fetchSessionById: async ({ applySessions }) => {
-                applySessions([fetchedSession]);
+                applySessions?.([fetchedSession]);
                 return {
                     ok: true,
                     session: {
@@ -437,7 +439,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
                 },
             }),
             fetchSessionById: async ({ applySessions }) => {
-                applySessions([fetchedSession]);
+                applySessions?.([fetchedSession]);
                 return { ok: true, session: { id: 'sess_target' } as any };
             },
             sendSessionMessageWithServerScope,
@@ -582,6 +584,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -627,6 +630,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 500,
             }),
             activeSync: {
@@ -692,6 +696,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const factoryDeps = {
             resolveContext: async () => ({
                 scope: 'active' as const,
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -748,6 +753,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -800,6 +806,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
+                assertCurrent: () => {},
                 timeoutMs: 5_000,
             }),
             ensureSessionVisibleForMessageRoute: async (sessionId: string, options?: Readonly<{ forceRefresh?: boolean }>) => {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { Metadata } from '@/api/types';
+
 import {
   HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
   createPendingFirstInput,
@@ -47,25 +49,30 @@ describe('pending first input handoff', () => {
         localId: 'spawn-first:title',
       }),
     };
-    const operations: string[] = [];
-    const session = {
-      updateMetadata: vi.fn<Parameters<ReturnType<typeof createPendingFirstInputCommitter>['commit']>[0]['updateMetadata']>(
-        async (update) => {
-          operations.push('title');
-          const current = {
-            summary: { text: 'Provider hint', updatedAt: 1 },
-            providerSessionInfoV1: { v: 1, provider: 'codex', sessionId: 'native', title: 'Provider hint', observedAt: 1 },
-          };
-          expect(update(current as Parameters<typeof update>[0]).summary?.text).toBe(title);
-        },
-      ),
-      enqueueSessionUserMessage: vi.fn(async () => { operations.push('send'); }),
-    };
-    await createPendingFirstInputCommitter(env).commit(session);
-    expect(operations).toEqual([...(title ? ['title'] : []), ...(sends ? ['send'] : [])]);
-    if (sends) expect(session.enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({
-      text: title ? 'Do the work' : text,
-    }));
+    const metadata = { path: '/repo', host: 'runner' } as Metadata;
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+    const committer = createPendingFirstInputCommitter(env);
+    expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe(title ?? undefined);
+    await committer.commit({ enqueueSessionUserMessage });
+    if (sends) {
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        text: title ? 'Do the work' : text,
+      }));
+    } else {
+      expect(enqueueSessionUserMessage).not.toHaveBeenCalled();
+    }
+  });
+
+  it('preserves input text and metadata on an existing Session', async () => {
+    const input = { text: 'TITLE: Leave this intact', localId: 'spawn-first:attach' };
+    const env = { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input) };
+    const metadata = { path: '/repo', host: 'runner' } as Metadata;
+    const committer = createPendingFirstInputCommitter(env, { existingSession: true });
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+
+    expect(committer.prepareNewSessionMetadata(metadata)).toBe(metadata);
+    await committer.commit({ enqueueSessionUserMessage });
+    expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input));
   });
 
   it('commits the fresh runtime bootstrap as one urgent durable input', async () => {
@@ -81,8 +88,8 @@ describe('pending first input handoff', () => {
     const committer = createPendingFirstInputCommitter(env);
 
     const signal = new AbortController().signal;
-    const first = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} }, signal);
-    const duplicate = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} });
+    const first = committer.commit({ enqueueSessionUserMessage }, signal);
+    const duplicate = committer.commit({ enqueueSessionUserMessage });
     expect(enqueueSessionUserMessage).toHaveBeenCalledOnce();
     expect(enqueueSessionUserMessage).toHaveBeenCalledWith({
       text: 'only once',

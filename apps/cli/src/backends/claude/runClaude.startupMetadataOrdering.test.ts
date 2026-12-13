@@ -685,7 +685,7 @@ describe('runClaude startup metadata ordering', () => {
 
     it('reports the daemon session and exposes Stop before admitting its first input', async () => {
         vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
-            text: 'Commit this first turn before launch.',
+            text: 'TITLE: Claude startup\nCommit this first turn before launch.',
             localId: 'spawn-first:claude-direct',
             meta: { model: 'opus' },
         }));
@@ -733,6 +733,9 @@ describe('runClaude startup metadata ordering', () => {
             metadataUpdateDeferred.resolve();
             await runPromise;
 
+            expect(getOrCreateSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+                metadata: expect.objectContaining({ summary: expect.objectContaining({ text: 'Claude startup' }) }),
+            }));
             expect(enqueueSessionUserMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 text: 'Commit this first turn before launch.',
                 localId: 'spawn-first:claude-direct',

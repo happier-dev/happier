@@ -6,6 +6,7 @@ import {
   type PendingFirstInputV1,
 } from '@happier-dev/protocol';
 
+import type { Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 
@@ -61,14 +62,17 @@ export function clearPendingFirstInputFromEnv(env: NodeJS.ProcessEnv = process.e
 
 export type PendingFirstInputCommitter = Readonly<{
   hasPendingInput: boolean;
-  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage' | 'updateMetadata'>, signal?: AbortSignal): Promise<void>;
+  prepareNewSessionMetadata(metadata: Metadata): Metadata;
+  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
 export function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
+  options?: Readonly<{ existingSession?: boolean }>,
 ): PendingFirstInputCommitter {
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
-  let titleApplied = false;
+  const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
+  const applyInitialTitle = directive ? createFirstMessageTitleMetadataUpdater(directive.title) : null;
   let committed = pendingFirstInput === null;
   let inFlight: Promise<void> | null = null;
 
@@ -76,17 +80,12 @@ export function createPendingFirstInputCommitter(
     get hasPendingInput() {
       return !committed;
     },
+    prepareNewSessionMetadata: (metadata) => applyInitialTitle ? applyInitialTitle(metadata) : metadata,
     commit: (session, signal) => {
       if (committed || pendingFirstInput === null) return Promise.resolve();
       if (inFlight) return inFlight;
 
       const attempt = (async () => {
-        signal?.throwIfAborted();
-        const directive = readFirstMessageTitle(pendingFirstInput.text);
-        if (directive && !titleApplied) {
-          await session.updateMetadata(createFirstMessageTitleMetadataUpdater(directive.title));
-          titleApplied = true;
-        }
         signal?.throwIfAborted();
         const text = directive?.body ?? pendingFirstInput.text;
         const result = text ? await session.enqueueSessionUserMessage({

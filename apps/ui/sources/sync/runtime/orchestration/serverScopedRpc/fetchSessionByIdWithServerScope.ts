@@ -37,8 +37,8 @@ function getScopedSessionByIdEncryption(context: Readonly<{
             }
 
             return {
-                decryptAgentState: maybeEncryption.decryptAgentState,
-                decryptMetadata: maybeEncryption.decryptMetadata,
+                decryptAgentState: maybeEncryption.decryptAgentState.bind(candidate),
+                decryptMetadata: maybeEncryption.decryptMetadata.bind(candidate),
             };
         },
     };
@@ -68,7 +68,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     sessionDataKeys: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
     activeRequest: (path: string, init: RequestInit) => Promise<Response>;
-    applySessions: (sessions: AppliedSession[]) => void;
+    applySessions?: (sessions: AppliedSession[]) => void;
     getExistingSession?: (sessionId: string) => Session | null | undefined;
     log: { log: (message: string) => void };
     timeoutMs?: number;

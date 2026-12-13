@@ -8,6 +8,9 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { parseToken } from '@/utils/auth/parseToken';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { StaleServerGenerationError } from '@/sync/http/client';
 
 import type { ScopedRpcSessionEncryptionContext } from './serverScopedRpcTypes';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
@@ -17,7 +20,7 @@ function normalizeId(raw: unknown): string {
 }
 
 export type ResolvedServerSessionRpcContext =
-  | Readonly<{ scope: 'active'; timeoutMs: number }>
+  | Readonly<{ scope: 'active'; timeoutMs: number; assertCurrent: () => void }>
   | Readonly<{
       scope: 'scoped';
       timeoutMs: number;
@@ -71,7 +74,20 @@ export async function resolveServerScopedSessionContext(params: Readonly<{
         timeoutMs,
       });
     }
-    return { scope: 'active', timeoutMs };
+    const accountScope = getActiveServerAccountScope();
+    return {
+      scope: 'active',
+      timeoutMs,
+      assertCurrent: () => {
+        const currentServer = getActiveServerSnapshot();
+        const currentAccount = getActiveServerAccountScope();
+        if (currentServer.generation !== activeSnapshot.generation
+          || currentServer.serverId !== activeSnapshot.serverId
+          || (accountScope !== currentAccount && !areServerAccountScopesEqual(accountScope, currentAccount))) {
+          throw new StaleServerGenerationError();
+        }
+      },
+    };
   }
 
   const resolvedTargetServerId = resolveServerProfileScopeIdForIdentifier(targetServerId);

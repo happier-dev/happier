@@ -1066,6 +1066,42 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessions[sessionId]?.metadata).toEqual(implicitTarget ? updated : active.metadata);
     });
 
+    it('opens and updates an encrypted Session on its own Home', async () => {
+        const sessionId = 'encrypted-metadata';
+        const activeServer = upsertServerProfile({ serverUrl: 'https://encrypted-active.example', name: 'Active' });
+        const targetServer = upsertServerProfile({ serverUrl: 'https://encrypted-target.example', name: 'Target' });
+        setActiveServerId(activeServer.id, { scope: 'device' });
+        const targetToken = buildTokenWithSub('encrypted-account');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(5));
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const cipher = encryption.getSessionEncryption(sessionId)!;
+        const metadata = { path: '/target', host: 'target-host' };
+        const summary = { text: 'Renamed encrypted session', updatedAt: 123 };
+        const wireMetadata = await cipher.encryptMetadata(metadata);
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: targetToken, secret: 'target-secret' });
+        createEncryptionFromAuthCredentialsMock.mockResolvedValue(encryption);
+        runtimeFetchMock.mockImplementation(createServerFetchWithReachabilityProbe(async (url) => {
+            if (getServerFetchUrl(url).pathname !== '/v2/sessions/' + sessionId) return new Response(null, { status: 404 });
+            return Response.json({ session: {
+                id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+                encryptionMode: 'e2ee', dataEncryptionKey: null, metadataVersion: 6,
+                metadata: wireMetadata, agentStateVersion: 1, agentState: null, share: null,
+            } });
+        }));
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ metadata }) => ({
+            result: 'success', version: 7, metadata,
+        }));
+
+        const { sync } = await import('./sync');
+        await sync.patchSessionMetadataWithRetry(
+            sessionId, (current) => ({ ...current, summary }), { serverId: targetServer.id },
+        );
+
+        const sent = emitSessionMetadataUpdateWithServerScopeMock.mock.calls[0]?.[0];
+        expect(sent?.expectedVersion).toBe(6);
+        expect(await cipher.decryptMetadata(7, sent?.metadata)).toEqual({ ...metadata, summary });
+    });
+
     it.each(['sendMessage', 'submitMessage'] as const)(
         'preserves a failed cold-session hydration before %s',
         async (entryPoint) => {

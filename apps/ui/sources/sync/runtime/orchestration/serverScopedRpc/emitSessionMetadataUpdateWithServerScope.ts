@@ -27,7 +27,10 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
     };
 
     if (context.scope === 'active') {
-        return await apiSocket.emitWithAck<UpdateMetadataAck>('update-metadata', payload, { timeoutMs: context.timeoutMs });
+        context.assertCurrent();
+        const ack = await apiSocket.emitWithAck<UpdateMetadataAck>('update-metadata', payload, { timeoutMs: context.timeoutMs });
+        context.assertCurrent();
+        return ack;
     }
 
     const socket = await createEphemeralServerSocketClient({

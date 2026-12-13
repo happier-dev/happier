@@ -194,6 +194,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           wireMode: resolvePendingInputServerWireMode(await getServerFeaturesSnapshot()),
         })
         : requestedAction;
+      context.assertCurrent();
       const result = await d.enqueuePendingMessageActive(
         sessionId,
         message,
