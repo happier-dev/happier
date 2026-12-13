@@ -96,7 +96,14 @@ async function createGuestPayloadFixture(t) {
     }
   `);
   await symlink(join(sourceCommon, 'node_modules'), join(common, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-  await mountInstalledNodeModules({ sourceModules: join(sourceCommon, '../../node_modules'), targetModules: join(repoDir, 'node_modules') });
+  const sourceModules = join(sourceCommon, '../../node_modules');
+  const targetModules = join(repoDir, 'node_modules');
+  // The synthetic repo owns its writable installation directories. The tool
+  // mount fills those directories with links to individual installed packages.
+  for (const scope of await readdir(sourceModules)) {
+    if (scope.startsWith('@')) await mkdir(join(targetModules, scope), { recursive: true });
+  }
+  await mountInstalledNodeModules({ sourceModules, targetModules });
   const sourceRepoDir = join(sourceCommon, '../..');
   const sourcePackages = await readWorkspacePackages(sourceRepoDir);
   for (const name of workspaceSourcePackageClosure(sourcePackages, ['@happier-dev/cli-common'])) {
