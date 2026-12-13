@@ -9,7 +9,12 @@ export async function isDirectoryTreeOlderThan(path, cutoff) {
     return null;
   });
   if (!info?.isDirectory() || info.mtimeMs > cutoff) return false;
-  for (const entry of await readdir(path, { withFileTypes: true })) {
+  const entries = await readdir(path, { withFileTypes: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!entries) return false;
+  for (const entry of entries) {
     const child = join(path, entry.name);
     if (entry.isDirectory()) {
       if (!await isDirectoryTreeOlderThan(child, cutoff)) return false;

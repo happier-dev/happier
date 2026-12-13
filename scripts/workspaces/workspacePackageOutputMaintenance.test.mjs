@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as owner from './ensureWorkspacePackagesBuilt.mjs';
@@ -33,4 +35,40 @@ test('workspace output maintenance reuses expiry and preserves publishing, recen
   }, { lockPath: leased + '.lock' });
   await owner.reclaimRetiredPackageOutput(current, 'd'.repeat(64));
   assert.equal(existsSync(leased), false, 'released expired output becomes reclaimable');
+});
+
+test('parallel output publishers can inspect the same expired cache entry', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-output-retention-race-' });
+  const cache = fixture.path('cache');
+  const name = 'a'.repeat(64);
+  const entry = join(cache, name);
+  const publisher = join(cache, 'b'.repeat(64));
+  mkdirSync(entry, { recursive: true });
+  utimesSync(entry, new Date(0), new Date(0));
+  const readDirectory = fs.readdir;
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let first = true;
+  const intercept = t.mock.method(fs, 'readdir', async (path, ...args) => {
+    if (path === entry && first) {
+      first = false;
+      paused.resolve();
+      await resume.promise;
+    }
+    return await readDirectory(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { intercept.mock.restore(); syncBuiltinESMExports(); });
+
+  // Both jobs discover the same entry. Suspend just the first filesystem read
+  // while a second real publisher-side sweep checks retirement.
+  const firstSweep = owner.reclaimRetiredPackageOutput(publisher, name);
+  try {
+    await paused.promise;
+    await owner.reclaimRetiredPackageOutput(publisher, name);
+  } finally {
+    resume.resolve();
+  }
+  await firstSweep;
+  assert.equal(existsSync(entry), false);
 });

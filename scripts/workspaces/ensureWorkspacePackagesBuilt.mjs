@@ -1395,6 +1395,7 @@ export async function reclaimRetiredPackageOutput(publishing, name, { apply = tr
       return 'removed';
     }, { lockPath: entry + '.lock', wait: false, env: {} });
   } catch (error) {
+    if (error.code === 'ENOENT') return;
     if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
     return 'candidate';
   }
