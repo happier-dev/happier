@@ -14825,7 +14825,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
-  it('recovers and settles a pending manual refreshRequestedAt for a discovery-only standby profile after discovery refreshes needs_reauth', async () => {
+  it.each([
+    { scenario: 'recovers from failed credential verification', nextStatus: 'needs_reauth', quotaNetworkError: false },
+    { scenario: 'stops retrying a deleted profile', nextStatus: 'deleted', quotaNetworkError: false },
+    { scenario: 'retries a quota error after scheduled OAuth rejection', nextStatus: 'needs_reauth', quotaNetworkError: true },
+  ] as const)('$scenario for a discovery-only pending manual refresh', async ({ nextStatus, quotaNetworkError }) => {
     let now = 1_700_000_000_000;
     const credentials = {
       token: 'happy-token',
@@ -14836,7 +14840,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       serviceId: 'claude-subscription',
       profileId: 'backup',
       kind: 'oauth',
-      expiresAt: now - 60_000,
+      expiresAt: quotaNetworkError ? now + 3_600_000 : now - 60_000,
       oauth: {
         accessToken: 'access-expired-a',
         refreshToken: 'refresh-revoked-a',
@@ -14851,6 +14855,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     const persisted: ProviderUsageRegisterPlainArgs[] = [];
     const registerProviderAccountUsageSnapshotPlain = vi.fn(async (args: ProviderUsageRegisterPlainArgs) => {
+      if (quotaNetworkError && tickPhase === 1) throw new Error('transient usage write failure');
       persisted.push(args);
     });
     let tickPhase = 1;
@@ -14860,7 +14865,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getAccountEncryptionMode,
       listConnectedServiceProfiles: vi.fn(async () => ({
         serviceId: 'claude-subscription' as const,
-        profiles: [{
+        profiles: tickPhase > 1 && nextStatus === 'deleted' ? [] : [{
           profileId: 'backup',
           status: tickPhase === 1 ? ('connected' as const) : ('needs_reauth' as const),
         }],
@@ -14891,7 +14896,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialPlain: vi.fn(async () => {
         plainReadCount += 1;
-        if (tickPhase === 1 && plainReadCount === 2) {
+        if (tickPhase > 1 && nextStatus === 'deleted') return null;
+        if (!quotaNetworkError && tickPhase === 1 && plainReadCount === 2) {
           throw new Error('transient plain read failure');
         }
         return {
@@ -14912,7 +14918,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
     const fetcher: ConnectedServiceQuotaFetcher = {
       serviceId: 'claude-subscription',
-      fetch: vi.fn(async () => null),
+      fetch: vi.fn(async () => {
+        if (quotaNetworkError) throw new ConnectedServiceQuotaFetchError('offline', { quotaFetchErrorCode: 'network' });
+        return null;
+      }),
     };
     const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
       record: null,
@@ -14924,7 +14933,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       api,
       credentials,
       accountUsageStore,
-      accountUsagePersistence,
+      accountUsagePersistence: quotaNetworkError ? undefined : accountUsagePersistence,
       quotaFetchers: [fetcher],
       discoveryEnabled: true,
       discoveryIntervalMs: 60_000,
@@ -14938,7 +14947,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       // No registered spawn target — discovered strictly via listConnectedServiceProfiles
       await coordinator.tickOnce();
       await accountUsagePersistence.flush(1_000);
-      expect(fetcher.fetch).not.toHaveBeenCalled();
+      expect(fetcher.fetch).toHaveBeenCalledTimes(quotaNetworkError ? 1 : 0);
       expect(persisted).toHaveLength(0);
 
       // Advance past discoveryIntervalMs so discovery runs again and sees needs_reauth (excluded from usableProfileIds)
@@ -14946,13 +14955,23 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       now += 120_000;
       await coordinator.tickOnce();
       await accountUsagePersistence.flush(1_000);
-      expect(fetcher.fetch).not.toHaveBeenCalled();
-      expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
+      if (nextStatus === 'deleted') {
+        expect(api.getConnectedServiceQuotaSnapshotPlain).toHaveBeenCalledTimes(1);
+        await coordinator.tickOnce();
+        expect(api.getConnectedServiceQuotaSnapshotPlain).toHaveBeenCalledTimes(1);
+        expect(persisted).toHaveLength(0);
+        return;
+      }
+      expect(fetcher.fetch).toHaveBeenCalledTimes(quotaNetworkError ? 1 : 0);
+      expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(quotaNetworkError ? 0 : 1);
       expect(persisted).toHaveLength(1);
       expect(persisted[0]!.metadata).toMatchObject({ status: 'error' });
       expect(persisted[0]!.content.v).toMatchObject({
         state: 'error_last_known_good',
-        diagnostics: [expect.objectContaining({ kind: 'provider_http', code: 'auth_failure', status: 401 })],
+        diagnostics: [expect.objectContaining({
+          kind: 'provider_http',
+          ...(quotaNetworkError ? { code: 'network' } : { code: 'auth_failure', status: 401 }),
+        })],
       });
     } finally {
       accountUsagePersistence.dispose();

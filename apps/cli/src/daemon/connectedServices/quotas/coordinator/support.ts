@@ -26,6 +26,7 @@ import {
   resolveConnectedServiceAccountMode,
   type ConnectedServiceAccountMode,
 } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
+import type { ApiClient } from '@/api/api';
 import {
   createKeyedBackoffTracker,
 } from '@/api/connection/scheduling';
@@ -169,7 +170,7 @@ export type QuotaApi = Readonly<{
         content: Readonly<{ t: 'plain'; v: ConnectedServiceCredentialRecordV1 }>;
       }>
   >;
-  listConnectedServiceProfiles?: (args: Readonly<{ serviceId: ConnectedServiceId }>) => Promise<
+  listConnectedServiceProfiles?: (args: Readonly<Parameters<ApiClient['listConnectedServiceProfiles']>[0]>) => Promise<
     Readonly<{
       serviceId: ConnectedServiceId;
       profiles: ReadonlyArray<
