@@ -868,9 +868,10 @@ export function RelationData(
           }
           {...(folded ? { operations: <>
             {page.capabilities.insert && page.insertColumns
-              ? <Button title={translate('plugins.database.row.new', 'New row')} onPress={() => setNewRowOpen(true)} /> : null}
+              // Secondary: both fold into the header's "…"; a phone's browse page has no primary of its own (lab gridp).
+              ? <Button variant="secondary" title={translate('plugins.database.row.new', 'New row')} onPress={() => setNewRowOpen(true)} /> : null}
             {page.rows.length > 0 && page.exportInput
-              ? <Button title={translate('plugins.database.export.title', 'Export…')} onPress={() => exportController.setOpen(true)} />
+              ? <Button variant="secondary" title={translate('plugins.database.export.title', 'Export…')} onPress={() => exportController.setOpen(true)} />
               : null}
           </> } : {})}
           trailing={
