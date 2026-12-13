@@ -8,7 +8,13 @@ export type HostedViewAlertSeriesRequest = Readonly<{
 }>;
 
 export type HostedDataViewEffectLimits = Readonly<{ rowLimit: number; outputBytesLimit: number }>;
-export const HOSTED_DATA_VIEW_LIMITS = { rowLimit: 1000, outputBytesLimit: 65_536 } as const satisfies HostedDataViewEffectLimits;
+export const HOSTED_DATA_VIEW_LIMITS = {
+    rowLimit: 1000,
+    outputBytesLimit: 65_536,
+    queryTimeoutMs: 20_000,
+} as const satisfies HostedDataViewEffectLimits & Readonly<{ queryTimeoutMs: number }>;
+
+export type HostedDataViewDeadlines = Readonly<{ leaseExpiresAt: Date; queryExpiresAt: Date }>;
 
 export type HostedDataViewEffectRefusal = Readonly<{
     status: number;
@@ -28,6 +34,20 @@ export type HostedDataViewEffectResult<P> = HostedDataViewEffectRefusal | Readon
 
 export function refuseHostedDataViewEffect(status: number, code: string): HostedDataViewEffectRefusal {
     return { status, body: { ok: false, code } };
+}
+
+export function resolveHostedDataViewDeadline({ leaseExpiresAt, queryExpiresAt }: HostedDataViewDeadlines): Readonly<{
+    remainingMs: number;
+    refusal: HostedDataViewEffectRefusal;
+}> {
+    const leaseDeadline = leaseExpiresAt.getTime();
+    const queryDeadline = queryExpiresAt.getTime();
+    return {
+        remainingMs: Math.min(leaseDeadline, queryDeadline) - Date.now(),
+        refusal: queryDeadline < leaseDeadline
+            ? refuseHostedDataViewEffect(504, 'data_view_query_timeout')
+            : refuseHostedDataViewEffect(409, 'data_view_lease_expired'),
+    };
 }
 
 export function validHostedDataViewEffectLimits({ rowLimit, outputBytesLimit }: HostedDataViewEffectLimits): boolean {

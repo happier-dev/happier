@@ -10,18 +10,17 @@ import { openOutboundTcp } from '@/app/net/outboundIdentityFetch';
 import { hostedDatabaseOutboundNetworkPolicy, OutboundIdentityEndpointError,
     type OutboundNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
 import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
-import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, validHostedDataViewEffectLimits,
-    type HostedDataViewEffectLimits, type HostedDataViewEffectResult, type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
+import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
+    type HostedDataViewDeadlines, type HostedDataViewEffectLimits, type HostedDataViewEffectResult, type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
 
 export type HostedDatabaseViewEngine = 'postgresql' | 'mysql';
 
-type HostedDatabaseViewEffectInput = Readonly<{
+type HostedDatabaseViewEffectInput = HostedDataViewDeadlines & Readonly<{
     view: HostedDataViewEffectLimits & Readonly<{ engine: HostedDatabaseViewEngine }>;
     source: HostedDatabaseViewDefinition;
     queryRef?: SavedDatabaseQueryRefV1;
     secretValue: string;
     signal: AbortSignal;
-    leaseExpiresAt: Date;
     alertSeries?: HostedViewAlertSeriesRequest;
     /** Deployment-owned network policy and TLS trust, independent of signed query and login. */
     networkPolicy?: OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
@@ -33,8 +32,8 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
     const { view, source } = input;
     if (!validHostedDataViewEffectLimits(view)) return refuse(409, 'data_view_invalid_limits');
     if (input.signal.aborted) return refuse(409, 'database_cancelled');
-    const remainingMs = input.leaseExpiresAt.getTime() - Date.now();
-    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return refuse(409, 'data_view_lease_expired');
+    const { remainingMs, refusal: deadlineRefusal } = resolveHostedDataViewDeadline(input);
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return deadlineRefusal;
 
     const { connectionRef, series } = source;
     let statement = source.statement;
@@ -67,10 +66,11 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
     }
     const transportSignal = AbortSignal.timeout(remainingMs);
     const querySignal = AbortSignal.any([input.signal, transportSignal]);
+    const deadlineElapsed = () => transportSignal.aborted && querySignal.reason === transportSignal.reason;
     let primaryStreamOpened = false;
     const openStream = async () => {
         // The driver opens a second stream for PostgreSQL CancelRequest or MySQL KILL.
-        // Stop the primary dial on Run cancellation; let the cleanup dial use the lease.
+        // Stop the primary dial on Run cancellation; let the cleanup dial use the remaining deadline.
         const signal = primaryStreamOpened ? transportSignal : querySignal;
         primaryStreamOpened = true;
         const socket = await openOutboundTcp({ host: endpoint.hostname, port, policy, signal });
@@ -89,7 +89,9 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         const result = await connection.execute({ operation: 'statement.run', mode: 'read', target, statement,
             demand: { rows: view.rowLimit } }, querySignal);
         if (!result.ok) {
-            outcome = refuse(result.status === 'cancelled' ? 409 : 422, result.code);
+            outcome = result.status === 'cancelled' && deadlineElapsed()
+                ? deadlineRefusal
+                : refuse(result.status === 'cancelled' ? 409 : 422, result.code);
         } else if (result.operation !== 'statement.run' || result.results.length !== 1) {
             outcome = refuse(422, 'data_view_result_unavailable');
         } else {
@@ -105,8 +107,8 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
                 } };
         }
     } catch (error) {
-        outcome = input.signal.aborted ? refuse(409, 'database_cancelled')
-            : transportSignal.aborted ? refuse(409, 'data_view_lease_expired')
+        outcome = deadlineElapsed() ? deadlineRefusal
+            : input.signal.aborted ? refuse(409, 'database_cancelled')
             : error instanceof OutboundIdentityEndpointError ? refuse(403, error.code)
             : refuse(422, 'database_connection_unavailable');
     }

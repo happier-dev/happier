@@ -15,7 +15,8 @@ import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTIO
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
-    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
+    PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1,
     PrivateBrokerAnalyticsViewDefinitionV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
@@ -86,6 +87,116 @@ describe('hosted analytics Data View source', () => {
         harness.resetEnv(env);
     });
     afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
+
+    it('uses each signed digest occurrence window and caps its admitted query deadline', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const { environment } = await createSource(owner.id);
+        const storage = await createBrokerTestDatabase();
+        const binding = { brokerId: 'data-view-broker', homeId: serverId, accountId: owner.id,
+            tenantId: owner.id, projectId: environment.projectSourceId, resourceId: 'broker:rolling-analytics', resourceRevision: 1 };
+        const account = await createBrokerTestAccount({ homeId: serverId, accountId: owner.id });
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        const submissionToken = randomBytes(32).toString('base64url');
+        const proofLifetimeMs = 60_000;
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        const secondDue = Math.floor(now / dayMs) * dayMs;
+        const firstDue = secondDue - dayMs;
+        const savedBounds = { since: firstDue - 4 * dayMs, until: firstDue - 3 * dayMs };
+        const address = { serverId, environmentId: environment.id };
+        const input = { ...address, ...savedBounds };
+        const definitions = [
+            { operation: 'trend', input: { ...input, bucketMs: dayMs }, measure: 'events' },
+            { operation: 'trend', input: { ...input, bucketMs: dayMs } },
+            { operation: 'breakdown', input: { ...input, dimension: { kind: 'path' }, limit: 3 } },
+            { operation: 'retention', input: { ...input, dayOffsets: [0, 1] } },
+            { operation: 'funnel', input: { ...input, bucketMs: dayMs, steps: [{ event: 'start' }, { event: 'finish' }] },
+                measure: 'conversionFromStart' },
+            { operation: 'funnel', input: { ...input, bucketMs: dayMs, steps: [{ event: 'start' }, { event: 'finish' }] } },
+        ].map(value => PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(value));
+        const providerReads: Array<{ since: number; until: number; partition: string | null }> = [];
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            const since = Number(url.searchParams.get('param_since'));
+            const until = Number(url.searchParams.get('param_until'));
+            providerReads.push({ since, until, partition: url.searchParams.get('param_partition') });
+            const events = until === firstDue ? 3 : until === secondDue ? 8 : 1;
+            const jsonRows = (rows: object[]) => new Response(rows.map(row => JSON.stringify(row)).join('\n'));
+            if (sql.includes('grouping(bucket)')) return jsonRows([
+                { bucket: 0, isTotal: 1, events, actors: 0 }, { bucket: since, isTotal: 0, events, actors: 0 },
+            ]);
+            if (sql.includes('GROUP BY key')) return jsonRows([{ key: `/page-${events}`, events, actors: 0 }]);
+            if (sql.includes('WITH actor_days AS')) return jsonRows([
+                { cohortDay: since / dayMs, dayOffset: 0, actors: events, dau: events, wau: events, mau: events },
+            ]);
+            if (sql.includes('windowFunnel')) return jsonRows([
+                { bucket: since, step: 1, actors: 10, median: null }, { bucket: since, step: 2, actors: events, median: 1 },
+            ]);
+            throw new Error('Unexpected ClickHouse query');
+        });
+        try {
+            await registerPrivateBrokerCredential(storage.url, {
+                binding, target: { kind: 'analytics_view', ownerAccountId: owner.id, environmentId: environment.id },
+                accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, enrollment: account.enrollment, proofLifetimeMs,
+            });
+            const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                submissionTokens: [{ homeId: serverId, token: submissionToken }],
+                key: { keyId: 'rolling-view-test', publicKey, privateKey }, analyticsEnv: env });
+            try {
+                const post = (url: string, payload: object) => broker.app.inject({ method: 'POST', url,
+                    headers: { authorization: `Bearer ${submissionToken}` }, payload });
+                const projections = {
+                    trend: (from: number, events: number) => ({ totalEvents: events, buckets: [{ at: from, events }] }),
+                    breakdown: (_from: number, events: number) => ({ rows: [{ key: `/page-${events}`, events }] }),
+                    retention: (from: number, actors: number) => ({ cohorts: [{ at: from, actors }], stickiness: { dau: actors } }),
+                    funnel: (from: number, events: number) => ({ conversionBuckets: [{ at: from, conversionFromStart: events / 10 }] }),
+                };
+                const retentionWithoutDigest = definitions.find(definition => definition.operation === 'retention')!;
+                for (const [definition, rolling] of [...definitions.map(definition => [definition, true] as const),
+                    [retentionWithoutDigest, false] as const]) {
+                    const scope = { automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 0,
+                        dataViewId: randomUUID(), dataViewRevision: 1 };
+                    const issuedAt = Date.now();
+                    const signed = await account.signDataView({ ...binding, ...scope, operation: 'dataView.arm',
+                        issuedAt, expiresAt: issuedAt + proofLifetimeMs, startsAt: firstDue,
+                        schedule: { kind: 'interval', everyMs: dayMs, scheduleExpr: null, timezone: null },
+                        source: { kind: 'analytics_view', ownerAccountId: owner.id, definition },
+                        ...(rolling ? { series: { kind: 'digest' } } : {}),
+                    });
+                    const armed = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed);
+                    expect(armed.statusCode, armed.body).toBe(200);
+                    for (const [scheduledFor, events, leaseMs, budget] of [[firstDue, 3, 30_000, 20_000], [secondDue, 8, 12_000, 12_000]] as const) {
+                        const admittedAt = Date.now();
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(admittedAt);
+                        const timeout = vi.spyOn(AbortSignal, 'timeout');
+                        const readCount = providerReads.length;
+                        try {
+                            const run = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, { ...scope,
+                                homeId: serverId, accountId: owner.id, scheduledFor, leaseExpiresAt: admittedAt + leaseMs,
+                                analyticsAddress: address, analyticsPartitionAccountId: owner.id });
+                            expect(run.statusCode, run.body).toBe(200);
+                            expect.soft(timeout, 'admitted query budget').toHaveBeenCalledExactlyOnceWith(budget);
+                            const bounds = rolling ? { since: scheduledFor - dayMs, until: scheduledFor } : savedBounds;
+                            expect.soft(providerReads.slice(readCount), definition.operation).toEqual([
+                                { ...bounds, partition: `hosted:${owner.id}:${environment.id}` },
+                            ]);
+                            expect.soft(run.json()).toMatchObject({ ok: true, result: { kind: 'analytics_view',
+                                projection: projections[definition.operation](bounds.since, rolling ? events : 1) } });
+                        } finally {
+                            timeout.mockRestore();
+                            clock.mockRestore();
+                        }
+                    }
+                }
+            } finally {
+                await broker.close();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+            await storage.close();
+        }
+    });
 
     it.each(['Account', 'Team'] as const)('reads the retained Run for the %s source across hosted View renewal until withdrawal', async sourceOwner => {
         harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
@@ -433,11 +544,48 @@ describe('hosted analytics Data View source', () => {
             )));
             const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
             const outcome = await runHostedAnalyticsViewEffect({ view, source, partition, env: process.env, signal: new AbortController().signal,
-                leaseExpiresAt: new Date(Date.now() + 20_000), alertSeries: { scheduledFor, seasonality: 'none' } });
+                leaseExpiresAt: new Date(Date.now() + 20_000), queryExpiresAt: new Date(Date.now() + 20_000),
+                alertSeries: { scheduledFor, seasonality: 'none' } });
             expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods } } });
         } finally {
             vi.unstubAllGlobals();
             await kit.dispose();
+        }
+    });
+
+    it.each([
+        { leaseMs: 30_000, budget: 20_000, status: 504, code: 'data_view_query_timeout' },
+        { leaseMs: 12_000, budget: 12_000, status: 409, code: 'data_view_lease_expired' },
+    ])('uses the admitted Analytics deadline and returns $code', async ({ leaseMs, budget, status, code }) => {
+        const now = Date.now();
+        const deadlines = { leaseExpiresAt: new Date(now + leaseMs), queryExpiresAt: new Date(now + 20_000) };
+        const deadline = new AbortController();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        let reads = 0;
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            reads++;
+            deadline.abort(new DOMException('Deadline reached', 'TimeoutError'));
+            init.signal?.throwIfAborted();
+            throw new Error('The Analytics transport did not receive the admitted timeout');
+        });
+        try {
+            const result = await runHostedAnalyticsViewEffect({
+                ...deadlines, signal: new AbortController().signal, env,
+                view: { id: randomUUID(), revision: 1, rowLimit: 1000, outputBytesLimit: 65_536 },
+                source: { operation: 'trend', input: { serverId, environmentId: 'environment',
+                    since: now - 60_000, until: now, bucketMs: 60_000 } },
+                partition: 'hosted:account:environment',
+            });
+            expect.soft(timer).toHaveBeenCalledExactlyOnceWith(budget);
+            expect.soft(reads).toBe(1);
+            expect.soft(result).toMatchObject({ status, body: { ok: false, code } });
+        } finally {
+            timer.mockRestore();
+            clock.mockRestore();
+            vi.unstubAllGlobals();
         }
     });
 
@@ -452,7 +600,8 @@ describe('hosted analytics Data View source', () => {
         const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
         const read = (overrides: Partial<Parameters<typeof runHostedAnalyticsViewEffect>[0]> = {}) =>
             runHostedAnalyticsViewEffect({ view, source, partition, env: process.env,
-                signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000), ...overrides });
+                signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
+                queryExpiresAt: new Date(Date.now() + 20_000), ...overrides });
         const queries: string[] = [];
         const readPartitions: Array<string | null> = [];
         let oversized = false;
@@ -487,7 +636,7 @@ describe('hosted analytics Data View source', () => {
         const timeout = vi.spyOn(AbortSignal, 'timeout');
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
         const result = await read({ leaseExpiresAt: new Date(now + 27_000) }).then(result => {
-            expect(timeout).toHaveBeenCalledWith(27_000);
+            expect(timeout).toHaveBeenCalledWith(20_000);
             return result;
         }).finally(() => {
             clock.mockRestore();
@@ -576,7 +725,7 @@ describe('hosted analytics Data View source', () => {
                 init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
             });
         });
-        const timedOut = await read({ leaseExpiresAt: new Date(Date.now() + 30) });
+        const timedOut = await read({ queryExpiresAt: new Date(Date.now() + 30) });
         expect(timedOut).toMatchObject({ status: 504, body: { ok: false, code: 'data_view_query_timeout' } });
         expect(timedOutSignal?.aborted).toBe(true);
     });

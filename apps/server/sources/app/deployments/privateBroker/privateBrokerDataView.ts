@@ -13,7 +13,6 @@ import {
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { AutomationValidationError, assertHostedDataViewSchedule } from '@/app/automations/automationValidation';
 import { computeNextDueAtForAutomation } from '@/app/automations/automationSchedulingService';
-import { CLOUD_AUTOMATION_LEASE_MS } from '@/app/automations/cloudAutomationLease';
 import { hostedAnalyticsPartitionForAccount } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewEffect';
@@ -23,6 +22,7 @@ import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
+
 
 function matchesPin(arm: PrivateBrokerDataViewArmV1, pin: PrivateBrokerDataViewPinV1): boolean {
     const { source } = arm;
@@ -142,6 +142,8 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         if (!scheduleOccurrence(arm, run.scheduledFor, now) || run.leaseExpiresAt <= now) {
             return reply.code(409).send(brokerFailure('data_view_occurrence_unavailable'));
         }
+        const { queryTimeoutMs, ...limits } = HOSTED_DATA_VIEW_LIMITS;
+        const deadlines = { leaseExpiresAt: new Date(run.leaseExpiresAt), queryExpiresAt: new Date(now + queryTimeoutMs) };
         const source = arm.source;
         if (source.kind === 'analytics_view' && (run.analyticsAddress?.serverId !== source.definition.input.serverId
             || run.analyticsAddress?.environmentId !== source.definition.input.environmentId
@@ -169,18 +171,19 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
                 success: PrivateBrokerDataViewResultSchema, standing: { ...run, digest: stored.digest, needsCredential: source.kind === 'database_query' },
                 signal: controller.signal, async run(envelope) {
                     const common = {
-                        signal: controller.signal, leaseExpiresAt: new Date(Math.min(run.leaseExpiresAt, now + CLOUD_AUTOMATION_LEASE_MS)),
+                        ...deadlines,
+                        signal: controller.signal,
                         ...(arm.series?.kind === 'digest' ? { digestScheduledFor: run.scheduledFor } : {}),
                         ...(arm.series?.kind === 'alert' ? { alertSeries: { scheduledFor: run.scheduledFor, seasonality: arm.series.seasonality } } : {}),
                     };
                     const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, arm, envelope);
                     const outcome = source.kind === 'database_query' && credential && definition?.success
-                        ? await runHostedDatabaseViewEffect({ ...common, view: { ...HOSTED_DATA_VIEW_LIMITS, engine: source.engine },
+                        ? await runHostedDatabaseViewEffect({ ...common, view: { ...limits, engine: source.engine },
                             source: definition.data, queryRef: source.savedQuery, secretValue: credential,
                             networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine) })
                         : source.kind === 'analytics_view' && pin.kind === 'analytics_view'
                             ? await runHostedAnalyticsViewEffect({ ...common,
-                                view: { ...HOSTED_DATA_VIEW_LIMITS, id: run.dataViewId, revision: run.dataViewRevision },
+                                view: { ...limits, id: run.dataViewId, revision: run.dataViewRevision },
                                 source: source.definition, env: settings.analyticsEnv ?? {},
                                 partition: hostedAnalyticsPartitionForAccount(pin.ownerAccountId, pin.environmentId) })
                             : null;

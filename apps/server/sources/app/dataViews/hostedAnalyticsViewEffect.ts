@@ -5,17 +5,17 @@ import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/a
 import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { hostedAnalyticsDigestRange } from './hostedAnalyticsViewDefinition';
-import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, validHostedDataViewEffectLimits,
-    type HostedDataViewEffectLimits, type HostedDataViewEffectRefusal, type HostedDataViewEffectResult, type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
+import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
+    type HostedDataViewDeadlines, type HostedDataViewEffectLimits, type HostedDataViewEffectRefusal, type HostedDataViewEffectResult,
+    type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
 
 type HostedAnalyticsViewSource = z.output<typeof PrivateBrokerAnalyticsViewDefinitionV1Schema>;
-type HostedAnalyticsViewEffectInput = Readonly<{
+type HostedAnalyticsViewEffectInput = HostedDataViewDeadlines & Readonly<{
     view: HostedDataViewEffectLimits & Readonly<{ id: string; revision: number }>;
     source: HostedAnalyticsViewSource;
     partition: string;
     env: NodeJS.ProcessEnv;
     signal: AbortSignal;
-    leaseExpiresAt: Date;
     alertSeries?: HostedViewAlertSeriesRequest;
     digestScheduledFor?: number;
 }>;
@@ -40,11 +40,11 @@ async function readProjection(
             return { operation: source.operation, projection, rowCount: projection.buckets.length };
         }
         case 'breakdown': {
-            const projection = await reads.breakdown({ ...source.input, partition });
+            const projection = await reads.breakdown({ ...source.input, ...window, partition });
             return { operation: source.operation, projection, rowCount: projection.rows.length };
         }
         case 'retention': {
-            const projection = await reads.retention({ ...source.input, partition });
+            const projection = await reads.retention({ ...source.input, ...window, partition });
             return { operation: source.operation, projection, rowCount: projection.cohorts.length };
         }
         case 'funnel': {
@@ -59,40 +59,39 @@ async function readProjection(
 
 /** Execute an authenticated analytics request against its independently authorized storage partition. */
 export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEffectInput): Promise<HostedDataViewEffectResult<AnalyticsProjection>> {
-    const { view, source, signal, leaseExpiresAt, partition } = input;
+    const { view, source, signal, partition } = input;
     if (!validHostedDataViewEffectLimits(view)) return refuse(409, 'data_view_invalid_limits');
 
     let projectionInput: { viewRef: { dataViewId: string; revision: number }; bucketMs: number; range: { from: number; to: number } }
         | undefined;
     const measure = 'measure' in source ? source.measure : undefined;
     if (input.alertSeries && !measure) return refuse(409, 'period_measure_mapping_required');
-    const scheduledFor = input.alertSeries?.scheduledFor ?? input.digestScheduledFor;
-    if (scheduledFor !== undefined && (source.operation === 'trend' || source.operation === 'funnel') && source.measure) {
+    let range = input.digestScheduledFor === undefined ? undefined : hostedAnalyticsDigestRange(input.digestScheduledFor, source.input);
+    if ((input.alertSeries || range) && (source.operation === 'trend' || source.operation === 'funnel') && source.measure) {
         const { bucketMs } = source.input;
         if (bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
-        const range = input.alertSeries ? deriveLiveMetricSeriesRange(scheduledFor, bucketMs, input.alertSeries.seasonality)
-            : hostedAnalyticsDigestRange(scheduledFor, source.input);
-        if (range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
-        projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision },
-            bucketMs, range };
+        if (input.alertSeries) range = deriveLiveMetricSeriesRange(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality);
+        if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range };
     }
+    if (range && range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
 
     const url = input.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url) return refuse(503, 'hosted_analytics_not_configured');
-    const remaining = leaseExpiresAt.getTime() - Date.now();
     if (signal.aborted) return refuse(409, 'data_view_cancelled');
-    if (!Number.isFinite(remaining) || remaining <= 0) return refuse(504, 'data_view_query_timeout');
-    const deadline = AbortSignal.timeout(remaining);
+    const { remainingMs, refusal: deadlineRefusal } = resolveHostedDataViewDeadline(input);
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return deadlineRefusal;
+    const deadline = AbortSignal.timeout(remainingMs);
     const querySignal = AbortSignal.any([signal, deadline]);
     const store = createClickHouseAnalyticsStore({ url });
     const reads = createHostedAnalyticsPartitionReads(store, querySignal);
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<HostedDataViewEffectRefusal>(resolve => {
-        onAbort = () => resolve(signal.aborted ? refuse(409, 'data_view_cancelled') : refuse(504, 'data_view_query_timeout'));
+        onAbort = () => resolve(deadline.aborted && querySignal.reason === deadline.reason
+            ? deadlineRefusal : refuse(409, 'data_view_cancelled'));
         querySignal.addEventListener('abort', onAbort, { once: true });
     });
     const read = await Promise.race([
-        readProjection(reads, source, partition, projectionInput?.range).catch(() => refuse(503, 'analytics_store_unavailable')),
+        readProjection(reads, source, partition, range).catch(() => refuse(503, 'analytics_store_unavailable')),
         aborted,
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
     if ('body' in read) return read;

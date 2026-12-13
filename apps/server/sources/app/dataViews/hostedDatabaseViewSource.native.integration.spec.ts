@@ -32,7 +32,7 @@ describe('hosted Data View native database transports', () => {
             const url = new URL(db.homeDatabaseUrl);
             const port = Number(url.port);
             const connection = { secretValue: url.toString(), signal: new AbortController().signal,
-                leaseExpiresAt: new Date(Date.now() + 30_000), networkPolicy: privatePolicy(port),
+                leaseExpiresAt: new Date(Date.now() + 30_000), queryExpiresAt: new Date(Date.now() + 20_000), networkPolicy: privatePolicy(port),
                 tls: { trust: 'verified' as const, ca: await readFile(cert.caCertificatePath, 'utf8') } };
             const result = await runHostedDatabaseViewEffect({ ...view('postgresql', 'SELECT n FROM generate_series(1, 1002) AS n'), ...connection });
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1000 } });
@@ -51,6 +51,16 @@ describe('hosted Data View native database transports', () => {
             const timeout = Number(cell && 'value' in cell ? cell.value : undefined);
             expect(timeout).toBeGreaterThan(0);
             expect(timeout).toBeLessThanOrEqual(10_000);
+            expect(await runHostedDatabaseViewEffect({
+                ...view('postgresql', 'SELECT nonexistent_column'), ...connection,
+            })).toMatchObject({ status: 422, body: { ok: false, code: 'database_engine_error' } });
+
+            const slowRead = {
+                ...view('postgresql', 'SELECT 1 AS value FROM pg_sleep(5)'), ...connection,
+                queryExpiresAt: new Date(Date.now() + 1_000),
+            };
+            expect(await runHostedDatabaseViewEffect(slowRead))
+                .toMatchObject({ status: 504, body: { ok: false, code: 'data_view_query_timeout' } });
 
             const dayMs = 86_400_000;
             const scheduledFor = Date.UTC(2026, 11, 12);
@@ -88,7 +98,7 @@ describe('hosted Data View native database transports', () => {
             const portLine = await execute('docker', ['port', id, '3306/tcp']);
             const port = Number(portLine.stdout.trim().match(/:(\d+)$/u)?.[1]);
             const connection = { secretValue: `mysql://root:happier@127.0.0.1:${port}/happier`, signal: new AbortController().signal,
-                leaseExpiresAt: new Date(Date.now() + 30_000), networkPolicy: privatePolicy(port),
+                leaseExpiresAt: new Date(Date.now() + 30_000), queryExpiresAt: new Date(Date.now() + 20_000), networkPolicy: privatePolicy(port),
                 tls: { trust: 'encrypted_unverified' as const } };
             const result = await runHostedDatabaseViewEffect({ ...view('mysql', 'SELECT 1 AS value'), ...connection });
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });

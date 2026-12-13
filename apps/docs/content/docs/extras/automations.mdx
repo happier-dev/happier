@@ -1018,6 +1018,11 @@ operator. Approve access to the saved query and, for SQL, enroll a read-only
 database login. For a plaintext Account, choose **Copy public key** during
 enrollment and send it to your broker operator. Return to the same device
 with the enrollment package and choose **Use enrollment package**.
+
+Each hosted Data View has up to 20 seconds to query its source, or less if its
+Run lease ends sooner. Each scheduled Product Analytics digest shifts the
+saved View's time window to that occurrence's scheduled time.
+
 If the operator replaced the pin for an existing alert or digest, enter
 the replacement package when renewing Cloud access.
 For a scheduled funnel, save its exact ordered steps in the
