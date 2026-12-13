@@ -1405,8 +1405,9 @@ describe('workflow coordinator', () => {
         claim: { kind: 'literal', value: { kind: 'take' } } } },
     ]);
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
-      executeStep: async ({ onInputAccepted }) => {
-        await onInputAccepted({ kind: 'session', sessionId: 'acquired-session', localInputId: 'acquire' });
+      executeStep: async ({ onSessionReady }) => {
+        if (!onSessionReady) throw new Error('The coordinator omitted its Session-ready callback');
+        await onSessionReady({ kind: 'session_ready', sessionId: 'acquired-session' });
         return { kind: 'completed', result: '' };
       },
       action: {

@@ -3139,8 +3139,11 @@ async function executeActionBlock(
     if (conversation?.kind === 'from_step') {
       const producer = await createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame })
         .resolve(conversation.producer);
-      if (producer?.lifecycle !== 'completed' || producer.execution?.kind !== 'session') return await fail('target_unavailable');
-      actionSessionId = producer.execution.sessionId;
+      const execution = producer?.execution;
+      if (producer?.lifecycle !== 'completed' || (execution?.kind !== 'session' && execution?.kind !== 'session_ready')) {
+        return await fail('target_unavailable');
+      }
+      actionSessionId = execution.sessionId;
     }
     const recordApprovalHold = async (approval: ActionApprovalRequestCreatedResult) => {
       if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
