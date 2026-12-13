@@ -542,6 +542,24 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         target: props.set?.enabled !== false && rows.some(row => row.enabled) ? runsOn : null,
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
     };
+    // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
+    // History, in the card and on the Canvas's Starts card alike.
+    const sharedRows = sharedTriggers.map(trigger => {
+        const key = `${trigger.automationId}:${trigger.triggerId}`;
+        const title = formatTriggerSummary(trigger);
+        return <React.Fragment key={key}>
+            <Item testID={`${props.testIDPrefix}-trigger:${key}`} title={title} mode="info"
+                rightElement={<ToolbarButton testID={`${props.testIDPrefix}-trigger:${key}-history`}
+                    label={t('workflows.destination.history.title')} active={historyKey === key}
+                    onPress={() => toggleHistory(key)} />} />
+            {historyKey === key ? <WorkflowTriggerRunHistory automationId={trigger.automationId}
+                nextRunAt={trigger.kind === 'schedule' ? trigger.nextRunAt : null}
+                triggerId={trigger.triggerId} accountLifetime={props.accountLifetime} triggerName={title} /> : null}
+        </React.Fragment>;
+    });
+    const sharedReadFailure = shared.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
+        reason={t('workflows.triggers.section.loadFailed')}
+        action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null;
     if (props.presentation === 'sentence') {
         // The same rows, handlers and pickers as the card: each line's detail chip opens that trigger's own block.
         const lines: WorkflowTriggerSentenceLine[] = [
@@ -594,6 +612,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
                         pendingReason={pendingReason} />} editable />
+                {sharedRows.length === 0 && sharedReadFailure === null ? null : (
+                    <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
+                )}
                 {scheduleEditor}
             </View>
         );
@@ -618,22 +639,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
-                    {sharedTriggers.map(trigger => {
-                        const key = `${trigger.automationId}:${trigger.triggerId}`;
-                        const title = formatTriggerSummary(trigger);
-                        return <React.Fragment key={key}>
-                            <Item testID={`${props.testIDPrefix}-trigger:${key}`} title={title} mode="info"
-                                rightElement={<ToolbarButton testID={`${props.testIDPrefix}-trigger:${key}-history`}
-                                    label={t('workflows.destination.history.title')} active={historyKey === key}
-                                    onPress={() => toggleHistory(key)} />} />
-                            {historyKey === key ? <WorkflowTriggerRunHistory automationId={trigger.automationId}
-                                nextRunAt={trigger.kind === 'schedule' ? trigger.nextRunAt : null}
-                                triggerId={trigger.triggerId} accountLifetime={props.accountLifetime} triggerName={title} /> : null}
-                        </React.Fragment>;
-                    })}
-                    {shared.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
-                        reason={t('workflows.triggers.section.loadFailed')}
-                        action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null}
+                    {sharedRows}
+                    {sharedReadFailure}
                     {rows.length === 0 ? null : (
                         <WorkflowTriggerSetRows {...props} runsOn={runsOn} />
                     )}

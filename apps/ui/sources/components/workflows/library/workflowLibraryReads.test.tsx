@@ -403,6 +403,26 @@ it.each(['later-schedule', 'disabled-schedule', 'event', 'older-summary'] as con
     expect(screen.getTextContent()).not.toContain(formatNextScheduledRunTime(workflowNextRunAt));
 });
 
+it('lists a shared trigger in the Canvas Starts card as in the card, with its own History (C05)', async () => {
+    await saved();
+    home.answer(serverId, 'POST /v3/automations/query', { body: {
+        automations: [], nextCursor: null,
+        sharedWorkflowSummaries: [{ workflowDefinitionId: definitionId, nextRunAt: null, triggers: [{
+            automationId: 'team-owner-automation', triggerId: 'team-schedule', kind: 'schedule',
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' }, nextRunAt: null,
+        }] }],
+    } });
+    home.answer(serverId, route, { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId={definitionId} presentation="sentence"
+        testIDPrefix="canvas-starts" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
+        status="ready" onRetry={() => {}} stepsUnsaved={false}
+        whereTarget={null} whereSummary={null} inputs={[]} />);
+    const historyId = 'canvas-starts-trigger:team-owner-automation:team-schedule-history';
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(historyId)).not.toBeNull());
+    await screen.pressByTestIdAsync(historyId);
+    await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(1));
+});
+
 const artifactInventoryReads = () => home.requests.filter(request => request.input === null
     && new URL(request.path, request.serverUrl).pathname === '/v1/artifacts');
 
