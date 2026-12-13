@@ -336,6 +336,20 @@ describe('transcript markers', () => {
     }
   });
 
+  it('marks only rows inside the interval captured at the open as New, never a reply that arrived while reading', () => {
+    const { rows, getMessageById } = rowsFor([agent(5), user(6, { v: 1, ...viewer, profile: null }), agent(7), agent(8)]);
+    const place = (newDividerThroughSeq: number | null) => shape(insertTranscriptMarkers({
+      items: rows, sessionId: 's1', getMessageById, viewerScope: viewer, newDividerAfterSeq: 5, newDividerThroughSeq, turnEnds: [],
+    }));
+    // At the open the Session's last row was 6, the viewer's own prompt from another device: nothing was unread, and the
+    // replies 7 and 8 arrived while reading.
+    expect(place(6)).toEqual(['m5', 'm6', 'm7', 'm8']);
+    // Row 7 was already there at the open: New starts at it, and row 8 arrived later.
+    expect(place(7)).toEqual(['m5', 'm6', 'transcript-marker:new', 'm7', 'm8']);
+    // No recorded upper bound keeps the lower-bound behaviour.
+    expect(place(null)).toEqual(['m5', 'm6', 'transcript-marker:new', 'm7', 'm8']);
+  });
+
   it('waits for the closing anchor when a transcript page stops before it or has a gap at it', () => {
     const turnEnds = projectTranscriptTurnEnds([
       { turnId: 'turn-1', status: 'completed', startedAt: 0, updatedAt: 4_000, terminalAt: 4_000,

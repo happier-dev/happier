@@ -155,7 +155,8 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
  * Places the transcript's quiet markers between its rows (one pass over the rows, linear and turns layouts
  * alike since both arrive here as rows):
  *
- * - "New" before the first row beyond the opened read cursor that was not authored by the viewer as a
+ * - "New" before the first row beyond the opened read cursor, and not past the last row at the open (a reply
+ *   arriving while the person reads is not New), that was not authored by the viewer as a
  *   prompt, only when some read row precedes it (a divider needs read history above it).
  * - Each settled turn's duration line after the turn's last row, or directly above the turn's own
  *   changes card when that card is in the transcript, so the line and the card read as one turn end. A
@@ -172,7 +173,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   getMessageById: (messageId: string) => Message | null;
   isSeqRangeLoaded?: (fromInclusive: number, toInclusive: number) => boolean;
 }>): readonly TranscriptRowShellItem[] {
-  const { items, sessionId, getMessageById, newDividerAfterSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded, creationReady } = params;
+  const { items, sessionId, getMessageById, newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded, creationReady } = params;
   if (items.length === 0 || (newDividerAfterSeq === null && !turnEnds.some(hasClosingLine) && !creationReady)) return items;
 
   const blocks: SeqBlock[] = [];
@@ -239,7 +240,8 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   };
 
   if (newDividerAfterSeq !== null && blocks.length > 0 && blocks[0]!.maxSeq <= newDividerAfterSeq) {
-    const firstUnread = blocks.findIndex((block) => block.maxSeq > newDividerAfterSeq && !block.viewerPrompt);
+    const firstUnread = blocks.findIndex((block) => block.maxSeq > newDividerAfterSeq
+      && (newDividerThroughSeq == null || block.minSeq <= newDividerThroughSeq) && !block.viewerPrompt);
     if (firstUnread > 0) place(before, blocks[firstUnread]!.first, markerItem('transcript-marker:new', { type: 'new' }));
   }
 
