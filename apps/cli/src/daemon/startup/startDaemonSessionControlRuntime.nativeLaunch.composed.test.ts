@@ -1,16 +1,20 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { build } from 'esbuild';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { resolveAgentCliManagedCommandPathForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
+import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -49,6 +53,7 @@ const boundary = vi.hoisted(() => ({
   sudoAdapter: null as string | null,
   sudoStarts: 0,
   nativeHome: undefined as string | undefined,
+  nativeSudoDirectory: undefined as string | undefined,
   nativeStderr: '',
   nativeTrace: [] as unknown[],
 }));
@@ -90,6 +95,11 @@ vi.mock('cross-spawn', async original => {
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, spawn: ((command: string, args?: readonly string[], options?: import('node:child_process').SpawnOptions) => {
+    if (boundary.nativeSudoDirectory && args?.[0] === 'serve' && args[args.indexOf('--') + 1] === 'sudo') {
+      // The native holder resolves sudo itself. Give it the fixture's OS
+      // executable while retaining the real holder and its Session socket.
+      return actual.spawn(command, [...args], { ...options, env: { ...options?.env, PATH: boundary.nativeSudoDirectory } });
+    }
     if (command !== 'sudo' || !boundary.nativeHome) return actual.spawn(command, [...args ?? []], options);
     if (!boundary.sudoAdapter) throw new Error('Unexpected native identity switch');
     expect(args?.slice(0, 4)).toEqual(['-n', '-u', 'happier-agent', '--']);
@@ -121,6 +131,7 @@ function retainBoundaryCleanup() {
     boundary.control = null; boundary.database = null; boundary.sudoAdapter = null;
     boundary.sudoStarts = 0;
     boundary.nativeHome = undefined;
+    boundary.nativeSudoDirectory = undefined;
     boundary.nativeStderr = '';
     boundary.nativeTrace = [];
   });
@@ -128,6 +139,46 @@ function retainBoundaryCleanup() {
 
 type NativeFixture = Awaited<ReturnType<typeof createInstalledProjectAgentDaemonFixture>>;
 type Actor = 'owner' | 'member-use' | 'member-manage';
+
+async function installBundledNativeIdentityBoundary(h: NativeFixture) {
+  const fixtureRoot = join(h.f.directory, 'run-as-fixture');
+  const child = join(fixtureRoot, 'dist', 'child.mjs');
+  await mkdir(join(fixtureRoot, 'scripts'), { recursive: true });
+  await copyFile(new URL('../../../scripts/process_tree.cjs', import.meta.url), join(fixtureRoot, 'scripts', 'process_tree.cjs'));
+  // The finite worker reads the current generated declarations through its own
+  // runtime root. This executable fixture stages that catalog with no exclusions.
+  await copyFile(new URL('../../../package.json', import.meta.url), join(fixtureRoot, 'package.json'));
+  await symlink(new URL('../../../assets', import.meta.url), join(fixtureRoot, 'assets'), 'dir');
+  const publication = join(fixtureRoot, BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH);
+  await mkdir(dirname(publication), { recursive: true });
+  await writeFile(publication, '[]\n');
+  await cp(dirname(createRequire(import.meta.url).resolve('qrcode-terminal/package.json')),
+    join(fixtureRoot, 'node_modules', 'qrcode-terminal'), { recursive: true });
+  await build({ entryPoints: [new URL('../../testkit/process/agentIsolationRealUidChild.ts', import.meta.url).pathname],
+    outfile: child, bundle: true, platform: 'node', format: 'esm', target: 'node22',
+    external: ['*.node', 'qrcode-terminal'],
+    banner: { js: "import { createRequire as fixtureCreateRequire } from 'node:module'; const require = fixtureCreateRequire(import.meta.url);" },
+    conditions: ['happier-source'], tsconfig: new URL('../../../tsconfig.json', import.meta.url).pathname, logLevel: 'silent' });
+  installNativeIdentityBoundary(h, [child]);
+}
+
+function installNativeIdentityBoundary(h: NativeFixture, workerArgs: readonly string[], environment: NodeJS.ProcessEnv = {}) {
+  boundary.nativeHome = h.cwd;
+  boundary.sudoAdapter = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'directory-identity-boundary.mjs', source: `
+    import { readAgentLaunchFrame } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchFrame.ts', import.meta.url).href)};
+    import { executeAgentLaunchPayload } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchShim.ts', import.meta.url).href)};
+    // The real sudo boundary supplies the selected user's HOME before running the shim.
+    process.env.HOME = ${JSON.stringify(h.cwd)};
+    const frame = await readAgentLaunchFrame(process.stdin, undefined, true);
+    const payload = 'action' in frame ? frame : { ...frame,
+      environment: { ...frame.environment, ...${JSON.stringify(environment)} },
+      executable: process.execPath,
+      args: [...${JSON.stringify(workerArgs)}, ...frame.args] };
+    const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(h.cwd)},
+      input: process.stdin, stdout: process.stdout, stderr: process.stderr });
+    process.exitCode = result.code ?? 1;
+  ` });
+}
 
 const managedAgent = {
   manifest: { ...OPENCODE_MANIFEST, id: 'acme.project-launch', entrypoints: { daemon: './daemon.mjs' }, contributes: {
@@ -145,16 +196,78 @@ const managedAgent = {
   },
 };
 
+async function preparePublicNativeExecutable(h: NativeFixture, agentId: 'claude' | 'managed-server') {
+  if (agentId === 'claude') {
+    const cli = await writeExecutableShim({ dir: h.f.directory, fileName: 'claude', contents: `#!${process.execPath}
+      if (process.argv.includes('--version')) {
+        process.stdout.write('2.1.0 (Claude Code)\\n');
+        process.exit(0);
+      }
+      process.stdout.write('PUBLIC_OWNER_TERMINAL_READY\\n');
+      setInterval(() => {}, 1000);
+    ` });
+    vi.stubEnv(resolveAgentCliOverrideEnvKey('claude'), cli);
+    return cli;
+  }
+  const cli = OPENCODE_MANIFEST.contributes.agents[0]!.cli!;
+  const executable = resolveAgentCliManagedCommandPathForRuntime(projectNativeAgentCliRuntimeDescriptor({
+    agentId: h.retainedAgent.agentId, title: 'Managed Agent fixture', cli,
+  }), { processEnv: { HAPPIER_HOME_DIR: h.f.directory } });
+  const started = join(h.f.directory, 'managed-agent-started');
+  await mkdir(dirname(executable), { recursive: true });
+  return await writeExecutableShim({ dir: dirname(executable), fileName: executable.slice(dirname(executable).length + 1),
+    contents: `#!${process.execPath}
+      if (process.argv.includes('--version')) {
+        process.stdout.write('1.2.0\\n');
+        process.exit(0);
+      }
+      const http = require('node:http');
+      const fs = require('node:fs');
+      const args = process.argv.slice(2);
+      const port = Number(args[args.indexOf('--port') + 1]);
+      const server = http.createServer((request, response) => {
+        fs.appendFileSync(${JSON.stringify(started + '.requests')}, request.url + '\\n');
+        response.end('PUBLIC_MANAGED_OWNER_READY');
+      });
+      server.listen(port, '127.0.0.1', () => {
+        fs.writeFileSync(${JSON.stringify(started)}, 'PUBLIC_MANAGED_OWNER_READY');
+        process.stdout.write('PUBLIC_MANAGED_OWNER_READY\\n');
+      });
+      process.on('SIGTERM', () => server.close(() => process.exit(0)));
+    ` });
+}
+
+function preparePublicAcpExecutable(h: NativeFixture) {
+  const capture = join(h.f.directory, 'acp-methods.jsonl');
+  const agent = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'public-acp-agent.mjs', source: `
+    import { appendFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    for await (const line of createInterface({ input: process.stdin })) {
+      const request = JSON.parse(line);
+      appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ method: request.method,
+        home: process.env.HOME, daemonHome: process.env.HAPPIER_HOME_DIR ?? null }) + '\\n');
+      if (request.id === undefined) continue;
+      const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+        : request.method === 'session/new' ? { sessionId: 'public-isolated-acp' }
+        : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {};
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+    }
+  ` });
+  return { agent, capture };
+}
+
 async function publicNativeFixture(actor: Actor, agentId: 'custom-acp' | 'claude' | 'managed-server', isolated: boolean) {
   retainBoundaryCleanup();
   const home = 'srv_public_native_custody';
   const custodian = actor === 'owner' ? 'requester' : 'company';
   const role = actor === 'member-use' ? 'use' : 'manage';
+  const scopedMethods = [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, RPC_METHODS.CAPABILITIES_DETECT];
+  const machineRpcMethods = [RPC_METHODS.SESSION_SPAWN_NEW, ...scopedMethods];
   let root = '';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control,
     agentId === 'managed-server' ? undefined : agentId, true, agentId === 'managed-server' ? managedAgent : undefined, undefined, {
     externalActionAccountId: custodian, homeServerIdentityId: home, ordinaryAccountSession: true,
-    machineRpcMethods: [RPC_METHODS.SESSION_SPAWN_NEW],
+    machineRpcMethods,
     machineAccess: { custodianAccountId: custodian, role },
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
     agentIsolation: { managedHappierBinaryPath: process.execPath, read: () => isolated ? {
@@ -162,6 +275,30 @@ async function publicNativeFixture(actor: Actor, agentId: 'custom-acp' | 'claude
     } : { enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] } },
   });
   root = h.cwd;
+  if (agentId === 'managed-server') {
+    // The supervisor retains the Home fetch function at creation. Change that
+    // fixture's implementation so both health and useful traffic use loopback.
+    const fetchBoundary = vi.mocked(globalThis.fetch);
+    const fetchHome = fetchBoundary.getMockImplementation();
+    if (!fetchHome) throw new Error('Missing fixture Home fetch boundary');
+    const network = await vi.importActual<typeof import('undici')>('undici/index.js');
+    fetchBoundary.mockImplementation(async (input, init) => {
+      const target = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+      if (target.hostname !== '127.0.0.1' || !['/global/health', '/owner-proof'].includes(target.pathname)) {
+        return await fetchHome(input, init);
+      }
+      const response = await network.fetch(target, { method: init?.method, headers: Array.from(new Headers(init?.headers)),
+        signal: init?.signal, redirect: init?.redirect });
+      return new Response(await response.arrayBuffer(), { status: response.status, headers: Array.from(response.headers) });
+    });
+  }
+  const acp = agentId === 'custom-acp' ? preparePublicAcpExecutable(h) : undefined;
+  // The public creator probes the installed executable before admitting the Session.
+  const executable = actor === 'owner' && agentId !== 'custom-acp'
+    ? await preparePublicNativeExecutable(h, agentId) : undefined;
+  // Public creation already performs native directory preparation and retires
+  // its material lease, before the later Agent transport is opened.
+  if (isolated) await installBundledNativeIdentityBoundary(h);
   boundary.database = createInstalledMachineRpcDatabaseBoundary({ machineId: 'machine',
     ownerAccountId: custodian, installation: h.f.installation,
     ...(actor === 'owner' ? {} : { members: [{ accountId: 'requester', accessLevel: role === 'use' ? 'view' : 'admin' }] }),
@@ -171,16 +308,28 @@ async function publicNativeFixture(actor: Actor, agentId: 'custom-acp' | 'claude
   let relay: Awaited<ReturnType<typeof createInstalledMachineRpcRelay>> | undefined;
   const spawned = await spawnPublicInstalledProjectAgentSession({ fixture: h, actor: actor === 'owner' ? 'owner' : 'member',
     memberRole: role, homeServerIdentityId: home,
+    ...(acp ? { acpCatalog: { v: 1, definitions: [{
+      id: 'public-frame', name: 'public-frame', title: 'Public frame',
+      launch: { kind: 'command', command: process.execPath, args: [acp.agent] },
+      env: {}, capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+        supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' }, createdAt: 1, updatedAt: 2,
+    }] } } : {}),
     agentTarget: { kind: 'agent', identity: agentId === 'custom-acp' ? CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1
       : { pluginId: h.retainedAgent.pluginId, localId: h.retainedAgent.localAgentId },
       ...(agentId === 'custom-acp' ? { definitionId: 'public-frame' } : {}) },
     publicIngress: { manager, async invoke(method, params) {
       relay ??= await createInstalledMachineRpcRelay({ manager, machineId: 'machine', transportOwnerAccountId: custodian,
-        methods: [RPC_METHODS.SESSION_SPAWN_NEW], ui: { installation: h.f.installation, ownerAccountId: custodian } });
+        methods: machineRpcMethods,
+        authenticatedHomeReceiver: true, ui: { installation: h.f.installation, ownerAccountId: custodian } });
       return relay.invokeUi(method, params, { actorAccountId: 'requester', callerAuthority: 'present_user' });
-    } },
+    }, scopedCalls: { methods: scopedMethods, async relay(method, packet) {
+      if (!relay) throw new Error('Public Session relay has not started');
+      return relay.invokeUiRaw(method, packet.params, {
+        actorAccountId: 'requester', callerAuthority: 'present_user', packet,
+      });
+    } } },
   });
-  return { h, spawned };
+  return { h, spawned, executable, acp };
 }
 
 async function nativeServices(h: NativeFixture) {
@@ -245,23 +394,10 @@ it.skipIf(process.platform !== 'linux').each(['existing', 'new', 'checkout'] as 
     }) },
   });
   root = h.cwd;
-  boundary.nativeHome = h.cwd;
-  boundary.sudoAdapter = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'directory-identity-boundary.mjs', source: `
-    import { readAgentLaunchFrame } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchFrame.ts', import.meta.url).href)};
-    import { executeAgentLaunchPayload } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchShim.ts', import.meta.url).href)};
-    // The real sudo boundary supplies the selected user's HOME before running the shim.
-    process.env.HOME = ${JSON.stringify(h.cwd)};
-    const frame = await readAgentLaunchFrame(process.stdin, undefined, true);
-    const payload = 'action' in frame ? frame : { ...frame,
-      environment: { ...frame.environment, TSX_TSCONFIG_PATH: ${JSON.stringify(new URL('../../../tsconfig.json', import.meta.url).pathname)} },
-      executable: process.execPath,
-      args: ['--conditions=happier-source', '--import',
-        ${JSON.stringify(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)},
-        ${JSON.stringify(new URL('../../index.ts', import.meta.url).pathname)}, ...frame.args] };
-    const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(h.cwd)},
-      input: process.stdin, stdout: process.stdout, stderr: process.stderr });
-    process.exitCode = result.code ?? 1;
-  ` });
+  installNativeIdentityBoundary(h, ['--conditions=happier-source', '--import',
+    new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
+    new URL('../../index.ts', import.meta.url).pathname],
+  { TSX_TSCONFIG_PATH: new URL('../../../tsconfig.json', import.meta.url).pathname });
   const nativeDirectory = join(h.cwd, 'native-private-folder');
   if (mode !== 'new') await mkdir(nativeDirectory);
   if (mode === 'checkout') {
@@ -369,17 +505,18 @@ async function publicTmuxBoundary(h: NativeFixture) {
 
 it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-manage'] as const)(
   'carries public Custom ACP custody through the effective-isolation frame to real initialize (%s)', async actor => {
-    const { h, spawned } = await publicNativeFixture(actor, 'custom-acp', true);
+    const { h, spawned, acp } = await publicNativeFixture(actor, 'custom-acp', true);
     if (!spawned) { expect(boundary.sudoStarts).toBe(0); return; }
+    if (!acp) throw new Error('Configured ACP fixture is missing');
+    const { agent, capture } = acp;
     const services = await nativeServices(h);
-    const capture = join(h.f.directory, 'acp-methods.jsonl');
     // Empty selection is configuration data, not requester authority. The
     // separately admitted Account owner supplies the real materializer; it is
     // never injected into the native service's Session authorization.
     const snapshot = { purposes: [], bindings: [] };
     const material = await materializeConnectedServicesForSpawn({ agentId: 'custom-acp',
       materializationKey: h.sessionId, requesterWorkAttributionV1: h.tracked.requesterWorkAttributionV1,
-      agentLaunchTarget: { runtimeHome: join(h.f.directory, 'agent-home', 'runtime') },
+      agentLaunchTarget: { runtimeHome: join(h.cwd, 'runtime') },
       activeServerDir: join(h.f.directory, 'active-server'), baseDir: join(h.f.directory, 'selected-material'),
       sessionDirectory: h.cwd, recordsByServiceId: new Map(), purposeBindingSessionId: h.sessionId,
       connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: snapshot.bindings, requestAuthPurposeBindings: [] },
@@ -401,30 +538,21 @@ it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-mana
       await new Promise<void>(resolve => mcpServer.close(() => resolve()));
       await mcp.retire();
     });
-    const agent = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'public-acp-agent.mjs', source: `
-      import { appendFileSync } from 'node:fs';
-      import { createInterface } from 'node:readline';
-      for await (const line of createInterface({ input: process.stdin })) {
-        const request = JSON.parse(line);
-        appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ method: request.method,
-          daemonHome: process.env.HAPPIER_HOME_DIR }) + '\\n');
-        if (request.id === undefined) continue;
-        const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
-          : request.method === 'session/new' ? { sessionId: 'public-isolated-acp' }
-          : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {};
-        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
-      }
-    ` });
-    boundary.sudoAdapter = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'identity-boundary.mjs', source: `
-      import { spawn } from 'node:child_process';
+    const sudo = writeAcpTestAgentScript({ dir: h.f.directory, fileName: 'acp-identity-boundary.mjs', source: `
       import { readAgentLaunchFrame } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchFrame.ts', import.meta.url).href)};
+      import { executeAgentLaunchPayload } from ${JSON.stringify(new URL('../agentIsolation/agentLaunchShim.ts', import.meta.url).href)};
+      if (JSON.stringify(process.argv.slice(2, 6)) !== JSON.stringify(['-n', '-u', 'happier-agent', '--'])) {
+        throw new Error('Unexpected ACP RunAs identity');
+      }
       const payload = await readAgentLaunchFrame(process.stdin);
-      const child = spawn(payload.executable, payload.args, { cwd: payload.cwd,
-        env: payload.environment, stdio: ['pipe', 'inherit', 'inherit'] });
-      process.stdin.pipe(child.stdin);
-      process.on('SIGTERM', () => child.kill('SIGTERM'));
-      child.once('exit', code => process.exit(code ?? 1));
+      const result = await executeAgentLaunchPayload(payload, { agentHome: ${JSON.stringify(h.cwd)},
+        input: process.stdin, stdout: process.stdout, stderr: process.stderr });
+      process.exitCode = result.code ?? 1;
     ` });
+    await writeExecutableShim({ dir: h.f.directory, fileName: 'sudo', contents: '#!/bin/sh\nexec '
+      + [process.execPath, '--import', createRequire(import.meta.url).resolve('tsx'), sudo].map(safeBashSingleQuote).join(' ')
+      + ' "$@"\n' });
+    boundary.nativeSudoDirectory = h.f.directory;
     const runtime = await createPublicAcpSession({ kind: 'create', sessionId: h.sessionId, cwd: h.cwd }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'configured-acp' } },
     }, {
@@ -442,24 +570,22 @@ it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-mana
       await vi.waitFor(async () => {
         const methods = (await readFile(capture, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         expect(methods).toEqual(expect.arrayContaining([
-          { method: 'initialize' }, { method: 'session/new' }, { method: 'session/prompt' },
+          { method: 'initialize', home: h.cwd, daemonHome: null },
+          { method: 'session/new', home: h.cwd, daemonHome: null },
+          { method: 'session/prompt', home: h.cwd, daemonHome: null },
         ]));
       });
-      expect(boundary.sudoStarts).toBe(1);
     } finally { await runtime.dispose(); }
   }, 120_000);
 
 it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-manage'] as const)(
   'keeps the public owner Linux Agent terminal useful and refuses non-owner native effects (%s)', async actor => {
-    const { h, spawned } = await publicNativeFixture(actor, 'claude', false);
+    const { h, spawned, executable } = await publicNativeFixture(actor, 'claude', false);
     const expectedPidFile = join(h.f.directory, 'terminal-bin', 'owned-child-pid');
     if (!spawned) { expect(existsSync(expectedPidFile)).toBe(false); return; }
+    if (!executable) throw new Error('Public owner fixture omitted its Claude executable');
     const services = await nativeServices(h);
     const tmux = await publicTmuxBoundary(h);
-    const cli = await writeExecutableShim({ dir: tmux.bin, fileName: 'claude', contents: `#!${process.execPath}
-      process.stdout.write('PUBLIC_OWNER_TERMINAL_READY\\n');
-      setInterval(() => {}, 1000);
-    ` });
     const terminal = createDefaultPluginTerminalHostService({ happyHomeDir: h.f.directory,
       executionRunId: 'public-owner-terminal', platform: process.platform, hasCapability: () => true });
     const binding = installAgentChildLaunchEnvironmentTransformerForTerminalHost(terminal, env => env,
@@ -468,7 +594,7 @@ it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-mana
     try {
       handle = await terminal.createOrAttachHost({ preference: 'tmux', sessionName: 'public-owner-terminal',
         workingDirectory: h.cwd, isolatedEnv: true, launch: { kind: 'agent-cli', agentId: 'claude',
-          env: { [resolveAgentCliOverrideEnvKey('claude')]: cli, PATH: tmux.path } } });
+          env: { [resolveAgentCliOverrideEnvKey('claude')]: executable, PATH: tmux.path } } });
       expect(handle.kind).toBe('tmux');
       await vi.waitFor(async () => expect(await readFile(tmux.output, 'utf8')).toContain('PUBLIC_OWNER_TERMINAL_READY'));
       expect(await terminal.evaluateLiveness(handle)).toMatchObject({ paneAlive: true });
@@ -518,30 +644,12 @@ it.runIf(process.platform === 'linux').each(['owner', 'member-use', 'member-mana
 
 it.runIf(process.platform === 'linux').each(['owner-off', 'owner-effective', 'member-use', 'member-manage'] as const)(
   'keeps the real runner-local managed Agent server useful or refuses before effects (%s)', async scenario => {
-    const networkFetch = globalThis.fetch;
     const actor = scenario === 'member-use' || scenario === 'member-manage' ? scenario : 'owner';
     const isolated = scenario === 'owner-effective';
-    const { h, spawned } = await publicNativeFixture(actor, 'managed-server', isolated);
+    const { h, spawned, executable } = await publicNativeFixture(actor, 'managed-server', isolated);
     const started = join(h.f.directory, 'managed-agent-started');
     if (!spawned) { expect(existsSync(started)).toBe(false); return; }
-    const cli = OPENCODE_MANIFEST.contributes.agents[0]!.cli!;
-    const executable = resolveAgentCliManagedCommandPathForRuntime(projectNativeAgentCliRuntimeDescriptor({
-      agentId: h.retainedAgent.agentId, title: 'Managed Agent fixture', cli,
-    }), { processEnv: { HAPPIER_HOME_DIR: h.f.directory } });
-    await mkdir(dirname(executable), { recursive: true });
-    await writeExecutableShim({ dir: dirname(executable), fileName: executable.slice(dirname(executable).length + 1),
-      contents: `#!${process.execPath}
-        const http = require('node:http');
-        const fs = require('node:fs');
-        const args = process.argv.slice(2);
-        const port = Number(args[args.indexOf('--port') + 1]);
-        const server = http.createServer((_request, response) => response.end('PUBLIC_MANAGED_OWNER_READY'));
-        server.listen(port, '127.0.0.1', () => {
-          fs.writeFileSync(${JSON.stringify(started)}, 'PUBLIC_MANAGED_OWNER_READY');
-          process.stdout.write('PUBLIC_MANAGED_OWNER_READY\\n');
-        });
-        process.on('SIGTERM', () => server.close(() => process.exit(0)));
-      ` });
+    if (!executable) throw new Error('Public owner fixture omitted its managed executable');
     const launch = buildAgentCliLaunchSpecFromResolution({ source: 'managed', command: executable },
       { processEnv: { HAPPIER_JS_RUNTIME_PATH: process.execPath } });
     if (!launch) throw new Error('Managed Agent executable did not produce its canonical launch spec');
@@ -555,22 +663,33 @@ it.runIf(process.platform === 'linux').each(['owner-off', 'owner-effective', 'me
     h.tracked.processCommandHash = h.runner.processCommandHash;
     vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({ pid: process.pid,
       processStartTimeMs: h.runner.processStartTimeMs, command });
+    // The runner uses the daemon control client's own Undici dispatcher. Keep
+    // its actual loopback HTTP boundary and forward to the installed dispatcher.
+    const daemonHttp = createServer((incoming, outgoing) => {
+      if (incoming.method !== 'POST' || incoming.url !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) {
+        outgoing.writeHead(404).end();
+        return;
+      }
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+        const response = await h.dispatch(request.operation, request.context.executionRunSnapshotId);
+        outgoing.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(response));
+      })().catch(() => outgoing.writeHead(500).end());
+    });
+    onTestFinished(async () => {
+      daemonHttp.closeAllConnections();
+      await new Promise<void>(resolve => daemonHttp.close(() => resolve()));
+    });
+    daemonHttp.listen(0, '127.0.0.1');
+    await once(daemonHttp, 'listening');
+    const daemonAddress = daemonHttp.address();
+    if (!daemonAddress || typeof daemonAddress === 'string') throw new Error('Missing fixture control port');
     const authorityFilePath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: h.f.directory,
       publicReleaseRing: configuration.publicReleaseRing });
     await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
-      path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129 });
-    const homeFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      const target = new URL(String(url));
-      // Home is substituted above; health and useful requests still reach the
-      // actual runner-owned loopback child through the network boundary.
-      if (target.pathname !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return await (
-        target.hostname === '127.0.0.1' ? networkFetch : homeFetch
-      )(url, init);
-      const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
-      const response = await h.dispatch(request.operation, request.context.executionRunSnapshotId);
-      return Response.json(response);
-    });
+      path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: daemonAddress.port });
     const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: h.f.directory,
       publicReleaseRing: configuration.publicReleaseRing, authorityFilePath, expectedSessionId: h.sessionId });
     if (!source) throw new Error('Missing current public Session runner source');
@@ -603,7 +722,14 @@ it.runIf(process.platform === 'linux').each(['owner-off', 'owner-effective', 'me
         return;
       }
       service = await spawning;
-      expect(await service.waitUntilHealthy({ signal })).toMatchObject({ state: 'healthy', mode: 'spawn' });
+      const activeService = service;
+      const health = await activeService.waitUntilHealthy({ signal }).catch(async cause => {
+        const { state, startedAtMs, lastHealthyAtMs } = activeService.snapshot();
+        throw new Error(JSON.stringify({ state, startedAtMs, lastHealthyAtMs,
+          requests: await readFile(`${started}.requests`, 'utf8').catch(() => ''),
+          childAcceptedPort: existsSync(started) }), { cause });
+      });
+      expect(health).toMatchObject({ state: 'healthy', mode: 'spawn' });
       expect(await readFile(started, 'utf8')).toBe('PUBLIC_MANAGED_OWNER_READY');
       const response = await service.request({ pathAndQuery: '/owner-proof', signal });
       expect(response.ok).toBe(true);

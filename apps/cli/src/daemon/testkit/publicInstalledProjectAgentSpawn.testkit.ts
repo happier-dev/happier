@@ -4,6 +4,8 @@ import { FeaturesResponseSchema, SessionSpawnNewInputV2Schema, SessionSpawnNewRe
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import type { Socket } from 'socket.io';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -32,10 +34,15 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
   teamCredentialBindings?: SpawnSessionOptions['teamCredentialBindings'];
   modelSelection?: SpawnSessionOptions['modelSelection'];
   agentTarget?: ReturnType<typeof SessionSpawnNewInputV2Schema.parse>['agentTarget'];
+  acpCatalog?: AcpCatalogRecordV1;
   initialInput?: ReturnType<typeof SessionSpawnNewInputV2Schema.parse>['initialInput'];
   publicIngress?: Readonly<{
     manager: RpcHandlerManager;
     invoke(method: string, params: unknown): Promise<unknown>;
+    scopedCalls?: Readonly<{
+      methods: readonly string[];
+      relay(method: string, packet: SocketRpcRequestPayload): Promise<unknown>;
+    }>;
   }>;
   onSpawn?(options: SpawnSessionOptions): void | Promise<void>;
   onPending?(input: Readonly<{ localId: string; message: unknown }>): void | Promise<void>;
@@ -47,11 +54,21 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
     contexts: { sessions: { family: h.sessionsRoleFamily } } });
   onTestFinished(() => roles.stop());
   await roles.start();
-  h.f.channel.server.on('connection', peer => {
-    // Scoped RPC uses this real Home socket as well as Account updates. Only
-    // the issued Account bearer enters the installed receiver; its admission
-    // verifier and directory-preparation handler remain production code.
-    peer.on(SOCKET_RPC_EVENTS.CALL, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+  const scopedCalls = input.publicIngress?.scopedCalls;
+  const scopedMethodsReceived = new Set<string>();
+  const peerListeners = new Map<Socket, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => void>();
+  const installScopedCalls = (peer: Socket) => {
+    const handleCall = (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+      scopedMethodsReceived.add(packet.method);
+      if (scopedCalls) {
+        // Forward scoped Machine calls to the same Home dispatcher as the
+        // fixture's public creation request.
+        const method = scopedCalls.methods.find(method => packet.method === `machine:${method}`);
+        if (!method) return;
+        expect(peer.handshake.auth.token === h.installedCredentials?.token).toBe(true);
+        void scopedCalls.relay(method, packet).then(acknowledge);
+        return;
+      }
       expect(peer.handshake.auth.token === h.installedCredentials?.token).toBe(true);
       void h.machine.getMachineRoleRpcHandlerManager().handleRequest({ ...packet,
         callerAuthority: 'present_user', machineAdmission: {
@@ -60,7 +77,15 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
           encryptionMode: 'plain',
         },
       }, result => acknowledge({ ok: true, result }), 'authenticated_home_socket');
-    });
+    };
+    peerListeners.set(peer, handleCall);
+    peer.on(SOCKET_RPC_EVENTS.CALL, handleCall);
+  };
+  h.f.channel.server.on('connection', installScopedCalls);
+  if (scopedCalls) for (const peer of h.f.channel.server.sockets.sockets.values()) installScopedCalls(peer);
+  onTestFinished(() => {
+    h.f.channel.server.off('connection', installScopedCalls);
+    for (const [peer, listener] of peerListeners) peer.off(SOCKET_RPC_EVENTS.CALL, listener);
   });
   await writeDaemonSettingsFixture(h.f.directory, { activeServerId: serverId,
     servers: { [serverId]: { id: serverId, name: 'Session Home', serverUrl: 'https://session-home.test',
@@ -86,6 +111,12 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/settings') return { status: 200, data: { settings: null, settingsVersion: 0 } };
+    if (path === ACP_CATALOG_ROWS_ROUTE_V1 && input.acpCatalog) {
+      expect(options?.headers?.Authorization === `Bearer ${h.installedCredentials?.token}`).toBe(true);
+      return { status: 200, data: AcpCatalogRowReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: { t: 'plain', v: input.acpCatalog },
+      }) };
+    }
     // A fresh Account has no personal purpose defaults. Keep catalog admission
     // real while the separately authored Team Provider slot remains explicit.
     if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
@@ -148,6 +179,7 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
     // Receiving Actions retain this Machine identity for reviewed child routing;
     // authenticated methods still use the Home socket and real receiver above.
     machineActionDirectTargetTransport: { machineId: 'machine', invoke: h.machine.invokeLocalMachineAction.bind(h.machine) },
+    ...(scopedCalls ? { sessionCreationInstallation: h.f.installation } : {}),
     sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle }) });
   const spawn = handlers.get(RPC_METHODS.SESSION_SPAWN_NEW);
   if (!spawn) throw new Error('Missing registered public Session creator');
@@ -178,7 +210,8 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
   }
   expect(response && typeof response === 'object' && 'ok' in response && response.ok === false
     ? { errorCode: 'errorCode' in response ? response.errorCode : null,
-      failureCause: 'failureCause' in response ? response.failureCause : null } : null).toBeNull();
+      failureCause: 'failureCause' in response ? response.failureCause : null,
+      scopedMethodsReceived: [...scopedMethodsReceived] } : null).toBeNull();
   const result = SessionSpawnNewResultV1Schema.parse(response);
   expect({ type: result.type, code: result.type === 'error' ? result.code : null },
     JSON.stringify(result.type === 'error' ? { failureCause: result.failureCause, launchError: result.launchError?.code } : null))
