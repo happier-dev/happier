@@ -26,6 +26,8 @@ vi.mock('expo-router', () => ({
     useRouter: () => ({ push: routerPush, back: vi.fn(), replace: vi.fn(), dismissTo: routerDismissTo }),
     useLocalSearchParams: () => ({}),
     usePathname: () => '/settings/plugins/listing',
+    // A native stack screen's header-options target (the phone bar the page lends its actions to).
+    useNavigation: () => ({ setOptions: () => {}, getParent: () => undefined }),
     Stack: Object.assign(() => null, { Screen: () => null }),
 }));
 vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', async () => ({
@@ -274,6 +276,16 @@ describe('PluginListingScreen', () => {
         await act(async () => { screen.pressByTestId('settings.plugins.listing.crumb.browse'); });
         expect(routerDismissTo).toHaveBeenCalledWith('/settings/plugins?view=browse');
         expect(routerPush).not.toHaveBeenCalled();
+    });
+    // COMPETITOR-1118 H11: under a phone bar that already shows Back, the crumb repeated the way back and the name.
+    it('leaves the way back to the navigation bar when it shows one, so the name draws once', async () => {
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        state.value = screenState();
+        const screen = await renderSettingsView(<NavigationTitleChromeProvider showsTitle showsBack>
+            <PluginListingScreen sourceId="marketplace:curated" pluginId="acme.tools" />
+        </NavigationTitleChromeProvider>);
+        expect(screen.findByTestId('settings.plugins.listing.crumb.browse')).toBeNull();
+        expect(screen.getTextContent().split('Acme tools')).toHaveLength(2);
     });
     it('says the install is under way while the press is in flight', async () => {
         state.value = screenState({ isPluginActionInFlight: () => true });

@@ -16,6 +16,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { useNavigationChromeShowsBack } from '@/components/ui/layout/navigationTitleChrome';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupColumn, ItemGroupColumns } from '@/components/ui/lists/ItemGroupColumns';
@@ -210,12 +211,14 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             tone="secondary" indicator={false} />
     ) : null;
 
+    // A phone's navigation bar already leads back; the crumb would say it twice (lab ideas-1118-platform R4 detail phone).
+    const chromeShowsBack = useNavigationChromeShowsBack();
     if (presetHandoff) {
         return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
     }
     return (
         <ItemList style={{ paddingTop: 0 }} testID="settings.plugins.listing" {...(pane ? {} : { pageColumn: 'wide' as const })}>
-            {pane ? null : <HappierBreadcrumb style={[styles.crumbs, maxWidthStyle]} accessibilityRole="toolbar"
+            {pane || chromeShowsBack ? null : <HappierBreadcrumb style={[styles.crumbs, maxWidthStyle]} accessibilityRole="toolbar"
                 separator={<Icon name="caret-right" size={12} color={styles.crumbSeparator.color} />}
                 colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.hover }}
                 // Plugins › <name> (lab detail-page): back to Browse, then where you are.

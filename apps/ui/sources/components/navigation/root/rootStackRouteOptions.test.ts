@@ -45,10 +45,21 @@ describe('root route identity ownership', () => {
         expect(options['artifacts/new']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.browser.newDocument' });
         expect(options['artifacts/edit/[id]']).toMatchObject({ headerShown: true, headerTitle: 'artifacts.browser.editDocument' });
         expect(options['workflows/[id]/index']).toMatchObject({ headerShown: true, headerTitle: 'workflows.page.chromeTitle' });
-        expect(options['workflows/runs/index']).toMatchObject({ headerShown: true, headerTitle: 'workflows.tabs.runs' });
         expect(options['boards/[boardId]']).toMatchObject({ headerShown: true, headerTitle: 'boards.title' });
         expect(options['session/recent']).toMatchObject({ headerShown: true, headerTitle: 'sessionHistory.title' });
         expect(options['workflows/index'].headerShown).toBe(false);
+    });
+    // COMPETITOR-1118 H11: the phone Runs deep link drew a native "Runs" bar over the destination page's own head.
+    it.each(['workflows/runs/index', 'workflows/events/index'] as const)(
+        'opens %s in the Workflows destination chrome, whose page draws its one header', name => {
+            const options = createRootStackRouteOptions('auto');
+            expect(options['workflows/index'].headerShown).toBe(false);
+            expect(options[name].headerShown).toBe(false);
+        },
+    );
+    // COMPETITOR-1118 H11: the phone plugin listing named itself in the bar, its crumb and its header.
+    it.each(['plugins/listing', 'plugins/[pluginId]'] as const)('leaves the %s bar to Back; its header names the plugin', name => {
+        expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: true, headerTitle: '', headerBackTitle: 'common.back' });
     });
     it('keeps Back available while a cold Artifact has no title to publish', () => {
         const options = createRootStackRouteOptions('auto');

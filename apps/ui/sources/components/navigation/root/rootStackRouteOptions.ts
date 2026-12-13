@@ -138,11 +138,6 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerTitle: t('automations.settings.title'),
                 headerBackTitle: back,
             },
-            workflowsHistory: {
-                headerShown: true,
-                headerTitle: t('workflows.tabs.runs'),
-                headerBackTitle: back,
-            },
             workflowsRunSettings: {
                 headerShown: true,
                 headerTitle: t('workflows.destination.runSettingsPage.title'),
@@ -162,12 +157,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerTitle: t('settingsPlugins.surfaces.storeTitle'),
                 headerBackTitle: back,
             },
-            pluginsListing: {
-                headerShown: true,
-                headerTitle: t('settingsPlugins.detailTitle'),
-                headerBackTitle: back,
-            },
-            // An entity page: its own header names the plugin, so the native title stays empty.
+            // Entity pages (a listing and an installed plugin): their own header names the plugin, so the native title stays empty.
             pluginsDetail: visibleBlankBack,
             changelog: {
                 headerShown: true,
@@ -253,7 +243,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'settings': options.settings,
         'dev': options.hiddenHeader,
         'plugins/index': options.pluginsIndex,
-        'plugins/listing': options.pluginsListing,
+        'plugins/listing': options.pluginsDetail,
         // A Store kind page reached from the Bots popover: the Store's bar and its way back, like the Store's other kinds.
         'plugins/bots': options.pluginsIndex,
         // A saved browser profile's Extensions, pushed from a Store Installed extension row: the Store's bar and its way back.
@@ -271,7 +261,8 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'boards/index': { ...options.boards, headerShown: false },
         'boards/[boardId]': options.boards,
         'workflows/runs/[runId]': options.workflowsRunDetail,
-        'workflows/runs/index': options.workflowsHistory,
+        // The Runs and Events deep links are the destination with its switch moved: the page draws the one head.
+        'workflows/runs/index': options.workflowsIndex,
         'workflows/events/index': options.workflowsIndex,
         'workflows/events/[eventKey]': options.workflowsEvent,
         'workflows/settings': options.workflowsRunSettings,
