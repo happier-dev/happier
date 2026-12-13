@@ -1,4 +1,8 @@
 import type { Page } from '@playwright/test';
+import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol';
 
 import { fetchJson } from '../http';
 
@@ -120,6 +124,10 @@ export async function assertBrowserCanAccessSession(params: Readonly<{
   const token = await readBrowserBearerToken(params.page);
   const authDiagnostics = await readBrowserAuthDiagnostics(params.page);
   const headers = { Authorization: `Bearer ${token}` };
+  const sessionHeaders = {
+    ...headers,
+    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+  };
   const startedAt = Date.now();
   let lastProfileStatus: number | null = null;
   let lastProfileAccountId: string | null = null;
@@ -141,7 +149,7 @@ export async function assertBrowserCanAccessSession(params: Readonly<{
       const session = await fetchJson<{ session?: { id?: unknown } }>(
         `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}`,
         {
-          headers,
+          headers: sessionHeaders,
           timeoutMs: 5_000,
         },
       );
