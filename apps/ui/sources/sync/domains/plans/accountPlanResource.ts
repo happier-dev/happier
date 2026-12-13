@@ -25,13 +25,14 @@ export type AccountPlanStatus = 'idle' | 'loading' | 'ready' | 'error' | 'unavai
 export type AccountPlanEntry = Readonly<{
     data: AccountPlanResponseV1 | null;
     status: AccountPlanStatus;
-    /** Epoch ms of the last successful read, for the freshness line. */
+    /** Epoch ms of the last successful read, exposed when a refresh fails. */
     readAtMs: number | null;
 }>;
 
 const IDLE_ENTRY: AccountPlanEntry = Object.freeze({ data: null, status: 'idle', readAtMs: null });
 
 const entries = new Map<string, AccountPlanEntry>();
+const lastSuccessfulReadAt = new Map<string, number>();
 const demand = new Map<string, number>();
 const quotaDemand = new Map<string, number>();
 const inFlight = new Map<string, { controller: AbortController; promise: Promise<void> }>();
@@ -74,18 +75,20 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
             if (result.kind === 'unavailable') {
-                publish(serverId, { data: null, status: 'unavailable', readAtMs: Date.now() });
+                lastSuccessfulReadAt.delete(serverId);
+                publish(serverId, { data: null, status: 'unavailable', readAtMs: null });
                 return;
             }
             // A read without the quota keeps the last quota while a quota reader is still open.
             const read = !quota && previous.data?.quota && (quotaDemand.get(serverId) ?? 0) > 0
                 ? { ...result.plan, quota: previous.data.quota } : result.plan;
             const data = samePlan(previous.data, read) ? previous.data : read;
-            publish(serverId, { data, status: 'ready', readAtMs: Date.now() });
+            lastSuccessfulReadAt.set(serverId, Date.now());
+            publish(serverId, { data, status: 'ready', readAtMs: null });
         } catch (error) {
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
-            publish(serverId, { ...previous, status: 'error' });
+            publish(serverId, { ...previous, status: 'error', readAtMs: lastSuccessfulReadAt.get(serverId) ?? null });
             log.log(`[plans] account plan read failed: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
             retirement.dispose();
@@ -197,6 +200,7 @@ export function retireAccountPlan(homeId?: string): void {
         const running = inFlight.get(serverId);
         inFlight.delete(serverId);
         rereadAfterFlight.delete(serverId);
+        lastSuccessfulReadAt.delete(serverId);
         running?.controller.abort();
         changed = entries.delete(serverId) || changed;
     }

@@ -127,13 +127,22 @@ describe('accountPlanResource', () => {
     it('re-reads on a change hint while mounted and keeps the previous identity when nothing changed', async () => {
         const release = retainAccountPlan();
         await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
-        const first = getAccountPlanEntry().data;
-        const firstReadAtMs = getAccountPlanEntry().readAtMs;
+        const first = getAccountPlanEntry();
+        const refreshedAt = Date.now() + 1_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(refreshedAt);
 
-        invalidateAccountPlan();
-        await vi.waitFor(() => expect(getAccountPlanEntry().readAtMs).not.toBe(firstReadAtMs));
-        expect(planReads).toBe(2);
-        expect(getAccountPlanEntry().data).toBe(first);
+        try {
+            invalidateAccountPlan();
+            await vi.waitFor(() => expect(planReads).toBe(2));
+            await flush();
+            expect(getAccountPlanEntry()).toBe(first);
+
+            respond = () => new Response('unavailable', { status: 502 });
+            await refreshAccountPlan();
+            expect(getAccountPlanEntry()).toMatchObject({ status: 'error', readAtMs: refreshedAt });
+        } finally {
+            clock.mockRestore();
+        }
 
         respond = () => new Response(JSON.stringify(planFixture({
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: 1, renews: true, graceEndsAt: null, overdue: false },
