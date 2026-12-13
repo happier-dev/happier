@@ -126,7 +126,7 @@ import { runMessageToEventConversion } from "./phases/messageToEventConversion.j
 import { runAgentStatePermissionsPhase } from "./phases/agentStatePermissions.js";
 import { runUserAndTextPhase } from "./phases/userAndText.js";
 import { runToolCallsPhase } from "./phases/toolCalls.js";
-import { runToolResultsPhase, resolveSidechainParentMessageId } from "./phases/toolResults.js";
+import { runToolResultsPhase, markSidechainParentsChanged } from "./phases/toolResults.js";
 import { convertReducerMessageToMessage } from "./publishedMessages.js";
 import { runSidechainsPhase } from "./phases/sidechains.js";
 import { runModeSwitchEventsPhase } from "./phases/modeSwitchEvents.js";
@@ -482,8 +482,7 @@ function collectMetadataUpdatedMessages(state: ReducerState, changed: Set<string
         const sidechainId = sidechainByMessageId.get(id);
         if (!sidechainId) continue;
         sidechainChanged = true;
-        const parentId = resolveSidechainParentMessageId(state, sidechainId);
-        if (parentId) changed.add(parentId);
+        markSidechainParentsChanged(state, sidechainId, changed);
     }
     const messages: Message[] = [];
     for (const id of changed) {
@@ -779,8 +778,7 @@ export function reducer(
         const sidechainId = sidechainChildIds.get(id);
         if (!sidechainId) continue;
         sidechainStateChanged = true;
-        const parentId = resolveSidechainParentMessageId(state, sidechainId);
-        if (parentId) changed.add(parentId);
+        markSidechainParentsChanged(state, sidechainId, changed);
     }
 
     const filteredSidechainChildIds: string[] = [];

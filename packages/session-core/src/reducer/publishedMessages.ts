@@ -1,6 +1,7 @@
 import type { Message } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
+import { readTranscriptIndex } from './helpers/transcriptIndex.js';
 
 type PublishedEntry = {
     message: Message;
@@ -187,10 +188,10 @@ function projectReducerMessage(
         // Convert children recursively
         let childMessages: Message[] = [];
         const toolId = typeof reducerMsg.tool.id === 'string' ? reducerMsg.tool.id.trim() : '';
-        const sidechainKey =
-            toolId.length > 0
+        const sidechainKey = readTranscriptIndex(state).rows.get(reducerMsg.id)?.declaredSidechainId
+            ?? (toolId.length > 0
                 ? (!state.sidechains.has(toolId) && reducerMsg.realID ? reducerMsg.realID : toolId)
-                : reducerMsg.realID ?? null;
+                : reducerMsg.realID);
         let children = sidechainKey ? state.sidechains.get(sidechainKey) : undefined;
         if (children && children.length > 0) {
             const published = publishedByState.get(state);

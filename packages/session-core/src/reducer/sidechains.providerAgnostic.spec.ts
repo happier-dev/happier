@@ -3,6 +3,46 @@ import { createReducer, projectSidechainMessages, reducer } from "./reducer.js";
 import { normalizeRawMessage, type NormalizedMessage } from "../raw/index.js";
 
 describe('sidechains (provider-agnostic)', () => {
+  it('publishes the exact native thread under its turn anchors as child history arrives', () => {
+    const state = createReducer();
+    const sidechainId = 'native-thread';
+    const nativeAnchor = (id: string, turnId: string): NormalizedMessage => ({
+      id, localId: null, role: 'agent', createdAt: 1000, isSidechain: false,
+      content: [{
+        type: 'tool-call', id: turnId, name: 'SubAgent', input: { sidechainId },
+        description: null, uuid: id, parentUUID: null,
+      }],
+    });
+    const childText = (id: string, chain: string, text: string): NormalizedMessage => ({
+      id, localId: null, role: 'agent', createdAt: 1200, isSidechain: true, sidechainId: chain,
+      content: [{ type: 'text', text, uuid: id, parentUUID: null }],
+    });
+
+    const first = reducer(state, [nativeAnchor('first-anchor', '["native-thread","first-turn"]')]);
+    const firstTool = first.messages.find(message => message.kind === 'tool-call');
+    expect(firstTool?.children).toEqual([]);
+
+    const hydrated = reducer(state, [
+      childText('sibling-reply', 'different-thread', 'Sibling answer'),
+      childText('owned-reply', sidechainId, 'Exact child answer'),
+    ]);
+    expect(hydrated.messages).toMatchObject([
+      { kind: 'tool-call', id: firstTool?.id, children: [{ kind: 'agent-text', text: 'Exact child answer' }] },
+    ]);
+    const second = reducer(state, [nativeAnchor('second-anchor', '["native-thread","second-turn"]')]);
+    expect(second.messages).toMatchObject([
+      { kind: 'tool-call', realID: 'second-anchor', children: [{ kind: 'agent-text', text: 'Exact child answer' }] },
+    ]);
+    const continued = reducer(state, [childText('owned-followup', sidechainId, 'Exact child follow-up')]);
+    expect(continued.messages.map(message => message.realID).sort()).toEqual(['first-anchor', 'second-anchor']);
+    for (const message of continued.messages) {
+      expect(message).toMatchObject({ kind: 'tool-call', children: [
+        { kind: 'agent-text', text: 'Exact child answer' },
+        { kind: 'agent-text', text: 'Exact child follow-up' },
+      ] });
+    }
+  });
+
   it('keeps a committed person question in its Run sidechain before and after a parent marker arrives', () => {
     // Captured from fx-conv3's own committed question (seq 16), 2026-10-24.
     // Text is redacted; the stored body and routing envelope are retained.

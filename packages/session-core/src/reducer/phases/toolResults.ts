@@ -62,6 +62,15 @@ export function resolveSidechainParentMessageId(state: ReducerState, sidechainId
         ?? null;
 }
 
+export function markSidechainParentsChanged(state: ReducerState, sidechainId: string, changed: Set<string>): void {
+    const parentId = resolveSidechainParentMessageId(state, sidechainId);
+    if (parentId) changed.add(parentId);
+    const declaringParents = readTranscriptIndex(state).parentsByDeclaredSidechainId.get(sidechainId);
+    if (declaringParents) {
+        for (const parent of declaringParents) changed.add(parent.id);
+    }
+}
+
 export function runToolResultsPhase(params: Readonly<{
     state: ReducerState;
     nonSidechainMessages: TracedMessage[];
