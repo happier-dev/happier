@@ -107,10 +107,10 @@ export type ProvidersActionInputById = {
         connectionId: string;
         action: 'update';
         roleModels?: Record<string, string> | null | undefined;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_4a95f1a3d7d7acd2> | undefined;
         machineId?: string | undefined;
     };
@@ -250,8 +250,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         action: 'confirmExperimental';
-        compatibilityFingerprint: string;
         catalogSourceKey?: string | undefined;
+        compatibilityFingerprint: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

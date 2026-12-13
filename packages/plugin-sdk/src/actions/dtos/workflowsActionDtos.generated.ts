@@ -321,11 +321,11 @@ export type WorkflowsActionInputById = {
         runId?: string | undefined;
         attention?: 'required' | undefined;
         starter?: 'current_account' | undefined;
-        sourceArtifactId?: string | undefined;
+        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         originSessionId?: string | undefined;
+        sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
-        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         includeTriggerDispositions?: true | undefined;
         includeRunDisplay?: boolean | undefined;
     };
@@ -683,9 +683,9 @@ export type WorkflowsActionInputById = {
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         inputs?: Record<string, unknown> | undefined;
+        privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-        privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
         target?: undefined | {
@@ -780,9 +780,9 @@ export type WorkflowsActionInputById = {
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             inputs?: Record<string, unknown> | undefined;
+            privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
-            privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_6f16229b29f8ee2d;
             cloudGrowth?: ActionDtoShape_55b1c52d44500ab3;

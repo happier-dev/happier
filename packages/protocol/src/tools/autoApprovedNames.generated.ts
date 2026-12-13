@@ -120,6 +120,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "deployments_domains_page",
   "deployments_domains_verify",
   "deployments_drift_read",
+  "deployments_environments_analytics_export",
   "deployments_environments_analytics_query",
   "deployments_environments_get",
   "deployments_environments_list",

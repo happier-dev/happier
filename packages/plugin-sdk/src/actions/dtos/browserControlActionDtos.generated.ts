@@ -245,10 +245,23 @@ export type BrowserControlActionResultById = {
         attachedTabCount: number;
         browserName?: string | undefined;
         groups?: undefined | {
+            browserSessionId: string;
             groupId: number;
             title: string;
             tabCount: number;
             sessionId?: string | undefined;
+            color?: 'blue' | 'cyan' | 'green' | 'grey' | 'orange' | 'pink' | 'purple' | 'red' | 'yellow' | undefined;
+            pausedTabCount?: number | undefined;
+            skippedTabs?: undefined | {
+                tabId: number;
+                title: string;
+                reason: 'browser_page' | 'policy';
+            }[];
+            lastStep?: undefined | {
+                kind: 'click' | 'open' | 'scroll' | 'type';
+                at: number;
+                target?: string | undefined;
+            };
         }[];
     };
     readonly "browser.bridge.installHost": {

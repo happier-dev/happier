@@ -208,6 +208,7 @@ export type SessionTranscriptsActionResultById = {
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
+            reactionWithdrawn?: true | undefined;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
@@ -236,6 +237,7 @@ export type SessionTranscriptsActionResultById = {
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
+            reactionWithdrawn?: true | undefined;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;

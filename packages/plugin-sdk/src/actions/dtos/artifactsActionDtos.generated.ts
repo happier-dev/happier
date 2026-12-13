@@ -114,6 +114,7 @@ export type ArtifactsActionInputById = {
     };
     readonly "artifact.public_link.create": {
         artifactId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
         audience?: 'anonymous' | 'signed_in' | undefined;
         networkOff?: boolean | undefined;
         preserveExisting?: true | undefined;
@@ -128,6 +129,7 @@ export type ArtifactsActionInputById = {
     readonly "artifact.public_link.update": {
         shareId: string;
         artifactId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
         activation?: undefined | {
             lookupId: string;
             keys: {
@@ -181,6 +183,7 @@ export type ArtifactsActionInputById = {
     readonly "artifact.public_link.revoke": {
         artifactId: string;
         shareId: string;
+        cloudDestination?: ActionDtoShape_09e79a0f94252a13;
         audience?: 'anonymous' | 'signed_in' | undefined;
     };
     readonly "artifact.public_link.audit": {
