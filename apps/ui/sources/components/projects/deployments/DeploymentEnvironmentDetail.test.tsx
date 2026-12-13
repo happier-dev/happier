@@ -2951,7 +2951,8 @@ describe('Project deployments page', () => {
         degraded: 'Degraded',
         passing: 'Passing',
         deploying: 'Down',
-        deployingWithoutAnObservation: '—',
+        // Health never reads "—" (UI-FIDELITY-R2 N1): with no observation it says "Not checked".
+        deployingWithoutAnObservation: 'Not checked',
       }[phase];
       expect(healthFact?.findAll(node => node.props.children === healthWord).length).toBeGreaterThan(0);
       // A running deploy is the deploy card's own state (lab siaR3 Q8), never a banner beside it.
