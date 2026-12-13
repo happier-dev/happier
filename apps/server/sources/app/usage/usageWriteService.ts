@@ -1237,9 +1237,9 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
     };
     const parsedRuntimeAccounting = request.subject ? null : readUsageAccountingMetadata(request.metadata);
     const overlap = normalizeUsageOverlap(accountId, request, subject);
-    const publishAfterSettlement = async () => {
-        if (batch) batch.changed = request;
-        else await publishUsageEventChange(tx, accountId, request, overlap);
+    const publishAfterSettlement = async (settledRequest = request) => {
+        if (batch) batch.changed = settledRequest;
+        else await publishUsageEventChange(tx, accountId, settledRequest, overlap);
     };
     if (request.externalKey) {
         const machineId = subject?.machineId ?? request.machineId;
@@ -1268,7 +1268,6 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             // A native reader can observe late settlement of the same inference.
             // Its stable subject/key identifies one fact, not an append-only delta.
             if (request.subject) {
-                const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
                 // Native rows share replay identity across both HTTP routes.
                 // Order by the producer's record timestamp, then its capture frontier if both provide one.
                 const previousAt = existing.observedAt.getTime();
@@ -1276,10 +1275,21 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                 const incomingAsOf = request.accounting?.asOfMs;
                 const stale = request.observedAt < previousAt || (request.observedAt === previousAt
                     && previousAsOf !== undefined && incomingAsOf !== undefined && incomingAsOf < previousAsOf);
-                if (!stale && Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
+                if (stale) return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
+                // A copy without a Browse claim can settle the same inference. Carry
+                // its admitted link only while the stored Session relation still exists.
+                const retainedLink = request.observedAt === previousAt && !request.sessionId && !request.subject.linkedSessionId
+                    && existing.sessionId && readStoredNativeSubject(existing.metadata)?.linkedSessionId === existing.sessionId
+                    ? existing.sessionId : undefined;
+                const settledRequest = retainedLink
+                    ? { ...request, subject: { ...request.subject, linkedSessionId: retainedLink } } : request;
+                const next = toUsageEventCreateInput(accountId, settledRequest, attribution, idempotencyKey, overlap,
+                    settledRequest.subject ?? null, parsedRuntimeAccounting);
+                if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value))) {
                     await write(async writeTx => {
                         const updated = await writeTx.usageEvent.update({
                             where: { id: existing.id, observedAt: existing.observedAt,
+                                ...(retainedLink ? { sessionId: retainedLink } : {}),
                                 metadata: { equals: existing.metadata ?? prismaRuntime.DbNull } },
                             data: next,
                         }).catch(error => {
@@ -1289,7 +1299,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                         if (batch) batch.settled = updated;
                         await refreshCounters(writeTx, existing);
                     });
-                    await publishAfterSettlement();
+                    await publishAfterSettlement(settledRequest);
                 }
             } else {
                 if (await reconcileRuntimeUsageReplayInTx(tx, existing, request, attribution,

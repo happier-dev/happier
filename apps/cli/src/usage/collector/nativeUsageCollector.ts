@@ -35,6 +35,10 @@ function isNativeIngestError(errorCode: string | undefined): boolean {
     return isNativeUsageIngestRefusalCode(errorCode) || errorCode?.startsWith('native_ingest_') === true;
 }
 
+type PendingObservation = NativeUsageCaptureSource['pending'][number];
+type SessionSourceFields = AgentExternalSessionAccountingObservation['sessionSourceFields'];
+type SessionThread = Pick<AgentExternalSessionAccountingObservation, 'nativeSessionId' | 'sessionSourceFields'>;
+
 type ChangedNativeInferences = AgentExternalSessionsReadAccountingRequest['changedNativeInferences'];
 
 export type NativeUsageCollectorDependencies = Readonly<{
@@ -59,7 +63,7 @@ export type NativeUsageCollectorDependencies = Readonly<{
     deleteHistory(source: NativeUsageCaptureSource, dateRange?: UsageSourceDateRangeV1): Promise<{ success: true; deletedEventCount: number }>;
     nativeSessionLinks?: Readonly<{
         waitForBackfill(): Promise<boolean>;
-        resolve(source: NativeUsageCaptureSource, threads: ReadonlyMap<string, Pick<AgentExternalSessionAccountingObservation, 'nativeSessionId' | 'sessionSourceFields'>>, signal: AbortSignal): Promise<
+        resolve(source: NativeUsageCaptureSource, threads: ReadonlyMap<string, SessionThread>, signal: AbortSignal): Promise<
             ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>>;
     }>;
     budgetRegistry: ExecutionBudgetRegistry;
@@ -96,10 +100,35 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     const sourceRootKey = (source: NativeUsageSourceDescriptor) => identityCache.sourceRootKey(source.agent, source.sourceKey);
     const sessionKeyOf = (source: NativeUsageSourceDescriptor, observation: AgentExternalSessionAccountingObservation) =>
         identityCache.nativeSessionKey(source.agent, source.sourceKey, observation.nativeSessionId);
-    const linkKeyOf = (source: NativeUsageSourceDescriptor, observation: AgentExternalSessionAccountingObservation) => {
-        const key = sessionKeyOf(source, observation);
-        return key && observation.sessionSourceFields ? deterministicStringify([key, observation.sessionSourceFields]) : key;
-    };
+    const linkKeyOf = (sessionKey: string, fields: SessionSourceFields) =>
+        fields ? deterministicStringify([sessionKey, fields]) : sessionKey;
+    function* linkCandidates(sessionKey: string, row: PendingObservation) {
+        yield [linkKeyOf(sessionKey, row.sessionSourceFields), row.sessionSourceFields] as const;
+        for (const fields of row.alternateSessionSourceFields ?? []) {
+            yield [linkKeyOf(sessionKey, fields ?? undefined), fields ?? undefined] as const;
+        }
+    }
+    function retainLinkCandidates(sessionKey: string, incoming: PendingObservation, previous: PendingObservation) {
+        const primary = linkKeyOf(sessionKey, incoming.sessionSourceFields);
+        if (!previous.alternateSessionSourceFields && primary === linkKeyOf(sessionKey, previous.sessionSourceFields)) return incoming;
+        const alternatives = [...linkCandidates(sessionKey, previous)]
+            .filter(([key]) => key !== primary)
+            .map(([, fields]) => fields ?? null);
+        return alternatives.length ? { ...incoming, alternateSessionSourceFields: alternatives } : incoming;
+    }
+    function resolvedSessionLink(source: NativeUsageCaptureSource, row: PendingObservation, sessionKey: string) {
+        const links = source.threadLinks;
+        if (!links) return undefined;
+        if (!row.alternateSessionSourceFields) return links[linkKeyOf(sessionKey, row.sessionSourceFields)] ?? undefined;
+        let admitted: NonNullable<NativeUsageCaptureSource['threadLinks']>[string] = null;
+        for (const [key] of linkCandidates(sessionKey, row)) {
+            const claim = links[key];
+            if (!claim) continue;
+            if (admitted && claim.sessionId !== admitted.sessionId) return undefined;
+            admitted = claim;
+        }
+        return admitted ?? undefined;
+    }
     const externalKeyOf = (source: NativeUsageSourceDescriptor, observation: AgentExternalSessionAccountingObservation) =>
         identityCache.externalKey(source.agent, source.sourceKey, observation.nativeSessionId, observation.inferenceId ?? observation.observation.key ?? undefined);
     const checkSignal = (signal?: AbortSignal) => {
@@ -110,12 +139,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const keys = new Set<string>();
         const seenNativeIds = new Set<string>();
         for (const row of source.pending) {
-            if (!row.sessionSourceFields) {
+            if (!row.sessionSourceFields && !row.alternateSessionSourceFields) {
                 if (seenNativeIds.has(row.nativeSessionId)) continue;
                 seenNativeIds.add(row.nativeSessionId);
             }
-            const key = linkKeyOf(source, row);
-            if (key) keys.add(key);
+            const sessionKey = sessionKeyOf(source, row);
+            if (!sessionKey) continue;
+            if (row.alternateSessionSourceFields) {
+                for (const [key] of linkCandidates(sessionKey, row)) keys.add(key);
+            } else keys.add(linkKeyOf(sessionKey, row.sessionSourceFields));
         }
         for (const key of Object.keys(source.threadLinks)) {
             if (!keys.has(key)) delete source.threadLinks[key];
@@ -215,10 +247,18 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             return;
         }
         const threadLinks = { ...source.threadLinks };
-        const unresolved = new Map<string, NativeUsageCaptureSource['pending'][number]>();
+        const unresolved = new Map<string, SessionThread>();
         for (const row of source.pending) {
-            const key = linkKeyOf(source, row);
-            if (key && !Object.hasOwn(threadLinks, key)) unresolved.set(key, row);
+            const sessionKey = sessionKeyOf(source, row);
+            if (!sessionKey) continue;
+            const key = linkKeyOf(sessionKey, row.sessionSourceFields);
+            if (!Object.hasOwn(threadLinks, key)) unresolved.set(key, row);
+            for (const fields of row.alternateSessionSourceFields ?? []) {
+                const alternateKey = linkKeyOf(sessionKey, fields ?? undefined);
+                if (!Object.hasOwn(threadLinks, alternateKey)) {
+                    unresolved.set(alternateKey, { nativeSessionId: row.nativeSessionId, sessionSourceFields: fields ?? undefined });
+                }
+            }
         }
         if (!unresolved.size) {
             await settlePublication(life, await publishRows(life, resolveProject));
@@ -226,8 +266,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         // The Machine backfill gates only admission of a previously unseen
         // external Session link. Publish ready rows first, including proven absences.
-        const wasWaiting = (row: NativeUsageCaptureSource['pending'][number]) =>
-            unresolved.has(linkKeyOf(source, row) ?? '');
+        const wasWaiting = (row: PendingObservation) => {
+            const sessionKey = sessionKeyOf(source, row);
+            return !!sessionKey && (unresolved.has(linkKeyOf(sessionKey, row.sessionSourceFields))
+                || row.alternateSessionSourceFields?.some(fields => unresolved.has(linkKeyOf(sessionKey, fields ?? undefined))));
+        };
         const ready = await publishRows(life, resolveProject, row => !wasWaiting(row));
         if (!isActive(life)) return;
         if (ready?.acknowledged.size) await commit(next => {
@@ -251,8 +294,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         let linked: Publication | undefined;
         if (resolvedCount) {
             linked = await publishRows(life, resolveProject, row => {
-                const key = linkKeyOf(source, row);
-                return !!key && unresolved.has(key) && Object.hasOwn(threadLinks, key);
+                const sessionKey = sessionKeyOf(source, row);
+                if (!sessionKey || !wasWaiting(row)) return false;
+                return Object.hasOwn(threadLinks, linkKeyOf(sessionKey, row.sessionSourceFields))
+                    && (row.alternateSessionSourceFields?.every(fields => Object.hasOwn(threadLinks, linkKeyOf(sessionKey, fields ?? undefined))) ?? true);
             }, threadLinks);
         }
         await settlePublication(life, linked, ready, resolvedCount !== unresolved.size);
@@ -334,7 +379,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             batch.push({
                 subject: { kind: 'native', machineId: input.authority.machineId, agent: source.agent,
                     sourceRootKey: source.sourceId, nativeSessionKey },
-                nativeSessionLink: source.threadLinks?.[linkKeyOf(source, observation) ?? nativeSessionKey] ?? undefined,
+                nativeSessionLink: resolvedSessionLink(source, observation, nativeSessionKey),
                 observation: observation.observation, observedAt: observation.observedAt, externalKey,
                 projectKey: observation.projectKey, workspaceId: observation.workspaceId,
                 accounting: { ...observation.accounting, ...overlap, status: source.coverage?.complete ? 'available' : 'partial',
@@ -401,8 +446,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     current.asOf = Math.max(current.asOf ?? row.observedAt, row.observedAt);
                     const key = externalKeyOf(current, row);
                     const index = key ? retained.get(key) : undefined;
-                    if (index !== undefined) current.pending[index] = row;
-                    else { current.pending.push(row); if (key) retained.set(key, current.pending.length - 1); }
+                    if (index !== undefined) {
+                        // One inference may be copied into another qualified Browse source.
+                        // Preserve the claims until the existing resolver admits attribution.
+                        const sessionKey = input.nativeSessionLinks ? sessionKeyOf(current, row) : undefined;
+                        current.pending[index] = sessionKey ? retainLinkCandidates(sessionKey, row, current.pending[index]!) : row;
+                    } else { current.pending.push(row); if (key) retained.set(key, current.pending.length - 1); }
                 }
                 current.cursor = value.nextCursor;
                 if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;

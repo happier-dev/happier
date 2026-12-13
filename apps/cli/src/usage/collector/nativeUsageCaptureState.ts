@@ -18,6 +18,7 @@ export type NativeUsageCaptureAuthority = z.infer<typeof NativeUsageCaptureAutho
 const NativeUsagePendingObservationSchema = (<T extends z.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(zMini.safeExtend(AgentExternalSessionAccountingObservationSchema, {
     projectKey: z.optional(z.string().check(z.minLength(1))),
     workspaceId: z.optional(z.string().check(z.minLength(1))),
+    alternateSessionSourceFields: z.optional(z.array(z.nullable(AgentExternalSessionAccountingObservationSchema.shape.sessionSourceFields))),
 }));
 
 export const NativeUsageCaptureSourceSchema = z.strictObject({

@@ -328,6 +328,42 @@ describe('native usage HTTP admission', () => {
         });
     });
 
+    it('keeps an admitted Session link when a native inference replays without its Browse claim', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-copy-owner' } });
+        const machine = await db.machine.create({ data: { id: 'native-copy-machine', accountId: account.id, metadata: 'ciphertext' } });
+        const externalIdentityTag = `direct:v1:${'a'.repeat(64)}`;
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'claimed-native-log', metadata: 'ciphertext', externalIdentityTag } });
+        const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            sourceRootKey: 'claude-root', nativeSessionKey: 'copied-thread' };
+        const event = { subject, externalKey: 'copied-inference', observedAt: 10, agentId: 'claude', source: 'claude-native',
+            scope: 'turn_delta', isCumulative: false, tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+            accounting: { status: 'available', asOfMs: 10 }, cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const post = (url: string, payload: object) => app.inject({ method: 'POST', url,
+                headers: { 'x-test-user-id': account.id }, payload });
+            const first = await post('/v2/usage-events/batch', { events: [{ ...event, nativeSessionLink: { sessionId: session.id, externalIdentityTag } }] });
+            expect(first.statusCode).toBe(200);
+            expect(first.json().acknowledgedCount).toBe(1);
+            const accounting = async () => {
+                const read = await post('/v2/usage/query-batch', { queries: [{}, { filters: { sessionIds: [session.id] } }] });
+                expect(read.statusCode).toBe(200);
+                return UsageAnalyticsQueryBatchResponseSchema.parse(read.json()).results.map(row => 'value' in row ? row.value.totals.tokens.total : null);
+            };
+            expect(await accounting()).toEqual([12, 12]);
+            const copy = { ...event, tokens: { ...event.tokens, input: 11, total: 13 }, accounting: { ...event.accounting, asOfMs: 20 } };
+            const replay = await post('/v2/usage-events', copy);
+            expect(replay.statusCode).toBe(200);
+            expect(await accounting()).toEqual([13, 13]);
+            expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1);
+
+            await db.session.delete({ where: { id: session.id } });
+            const afterDelete = await post('/v2/usage-events/batch', { events: [{ ...copy, accounting: { ...copy.accounting, asOfMs: 30 } }] });
+            expect(afterDelete.statusCode).toBe(200);
+            expect(afterDelete.json().acknowledgedCount).toBe(1);
+            expect((await db.usageEvent.findFirstOrThrow({ where: { accountId: account.id } })).sessionId).toBeNull();
+        });
+    });
+
     it('deletes only the authenticated native root/range while keeping runtime witness history', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-route-account' } });
         const other = await db.account.create({ data: { publicKey: 'native-route-other' } });

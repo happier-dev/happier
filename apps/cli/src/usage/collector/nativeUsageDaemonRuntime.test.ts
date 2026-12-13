@@ -349,7 +349,7 @@ describe('native usage daemon lifetime', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
-    it('attributes only the Claude thread claimed at its project-qualified Browse source', async () => {
+    it.each(['original', 'copied', 'conflicting'] as const)('attributes only a unique project-qualified Browse claim for a Claude record (%s)', async variant => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-claim-'));
         vi.stubEnv('CLAUDE_CONFIG_DIR', directory);
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -360,23 +360,28 @@ describe('native usage daemon lifetime', () => {
         const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
                 legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
-        const root = join(directory, 'owned-root');
+        const root = join(realpathSync(directory), 'owned-root');
         const projectId = 'owned-project';
         const [linked, outside] = ['owned-native-linked', 'owned-native-outside'];
         const machineId = 'machine';
         const sessionId = 'linked-happier-session';
         const sourceKey = resolveExternalSessionsSourceKey({ kind: 'claudeConfig', configDir: root, projectId });
         const externalIdentityTag = resolveExternalSessionIdentityTag({ machineId, agentId: 'claude', remoteSessionId: linked }, sourceKey);
+        const copyProjectId = 'zz-copy';
+        const copySourceKey = resolveExternalSessionsSourceKey({ kind: 'claudeConfig', configDir: root, projectId: copyProjectId });
+        const copyIdentityTag = resolveExternalSessionIdentityTag({ machineId, agentId: 'claude', remoteSessionId: linked }, copySourceKey);
+        const claims = [{ sessionId, externalIdentityTag, tagMatched: false }];
+        if (variant === 'conflicting') claims.push({ sessionId: 'other-happier-session', externalIdentityTag: copyIdentityTag, tagMatched: false });
         const published: UsageEventIngestRequest[] = [];
         let lookups = 0;
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(url).pathname;
             if (path === '/v2/sessions/lookup-by-tags') {
                 lookups++;
-                const found = body.matchExternalIdentity === true && body.tags.includes(externalIdentityTag);
+                const found = claims.filter(claim => body.matchExternalIdentity === true && body.tags.includes(claim.externalIdentityTag));
                 return { status: 200, data: {
-                    sessions: found ? [createSessionRecordFixture({ id: sessionId })] : [],
-                    externalIdentities: found ? [{ sessionId, externalIdentityTag, tagMatched: false }] : [],
+                    sessions: found.map(claim => createSessionRecordFixture({ id: claim.sessionId })),
+                    externalIdentities: found,
                 } };
             }
             if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error('Unexpected capture HTTP request');
@@ -395,6 +400,12 @@ describe('native usage daemon lifetime', () => {
                         usage: { input_tokens: total - 2, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
                 }) + '\n');
             }
+            if (variant !== 'original') {
+                const copy = join(root, 'projects', copyProjectId);
+                await mkdir(copy, { recursive: true });
+                const file = `${linked}.jsonl`;
+                await writeFile(join(copy, file), await readFile(join(root, 'projects', projectId, file)));
+            }
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
             runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-claude-claim.test', token,
@@ -410,7 +421,8 @@ describe('native usage daemon lifetime', () => {
                 expect(published).toHaveLength(3);
                 expect((await service.get(selected.sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
             });
-            expect(published.find(event => event.tokens.total === 12)?.nativeSessionLink).toEqual({ sessionId, externalIdentityTag });
+            expect(published.find(event => event.tokens.total === 12)?.nativeSessionLink)
+                .toEqual(variant === 'conflicting' ? undefined : { sessionId, externalIdentityTag });
             expect(published.find(event => event.tokens.total === 27)?.nativeSessionLink).toBeUndefined();
             expect(published.find(event => event.tokens.total === 8)?.nativeSessionLink).toBeUndefined();
             expect(lookups).toBe(1);
