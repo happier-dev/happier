@@ -18,6 +18,10 @@ import {
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1,
     projectExternalActionContributedActionEnvelopeV1,
+    projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
+    projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
+    projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
+    projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectWorkspaceSyncAdmissionInputV1,
     deriveWorkspaceSyncRelationshipId,
     isDeploymentEnvironmentUpdateNativeAdmissionV1,
@@ -39,6 +43,7 @@ import { openExternalActionRequesterAccountContextV1, openManagedControllerActio
     type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -263,6 +268,11 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 const presetPreparationAdmission = projectExternalActionPresetPreparationEnvelopeAdmissionV1(admittedEnvelope);
                 const deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1(admittedEnvelope);
                 const contributedAction = projectExternalActionContributedActionEnvelopeV1(admittedEnvelope);
+                // The receiving Home binds each operand the envelope's input names, by the same projections the Account's check reads.
+                const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1(admittedEnvelope);
+                const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(admittedEnvelope);
+                const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1(admittedEnvelope);
+                const teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1(admittedEnvelope);
                 const deploymentChildRoot = isDeploymentChildRootActionIdV1(params.actionId, deploymentPreparationAdmission);
                 const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1({ actionId: params.actionId,
                     deploymentPreparationAdmission, deploymentReadAdmission });
@@ -294,6 +304,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     : params.deploymentSource && native && (!deploymentNativeAdmission || native.kind === 'promote')
                     ? createDeploymentCandidatePublicationV1({ ...params, requestId: envelope.requestId!, requestEnvelopeDigest,
                         environmentId: native.environmentId, source: params.deploymentSource }) : undefined;
+                // A Restricted foreign Machine seals the new Session to its installation: Home names that
+                // installation's keys beside the root, and stamps the restricted custody class on the binding.
+                const restrictedForeignSpawn = params.actionId === 'session.spawn_new' && params.accessClass === 'restricted'
+                    && params.custodian !== undefined && params.custodian.accountId !== params.accountId;
+                const spawnInstallationXWing = restrictedForeignSpawn
+                    ? await createXWingDraft11Recipient(new Uint8Array(32).fill(73)) : null;
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: `test-external-action-authorization:${envelope.requestId}`,
                     ...(requesterOperationRead ? { requesterOperationReadInstallationPublicKey: encodeBase64(installation.publicKey, 'base64url') } : {}),
@@ -310,6 +326,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(requesterOperationRead ? { requesterOperationRead: true } : {}),
                         ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                         ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
+                        ...(projectSourceCheckoutId !== undefined ? { projectSourceCheckoutId } : {}),
+                        ...(projectSessionDefaultsAdmission !== undefined ? { projectSessionDefaultsAdmission } : {}),
+                        ...(gitHubAppCloneSelection !== undefined ? { gitHubAppCloneSelection } : {}),
+                        ...(teamCredentialResourceId !== undefined ? { teamCredentialResourceId } : {}),
                         ...(environmentId !== undefined ? { environmentId } : {}),
                         ...(deploymentObservationReceiptId !== undefined ? { deploymentObservationReceiptId } : {}),
                         ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
@@ -319,8 +339,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
+                        ...(restrictedForeignSpawn ? { restrictedTarget: true as const } : {}),
                         requestEnvelopeDigest,
                     },
+                    ...(spawnInstallationXWing ? { sessionSpawnInstallation: { installationId: machine.installationId,
+                        installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                        installationXWingPublicKey: encodeBase64(spawnInstallationXWing.publicKey, 'base64url') } } : {}),
                 });
                 roots.set(authorization.token, authorization);
                 return Response.json(authorization);

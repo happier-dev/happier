@@ -22,6 +22,8 @@ export async function createSessionCreationActionHttpBoundary(params: Readonly<{
     machine?: HttpBoundaryInput['machine'];
     tokenEpoch: number;
     custodian?: HttpBoundaryInput['custodian'];
+    /** The Machine rows a Project-file copy reads its source from. */
+    readWorkspaceSyncSource?: HttpBoundaryInput['readWorkspaceSyncSource'];
     prepareSessionSpawnNewInput: ActionExecutorDeps['prepareSessionSpawnNewInput'];
     sessionSpawnNew: ActionExecutorDeps['sessionSpawnNew'];
 }>) {
@@ -42,6 +44,7 @@ export async function createSessionCreationActionHttpBoundary(params: Readonly<{
         ...(encryption ? { encryption } : {}), machineId: params.machineId, machine: params.machine,
         actionId: 'session.spawn_new', tokenEpoch: params.tokenEpoch,
         ...(params.custodian ? { custodian: params.custodian, accessClass: 'full' } : {}),
+        ...(params.readWorkspaceSyncSource ? { readWorkspaceSyncSource: params.readWorkspaceSyncSource } : {}),
         requesterInvocation: 'optional',
         execute: async (input, remote) => {
             requests.push({ input, remote });
