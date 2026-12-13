@@ -4398,27 +4398,38 @@ export class ConnectedServiceQuotasCoordinator {
     for (const fetcher of admitted) {
       const { serviceId, readNativeCredentialForUsage } = fetcher;
       const previous = this.nativeQuotaByServiceId.get(serviceId);
-      const forced = previous?.recordId ? previous.refreshRequested === true || pending.has(previous.recordId) : false;
+      const requestedNow = previous?.recordId ? pending.has(previous.recordId) : false;
+      const forced = requestedNow || previous?.refreshRequested === true;
       const failureKey = `native-usage\u0000${serviceId}`;
       const failure = this.failureStateByBindingKey.get(failureKey);
       if (failure && now < failure.nextAllowedAt) {
         if (forced && previous && !previous.refreshRequested) {
-          this.nativeQuotaByServiceId.set(serviceId, { ...previous, refreshRequested: true });
+          this.nativeQuotaByServiceId.set(serviceId, {
+            ...previous, nextReadAt: failure.nextAllowedAt, refreshRequested: true,
+          });
         }
         continue;
       }
-      if (!forced && previous && now < previous.nextReadAt) continue;
+      if (!requestedNow && previous && now < previous.nextReadAt) continue;
       if (previous?.refreshRequested) {
         this.nativeQuotaByServiceId.set(serviceId, { ...previous, refreshRequested: false });
       }
 
       try {
         const record = await readNativeCredentialForUsage?.(now);
-        const result = record ? await this.runFetcherWithTimeout({ fetcher, record, now, force: forced }) : null;
-        if (result?.type === 'timeout') {
+        if (!record) {
+          this.nativeQuotaByServiceId.set(serviceId, {
+            recordId: previous?.recordId,
+            nextReadAt: now + this.discoveryIntervalMs,
+            refreshRequested: forced,
+          });
+          continue;
+        }
+        const result = await this.runFetcherWithTimeout({ fetcher, record, now, force: forced });
+        if (result.type === 'timeout') {
           throw new ConnectedServiceQuotaFetchError('Native usage request timed out', { quotaFetchErrorCode: 'network' });
         }
-        const snapshot = result?.snapshot;
+        const snapshot = result.snapshot;
         if (!snapshot) {
           this.nativeQuotaByServiceId.set(serviceId, { nextReadAt: now + this.discoveryIntervalMs });
           continue;
@@ -4436,7 +4447,7 @@ export class ConnectedServiceQuotasCoordinator {
           nextReadAt: now + Math.max(snapshot.staleAfterMs, fetcher.pollPolicy?.minPollIntervalMs ?? 0),
         });
       } catch (error) {
-        this.applyFailureBackoff({ now, key: failureKey, retryAfterMs: readQuotaRetryAfterMs(error) });
+        this.applyFailureBackoff({ now: this.now(), key: failureKey, retryAfterMs: readQuotaRetryAfterMs(error) });
         logger.infoFile('[ConnectedServices] Native account usage unavailable', {
           serviceId,
           code: error instanceof ConnectedServiceQuotaFetchError ? error.quotaFetchErrorCode : 'network',

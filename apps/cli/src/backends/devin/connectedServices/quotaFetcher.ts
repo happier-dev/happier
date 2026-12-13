@@ -240,7 +240,7 @@ export function createDevinQuotaFetcher(host: ConnectedServiceQuotaFetcherHostPa
         }
         throw new ConnectedServiceQuotaFetchError(`Devin user status failed (${response.status})`, {
           status: response.status, quotaFetchErrorCode: 'provider_backoff',
-          retryAfterMs: parseRetryAfterHeader(response.headers.get('retry-after'), { nowMs: now }).retryAfterMs,
+          retryAfterMs: parseRetryAfterHeader(response.headers.get('retry-after'), { nowMs: Date.now() }).retryAfterMs,
         });
       }
       let snapshot: ConnectedServiceQuotaSnapshotV1 | null;

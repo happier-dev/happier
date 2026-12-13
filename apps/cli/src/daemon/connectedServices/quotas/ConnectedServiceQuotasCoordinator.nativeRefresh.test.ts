@@ -18,14 +18,18 @@ describe('native account usage collection', () => {
     await writeFile(join(data, 'credentials.toml'), 'windsurf_api_key = "devin-session-token$fixture"');
     let allowed = false;
     let rejectPendingList = false;
-    let rejectUntil = 0;
+    let rateLimitResponseDelayMs = 0;
     let subject = 'devin-user';
     let now = Date.now();
     const credentials = { token: 'test', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
     const published: ProviderAccountUsageSnapshotV1[] = [];
     let pending: string[] = [];
     const network = vi.fn(async () => {
-      if (now < rejectUntil) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+      if (rateLimitResponseDelayMs > 0) {
+        now += rateLimitResponseDelayMs;
+        rateLimitResponseDelayMs = 0;
+        return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+      }
       return Response.json({
         userStatus: { userId: subject, planStatus: { dailyQuotaRemainingPercent: 80, dailyQuotaResetAtUnix: 1_795_939_200 } },
       });
@@ -91,19 +95,33 @@ describe('native account usage collection', () => {
       await persistence.flush(1000);
       expect(published[2]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
 
-      rejectUntil = now + 61_000;
+      rateLimitResponseDelayMs = 10_000;
       now += 1_000;
       coordinator.requestNativeUsageRefresh();
       await coordinator.tickOnce();
-      now += 1_000;
+      const callsAfterRateLimit = network.mock.calls.length;
+      const backoffEndsAt = now + 60_000;
+      now = backoffEndsAt - 1;
       coordinator.requestNativeUsageRefresh();
       await coordinator.tickOnce();
-      await persistence.flush(1000);
-      expect(published).toHaveLength(3);
-      now = rejectUntil;
+      expect(network).toHaveBeenCalledTimes(callsAfterRateLimit);
+      now = backoffEndsAt;
       await coordinator.tickOnce();
       await persistence.flush(1000);
+      expect(network).toHaveBeenCalledTimes(callsAfterRateLimit + 1);
       expect(published[3]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
+
+      await rm(join(data, 'credentials.toml'));
+      now += 1_000;
+      coordinator.requestNativeUsageRefresh();
+      await coordinator.tickOnce();
+      expect(network).toHaveBeenCalledTimes(callsAfterRateLimit + 1);
+      await writeFile(join(data, 'credentials.toml'), 'windsurf_api_key = "devin-session-token$fixture"');
+      now += 1_000;
+      coordinator.requestNativeUsageRefresh();
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      expect(published[4]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
 
       const lastSameSubject = now;
       subject = 'other-devin-user';
@@ -111,10 +129,10 @@ describe('native account usage collection', () => {
       coordinator.requestNativeUsageRefresh();
       await coordinator.tickOnce();
       await persistence.flush(1000);
-      expect(published[4]?.recordId).not.toBe(first.recordId);
-      expect(published[4]?.recordKey.accountSubjectId).toBe(subject);
+      expect(published[5]?.recordId).not.toBe(first.recordId);
+      expect(published[5]?.recordKey.accountSubjectId).toBe(subject);
       expect(published.filter(({ recordId }) => recordId === first.recordId).map(({ fetchedAtMs }) => fetchedAtMs))
-        .toEqual([first.fetchedAtMs, first.fetchedAtMs + 1_000, first.fetchedAtMs + 3_000, lastSameSubject]);
+        .toEqual([first.fetchedAtMs, first.fetchedAtMs + 1_000, first.fetchedAtMs + 3_000, backoffEndsAt, lastSameSubject]);
     } finally {
       coordinator.dispose();
       persistence.dispose();
