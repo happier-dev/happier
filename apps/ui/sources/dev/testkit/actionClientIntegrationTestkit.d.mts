@@ -190,6 +190,28 @@ export function createUiTeamSharedSecretReference(teamId: string,
     content: Extract<import('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1').SavedSecretResourceContentV1, { v: 2 }>,
 ): Promise<Readonly<{ resourceRef: string; revision: number }>>;
 
+type UiVoiceAgentAddress = Readonly<{ sessionId: string; voiceAgentId: string }>;
+type UiVoiceAgentTurn = UiVoiceAgentAddress & Readonly<{ userText: string }>;
+type UiDaemonVoiceAgent = Readonly<{
+    start(params: Readonly<{
+        sessionId: string;
+        agentId: string;
+        chatModelId: string;
+        commitModelId: string;
+        permissionIntent: import('@happier-dev/agents').PermissionIntent;
+        retentionPolicy: 'resumable';
+        idleTtlSeconds: number;
+        initialContext: string;
+        verbosity: 'short';
+        existingRunId?: string;
+    }>): Promise<Readonly<{ voiceAgentId: string }>>;
+    sendTurn(params: UiVoiceAgentTurn): Promise<Readonly<{ assistantText: string }>>;
+    startTurnStream(params: UiVoiceAgentTurn): Promise<Readonly<{ streamId: string }>>;
+    cancelTurnStream(params: UiVoiceAgentAddress & Readonly<{ streamId: string }>): Promise<Readonly<{ ok: true }>>;
+    commit(params: UiVoiceAgentAddress & Readonly<{ kind: 'session_instruction'; maxChars: number }>): Promise<Readonly<{ commitText: string }>>;
+    stop(params: UiVoiceAgentAddress): Promise<Readonly<{ ok: true }>>;
+}>;
+
 export function connectUiActionClient(params: Readonly<{
     serverUrl: string;
     publicEndpoint?: string;
@@ -204,6 +226,7 @@ export function connectUiActionClient(params: Readonly<{
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;
+    openDaemonVoiceAgent(): Promise<UiDaemonVoiceAgent>;
     isAccountReady(): boolean;
     waitForConnectedAccountProfile(ref: import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef): Promise<void>;
     waitForPluginAccountAvailability(): Promise<void>;

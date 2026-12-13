@@ -285,8 +285,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     const parent = await startSignedVoiceParent(run.testDir('voice-agent-signed-parent-control'));
     const ui = await connectUiSignedInActionClient({ ...parent.personActionConnection, accountSecret: parent.auth.accountSigningSeed });
     try {
-      const { getActiveServerAccountScope } = await import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope');
-      expect(getActiveServerAccountScope()).toMatchObject({ serverId: ui.serverId });
+      await ui.openDaemonVoiceAgent();
       await completeOrdinaryVoiceParentTurn(ui, parent);
       expect(await fetchAllMessages(parent.serverBaseUrl, parent.auth.token, parent.sessionId)).not.toHaveLength(0);
     } finally {
@@ -299,13 +298,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     const { sessionId, auth, serverBaseUrl, fakeLogPath } = parent;
     const ui = await connectUiSignedInActionClient({ ...parent.personActionConnection, accountSecret: auth.accountSigningSeed });
     try {
-      const [{ DaemonVoiceAgentClient }, { getActiveServerAccountScope }] = await Promise.all([
-        import('../../../../apps/ui/sources/voice/agent/daemonVoiceAgentClient'),
-        import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
-      ]);
-      const scope = getActiveServerAccountScope();
-      if (!scope) throw new Error('Voice requires the signed-in Account scope');
-      const voice = new DaemonVoiceAgentClient(scope);
+      const voice = await ui.openDaemonVoiceAgent();
       await completeOrdinaryVoiceParentTurn(ui, parent);
       const before = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
       const voiceStart = { sessionId, agentId: 'claude', permissionIntent: 'read-only', retentionPolicy: 'resumable',

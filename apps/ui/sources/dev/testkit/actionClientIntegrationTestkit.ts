@@ -356,6 +356,12 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         { serverId, effectId, turnOrigin: 'person' });
                 } finally { voiceSession.resetVoiceSessionStoreForTests(); }
             },
+            async openDaemonVoiceAgent() {
+                const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
+                const scope = getActiveServerAccountScope();
+                if (!scope || scope.serverId !== serverId) throw new Error('Voice requires the signed-in Home Account');
+                return new DaemonVoiceAgentClient(scope);
+            },
             isAccountReady: () => Boolean(getActiveServerAccountScope()),
             async waitForConnectedAccountProfile(ref: QualifiedConnectedAccountRef): Promise<void> {
                 const lifetime = captureActiveServerAccountScopeLifetime();
