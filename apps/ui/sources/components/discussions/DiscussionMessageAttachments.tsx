@@ -28,7 +28,8 @@ import { readDiscussionAttachmentImageNumbers } from './discussionTimelineProjec
 /** The Discussion's exact attachment read, bound once per thread. */
 export type DiscussionAttachmentReader = Readonly<{
   repository: DiscussionRepository;
-  client: Pick<ReturnType<typeof createDiscussionClient>, 'readAttachment'>;
+  client: Pick<ReturnType<typeof createDiscussionClient>, 'readAttachment'>
+    & Partial<Pick<ReturnType<typeof createDiscussionClient>, 'readAttachmentBytes'>>;
   discussionId: string;
 }>;
 

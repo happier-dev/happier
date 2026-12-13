@@ -6712,6 +6712,58 @@ export async function readArtifactViewThroughAction(
   }, 'artifact.get');
 }
 
+/**
+ * Admit `discussion.attachment.read` through the canonical UI Action executor before executing
+ * the direct binary preview read on the same captured Account lifetime.
+ */
+export async function executeAdmittedDiscussionAttachmentDirectRead<TResult>(
+  input: Readonly<{ discussionId: string; messageId: string; blobId: string; throughSeq?: number }>,
+  scope: Readonly<{ serverId: string; accountId: string }>,
+  signal: AbortSignal | undefined,
+  read: (account: LazyActionAccountContext) => Promise<TResult>,
+): Promise<
+  | Readonly<{ kind: 'read'; value: TResult }>
+  | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>
+  | Readonly<{ kind: 'fallback' }>
+> {
+  if (readPreCaptureDemoExecutor() || getCurrentAuth()?.credentialAuthorityKind === 'api_token') {
+    return { kind: 'fallback' };
+  }
+  try {
+    return await withDefaultActionExecuteContext({}, {
+      serverId: scope.serverId,
+      expectedAccountId: scope.accountId,
+      ...(signal ? { signal } : {}),
+    }, async (executor, account) => {
+      const capturedContext: ActionExecutorContext = {
+        surface: 'ui',
+        serverId: scope.serverId,
+        ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
+        runtimeAccountId: account.accountId,
+        ...(signal ? { signal } : {}),
+      };
+      const prepared = await executor.prepare('discussion.attachment.read', input, capturedContext);
+      account.assertCurrent();
+      throwIfAborted(signal);
+      if (prepared.kind === 'settled') return { kind: 'settled' as const, result: prepared.result };
+      const value = await read(account);
+      account.assertCurrent();
+      throwIfAborted(signal);
+      return { kind: 'read' as const, value };
+    }, 'discussion.attachment.read');
+  } catch (error) {
+    const failure = isActionAccountScopeChangedError(error)
+      ? { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }
+      : error instanceof AccountStorageCurrentnessUnavailableError
+        ? { ok: false as const, errorCode: error.code, error: error.message }
+      : error instanceof ActionAdmissionHomeUnreachableError
+        ? { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' }
+      : null;
+    if (failure) return { kind: 'settled', result: failure };
+    throw error;
+  }
+}
+
 /** Trusted native main-to-presenter continuation. The original Action already passed admission. */
 export async function executeAdmittedDesktopAppWindowAction(
   actionId: ActionId,

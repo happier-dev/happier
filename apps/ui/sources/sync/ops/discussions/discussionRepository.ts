@@ -1463,7 +1463,7 @@ export function createDiscussionRepository(options: Readonly<{
         const thread = snapshot.threads[discussionId];
         const summary = thread?.summary;
         if (context && thread && summary && context.encryptionMode === summary.encryptionMode && context.dataEncryptionKey === summary.dataEncryptionKey
-            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch' || code === 'reaction_content_mode_mismatch')) {
+            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch' || code === 'reaction_content_mode_mismatch' || code === 'binary_account_mode_mismatch')) {
             updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
         }
     };
@@ -1898,8 +1898,13 @@ export function createDiscussionRepository(options: Readonly<{
             return {
                 isCurrent: () => isCurrentOperation(operation),
                 observeFailure(errorCode: string) {
-                    if (!isCurrentOperation(operation) || !isExplicitAccessLoss(errorCode)) return;
-                    purgeDiscussion(discussionId, errorCode);
+                    if (!isCurrentOperation(operation)) return;
+                    if (isExplicitAccessLoss(errorCode)) {
+                        purgeDiscussion(discussionId, errorCode);
+                        return;
+                    }
+                    const summary = snapshot.threads[discussionId]?.summary;
+                    if (summary) invalidateMutationKeyContext(discussionId, summary, errorCode);
                 },
             };
         },

@@ -1,7 +1,8 @@
 import * as React from 'react';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { StoredAttachmentPayloadV1Schema, readAttachmentPayloadFilesV1, type StoredAttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
-import type { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
+import type { createDiscussionClient, DiscussionMutationKeyContext } from '@/sync/api/discussions/discussionActions';
 import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { decodeBase64 } from '@/encryption/base64';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
@@ -10,7 +11,8 @@ import { readRegisteredDiscussionRepository, subscribeRegisteredDiscussionReposi
 
 type ResourceInput = Readonly<{
     repository: DiscussionRepository;
-    client: Pick<ReturnType<typeof createDiscussionClient>, 'readAttachment'>;
+    client: Pick<ReturnType<typeof createDiscussionClient>, 'readAttachment'>
+        & Partial<Pick<ReturnType<typeof createDiscussionClient>, 'readAttachmentBytes'>>;
     discussionId: string;
     messageId: string;
     throughSeq?: number;
@@ -25,6 +27,27 @@ export type DiscussionAttachmentPreviewInput = ResourceInput & Readonly<{
 function cryptoBasis(input: Pick<ResourceInput, 'repository' | 'discussionId'>): string | null {
     const summary = input.repository.getSnapshot().threads[input.discussionId]?.summary;
     return summary?.keyReadiness ? JSON.stringify([summary.encryptionMode, summary.dataEncryptionKey, summary.keyReadiness]) : null;
+}
+
+/** Reuse the already-admitted Discussion key context and verified message reference when both are loaded. */
+function resolveDirectAttachmentRead(
+    input: ResourceInput,
+    reference: BinaryBlobReferenceV1,
+): Readonly<{ keyContext: DiscussionMutationKeyContext; reference: BinaryBlobReferenceV1 }> | null {
+    const thread = input.repository.getSnapshot().threads[input.discussionId];
+    const summary = thread?.summary;
+    if (!summary || summary.id !== input.discussionId || !summary.keyReadiness) return null;
+    if (summary.encryptionMode === 'plain' ? summary.dataEncryptionKey !== null : summary.dataEncryptionKey === null) return null;
+    const message = thread.messages.find(row => row.id === input.messageId && row.discussionId === input.discussionId)
+        ?? (summary.firstMessage?.id === input.messageId && summary.firstMessage.discussionId === input.discussionId
+            ? summary.firstMessage : undefined);
+    if (!message || message.content === null) return null;
+    if (input.throughSeq !== undefined && message.seq > input.throughSeq) return null;
+    const verified = readDiscussionAttachmentReferencesV1(message.content).find(file => file.blobId === reference.blobId);
+    if (!verified || verified.sha256 !== reference.sha256 || verified.sizeBytes !== reference.sizeBytes || verified.mime !== reference.mime) {
+        return null;
+    }
+    return { keyContext: summary, reference: verified };
 }
 
 function captureResource(input: ResourceInput) {
@@ -52,6 +75,25 @@ function captureResource(input: ResourceInput) {
     const readBytes = async (reference: BinaryBlobReferenceV1, signal: AbortSignal) => {
         assertCurrent(signal);
         try {
+            const direct = input.client.readAttachmentBytes ? resolveDirectAttachmentRead(input, reference) : null;
+            if (direct && input.client.readAttachmentBytes) {
+                const result = await input.client.readAttachmentBytes({
+                    discussionId: input.discussionId,
+                    messageId: input.messageId,
+                    reference: direct.reference,
+                    keyContext: direct.keyContext,
+                    ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }),
+                }, signal);
+                if (result.kind !== 'succeeded') throw Object.assign(new Error('Discussion attachment is unavailable'), {
+                    code: result.kind === 'failed' ? result.errorCode : 'discussion_content_unavailable' });
+                assertCurrent(signal);
+                const value = result.value;
+                if ('removedByAccountId' in value) throw Object.assign(new Error('Discussion attachment was removed'), { code: 'discussion_attachment_removed' });
+                if (value.blobId !== reference.blobId || value.sha256 !== reference.sha256 || value.sizeBytes !== reference.sizeBytes || value.mime !== reference.mime) {
+                    throw Object.assign(new Error('Discussion attachment identity changed'), { code: 'discussion_content_unavailable' });
+                }
+                return value.bytes;
+            }
             const result = await input.client.readAttachment({ discussionId: input.discussionId, messageId: input.messageId,
                 blobId: reference.blobId, ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }) }, signal);
             if (result.kind !== 'succeeded') throw Object.assign(new Error('Discussion attachment is unavailable'), {

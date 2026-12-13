@@ -54,9 +54,11 @@ import { DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema
 import { DiscussionAttentionResultV1Schema, type DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSettingsResponseV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
-import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from '@happier-dev/protocol/discussions/attachments';
+import { BinaryBlobReferenceV1Schema, type BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema, type DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
+import { readScopedAccountEncryption, readScopedAccountEncryptionIdentity } from '@/sync/encryption/scopedAccountEncryption';
 import { createBinaryContentEncryption, openBinaryContent } from '@/sync/encryption/binaryContent';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
 import { requestDiscussionHttp } from './discussionHttp';
@@ -646,6 +648,16 @@ export async function readHomeCollaborationAvailability(serverId: string): Promi
     })?.state === 'enabled');
 }
 
+async function resolveAccountContextEncryption(account: LazyActionAccountContext): Promise<Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null> {
+    account.assertCurrent();
+    const scopedIdentity = readScopedAccountEncryptionIdentity(account.serverId, account.credentials);
+    const scopedEncryption = scopedIdentity?.mode === 'e2ee' ? readScopedAccountEncryption(account.serverId) : null;
+    if (scopedEncryption) return scopedEncryption;
+    const { encryption } = await account.resolveAccountEncryption();
+    account.assertCurrent();
+    return encryption;
+}
+
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
     args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
@@ -656,12 +668,7 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
             resolveEncryption: async () => (await account.resolveAccountEncryption(args.signal)).encryption }),
-        resolveEncryption: async () => {
-            account.assertCurrent();
-            const { encryption } = await account.resolveAccountEncryption();
-            account.assertCurrent();
-            return encryption;
-        },
+        resolveEncryption: () => resolveAccountContextEncryption(account),
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             let ownerContentPublicKeyFingerprint: string | undefined;
@@ -840,6 +847,68 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
     }
 }
 
+export type DiscussionAttachmentDirectReadInput = Readonly<{
+    discussionId: string;
+    messageId: string;
+    reference: BinaryBlobReferenceV1;
+    keyContext: DiscussionMutationKeyContext;
+    throughSeq?: number;
+}>;
+
+export type DiscussionAttachmentDirectReadResult =
+    | Readonly<BinaryBlobReferenceV1 & { bytes: Uint8Array }>
+    | DiscussionAttachmentRemovedV1;
+
+/**
+ * Direct binary read for an already-opened Discussion message: reuses the Discussion's admitted
+ * key context and the message's verified attachment reference so previews perform one authenticated
+ * attachment fetch and return raw bytes without re-fetching summary/message or Base64 round-tripping.
+ */
+async function readDiscussionAttachmentBytes(
+    options: AdapterOptions,
+    input: DiscussionAttachmentDirectReadInput,
+    signal?: AbortSignal,
+): Promise<DiscussionClientOutcome<DiscussionAttachmentDirectReadResult>> {
+    if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+    try {
+        const assertCurrent = () => { signal?.throwIfAborted(); options.assertCurrent?.(); };
+        assertCurrent();
+        const { keyContext } = input;
+        const keyUsable = keyContext.id === input.discussionId && keyContext.keyReadiness
+            && (keyContext.encryptionMode === 'plain'
+                ? keyContext.dataEncryptionKey === null && !keyContext.taskKey
+                : keyContext.dataEncryptionKey !== null || Boolean(keyContext.taskKey));
+        if (!keyUsable) return { kind: 'failed', errorCode: 'discussion_content_unavailable' };
+        const reference = BinaryBlobReferenceV1Schema.parse(input.reference);
+        const ids = DiscussionAttachmentReadInputV1Schema.parse({
+            discussionId: input.discussionId,
+            messageId: input.messageId,
+            blobId: reference.blobId,
+            ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }),
+        });
+        const stored = await readDiscussionAttachmentStoredContent({ ...ids, request: options.request, assertCurrent }, signal);
+        if ('removedByAccountId' in stored) return { kind: 'succeeded', value: stored };
+        const key = await resourceKey(options, keyContext);
+        if (!key) return { kind: 'failed', errorCode: 'discussion_content_unavailable' };
+        const bytes = await openBinaryContent({
+            reference,
+            content: stored.content,
+            mode: key.mode,
+            encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null,
+        });
+        assertCurrent();
+        return { kind: 'succeeded', value: { ...reference, bytes } };
+    } catch (error) {
+        return {
+            kind: 'failed',
+            errorCode: signal?.aborted || isDataKeyOpeningCancelled(error) ? 'canceled'
+                : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
+                : 'outcome_unknown',
+        };
+    }
+}
+
 type DiscussionApprovalCallbacks<T> = Readonly<{
     onPending: (continuation: ActionApprovalContinuation) => void;
     onSettled: (outcome: DiscussionClientOutcome<T>) => void;
@@ -951,8 +1020,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             const result = await read({ ...options, encryption: null,
                 assertCurrent: () => captured.assertCurrent(),
                 request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => captured.request(path, init, { retry: 'none' }), captured.request),
-                resolveEncryption: async () => { captured.assertCurrent(); const value = await captured.resolveAccountEncryption();
-                    captured.assertCurrent(); return value.encryption; } });
+                resolveEncryption: () => resolveAccountContextEncryption(captured) });
             captured.assertCurrent();
             return result;
         } catch (error) {
@@ -990,6 +1058,54 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         read: (discussionId: string, input: Omit<DiscussionActionInputV1ById['discussion.read'], 'discussionId'> = {}, signal?: AbortSignal):
             Promise<DiscussionClientOutcome<DiscussionReadResultV1>> => run('discussion.read', { discussionId, ...input }, signal),
         readAttachment: (input: DiscussionActionInputV1ById['discussion.attachment.read'], signal?: AbortSignal) => run('discussion.attachment.read', input, signal),
+        readAttachmentBytes: async (input: DiscussionAttachmentDirectReadInput, signal?: AbortSignal):
+            Promise<DiscussionClientOutcome<DiscussionAttachmentDirectReadResult>> => {
+            if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+            const actionInput = {
+                discussionId: input.discussionId,
+                messageId: input.messageId,
+                blobId: input.reference.blobId,
+                ...(input.throughSeq === undefined ? {} : { throughSeq: input.throughSeq }),
+            };
+            const { executeAdmittedDiscussionAttachmentDirectRead } = await import('@/sync/ops/actions/defaultActionExecutor');
+            try {
+                const admitted = await executeAdmittedDiscussionAttachmentDirectRead(actionInput, options.scope, signal, async account => {
+                    const availability = await readHomeCollaborationAvailability(account.serverId);
+                    account.assertCurrent();
+                    return readDiscussionAttachmentBytes({
+                        scope: options.scope,
+                        serverIdentityId: account.serverIdentityId,
+                        availability,
+                        encryption: null,
+                        assertCurrent: () => account.assertCurrent(),
+                        request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' }), account.request),
+                        resolveEncryption: () => resolveAccountContextEncryption(account),
+                    }, input, signal);
+                });
+                if (admitted.kind === 'read') return admitted.value;
+                if (admitted.kind === 'fallback') {
+                    const fallback = await run('discussion.attachment.read', actionInput, signal);
+                    if (fallback.kind !== 'succeeded') return fallback;
+                    if ('removedByAccountId' in fallback.value) return { kind: 'succeeded', value: fallback.value };
+                    const { bytesBase64, ...reference } = fallback.value;
+                    return { kind: 'succeeded', value: { ...reference, bytes: decodeBase64(bytesBase64) } };
+                }
+                if (!admitted.result.ok) return discussionClientFailure(admitted.result.errorCode, admitted.result);
+                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(admitted.result.result);
+                if (approval.success) {
+                    return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
+                }
+                return { kind: 'failed', errorCode: 'outcome_unknown' };
+            } catch (error) {
+                return {
+                    kind: 'failed',
+                    errorCode: signal?.aborted ? 'canceled'
+                        : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+                        : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
+                        : 'outcome_unknown',
+                };
+            }
+        },
         removeAttachment: (input: DiscussionActionInputV1ById['discussion.attachment.remove'], signal?: AbortSignal) => run('discussion.attachment.remove', input, signal),
         create: async (input: Omit<DiscussionActionInputV1ById['discussion.create'], 'firstMessage' | 'participants' | 'attachmentSources'> & {
             messageLocalId: string; content: DiscussionActionInputV1ById['discussion.post']['content']; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[];
