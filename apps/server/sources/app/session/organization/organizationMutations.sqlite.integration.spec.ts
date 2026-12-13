@@ -16,10 +16,13 @@ import {
     SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
     SessionOrganizationChangeHintSchema,
 } from "@happier-dev/protocol/changes";
+import { SessionArchiveActionResultV1Schema } from "@happier-dev/protocol/sessions/control/contract";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
+import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
+import { executeSessionSectionActionV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getAccountStoredContentV3SocketRoom } from "@/app/api/socketRooms";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { db } from "@/storage/db";
@@ -220,6 +223,40 @@ describe("session organization mutations on SQLite", () => {
         } finally { await app.close(); }
     });
 
+    it("moves a branch that fits at depth eight and refuses the same branch at depth nine", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const createFolder = (key: string, parentKey: string | null) => db.sessionOrganizationFolder.create({
+            data: { accountId: account.id, folderKey: key, folderHash: hashSessionOrganizationKey(key),
+                parentKey, parentHash: parentKey === null ? null : hashSessionOrganizationKey(parentKey) },
+        });
+        const chain = [await createFolder("level-1", null)];
+        for (let level = 2; level <= 7; level++) {
+            chain.push(await createFolder(`level-${level}`, chain.at(-1)!.folderKey));
+        }
+        const branch = await createFolder("branch", null);
+        const child = await createFolder("child", branch.folderKey);
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        try {
+            const move = (parent: (typeof chain)[number], folderId: string | null = branch.id) => app.inject({
+                method: "POST", url: "/v2/session-organization/folders", headers: { "x-test-user-id": account.id },
+                payload: { ...(folderId === null ? {} : { folderId }), folderKey: branch.folderKey, parentFolderId: parent.id,
+                    parentFolderKey: parent.folderKey, sortKey: null, display: null },
+            });
+            const allowed = await move(chain[5]!);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            for (const refused of [await move(chain[6]!), await move(chain[6]!, null), await move(child)]) {
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toMatchObject({ error: "invalid-parent-folder" });
+            }
+            expect(await db.sessionOrganizationFolder.findUnique({ where: { id: branch.id } }))
+                .toMatchObject({ parentKey: chain[5]!.folderKey });
+            expect(await db.sessionOrganizationFolder.findUnique({ where: { id: child.id } }))
+                .toMatchObject({ parentKey: branch.folderKey });
+        } finally { await app.close(); }
+    });
+
     it.each([false, true])("removes only the named folder through HTTP, preserving descendants (nested=%s)", async (nested) => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const createFolder = async (key: string, parentKey: string | null) => await db.sessionOrganizationFolder.create({
@@ -243,6 +280,7 @@ describe("session organization mutations on SQLite", () => {
         }));
         const app = createAuthenticatedTestApp();
         registerSessionOrganizationRoutes(app);
+        registerSessionArchiveRoutes(app);
         await app.ready();
         const headers = { "x-test-user-id": account.id };
         const url = `/v2/session-organization/folders/${removed.id}`;
@@ -300,6 +338,34 @@ describe("session organization mutations on SQLite", () => {
                 deletedFolderIds: [], assignmentTargetFolderId: null, affectedAssignmentCount: 0,
             });
             await expect(db.sessionOrganizationCheckpoint.findUnique({ where: { accountId: account.id } })).resolves.toEqual(checkpoint);
+            if (!nested) return;
+            db.$transaction = originalTransaction;
+
+            const unexpectedWrite = () => { throw new Error("Folder archive should only write Session archive transitions"); };
+            const archive = await executeSessionSectionActionV1("session.folders.archive", { folderId: child.id }, {
+                assertCurrent: () => {}, allocateFolderId: unexpectedWrite, upsertFolder: unexpectedWrite,
+                deleteFolder: unexpectedWrite, setAssignments: unexpectedWrite,
+                readSnapshot: async request => {
+                    const query = new URLSearchParams({ includeFolders: String(request.includeFolders ?? true),
+                        includeTags: "false", includeLabels: "false" });
+                    if (request.folderIds?.length) query.set("folderIds", request.folderIds.join(","));
+                    const response = await app.inject({ method: "GET", headers, url: `/v2/session-organization?${query}` });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(response.json());
+                    return { ...snapshot, folders: snapshot.folders.map(folder => ({ ...folder,
+                        displayState: { status: "available" as const, value: null },
+                    })) };
+                },
+                archiveSession: async sessionId => {
+                    const response = await app.inject({ method: "POST", headers, url: `/v2/sessions/${sessionId}/archive` });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { ok: true, result: SessionArchiveActionResultV1Schema.parse({ ...response.json(), sessionId }) };
+                },
+            });
+            expect(archive).toEqual({ archivedSessionIds: expect.arrayContaining([sessions[1]!.id, sessions[2]!.id]),
+                failures: [], unknownSessionIds: [] });
+            const archived = await db.session.findMany({ where: { accountId: account.id, archivedAt: { not: null } }, select: { id: true } });
+            expect(archived.map(({ id }) => id).sort()).toEqual([sessions[1]!.id, sessions[2]!.id].sort());
         } finally {
             db.$transaction = originalTransaction;
             await app.close();

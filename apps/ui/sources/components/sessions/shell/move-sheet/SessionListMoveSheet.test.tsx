@@ -47,7 +47,7 @@ describe('SessionListMoveSheet runtime destinations', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const item = { kind: 'session', scope, address: { serverId: 'home', sessionId: 'session' } } as const;
         runtime.registerSource({ id: 'source', scope, getItem: () => item, isCurrent: () => true });
-        const allowed = () => ({ status: 'allowed' as const, effect: { actionId: 'session.section.set', input: {}, preview: { verb: 'Move', target: 'Section' } } });
+        const allowed = () => ({ status: 'allowed' as const, effect: { actionId: 'session.folder.set', input: {}, preview: { verb: 'Move', target: 'Section' } } });
         runtime.registerTarget({ id: 'pane', scope, acceptedKinds: ['session'], getBounds: () => null,
             listDestinations: () => [{ destination: { zone: 'center' }, label: 'Open here as a tab' }],
             resolve: allowed, execute: async () => ({ status: 'applied' }) });

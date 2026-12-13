@@ -828,7 +828,6 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
     const validParentChange = await validateSessionOrganizationFolderParentChange({
         tx,
         accountId: params.accountId,
-        folderId: params.request.folderId,
         folderKey: params.request.folderKey,
         parentFolderKey: params.request.parentFolderKey,
     });

@@ -158,14 +158,15 @@ import {
     type SessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
 import { randomUUID } from '@/platform/randomUUID';
-import { confirmSessionSectionRemoval, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
+import { confirmSessionFolderArchive, confirmSessionSectionRemoval, presentSessionSectionArchiveOutcome, readSessionFolderMemberNames, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
+import { compareSessionFolderWorkspaceRefs, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
+import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import {
@@ -894,7 +895,6 @@ export function useSessionListViewStateFromPaneState(
         memberHomes: searchCorpus.homes,
     }), [organizationListViewState.orderItemAddressByItemKey, searchCorpus]);
     const { setSessionListGroupOrderV1, setSessionWorkspaceOrderV1 } = useSessionListOrganizationWriters({
-        availableSessionFoldersV1,
         orderItemAddressByItemKey,
     });
     // The transcript provider request is bound to one exact Home. Passing the admitted
@@ -1829,8 +1829,8 @@ export function useSessionListViewStateFromPaneState(
         // New section… is named in place, then files the row on its own captured Home, as one continuation.
         void requestNewSection(serverId, async (name) => {
             const scope = await getAvailableOrganizationMutationScope(serverId);
-            const created = await writeSessionSectionDefinition({ scope, actionId: 'session.sections.create', input: { name } });
-            const sectionId = (created as { section?: { sectionId?: unknown } } | null)?.section?.sectionId;
+            const created = await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create', input: { name } });
+            const sectionId = (created as { folder?: { folderId?: unknown } } | null)?.folder?.folderId;
             if (typeof sectionId !== 'string') return false;
             // The section exists now: a failed filing says so once, and Enter never creates it twice.
             runOrganizationMutation(() => writeSessionOrganizationFolderAssignment({ scope, sessionId: item.sessionId, folderId: sectionId }));
@@ -1914,21 +1914,25 @@ export function useSessionListViewStateFromPaneState(
     const sectionGroupKeysWithRowsSignature = React.useMemo(() => {
         const keys = new Set<string>();
         for (const item of renderedListItems) {
-            if (item.type === 'session' && item.groupKind === 'folder' && item.groupKey) keys.add(item.groupKey);
+            if (item.type === 'session' && item.groupKind === 'folder' && item.folderId && item.serverId) {
+                keys.add(buildSessionSectionGroupKey({ serverId: item.serverId, sectionId: item.folderId }));
+            }
         }
         return [...keys].sort().join('\n');
     }, [renderedListItems]);
     const sectionFactsByGroupKey = React.useMemo(() => {
-        const withRows = new Set(sectionGroupKeysWithRowsSignature.split('\n'));
-        return new Map(organizationListViewState.sections.map((section) => {
-            const members = organizationListViewState.sectionMemberSessionKeysBySectionKey[
-                buildSessionOrganizationServerKey(section.address.serverId, section.address.sectionId)];
+        const sections = organizationListViewState.sections;
+        const membership = projectSessionFolderSubtreeMembership(sections,
+            organizationListViewState.sectionMemberSessionKeysBySectionKey,
+            new Set(sectionGroupKeysWithRowsSignature.split('\n')));
+        return new Map(sections.map((section) => {
             const complete = organizationListViewState.sectionMembershipCompleteByServerId[section.address.serverId] === true;
             const groupKey = buildSessionSectionGroupKey(section.address);
+            const subtree = membership.get(groupKey);
             return [groupKey, {
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
-                ...(complete && members ? { memberCount: members.length } : {}),
-                hasRowsInView: withRows.has(groupKey),
+                ...(complete ? { memberCount: subtree?.count ?? 0 } : {}),
+                hasRowsInView: subtree?.hasVisibleMembers ?? false,
             }] as const;
         }));
     }, [organizationListViewState.sectionMemberSessionKeysBySectionKey,
@@ -1947,23 +1951,37 @@ export function useSessionListViewStateFromPaneState(
         await requestNewSection(serverId ?? null, async (name) => {
             await writeSessionSectionDefinition({
                 scope: await getAvailableOrganizationMutationScope(serverId),
-                actionId: 'session.sections.create',
+                actionId: 'session.folders.create',
                 input: { name },
             });
             return true;
         });
     }, [getAvailableOrganizationMutationScope, requestNewSection]);
     const handleAddFolderToWorkspace = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
-        await handleCreateSection(item.serverId ?? item.workspace?.serverId);
-    }, [handleCreateSection]);
+        const project = item.folderId ? null : item.projectKey ? {
+            t: 'workspaceRef' as const, serverId: item.projectKey.serverId, workspaceRefId: item.projectKey.projectKey,
+        } : resolveDurableWorkspaceRefForSessionListHeader(item);
+        const serverId = item.serverId ?? project?.serverId ?? item.workspace?.serverId;
+        if (!serverId || (!project && !item.folderId)) return;
+        const scope = await getAvailableOrganizationMutationScope(serverId);
+        const name = await requestSessionSectionName(null, 'folder');
+        if (!name) return;
+        runOrganizationMutation(async () => {
+            await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create',
+                input: item.folderId ? { name, parentId: item.folderId } : { name, project } });
+        });
+    }, [getAvailableOrganizationMutationScope, runOrganizationMutation]);
 
     const router = useRouter();
     const handleCreateSessionInSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         if (!captureActiveServerAccountScopeLifetime() || !item.folderId) return;
-        // New session here preselects only the section, as entry context: nothing is stored until the
-        // person writes. Machine, Agent and directory keep their own choices.
+        const workspace = item.folderWorkspace ?? item.workspace;
+        const projectScope = workspace?.t === 'workspaceScope' ? workspace
+            : workspace?.t === 'managedSessions' ? null : item.workspaceScopeHint;
         router.push({ pathname: '/new', params: buildNewSessionLaunchRouteParams({
             draftId: randomUUID(), targetServerId: item.serverId, sectionId: item.folderId,
+            machineId: projectScope?.machineId ?? (workspace?.t === 'managedSessions' ? workspace.machineId : null),
+            directory: projectScope?.rootPath,
         }) } as never);
     }, [router]);
 
@@ -1971,29 +1989,42 @@ export function useSessionListViewStateFromPaneState(
         if (!item.folderId) return;
         const name = await requestSessionSectionName(item.title);
         if (!name) return;
-        writeSectionDefinition(item.serverId, 'session.sections.update', { sectionId: item.folderId, name });
+        writeSectionDefinition(item.serverId, 'session.folders.update', { folderId: item.folderId, name });
     }, [writeSectionDefinition]);
 
     const handleChangeSectionIcon = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>, icon: string) => {
         if (!item.folderId) return;
-        writeSectionDefinition(item.serverId, 'session.sections.update', { sectionId: item.folderId, icon });
+        writeSectionDefinition(item.serverId, 'session.folders.update', { folderId: item.folderId, icon });
     }, [writeSectionDefinition]);
 
     const handleRemoveSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         if (!item.folderId) return;
-        if (!await confirmSessionSectionRemoval(item.title, sectionByGroupKey.get(item.groupKey ?? ''))) return;
-        writeSectionDefinition(item.serverId, 'session.sections.delete', { sectionId: item.folderId });
-    }, [sectionByGroupKey, writeSectionDefinition]);
+        const serverId = item.serverId ?? item.workspace?.serverId;
+        const section = serverId ? sectionByGroupKey.get(buildSessionSectionGroupKey({ serverId, sectionId: item.folderId })) : undefined;
+        const names = serverId ? readSessionFolderMemberNames(serverId,
+            organizationListViewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, item.folderId)]) : [];
+        const projectHeader = section?.project ? renderedListItems.find(row => row.type === 'header'
+            && row.headerKind === 'project' && row.serverId === serverId
+            && (item.projectKey ? row.projectKey?.serverId === item.projectKey.serverId
+                && row.projectKey.projectKey === item.projectKey.projectKey
+                : row.workspace && item.workspace && compareSessionFolderWorkspaceRefs(row.workspace, item.workspace))) : undefined;
+        const projectTitle = projectHeader?.type === 'header' ? projectHeader.title : undefined;
+        if (!await confirmSessionSectionRemoval(item.title, section, organizationListViewState.sections, names, projectTitle)) return;
+        writeSectionDefinition(serverId, 'session.folders.delete', { folderId: item.folderId });
+    }, [organizationListViewState.sectionMemberSessionKeysBySectionKey, organizationListViewState.sections, renderedListItems,
+        sectionByGroupKey, writeSectionDefinition]);
 
-    // Archive all: no confirmation (archive is reversible); it speaks only when some members stayed (P5 §7).
     const handleArchiveSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         const sectionId = item.folderId;
-        if (!sectionId) return;
+        const serverId = item.serverId ?? item.workspace?.serverId;
+        if (!sectionId || !serverId) return;
+        const count = sectionFactsByGroupKey.get(buildSessionSectionGroupKey({ serverId, sectionId }))?.memberCount;
         runOrganizationMutation(async () => {
-            presentSessionSectionArchiveOutcome(await archiveSessionSection({
-                scope: await getAvailableOrganizationMutationScope(item.serverId), sectionId }));
+            const scope = await getAvailableOrganizationMutationScope(serverId);
+            if (!await confirmSessionFolderArchive(item.title, count)) return;
+            presentSessionSectionArchiveOutcome(await archiveSessionSection({ scope, sectionId }));
         });
-    }, [getAvailableOrganizationMutationScope, runOrganizationMutation]);
+    }, [getAvailableOrganizationMutationScope, runOrganizationMutation, sectionFactsByGroupKey]);
 
     const sessionFoldersSignature = React.useMemo(
         () => buildSessionFoldersSignature(availableSessionFoldersV1),
@@ -2083,8 +2114,8 @@ export function useSessionListViewStateFromPaneState(
             onCreate: async () => {
                 let createdSectionId: string | null = null;
                 const created = await requestNewSection(destinationServerId, async (name) => {
-                    const result = await writeSessionSectionDefinition({ scope, actionId: 'session.sections.create', input: { name } });
-                    const sectionId = (result as { section?: { sectionId?: unknown } } | null)?.section?.sectionId;
+                    const result = await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create', input: { name } });
+                    const sectionId = (result as { folder?: { folderId?: unknown } } | null)?.folder?.folderId;
                     createdSectionId = typeof sectionId === 'string' ? sectionId : null;
                     return createdSectionId !== null;
                 });

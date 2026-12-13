@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
@@ -14,7 +14,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
-import { SESSION_FOLDER_SELECTION_ROOT_ID, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionListOption, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import type { SessionServerStartDraftSeed } from './serverStartDraftComposer';
 import type { SessionServerStartDraftRecipe } from './useSessionServerStartDraftRecipe';
 import { SessionPlacementChips } from './placement/SessionPlacementChips';
@@ -131,6 +131,7 @@ function ComposerFields(props: Readonly<{
     seed: SessionServerStartDraftSeed;
     model: SessionServerStartDraftRecipe;
 }>) {
+    const folderAnchorRef = React.useRef<View>(null);
     const { selectedTarget, machineReady, machine, directory, facts, agentTargets, error,
         selection, changeFields, changeField, organization, folderMenuOpen, setFolderMenuOpen, folderOptions,
         retainedFolderId, folderResolved, folderChoosable, showFolder, daemonMergedProjection } = props.model;
@@ -192,37 +193,40 @@ function ComposerFields(props: Readonly<{
             </ItemGroup>
             {/* Where its sessions are listed (the Session organization folder, not the working folder). */}
             {showFolder ? <ItemGroup>
-                {folderChoosable ? (
-                    <DropdownMenu
-                        testID="server-start-draft-folder"
-                        open={folderMenuOpen}
-                        onOpenChange={setFolderMenuOpen}
-                        selectedId={organization.placement.folderId ?? SESSION_FOLDER_SELECTION_ROOT_ID}
-                        itemTrigger={{
-                            title: t('settingsSession.sessionPlacement.title'),
-                            detailFormatter: () => resolveSessionFolderSelectionLabel(retainedFolderId, organization.folderTargets),
-                            subtitleFormatter: () => folderResolved
-                                ? t('settingsSession.sessionPlacement.description')
-                                : t('newSession.recipeComposerFolderRetained'),
-                            // The reason a Folder is kept reads in full, not cut beside its value.
-                            itemProps: { subtitleLines: 0 },
-                        }}
-                        items={folderOptions.map((option) => ({ id: option.id, title: option.label }))}
-                        onSelect={(id) => {
-                            setFolderMenuOpen(false);
-                            organization.setFolderId(folderOptions.find((option) => option.id === id)?.folderId ?? null);
-                        }}
-                    />
-                ) : (
+                <View ref={folderAnchorRef} collapsable={false}>
                     <Item
                         testID="server-start-draft-folder"
                         title={t('settingsSession.sessionPlacement.title')}
                         detail={resolveSessionFolderSelectionLabel(retainedFolderId, organization.folderTargets)}
-                        subtitle={t('newSession.recipeComposerFolderRetained')}
+                        subtitle={folderChoosable && folderResolved
+                            ? t('settingsSession.sessionPlacement.description')
+                            : t('newSession.recipeComposerFolderRetained')}
                         subtitleLines={0}
-                        showChevron={false}
+                        showChevron={folderChoosable}
+                        onPress={folderChoosable ? () => setFolderMenuOpen(true) : undefined}
                     />
-                )}
+                    {folderChoosable ? <AgentInputSelectionListPopover
+                        testID="server-start-draft-folder-options"
+                        anchorRef={folderAnchorRef}
+                        anchor="field"
+                        phonePresentation="sheet"
+                        accessibilityLabel={t('settingsSession.sessionPlacement.title')}
+                        open={folderMenuOpen}
+                        onRequestClose={() => setFolderMenuOpen(false)}
+                        selectedOptionId={retainedFolderId ?? SESSION_FOLDER_SELECTION_ROOT_ID}
+                        rootStep={{
+                            id: 'server-start-draft-folder',
+                            title: t('settingsSession.sessionPlacement.title'),
+                            inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
+                            sections: [{ kind: 'static', id: 'folders', options: folderOptions.map(option =>
+                                buildSessionFolderSelectionListOption({ id: option.id, label: option.label }, option.depth)) }],
+                        }}
+                        onSelect={id => {
+                            const choice = folderOptions.find(option => option.id === id);
+                            if (choice) organization.setFolderId(choice.folderId);
+                        }}
+                    /> : null}
+                </View>
             </ItemGroup> : null}
             {agentsReady ? (
                 // Tools are rarely changed for a recipe: one closed disclosure, as in the lab's "Profile and tools".

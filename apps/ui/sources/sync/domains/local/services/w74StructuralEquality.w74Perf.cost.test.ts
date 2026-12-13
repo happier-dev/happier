@@ -9,7 +9,6 @@ import {
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
 } from "./publicPreview/store";
-import { areSessionFolderDefinitionsEqual, type SessionFolderV1 } from "@/sync/domains/session/folders/types";
 import { buildHomeSettingWrite } from "@/components/settings/home/governance/homeSettingDraft";
 import { resolvePublicProfileDraftChanges, type PublicProfileDraft } from "@/components/settings/account/publicProfile/publicProfileDraft";
 
@@ -75,27 +74,6 @@ describe("W74 Zero-Allocation Structural Equality Cost Contracts", () => {
                 exposures: baseSnapshot.exposures.map((e) => ({ ...e })),
                 diagnostics: [...(baseSnapshot.diagnostics ?? [])],
             });
-        }
-        expect(spy).toHaveBeenCalledTimes(0);
-    });
-
-    it("areSessionFolderDefinitionsEqual compares workspace with 0 JSON.stringify calls", () => {
-        const left: SessionFolderV1 = {
-            id: "folder-1",
-            name: "Core",
-            parentId: null,
-            sortKey: "a",
-            createdAt: 1_000,
-            updatedAt: 1_000,
-            workspace: { kind: "project", projectKey: "proj-1", serverId: "home-a" } as unknown as SessionFolderV1["workspace"],
-        };
-        const right: SessionFolderV1 = {
-            ...left,
-            workspace: { kind: "project", projectKey: "proj-1", serverId: "home-a" } as unknown as SessionFolderV1["workspace"],
-        };
-        const spy = vi.spyOn(JSON, "stringify");
-        for (let i = 0; i < 20; i += 1) {
-            expect(areSessionFolderDefinitionsEqual(left, right)).toBe(true);
         }
         expect(spy).toHaveBeenCalledTimes(0);
     });

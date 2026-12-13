@@ -1,3 +1,4 @@
+import { SessionFolderActionProjectionV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
@@ -79,8 +80,7 @@ import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2,
     createDeploymentCandidatePublicationV1, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, encodePlainMachineStoredContent, encodePasswordCredentialFieldV1, type AccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
-import { SessionSectionV1Schema } from '@happier-dev/protocol/sessions/organization/folders';
-import type { SessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionSections';
+import type { SessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from "@happier-dev/protocol/socketRpc";
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
@@ -5946,7 +5946,7 @@ describe("external Action execution authorization", () => {
     });
 
     it.each([
-        ['session.sections.archive', 'stops an owned active Session through its reviewed signed child'],
+        ['session.folders.archive', 'stops an owned active Session through its reviewed signed child'],
         ['session.delete', 'refuses native deletion at a Machine outside the original root binding'],
     ] as const)('%s %s', async (actionId) => {
         const fixture = await createFixture({ qualifiedPat: true });
@@ -6104,12 +6104,12 @@ describe("external Action execution authorization", () => {
                     runtimeAccountId: fixture.account.id, actionRequestId: authorization.binding.requestId,
                     externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target });
             };
-            const created = await executeSetup('session.sections.create', { name: 'Active members' });
-            expect(created).toMatchObject({ ok: true });
+            const created = await executeSetup('session.folders.create', { name: 'Active members' });
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             if (!created.ok || !created.result || typeof created.result !== 'object' || !('section' in created.result)) throw new Error('Section setup failed');
-            const section = SessionSectionV1Schema.parse(created.result.section);
-            expect(await executeSetup('session.section.set', { sessionIds: [member.id], sectionId: section.sectionId })).toMatchObject({ ok: true });
-            const input = actionId === 'session.delete' ? { sessionId: member.id } : { sectionId: section.sectionId };
+            const section = SessionFolderActionProjectionV1Schema.parse(created.result.folder);
+            expect(await executeSetup('session.folder.set', { sessionIds: [member.id], folderId: section.folderId })).toMatchObject({ ok: true });
+            const input = actionId === 'session.delete' ? { sessionId: member.id } : { folderId: section.folderId };
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope, requestId: crypto.randomUUID(), input });
             // Account-placed Section roots retain the qualified PAT ingress used above;
             // an ordinary paired Account credential is custody, not a new root surface.
@@ -6235,40 +6235,40 @@ describe("external Action execution authorization", () => {
                         externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target,
                         ...(signal ? { signal } : {}) });
                 };
-                const created = await execute('session.sections.create', { name: 'Launch', icon: 'rocket-outline' });
-                expect(created).toMatchObject({ ok: true, result: { section: { displayState: {
+                const created = await execute('session.folders.create', { name: 'Launch', icon: 'rocket-outline' });
+                expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { folder: { displayState: {
                     status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } } } });
                 if (!created.ok || !created.result || typeof created.result !== 'object' || !('section' in created.result)) {
                     throw new Error('Expected an acknowledged Section definition');
                 }
-                const section = SessionSectionV1Schema.parse(created.result.section);
-                expect(await execute('session.sections.update', { sectionId: section.sectionId, name: 'Release' }))
-                    .toMatchObject({ ok: true, result: { section: { displayState: { status: 'available',
+                const section = SessionFolderActionProjectionV1Schema.parse(created.result.folder);
+                expect(await execute('session.folders.update', { folderId: section.folderId, name: 'Release' }))
+                    .toMatchObject({ ok: true, result: { folder: { displayState: { status: 'available',
                         value: { name: 'Release', icon: 'rocket-outline' } } } } });
-                expect(await execute('session.sections.list', {})).toMatchObject({ ok: true,
-                    result: { sections: [{ sectionId: section.sectionId }] } });
-                const second = await execute('session.sections.create', { name: 'Later' });
+                expect(await execute('session.folders.list', {})).toMatchObject({ ok: true,
+                    result: { folders: [{ folderId: section.folderId }] } });
+                const second = await execute('session.folders.create', { name: 'Later' });
                 expect(second).toMatchObject({ ok: true });
-                expect(await execute('session.sections.reorder', { sectionId: section.sectionId, beforeSectionId: null }))
-                    .toMatchObject({ ok: true, result: { sectionId: section.sectionId } });
-                expect(await execute('session.section.set', { sessionIds: [member.id], sectionId: section.sectionId }))
-                    .toMatchObject({ ok: true, result: { results: [{ sessionId: member.id, ok: true, sectionId: section.sectionId, previousSectionId: null }] } });
+                expect(await execute('session.folders.reorder', { folderId: section.folderId, beforeFolderId: null }))
+                    .toMatchObject({ ok: true, result: { folderId: section.folderId } });
+                expect(await execute('session.folder.set', { sessionIds: [member.id], folderId: section.folderId }))
+                    .toMatchObject({ ok: true, result: { results: [{ sessionId: member.id, ok: true, folderId: section.folderId, previousFolderId: null }] } });
                 // A foreign Session is refused either by signed admission or as its own result; it is never written.
-                const foreignAssignment = await execute('session.section.set', { sessionIds: [foreignSession.id], sectionId: section.sectionId });
+                const foreignAssignment = await execute('session.folder.set', { sessionIds: [foreignSession.id], folderId: section.folderId });
                 expect(foreignAssignment.ok === false || JSON.stringify(foreignAssignment).includes('"ok":false')).toBe(true);
                 expect(await db.sessionFolderAssignment.findUnique({ where: { accountId_sessionId: {
                     accountId: fixture.account.id, sessionId: foreignSession.id } } })).toBeNull();
-                expect(await execute('session.sections.update', { sectionId: 'foreign-definition', name: 'No write' }))
-                    .toMatchObject({ ok: false, errorCode: 'section_not_found' });
+                expect(await execute('session.folders.update', { folderId: 'foreign-definition', name: 'No write' }))
+                    .toMatchObject({ ok: false, errorCode: 'folder_not_found' });
                 const archiveStart = issued.length;
-                expect(await execute('session.sections.archive', { sectionId: section.sectionId })).toEqual({ ok: true,
+                expect(await execute('session.folders.archive', { folderId: section.folderId })).toEqual({ ok: true,
                     result: { archivedSessionIds: [member.id], failures: [], unknownSessionIds: [] } });
                 expect((await db.session.findUniqueOrThrow({ where: { id: member.id } })).archivedAt).not.toBeNull();
                 expect(issued.slice(archiveStart).filter(request => request.path === `/v2/sessions/${member.id}/archive`))
                     .toEqual([{ method: 'POST', path: `/v2/sessions/${member.id}/archive`, effect: 'session.archive' }]);
                 expect(issued.slice(archiveStart).some(request => request.method === 'GET' && /^\/v[12]\/sessions(?:\/|\?|$)/u.test(request.path))).toBe(false);
-                const root = await mint(app, fixture, 'session.sections.archive', { ...fixture.envelope,
-                    requestId: crypto.randomUUID(), input: { sectionId: section.sectionId } });
+                const root = await mint(app, fixture, 'session.folders.archive', { ...fixture.envelope,
+                    requestId: crypto.randomUUID(), input: { folderId: section.folderId } });
                 for (const purpose of [
                     { method: 'GET' as const, path: '/v2/account/settings', body: undefined },
                     { method: 'GET' as const, path: '/v2/session-organization?includeFolders=true&includeTags=true', body: undefined },
@@ -6277,7 +6277,7 @@ describe("external Action execution authorization", () => {
                 ]) {
                     const response = await app.inject({ method: purpose.method, url: purpose.path,
                         ...(purpose.body === undefined ? {} : { payload: purpose.body }), headers: machineHeaders({
-                            authorizationToken: root.token, effectActionId: 'session.sections.archive', ...purpose,
+                            authorizationToken: root.token, effectActionId: 'session.folders.archive', ...purpose,
                             privateKey: fixture.keyPair.secretKey }) });
                     expect(response.statusCode, purpose.path).toBe(401);
                 }
@@ -6292,10 +6292,10 @@ describe("external Action execution authorization", () => {
                     body: {}, privateKey: fixture.keyPair.secretKey }) })).statusCode).toBe(401);
                 const beforeCancel = await db.sessionOrganizationFolder.count({ where: { accountId: fixture.account.id } });
                 const abort = new AbortController(); abort.abort();
-                expect(await execute('session.sections.create', { name: 'Canceled' }, abort.signal)).toMatchObject({ ok: false });
+                expect(await execute('session.folders.create', { name: 'Canceled' }, abort.signal)).toMatchObject({ ok: false });
                 expect(await db.sessionOrganizationFolder.count({ where: { accountId: fixture.account.id } })).toBe(beforeCancel);
-                expect(await execute('session.sections.delete', { sectionId: section.sectionId }))
-                    .toMatchObject({ ok: true, result: { sectionId: section.sectionId, removed: true } });
+                expect(await execute('session.folders.delete', { folderId: section.folderId }))
+                    .toMatchObject({ ok: true, result: { folderId: section.folderId, removed: true } });
             });
         } finally { restoreHttp(); await app.close(); }
     });
@@ -19014,7 +19014,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['session.archive', 'session.delete', 'session.sections.archive'] as const)(
+    it.each(['session.archive', 'session.delete', 'session.folders.archive'] as const)(
         '%s lets its admitted Stop phase retire the stopped Session control projection through the owner tuple', async actionId => {
         // MACH-PRINCIPAL-AUDIT-1116: the Stop siblings of Archive, Delete and Section
         // Archive reach the hosting daemon as the admitted session.stop effect, so
@@ -19029,9 +19029,9 @@ describe("external Action execution authorization", () => {
             for (const sessionId of [session.id, foreign.id]) await db.accessKey.create({ data: { accountId: fixture.account.id,
                 machineId: fixture.machine.id, sessionId, data: 'opaque-stop-key' } });
             const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-            const input = actionId === 'session.sections.archive' ? { sectionId: 'active-members' } : { sessionId: session.id };
+            const input = actionId === 'session.folders.archive' ? { folderId: 'active-members' } : { sessionId: session.id };
             const authorization = await mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(),
-                ...(actionId === 'session.sections.archive' ? {} : { target: { kind: 'session', sessionId: session.id } }), input }, token);
+                ...(actionId === 'session.folders.archive' ? {} : { target: { kind: 'session', sessionId: session.id } }), input }, token);
             // The receiver signs the exact Session its admitted Stop RPC named.
             const target = { kind: 'session' as const, sessionId: session.id };
             const verifyHttp = (method: string, path: string, body?: unknown) => verifyExternalActionDomainExecutionRequest({

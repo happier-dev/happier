@@ -2,11 +2,12 @@ import { resolveTreeInstruction, type TreeDropResult, type WindowPointer } from 
 import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
 import { isSessionListSessionSiblingReorder } from '@/sync/domains/session/listing/sessionListLayout';
-import { canMoveSessionListSourceToContainer, resolveSessionListDestinationFolderId } from './sessionListDestinationScope';
+import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from './sessionListDestinationScope';
 
 import type {
     SessionListInstructionBlockReason,
     SessionListTreeDragSource,
+    SessionListTreeContainerMetadata,
     SessionListTreeDropResult,
     SessionListTreeModel,
     SessionListTreeRowMetadata,
@@ -94,6 +95,13 @@ export function resolveSessionListInstruction(params: Readonly<{
      */
     canPutSessionUnder?: (sessionId: string, managerSessionId: string) => boolean;
 }>): SessionListTreeDropResult {
+    let projectMismatch = false;
+    const canMoveTo = (container: SessionListTreeContainerMetadata | undefined | null) => {
+        if (!container) return false;
+        const decision = resolveSessionListContainerMove(params.source.metadata, container);
+        projectMismatch = decision === 'folder_project_mismatch';
+        return decision === 'allowed';
+    };
     const resolved: TreeDropResult = resolveTreeInstruction({
         rows: params.tree.rows,
         dropZones: params.tree.dropZones,
@@ -107,7 +115,7 @@ export function resolveSessionListInstruction(params: Readonly<{
                         && zone.containerId === params.source.metadata.containerId;
                 }
                 const container = params.tree.containerMetadataById.get(zone.containerId);
-                return Boolean(container && canMoveSessionListSourceToContainer(params.source.metadata, container));
+                return canMoveTo(container);
             },
             canNestInto: (_source, targetId) => {
                 if (params.source.metadata.kind === 'workspace-root') return false;
@@ -115,7 +123,7 @@ export function resolveSessionListInstruction(params: Readonly<{
                 if (!target) return false;
                 if (target.kind === 'session') return false;
                 const container = target.childContainerId ? params.tree.containerMetadataById.get(target.childContainerId) : null;
-                return Boolean(container && canMoveSessionListSourceToContainer(params.source.metadata, container));
+                return canMoveTo(container);
             },
             canAdoptLeaf: (_source, target) => {
                 const canPutSessionUnder = params.canPutSessionUnder;
@@ -133,9 +141,10 @@ export function resolveSessionListInstruction(params: Readonly<{
                     return targetMetadata.kind === 'workspace-root'
                         && targetMetadata.containerId === params.source.metadata.containerId;
                 }
-                if (targetMetadata.kind === 'workspace-root') return false;
+                if (targetMetadata.kind === 'workspace-root'
+                    || (params.source.metadata.kind === 'session' && targetMetadata.kind === 'folder')) return false;
                 const container = params.tree.containerMetadataById.get(targetMetadata.containerId);
-                return Boolean(container && canMoveSessionListSourceToContainer(params.source.metadata, container));
+                return canMoveTo(container);
             },
         },
     });
@@ -167,5 +176,8 @@ export function resolveSessionListInstruction(params: Readonly<{
         return blocked(eligibilityBlock);
     }
 
+    if (projectMismatch && resolved.instruction.kind === 'blocked' && resolved.instruction.reason === 'workspace-scope-mismatch') {
+        return { ...resolved, sessionListBlockReason: 'folder_project_mismatch' };
+    }
     return resolved;
 }

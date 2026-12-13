@@ -1545,10 +1545,10 @@ describe('Account API token HTTP adapter', () => {
       actionRequestId: 'section-create-attempt-1',
     };
 
-    expect(await executor.execute('session.sections.create', { name: 'Research' }, context))
+    expect(await executor.execute('session.folders.create', { name: 'Research' }, context))
       .toMatchObject({ ok: false, errorCode: 'database_connection_unavailable' });
-    expect(await executor.execute('session.sections.create', { name: 'Research' }, context))
-      .toMatchObject({ ok: true, result: { section: { displayState: { value: { name: 'Research' } } } } });
+    expect(await executor.execute('session.folders.create', { name: 'Research' }, context))
+      .toMatchObject({ ok: true, result: { folder: { displayState: { value: { name: 'Research' } } } } });
     expect(writes).toBe(1);
     expect([...folders]).toHaveLength(1);
   });
@@ -1626,7 +1626,7 @@ describe('Account API token HTTP adapter', () => {
     const executor = createActionExecutor(createAccountServerActionDeps({ token, credentials,
       serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
     const context = { surface: 'mcp' as const, authority: 'account_automation' as const, serverId: 'home' };
-    const created = await executor.execute('session.sections.create', { name: 'Research' }, context);
+    const created = await executor.execute('session.folders.create', { name: 'Research' }, context);
     expect(created.ok ? undefined : created.errorCode).toBeUndefined();
     expect(created).toMatchObject({ ok: true });
     expect(await executor.execute('session.tags.rename', { tagId: tag.tagId, tagKey: tag.tagKey,
@@ -1634,8 +1634,8 @@ describe('Account API token HTTP adapter', () => {
     expect(stored.map(envelope => envelope && typeof envelope === 'object' && 'c' in envelope
       ? openAccountScopedBlobCiphertext({ kind: 'session_organization_display', material, ciphertext: String(envelope.c) })?.value
       : null)).toEqual([{ name: 'Research', icon: null }, tagDisplay.v]);
-    expect(await executor.execute('session.sections.list', {}, context)).toMatchObject({
-      ok: true, result: { sections: [{ sectionId: folder.folderId, displayState: { status: 'available', value: { name: 'Research', icon: null } } }] },
+    expect(await executor.execute('session.folders.list', {}, context)).toMatchObject({
+      ok: true, result: { folders: [{ folderId: folder.folderId, displayState: { status: 'available', value: { name: 'Research', icon: null } } }] },
     });
     expect(await executor.execute('session.tags.list', {}, context)).toMatchObject({
       ok: true, result: { snapshot: { tags: [{ tagId: tag.tagId, display: tagDisplay }] } },
@@ -1644,10 +1644,10 @@ describe('Account API token HTTP adapter', () => {
       serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
     expect(await withoutKey.execute('session.tags.create', { tagKey: 'new-key', sortKey: null, display }, context))
       .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
-    expect(await withoutKey.execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: {
-      sections: [{ sectionId: folder.folderId, displayState: { status: 'locked', reason: 'account_key_unavailable' } }],
+    expect(await withoutKey.execute('session.folders.list', {}, context)).toMatchObject({ ok: true, result: {
+      folders: [{ folderId: folder.folderId, displayState: { status: 'locked', reason: 'account_key_unavailable' } }],
     } });
-    expect(await withoutKey.execute('session.sections.update', { sectionId: folder.folderId, name: 'Changed' }, context))
+    expect(await withoutKey.execute('session.folders.update', { folderId: folder.folderId, name: 'Changed' }, context))
       .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
     expect(stored).toHaveLength(2);
   });

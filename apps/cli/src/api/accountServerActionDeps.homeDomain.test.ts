@@ -1,3 +1,4 @@
+import { SessionFolderActionProjectionV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -16,7 +17,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionDirectToolExposedOn } from '@happier-dev/protocol/actions/actionToolExposure';
-import { SessionOrganizationFolderSchema, SessionSectionV1Schema } from '@happier-dev/protocol/sessions/organization/folders';
+import { SessionOrganizationFolderSchema } from '@happier-dev/protocol/sessions/organization/folders';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationBatchRequestV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 
@@ -36,7 +37,7 @@ describe('Home family CLI adapter', () => {
   });
   afterEach(async () => { restore(); await app.close(); });
 
-  it('composes semantic section Actions over one captured Home and its retained folder transport', async () => {
+  it('composes Folder Actions over one captured Home and its retained folder transport', async () => {
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     const definitions = new Map<string, ReturnType<typeof SessionOrganizationFolderSchema.parse>>();
     const assignments = new Map<string, string>();
@@ -85,28 +86,30 @@ describe('Home family CLI adapter', () => {
       serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null },
     accountDeps);
     const context = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1', actionCaller: { kind: 'host' } } as const;
-    const created = await executor.execute('session.sections.create', { name: 'Launch', icon: 'rocket-outline' }, context);
+    const created = await executor.execute('session.folders.create', { name: 'Launch', icon: 'rocket-outline' }, context);
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(created.errorCode);
-    const { sectionId } = SessionSectionV1Schema.parse((created.result as { section: unknown }).section);
-    expect(definitions.get(sectionId)).toMatchObject({ parentFolderId: null, parentFolderKey: null,
+    const { folderId } = SessionFolderActionProjectionV1Schema.parse((created.result as { folder: unknown }).folder);
+    expect(definitions.get(folderId)).toMatchObject({ parentFolderId: null, parentFolderKey: null,
       display: { t: 'plain', v: { name: 'Launch', icon: 'rocket-outline' } } });
-    expect(await executor.execute('session.sections.update', { sectionId, name: 'Release' }, context)).toMatchObject({ ok: true,
-      result: { section: { sectionId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } } } });
-    expect(await executor.execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: { sections: [{ sectionId }] } });
+    expect(await executor.execute('session.folders.update', { folderId, name: 'Release' }, context)).toMatchObject({ ok: true,
+      result: { folder: { folderId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } } } });
+    expect(await executor.execute('session.folders.list', {}, context)).toMatchObject({ ok: true, result: { folders: [{ folderId }] } });
     const displayReadsBeforeAssignment = requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
-    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: true,
-      result: { results: [{ sessionId: 'unloaded', ok: true, sectionId, previousSectionId: null }] } });
-    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId: null }, context)).toMatchObject({ ok: true,
-      result: { results: [{ sessionId: 'unloaded', ok: true, sectionId: null, previousSectionId: sectionId }] } });
-    expect(requests.filter(request => request.path === '/v1/account/encryption/currentness')).toHaveLength(displayReadsBeforeAssignment);
+    expect(await executor.execute('session.folder.set', { sessionIds: ['unloaded'], folderId }, context)).toMatchObject({ ok: true,
+      result: { results: [{ sessionId: 'unloaded', ok: true, folderId, previousFolderId: null }] } });
+    const displayReadsAfterFiling = requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
+    expect(displayReadsAfterFiling - displayReadsBeforeAssignment).toBe(1);
+    expect(await executor.execute('session.folder.set', { sessionIds: ['unloaded'], folderId: null }, context)).toMatchObject({ ok: true,
+      result: { results: [{ sessionId: 'unloaded', ok: true, folderId: null, previousFolderId: folderId }] } });
+    expect(requests.filter(request => request.path === '/v1/account/encryption/currentness')).toHaveLength(displayReadsAfterFiling);
     assignmentAcknowledged = false;
-    expect(await executor.execute('session.section.set', { sessionIds: ['unloaded'], sectionId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-    expect(await executor.execute('session.sections.reorder', { sectionId, beforeSectionId: null }, context)).toMatchObject({ ok: true, result: { sectionId } });
-    expect(await executor.execute('session.sections.delete', { sectionId }, context)).toMatchObject({ ok: true,
-      result: { sectionId, removed: true, affectedAssignmentCount: 0 } });
+    expect(await executor.execute('session.folder.set', { sessionIds: ['unloaded'], folderId }, context)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(await executor.execute('session.folders.reorder', { folderId, beforeFolderId: null }, context)).toMatchObject({ ok: true, result: { folderId } });
+    expect(await executor.execute('session.folders.delete', { folderId }, context)).toMatchObject({ ok: true,
+      result: { folderId, removed: true, affectedAssignmentCount: 0 } });
     const beforeForeign = requests.length;
-    expect(await accountDeps.homeDomainAction!({ actionId: 'session.sections.list', input: {}, context: { ...context, serverId: 'foreign-home' } })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
+    expect(await accountDeps.homeDomainAction!({ actionId: 'session.folders.list', input: {}, context: { ...context, serverId: 'foreign-home' } })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toHaveLength(beforeForeign);
     expect(requests.some(request => request.path.startsWith('/v1/sessions'))).toBe(false);
   });

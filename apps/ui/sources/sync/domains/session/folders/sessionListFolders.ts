@@ -1,9 +1,15 @@
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListLayoutChoice } from '@/sync/domains/session/listing/sessionListLayout';
 
+import {
+    buildSessionSectionGroupKey,
+    isSessionSectionGroupKey,
+    readSessionProjectFolderGroupScope,
+    readSessionSectionGroupAddress,
+} from '../organization/sections';
 import { buildSessionFolderAssignmentKey } from './assignmentKeys';
 import { buildSessionFolderCollapseKey } from './collapseKeys';
-import { buildSessionFolderTreeFromFilteredFolders, getSessionFolderLocaleComparator, type SessionFolderTreeNode } from './tree';
+import { buildSessionFolderTreeFromFilteredFolders, type SessionFolderTreeNode } from './tree';
 import type {
     SessionFolderList,
     SessionFolderListItem,
@@ -19,9 +25,77 @@ export type FolderAwareSessionListIndexResult = Readonly<{
     items: ReadonlyArray<SessionListIndexItem>;
 }>;
 
+export type SessionListFolderTreeProjection = FolderAwareSessionListIndexResult & Readonly<{
+    foldersByHome: ReadonlyMap<string, ReadonlyMap<string, SessionFolderListItem>>;
+}>;
+
+type QualifiedFolder = Readonly<{ serverId: string; folderId: string }>;
+
+export type SessionFolderPathSegment = Readonly<{ address: QualifiedFolder; title: string }>;
+
+export type SessionListFolderPlacement = Readonly<{
+    assignedFolder: QualifiedFolder | null;
+    effectiveGroup: Readonly<{ kind: 'section' | 'project'; serverId: string; key: string }> | null;
+    path: readonly SessionFolderPathSegment[];
+    withLead: boolean;
+}>;
+
+/** Root-to-folder path from the same lookup used for list placement, even for collapsed groups. */
+export function readSessionFolderPath(
+    projection: Pick<SessionListFolderTreeProjection, 'foldersByHome'>,
+    address: QualifiedFolder,
+): readonly SessionFolderPathSegment[] {
+    const folders = projection.foldersByHome.get(address.serverId);
+    const path: SessionFolderPathSegment[] = [];
+    const visited = new Set<string>();
+    let folder = folders?.get(address.folderId);
+    while (folder && !visited.has(folder.id)) {
+        visited.add(folder.id);
+        path.push({ address: { serverId: address.serverId, folderId: folder.id }, title: folder.name });
+        folder = folder.parentId ? folders?.get(folder.parentId) : undefined;
+    }
+    return path.reverse();
+}
+
+/** Read the row after report nesting. Nesting moves its group while preserving its own folder id. */
+export function readSessionListFolderPlacement(
+    projection: Pick<SessionListFolderTreeProjection, 'foldersByHome'>,
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+): SessionListFolderPlacement {
+    const assignedFolder = item.serverId && item.folderId ? { serverId: item.serverId, folderId: item.folderId } : null;
+    const withLead = item.reportsParentContext !== undefined;
+    const groupKey = item.groupKey;
+    if (item.groupKind !== 'folder' || !groupKey) return { assignedFolder, effectiveGroup: null, path: [], withLead };
+
+    if (isSessionSectionGroupKey(groupKey)) {
+        const section = readSessionSectionGroupAddress(groupKey);
+        const path = section ? readSessionFolderPath(projection, { serverId: section.serverId, folderId: section.sectionId }) : [];
+        const root = path[0]?.address;
+        const effectiveGroup = root ? {
+            kind: 'section' as const,
+            serverId: root.serverId,
+            key: buildSessionSectionGroupKey({ serverId: root.serverId, sectionId: root.folderId }),
+        } : null;
+        return { assignedFolder, effectiveGroup, path, withLead };
+    }
+
+    const project = readSessionProjectFolderGroupScope(groupKey);
+    if (!project) return { assignedFolder, effectiveGroup: null, path: [], withLead };
+    const path = project.folderId
+        ? readSessionFolderPath(projection, { serverId: project.serverId, folderId: project.folderId })
+        : [];
+    return {
+        assignedFolder,
+        effectiveGroup: { kind: 'project', serverId: project.serverId,
+            key: formatSessionFolderGroupKey(project.serverId, project.workspaceKey, null) },
+        path,
+        withLead,
+    };
+}
+
 type ProjectGroup = Readonly<{
-    header: Extract<SessionListIndexItem, { type: 'header' }>;
-    sessions: ReadonlyArray<Extract<SessionListIndexItem, { type: 'session' }>>;
+    header: Extract<SessionListIndexItem, { type: 'header' }> | null;
+    rows: ReadonlyArray<Exclude<SessionListIndexItem, { type: 'header' }>>;
     workspace: SessionFolderWorkspaceRefV1 | null;
 }>;
 
@@ -45,19 +119,12 @@ function formatSessionFolderGroupKey(
     return JSON.stringify(['folder-group', serverId, workspaceKey, folderId]);
 }
 
-function formatLockedFolderGroupKey(serverId: string, folderId: string): string {
-    if (!JSON_STRING_ESCAPE_RE.test(serverId) && !JSON_STRING_ESCAPE_RE.test(folderId)) {
-        return `["locked-folder","${serverId}","${folderId}"]`;
-    }
-    return JSON.stringify(['locked-folder', serverId, folderId]);
-}
-
 function cloneSessionWithFolder(
     session: Extract<SessionListIndexItem, { type: 'session' }>,
     folderId: string | null,
     folderDepth: number,
     groupKey: string,
-    workspace: SessionFolderWorkspaceRefV1,
+    workspace: SessionFolderWorkspaceRefV1 | null,
 ): Extract<SessionListIndexItem, { type: 'session' }> {
     return {
         ...session,
@@ -65,8 +132,7 @@ function cloneSessionWithFolder(
         groupKind: 'folder',
         folderId,
         folderDepth,
-        workspace,
-        variant: 'no-path',
+        ...(workspace ? { workspace: session.workspace ?? workspace, variant: 'no-path' as const } : {}),
     };
 }
 
@@ -84,11 +150,12 @@ export function buildSessionFolderGroupKey(params: Readonly<{
 
 type PushFolderNodeContext = Readonly<{
     out: SessionListIndexItem[];
-    workspace: SessionFolderWorkspaceRefV1;
+    workspace: SessionFolderWorkspaceRefV1 | null;
     workspaceKey: string;
     trimmedServerId: string;
     serverId: string | null | undefined;
     workspaceScopeHint?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
+    projectKey?: Extract<SessionListIndexItem, { type: 'header' }>['projectKey'];
     seedSessionId?: string | null;
     hasCollapsedGroups: boolean;
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
@@ -96,7 +163,9 @@ type PushFolderNodeContext = Readonly<{
 }>;
 
 function pushFolderNode(node: SessionFolderTreeNode, ctx: PushFolderNodeContext): void {
-    const groupKey = formatSessionFolderGroupKey(ctx.trimmedServerId, ctx.workspaceKey, node.id);
+    const groupKey = ctx.workspace
+        ? formatSessionFolderGroupKey(ctx.trimmedServerId, ctx.workspaceKey, node.id)
+        : buildSessionSectionGroupKey({ serverId: ctx.trimmedServerId, sectionId: node.id });
     ctx.out.push({
         type: 'header',
         title: node.name,
@@ -105,21 +174,19 @@ function pushFolderNode(node: SessionFolderTreeNode, ctx: PushFolderNodeContext)
         serverId: ctx.serverId ?? undefined,
         workspaceScopeHint: ctx.workspaceScopeHint ?? null,
         seedSessionId: ctx.seedSessionId ?? null,
+        projectKey: ctx.projectKey,
         folderId: node.id,
         folderDepth: node.depth,
-        workspace: ctx.workspace,
+        folderWorkspace: node.workspace,
+        ...(ctx.workspace ? { workspace: ctx.workspace } : {}),
         displayState: node.displayState,
     });
 
     if (ctx.hasCollapsedGroups) {
-        const collapseKey = buildSessionFolderCollapseKey({
-            serverId: ctx.serverId ?? null,
-            workspace: ctx.workspace,
-            folderId: node.id,
-        });
-        if (ctx.collapsedGroupKeys[collapseKey] === true) {
-            return;
-        }
+        const collapseKey = ctx.workspace
+            ? buildSessionFolderCollapseKey({ serverId: ctx.serverId ?? null, workspace: ctx.workspace, folderId: node.id })
+            : groupKey;
+        if (ctx.collapsedGroupKeys[collapseKey] === true) return;
     }
 
     for (let i = 0; i < node.children.length; i += 1) {
@@ -138,8 +205,8 @@ function pushFolderNode(node: SessionFolderTreeNode, ctx: PushFolderNodeContext)
 function splitProjectGroups(source: ReadonlyArray<SessionListIndexItem>): ProjectGroup[] {
     const groups: ProjectGroup[] = [];
     let current: {
-        header: Extract<SessionListIndexItem, { type: 'header' }>;
-        sessions: Array<Extract<SessionListIndexItem, { type: 'session' }>>;
+        header: Extract<SessionListIndexItem, { type: 'header' }> | null;
+        rows: Array<Exclude<SessionListIndexItem, { type: 'header' }>>;
         workspace: SessionFolderWorkspaceRefV1 | null;
     } | null = null;
 
@@ -147,7 +214,7 @@ function splitProjectGroups(source: ReadonlyArray<SessionListIndexItem>): Projec
         if (current) {
             groups.push({
                 header: current.header,
-                sessions: current.sessions,
+                rows: current.rows,
                 workspace: current.workspace,
             });
         }
@@ -155,22 +222,16 @@ function splitProjectGroups(source: ReadonlyArray<SessionListIndexItem>): Projec
     };
 
     for (const item of source) {
-        if (item.type === 'header' && item.headerKind === 'project') {
+        if (item.type === 'header') {
             flush();
             current = {
                 header: item,
-                sessions: [],
-                workspace: resolveDurableWorkspaceRefForSessionListHeader(item),
+                rows: [],
+                workspace: item.headerKind === 'project' ? resolveDurableWorkspaceRefForSessionListHeader(item) : null,
             };
-            continue;
-        }
-        if (item.type === 'header') {
-            flush();
-            groups.push({ header: item, sessions: [], workspace: null });
-            continue;
-        }
-        if (current && item.type === 'session') {
-            current.sessions.push(item);
+        } else {
+            current ??= { header: null, rows: [], workspace: null };
+            current.rows.push(item);
         }
     }
     flush();
@@ -196,15 +257,15 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
     folders: SessionFolderList;
     assignmentsBySessionKey: Readonly<Record<string, string | null | undefined>>;
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
-}>): FolderAwareSessionListIndexResult {
+}>): SessionListFolderTreeProjection {
     const out: SessionListIndexItem[] = [];
-    const groups = splitProjectGroups(params.source);
+
 
     // Pre-index all folders once in O(F) instead of scanning all F folders per group in O(G * F).
     const folderByIdByServer = new Map<string, Map<string, SessionFolderListItem>>();
     const foldersByWorkspaceKey = new Map<string, SessionFolderListItem[]>();
     const unlockedWorkspaceNullByServer = new Map<string, SessionFolderListItem[]>();
-    let hasAnyLockedFolders = false;
+    const sectionMembersByServer = new Map<string, Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>>();
 
     const allFolders = params.folders.folders;
     for (let i = 0; i < allFolders.length; i += 1) {
@@ -235,110 +296,71 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
             bucket.push(folder);
         }
 
-        if (folder.displayState?.status === 'locked') {
-            hasAnyLockedFolders = true;
-        }
     }
 
-    const renderedFolderIdsByServer = hasAnyLockedFolders ? new Map<string, Set<string>>() : null;
-    const hasAssignments = hasAnyTruthyValue(params.assignmentsBySessionKey);
     const hasCollapsedGroups = hasAnyCollapsedEntry(params.collapsedGroupKeys);
+    const unfiled: SessionListIndexItem[] = [];
+    for (const item of params.source) {
+        if (item.type !== 'session') {
+            unfiled.push(item);
+            continue;
+        }
+        const serverId = item.serverId;
+        const folderId = params.assignmentsBySessionKey[buildSessionFolderAssignmentKey(
+            serverId, item.sessionId, item.keyParts,
+        )] ?? null;
+        const folder = serverId && folderId ? folderByIdByServer.get(serverId)?.get(folderId) : undefined;
+        if (!serverId || !folder || folder.workspace) {
+            unfiled.push((item.folderId ?? null) === folderId ? item : { ...item, folderId });
+            continue;
+        }
+        let byFolder = sectionMembersByServer.get(serverId);
+        if (!byFolder) {
+            byFolder = new Map();
+            sectionMembersByServer.set(serverId, byFolder);
+        }
+        const members = byFolder.get(folder.id);
+        if (members) members.push(item);
+        else byFolder.set(folder.id, [item]);
+    }
+    for (const [serverId, folders] of unlockedWorkspaceNullByServer) {
+        const tree = buildSessionFolderTreeFromFilteredFolders(folders);
+        const context: PushFolderNodeContext = {
+            out, workspace: null, workspaceKey: '', trimmedServerId: serverId, serverId,
+            hasCollapsedGroups, collapsedGroupKeys: params.collapsedGroupKeys,
+            sessionsByFolderId: sectionMembersByServer.get(serverId) ?? new Map(),
+        };
+        for (const node of tree.rootNodes) pushFolderNode(node, context);
+    }
+    const groups = splitProjectGroups(unfiled);
 
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
         const group = groups[groupIndex]!;
-        if (!group.workspace || group.header.headerKind !== 'project') {
-            out.push(group.header);
-            for (let i = 0; i < group.sessions.length; i += 1) out.push(group.sessions[i]!);
+        if (!group.workspace || group.header?.headerKind !== 'project') {
+            if (group.header) out.push(group.header);
+            out.push(...group.rows);
             continue;
         }
 
         const groupWorkspace = group.workspace;
         const groupServerId = groupWorkspace.serverId;
         const headerServerId = group.header.serverId;
-        const sessionCount = group.sessions.length;
-
-        // Compute each session's assignment key once instead of twice.
-        let sessionAssignedFolderIds: Array<string | null> | null = null;
-        let assignedFolderIds: Set<string> | null = null;
-        if (hasAssignments && sessionCount > 0) {
-            sessionAssignedFolderIds = new Array<string | null>(sessionCount);
-            for (let i = 0; i < sessionCount; i += 1) {
-                const session = group.sessions[i]!;
-                const folderId = params.assignmentsBySessionKey[
-                    buildSessionFolderAssignmentKey(
-                        session.serverId ?? headerServerId ?? null,
-                        session.sessionId,
-                        session.keyParts,
-                    )
-                ] ?? null;
-                sessionAssignedFolderIds[i] = folderId;
-                if (folderId) {
-                    assignedFolderIds ??= new Set();
-                    assignedFolderIds.add(folderId);
-                }
-            }
-        }
-
-        const serverLockedCandidates = groupServerId !== null
-            ? unlockedWorkspaceNullByServer.get(groupServerId)
-            : undefined;
-        if (assignedFolderIds && serverLockedCandidates && groupServerId !== null) {
-            const folderById = folderByIdByServer.get(groupServerId);
-            if (folderById) {
-                const initialIds = [...assignedFolderIds];
-                for (let i = 0; i < initialIds.length; i += 1) {
-                    const folderId = initialIds[i]!;
-                    let parentId = folderById.get(folderId)?.parentId ?? null;
-                    let seen: Set<string> | null = null;
-                    while (parentId) {
-                        if (parentId === folderId || seen?.has(parentId)) break;
-                        assignedFolderIds.add(parentId);
-                        seen ??= new Set<string>([folderId]);
-                        seen.add(parentId);
-                        parentId = folderById.get(parentId)?.parentId ?? null;
-                    }
-                }
-            }
-        }
-
-        const normalizedGroupWorkspaceKey = buildNormalizedSessionFolderWorkspaceRefKey(groupWorkspace);
-        const workspaceMatchedFolders = normalizedGroupWorkspaceKey !== null
-            ? foldersByWorkspaceKey.get(normalizedGroupWorkspaceKey)
-            : undefined;
-
-        let filteredFolders: readonly SessionFolderListItem[];
-        if (serverLockedCandidates && assignedFolderIds) {
-            const combined = workspaceMatchedFolders ? workspaceMatchedFolders.slice() : [];
-            for (let i = 0; i < serverLockedCandidates.length; i += 1) {
-                const candidate = serverLockedCandidates[i]!;
-                if (assignedFolderIds.has(candidate.id)) {
-                    combined.push(candidate);
-                }
-            }
-            filteredFolders = combined;
-        } else {
-            filteredFolders = workspaceMatchedFolders ?? EMPTY_FOLDER_ITEMS;
-        }
-
-        const tree = buildSessionFolderTreeFromFilteredFolders(filteredFolders);
+        const projectKey = group.header.projectKey;
+        const workspaces = [groupWorkspace, group.header.workspace, projectKey ? {
+            t: 'workspaceRef' as const, serverId: projectKey.serverId, workspaceRefId: projectKey.projectKey,
+        } : null];
+        const workspaceKeys = new Set(workspaces.map(buildNormalizedSessionFolderWorkspaceRefKey).filter(key => key !== null));
+        const tree = buildSessionFolderTreeFromFilteredFolders([...workspaceKeys].flatMap(key => foldersByWorkspaceKey.get(key) ?? EMPTY_FOLDER_ITEMS));
         const knownFolderIds = tree.nodesById;
 
-        if (renderedFolderIdsByServer && knownFolderIds.size > 0 && groupServerId !== null) {
-            let renderedForServer = renderedFolderIdsByServer.get(groupServerId);
-            if (!renderedForServer) {
-                renderedForServer = new Set();
-                renderedFolderIdsByServer.set(groupServerId, renderedForServer);
-            }
-            for (const folderId of knownFolderIds.keys()) {
-                renderedForServer.add(folderId);
-            }
-        }
-
         const sessionsByFolderId = new Map<string, Array<Extract<SessionListIndexItem, { type: 'session' }>>>();
-        const rootSessions: Array<Extract<SessionListIndexItem, { type: 'session' }>> = [];
-        for (let i = 0; i < sessionCount; i += 1) {
-            const session = group.sessions[i]!;
-            const assignedFolderId = sessionAssignedFolderIds ? sessionAssignedFolderIds[i]! : null;
+        const rootRows: Array<Exclude<SessionListIndexItem, { type: 'header' }>> = [];
+        for (const session of group.rows) {
+            if (session.type !== 'session') {
+                rootRows.push(session);
+                continue;
+            }
+            const assignedFolderId = session.folderId;
             if (assignedFolderId && knownFolderIds.has(assignedFolderId)) {
                 let bucket = sessionsByFolderId.get(assignedFolderId);
                 if (!bucket) {
@@ -347,7 +369,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
                 }
                 bucket.push(session);
             } else {
-                rootSessions.push(session);
+                rootRows.push(session);
             }
         }
 
@@ -364,6 +386,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
                 trimmedServerId,
                 serverId: headerServerId,
                 workspaceScopeHint: group.header.workspaceScopeHint,
+                projectKey: group.header.projectKey,
                 seedSessionId: group.header.seedSessionId,
                 hasCollapsedGroups,
                 collapsedGroupKeys: params.collapsedGroupKeys,
@@ -373,103 +396,12 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
                 pushFolderNode(tree.rootNodes[i]!, pushContext);
             }
         }
-        for (let i = 0; i < rootSessions.length; i += 1) {
-            out.push(cloneSessionWithFolder(rootSessions[i]!, null, 0, rootGroupKey, groupWorkspace));
+        for (const item of rootRows) {
+            out.push(item.type === 'session' ? cloneSessionWithFolder(item, item.folderId ?? null, 0, rootGroupKey, groupWorkspace) : item);
         }
     }
 
-    if (!hasAnyLockedFolders) {
-        return { items: out };
-    }
-
-    const remainingLockedFolders: SessionFolderListItem[] = [];
-    for (let i = 0; i < allFolders.length; i += 1) {
-        const folder = allFolders[i]!;
-        if (
-            folder.displayState?.status === 'locked'
-            && !renderedFolderIdsByServer!.get(folder.serverId)?.has(folder.id)
-        ) {
-            remainingLockedFolders.push(folder);
-        }
-    }
-    if (remainingLockedFolders.length === 0) {
-        return { items: out };
-    }
-
-    const compareLocale = getSessionFolderLocaleComparator();
-    remainingLockedFolders.sort((left, right) => {
-        const leftSort = left.sortKey ?? '';
-        const rightSort = right.sortKey ?? '';
-        if (leftSort !== rightSort) return compareLocale(leftSort, rightSort);
-        return left.id === right.id ? 0 : compareLocale(left.id, right.id);
-    });
-
-    const remainingByServer = new Map<string, Set<string>>();
-    for (let i = 0; i < remainingLockedFolders.length; i += 1) {
-        const folder = remainingLockedFolders[i]!;
-        let serverSet = remainingByServer.get(folder.serverId);
-        if (!serverSet) {
-            serverSet = new Set();
-            remainingByServer.set(folder.serverId, serverSet);
-        }
-        serverSet.add(folder.id);
-    }
-
-    const rootLockedFolders: SessionFolderListItem[] = [];
-    const childrenByParentByServer = new Map<string, Map<string, SessionFolderListItem[]>>();
-    for (let i = 0; i < remainingLockedFolders.length; i += 1) {
-        const folder = remainingLockedFolders[i]!;
-        if (folder.parentId && remainingByServer.get(folder.serverId)?.has(folder.parentId)) {
-            let serverChildren = childrenByParentByServer.get(folder.serverId);
-            if (!serverChildren) {
-                serverChildren = new Map();
-                childrenByParentByServer.set(folder.serverId, serverChildren);
-            }
-            let siblings = serverChildren.get(folder.parentId);
-            if (!siblings) {
-                siblings = [];
-                serverChildren.set(folder.parentId, siblings);
-            }
-            siblings.push(folder);
-        } else {
-            rootLockedFolders.push(folder);
-        }
-    }
-
-    const visitedByServer = new Map<string, Set<string>>();
-    const appendLockedFolder = (folder: SessionFolderListItem, depth: number) => {
-        let serverVisited = visitedByServer.get(folder.serverId);
-        if (!serverVisited) {
-            serverVisited = new Set();
-            visitedByServer.set(folder.serverId, serverVisited);
-        }
-        if (serverVisited.has(folder.id)) return;
-        serverVisited.add(folder.id);
-        out.push({
-            type: 'header',
-            title: '',
-            headerKind: 'folder',
-            groupKey: formatLockedFolderGroupKey(folder.serverId, folder.id),
-            serverId: folder.serverId,
-            folderId: folder.id,
-            folderDepth: depth,
-            displayState: folder.displayState,
-        });
-        const children = childrenByParentByServer.get(folder.serverId)?.get(folder.id);
-        if (children) {
-            for (let i = 0; i < children.length; i += 1) {
-                appendLockedFolder(children[i]!, depth + 1);
-            }
-        }
-    };
-    for (let i = 0; i < rootLockedFolders.length; i += 1) {
-        appendLockedFolder(rootLockedFolders[i]!, 0);
-    }
-    for (let i = 0; i < remainingLockedFolders.length; i += 1) {
-        appendLockedFolder(remainingLockedFolders[i]!, 0);
-    }
-
-    return { items: out };
+    return { items: out, foldersByHome: folderByIdByServer };
 }
 
 /** Applies organization and folder-tree presentation without narrowing membership. */
@@ -483,6 +415,9 @@ export function resolveFolderAwareSessionListSourceForLayout(params: Readonly<{
     collapsedGroupKeys: Readonly<Record<string, boolean>>;
 }>): FolderAwareSessionListIndexResult {
     if (!params.foldersFeatureEnabled) return { items: params.source };
+    if (params.folderViewModeV1 === 'tree' && params.layoutChoice !== 'recent_activity') {
+        return applySessionFolderTreeToSessionListIndex(params);
+    }
     const hasAssignments = hasAnyTruthyValue(params.assignmentsBySessionKey);
     let changed = false;
     const annotated = new Array<SessionListIndexItem>(params.source.length);
@@ -502,13 +437,5 @@ export function resolveFolderAwareSessionListSourceForLayout(params: Readonly<{
             changed = true;
         }
     }
-    const source = changed ? annotated : params.source;
-    if (params.folderViewModeV1 !== 'tree') return { items: source };
-    if (params.layoutChoice === 'recent_activity') return { items: source };
-    return applySessionFolderTreeToSessionListIndex({
-        source,
-        folders: params.folders,
-        assignmentsBySessionKey: params.assignmentsBySessionKey,
-        collapsedGroupKeys: params.collapsedGroupKeys,
-    });
+    return { items: changed ? annotated : params.source };
 }

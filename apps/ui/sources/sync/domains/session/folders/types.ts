@@ -1,5 +1,4 @@
 import { z } from 'zod/mini';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionOrganizationOpenedDisplayStateV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import {
     SessionFolderV1Schema,
@@ -36,20 +35,6 @@ export type SessionFolderList = Readonly<{
     v: 1;
     folders: readonly SessionFolderListItem[];
 }>;
-
-/**
- * Whether two folder records describe the same stored folder definition.
- *
- * Timestamps are deliberately excluded: they move on every edit, so comparing them would turn a
- * no-op tree write into a real one. This is the one definition both the write planner and the
- * per-Home write partition use, so neither can decide "changed" differently from the other.
- */
-export function areSessionFolderDefinitionsEqual(left: SessionFolderV1, right: SessionFolderV1): boolean {
-    return left.name === right.name
-        && left.parentId === right.parentId
-        && (left.sortKey ?? null) === (right.sortKey ?? null)
-        && (left.workspace === right.workspace || sameStrictJsonValue(left.workspace, right.workspace, { omitUndefinedObjectMembers: true }));
-}
 
 export function selectAvailableSessionFolders(
     folders: SessionFolderList,

@@ -17,7 +17,7 @@ function section(sectionId: string, name: string, extra: Partial<SessionSection>
 }
 
 const opaqueLegacyLeads = section('legacy-leads', 'Leads', {
-    legacyContext: { ancestors: [], workspace: { t: 'workspaceRef', serverId: 'home-a', workspaceRefId: 'ref-happier' } },
+    project: { t: 'workspaceRef', serverId: 'home-a', workspaceRefId: 'ref-happier' },
 });
 
 describe('Move to section menu (lab clsections:menu)', () => {
@@ -60,17 +60,15 @@ describe('Move to section menu (lab clsections:menu)', () => {
         ]);
     });
 
-    it('names a section plainly unless another choice shares its name, retaining unavailable context without held facts', () => {
-        const unique = buildSessionSectionMoveMenuItems({
-            serverId: 'home-a', sections: [opaqueLegacyLeads, section('reviews', 'Reviews')], currentSectionIds: [null],
-            projectTitle: 'happier', iconColor: '#000', canCreate: false,
-        });
-        expect(unique[0]?.title).toBe('Leads');
-        const colliding = buildSessionSectionMoveMenuItems({
-            serverId: 'home-a', sections: [opaqueLegacyLeads, section('leads', 'Leads')], currentSectionIds: [null],
-            projectTitle: 'happier', iconColor: '#000', canCreate: false,
-        });
-        expect(colliding.slice(0, 2).map((item) => item.title)).toEqual(['Leads — Unavailable', 'Leads']);
+    it('offers the current Project branch and qualifies nested Section destinations', () => {
+        const sections = [opaqueLegacyLeads, section('reviews', 'Reviews'), section('hotfixes', 'Hotfixes', { parentId: 'reviews' })];
+        const move = { serverId: 'home-a', sections, currentSectionIds: [null], projectTitle: null, canCreate: false };
+        expect(buildSessionSectionMoveMenuItems(move).slice(0, 2).map(item => [item.title, item.depth])).toEqual([
+            ['Reviews', 0], ['Hotfixes', 1],
+        ]);
+        expect(buildSessionSectionMoveMenuItems({ ...move,
+            project: { projectKey: { serverId: 'home-a', projectKey: 'ref-happier' } },
+        }).map(item => item.title)).toContain('Leads');
     });
 
     it('reads no choice from another menu’s item ids', () => {

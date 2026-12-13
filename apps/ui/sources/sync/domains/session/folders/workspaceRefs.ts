@@ -64,7 +64,7 @@ export function resolveDurableWorkspaceRefForSessionListHeader(
     header: Extract<SessionListIndexItem, { type: 'header' }>,
 ): SessionFolderWorkspaceRefV1 | null {
     // The Chats group carries its machine's no-folder scope directly.
-    if (header.workspace?.t === 'managedSessions') return header.workspace;
+    if (header.workspace) return header.workspace;
     const scope = header.workspaceScopeHint;
     if (!scope) return null;
     return normalizeSessionFolderWorkspaceRef({

@@ -222,9 +222,9 @@ describe('default UI session.organization.pin.set transport', () => {
             reply: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } }, refusal: undefined,
             result: { results: [{ sessionId: 'bot', ok: true, result: { standing: { sessionId: 'bot', standing: true, updatedAt: 2 } } }] },
             field: 'sessionOrganizationAttentionStandingsBySessionKey', stored: { sessionId: 'bot', standing: true, updatedAt: 2 }, disposition: 'committed' },
-        { actionId: 'session.section.set', input: { sessionIds: ['bot'], sectionId: 'section' },
+        { actionId: 'session.folder.set', input: { sessionIds: ['bot'], folderId: 'section' },
             reply: { sessionId: 'bot', folderId: 'section' }, refusal: undefined,
-            result: { results: [{ sessionId: 'bot', ok: true, sectionId: 'section', previousSectionId: 'previous-section' }] },
+            result: { results: [{ sessionId: 'bot', ok: true, folderId: 'section', previousFolderId: 'previous-section' }] },
             field: 'sessionOrganizationFolderAssignmentsBySessionKey', stored: { sessionId: 'bot', folderId: 'section' }, disposition: 'committed' },
         { actionId: 'session.tags.set', input: { sessionIds: ['bot'], tagIds: [] },
             reply: { sessionId: 'bot', tagIds: [] }, refusal: undefined,
@@ -248,7 +248,7 @@ describe('default UI session.organization.pin.set transport', () => {
         const mounted = await renderHook(() => useMountedActionExecution(serverId));
         await vi.waitFor(() => expect(mounted.getCurrent().ready).toBe(true));
         const author = mounted.getCurrent();
-        const pending = author.execute(testCase.actionId, testCase.input);
+        const pending = author.execute(testCase.actionId, testCase.input, { retainEffectResult: true });
         try {
             const signal = await Promise.race([issued.promise, pending.then(result => {
                 throw new Error(`Action settled before its write: ${JSON.stringify(result)}`);

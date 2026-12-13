@@ -69,7 +69,6 @@ describe('non-folder manager drop through Action and SQLite', () => {
                 sessionListGroupOrderV1: {}, now: () => Date.now(), isFolderOrganizationEnabled: () => false,
                 resolvePutSessionUnder: (input: { sessionId: string; managerSessionId: string }) =>
                     resolvePutUnderEligibility(rows, input.sessionId, input.managerSessionId, facts, scope),
-                setSessionFoldersV1: async () => { throw new Error('No folder write'); },
                 setSessionListGroupOrderV1: async () => { throw new Error('No order write'); },
                 setSessionFolderAssignment: async () => { throw new Error('No folder assignment'); },
             };

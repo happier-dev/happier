@@ -52,7 +52,7 @@ import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInT
 import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/teams/credentials/actionHttpPurposeV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema, type ProviderBrokerQuotaOpenRequestV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
@@ -302,7 +302,7 @@ import { isSessionFollowActionIdV1 } from '@happier-dev/protocol/sessions/follow
 import { isSessionFollowActionHttpRequestV1, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 import { isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
-    readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionSections';
+    readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SessionArchiveHttpBodyV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -5619,6 +5619,12 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
 /** The installed host derives private operands; domain routes still own current resource access. */
 async function isSessionSectionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    if (verified.binding.actionId === 'session.folder.set' && verified.effectActionId === 'session.folder.set') {
+        const batch = readSessionSnapshotBatchHttpDemand(proof);
+        if (batch) return batch.sessionIds.length > 0 && batch.sessionIds.length === verified.binding.sessionIds?.length
+            && !batch.underSessionId
+            && batch.sessionIds.every(sessionId => verified.binding.sessionIds?.includes(sessionId) === true);
+    }
     if (isSessionSectionActionIdV1(verified.effectActionId)) {
         const purpose = readSessionSectionActionHttpPurposeV1(verified.effectActionId, {
             ...proof, sessionRouteSessionId: proof.sessionRouteTarget?.sessionId,

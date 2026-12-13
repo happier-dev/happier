@@ -16,11 +16,11 @@ import { t } from '@/text';
 
 import { useToolHeaderActions } from '../../shell/presentation/ToolHeaderActionsContext';
 
-/** A completed `session.section.set` call's committed result, read only from its strict acknowledged shape. */
+/** A completed `session.folder.set` call's committed result, read only from its strict acknowledged shape. */
 export function readSessionSectionMoveFact(tool: ToolCall): AcknowledgedActionResult | null {
     if (tool.state !== 'completed') return null;
     const actionId = readHappierActionCallId(tool.name, tool.input);
-    if (actionId !== 'session.section.set') return null;
+    if (actionId !== 'session.folder.set') return null;
     for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
         const fact = readAcknowledgedActionResult({ actionId, result: candidate });
         if (fact) return fact;
@@ -37,8 +37,8 @@ export function SessionSectionMoveResult(props: Readonly<{ fact: AcknowledgedAct
     const { theme } = useUnistyles();
     const serverId = props.serverId ?? null;
     const projection = useSessionOrganizationProjection(serverId);
-    const sectionId = props.fact.sectionId;
-    const display = sectionId ? projection?.foldersById[sectionId]?.displayState ?? null : null;
+    const folderId = props.fact.folderId;
+    const display = folderId ? projection?.foldersById[folderId]?.displayState ?? null : null;
     const value = display?.status === 'available' ? display.value as Readonly<{ name?: unknown }> | null : null;
     const sectionName = typeof value?.name === 'string' && value.name.trim() ? value.name : t('common.unavailable');
     const resolution = useServerCredentialAccountScopeResolution(serverId);
@@ -63,7 +63,7 @@ export function SessionSectionMoveResult(props: Readonly<{ fact: AcknowledgedAct
     useToolHeaderActions(headerAction);
     return (
         <Text variant="body" style={styles.line} testID="session-section-move-result">
-            {sectionId ? t('sessionsList.sectionMovedTo', { section: sectionName }) : t('sessionsList.sectionMovedBack')}
+            {folderId ? t('sessionsList.sectionMovedTo', { section: sectionName }) : t('sessionsList.sectionMovedBack')}
             {phase === 'undone' ? <Text variant="body" style={styles.undone}>{` · ${t('sessionsList.sectionMoveUndone')}`}</Text> : null}
         </Text>
     );

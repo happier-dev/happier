@@ -207,9 +207,11 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
 
     let activeRoot: SessionListTreeContainerMetadata | null = null;
     let activeWorkspaceOrderContainer: SessionListTreeContainerMetadata | null = null;
+    const folderContainersByDepth: SessionListTreeContainerMetadata[] = [];
 
     params.items.forEach((item, itemIndex) => {
         if (item.type === 'header' && item.headerKind !== 'project' && item.headerKind !== 'folder') {
+            folderContainersByDepth.length = 0;
             const containerId = readWorkspaceOrderContainerId(item);
             activeWorkspaceOrderContainer = {
                 containerId,
@@ -244,6 +246,7 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
         }
 
         if (item.type === 'header' && item.headerKind === 'project') {
+            folderContainersByDepth.length = 0;
             const workspaceKey = readHeaderWorkspaceKey(item);
             if (!workspaceKey) {
                 activeRoot = null;
@@ -309,26 +312,29 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
         if (item.type === 'header' && item.headerKind === 'folder' && item.folderId) {
             const serverId = String(item.serverId ?? item.workspace?.serverId ?? '').trim();
             if (!serverId) return;
-            const rootId = JSON.stringify(['session-sections', serverId]);
-            const sectionRoot: SessionListTreeContainerMetadata = { containerId: rootId, kind: 'children', rootId, groupKey: rootId,
-                parentRowId: null, folderId: null, depth: 0, workspace: null, serverId,
-                destinationKind: 'section-order' };
-            registerContainer(containerMetadataById, sectionRoot);
-            activeRoot ??= sectionRoot;
-            const containerId = rootId;
-            const containerGroupKey = rootId;
+            const depth = normalizeDepth(item.folderDepth);
+            const sectionRootId = JSON.stringify(['session-sections', serverId]);
+            const root: SessionListTreeContainerMetadata = item.workspace && activeRoot?.destinationKind === 'project' ? activeRoot : {
+                containerId: sectionRootId, kind: 'children' as const, rootId: sectionRootId, groupKey: sectionRootId,
+                parentRowId: null, folderId: null, depth: 0, workspace: null, serverId, destinationKind: 'section-order' as const,
+            };
+            registerContainer(containerMetadataById, root);
+            activeRoot ??= root;
+            const parent = depth > 0 ? folderContainersByDepth[depth - 1] : undefined;
+            const container = parent?.rootId === root.rootId ? parent : root;
             const rowId = treeRowId.folder(serverId, item.folderId);
             const groupKey = String(item.groupKey ?? '').trim();
+            const folderWorkspace = item.folderWorkspace === undefined ? item.workspace ?? null : item.folderWorkspace;
 
             const metadata: SessionListTreeRowMetadata = {
                 rowId,
                 item,
                 itemIndex,
                 kind: 'folder',
-                rootId,
-                containerId,
-                containerGroupKey,
-                parentRowId: null,
+                rootId: root.rootId,
+                containerId: container.containerId,
+                containerGroupKey: container.groupKey,
+                parentRowId: container.parentRowId,
                 orderKey: buildSessionListFolderOrderItemKey({
                     serverId: item.serverId ?? item.workspace?.serverId ?? null,
                     folderId: item.folderId,
@@ -336,8 +342,8 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
                 serverId,
                 sessionId: null,
                 folderId: item.folderId,
-                folderDepth: 0,
-                workspace: null,
+                folderDepth: depth,
+                workspace: folderWorkspace,
                 childContainerId: rowId,
                 childGroupKey: groupKey || null,
                 storageKind: null,
@@ -346,15 +352,17 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
             const sectionContainer: SessionListTreeContainerMetadata = {
                 containerId: rowId,
                 kind: 'children',
-                rootId,
-                groupKey: groupKey || containerGroupKey,
-                parentRowId: null,
+                rootId: root.rootId,
+                groupKey: groupKey || container.groupKey,
+                parentRowId: rowId,
                 folderId: item.folderId,
-                depth: 1,
-                workspace: null,
+                depth: depth + 1,
+                workspace: folderWorkspace,
                 serverId,
-                destinationKind: 'section',
+                destinationKind: root.destinationKind === 'project' ? 'project' : 'section',
             };
+            folderContainersByDepth.length = depth;
+            folderContainersByDepth.push(sectionContainer);
             registerContainer(containerMetadataById, sectionContainer);
             if (groupKey) sectionContainerByGroupKey.set(groupKey, sectionContainer);
             const row = buildTreeRow(metadata, readBounds(params.rowBoundsById, rowId));

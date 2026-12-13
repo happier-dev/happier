@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { Modal } from '@/modal';
-import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionSections';
+import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -187,19 +187,19 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
         }
         const { openSessionFolderSelection } = await import('@/components/sessions/organization/SessionFolderSelection');
         const selected = await openSessionFolderSelection({
-            sourceLabel, serverId,
+            sourceLabel, serverId, entityKind: 'workflow',
             sections: projectWorkflowSections(serverId, store.getState().sessionOrganizationFoldersByFolderKey),
             value: current === null ? null : { serverId, sectionId: current },
             unassignedLabel: t('common.none'),
             onCreate: async () => {
                 const name = await requestSessionSectionName(null);
                 if (!name || !lifetime.isCurrent()) return null;
-                const created = SessionSectionResultV1Schema.parse(await executeValue('session.sections.create', { name }));
-                return { serverId, sectionId: created.section.sectionId };
+                const created = SessionSectionResultV1Schema.parse(await executeValue('session.folders.create', { name }));
+                return { serverId, sectionId: created.folder.folderId };
             },
         });
         if (selected === undefined || !lifetime.isCurrent()) return;
-        await executeValue('session.section.set', { entityKind: 'workflow', entityId: id, sectionId: selected?.sectionId ?? null });
+        await executeValue('session.folder.set', { entityKind: 'workflow', entityId: id, folderId: selected?.sectionId ?? null });
     });
     const [, move] = useHappyAction(moveWorkflow);
     // "New section" from the View menu (scene 8): the same naming prompt and Action the move's own "New section" uses.
@@ -207,7 +207,7 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
         if (!lifetime?.isCurrent()) return;
         const name = await requestSessionSectionName(null);
         if (!name || !lifetime.isCurrent()) return;
-        await executeValue('session.sections.create', { name });
+        await executeValue('session.folders.create', { name });
     });
     const [, create] = useHappyAction(createSection);
     return React.useMemo(() => ({ sections, assignmentFor, move, create }), [sections, assignmentFor, move, create]);

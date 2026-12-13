@@ -44,7 +44,16 @@ afterEach(async () => {
 
 describe('Settings section organizer', () => {
   it('creates, renames, reorders and removes sections through the section Actions on the selected Home', async () => {
-    let folders: SessionOrganizationFolder[] = [];
+    const folder = (folderId: string, name: string, sortKey: string, parentFolderId: string | null, project = false): SessionOrganizationFolder => ({
+      folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey,
+      display: { t: 'plain', v: { name, ...(project ? { workspace: { t: 'workspaceRef', serverId: 'home-a', workspaceRefId: 'project-a' } } : {}) } },
+      archivedAt: null, createdAt: 1, updatedAt: 1,
+    });
+    let folders: SessionOrganizationFolder[] = [
+      folder('existing-section', 'Existing', 'a0', null),
+      folder('existing-child', 'Nested', 'a0', 'existing-section'),
+      folder('existing-project-folder', 'Project folder', 'a0', null, true),
+    ];
     const writes: string[] = [];
     home = await serveActionHomes({
       homes: [
@@ -155,11 +164,11 @@ describe('Settings section organizer', () => {
       await organizer!.create();
     });
     await waitForHomeGovernance(() =>
-      expect(titles()).toEqual(['Launch', 'Backlog']),
+      expect(titles()).toEqual(['Existing', 'Launch', 'Backlog']),
     );
 
-    const launch = organizer!.sections[0]!.sectionId;
-    const backlog = organizer!.sections[1]!.sectionId;
+    const launch = organizer!.sections[1]!.sectionId;
+    const backlog = organizer!.sections[2]!.sectionId;
     // An unchanged or empty name writes nothing.
     modal.prompt.mockResolvedValueOnce('Launch');
     await act(async () => {
@@ -170,7 +179,7 @@ describe('Settings section organizer', () => {
       await organizer!.rename(launch);
     });
     await waitForHomeGovernance(() =>
-      expect(titles()).toEqual(['Release', 'Backlog']),
+      expect(titles()).toEqual(['Existing', 'Release', 'Backlog']),
     );
 
     // The grip, its keyboard path and the move chooser all submit this one reorder Action.
@@ -181,8 +190,8 @@ describe('Settings section organizer', () => {
     expect(admission).toMatchObject({
       status: 'allowed',
       effect: {
-        actionId: 'session.sections.reorder',
-        input: { sectionId: backlog, beforeSectionId: launch },
+        actionId: 'session.folders.reorder',
+        input: { folderId: backlog, beforeFolderId: launch },
       },
     });
     expect(
@@ -199,8 +208,15 @@ describe('Settings section organizer', () => {
     });
     expect(outcome).toEqual({ status: 'applied' });
     await waitForHomeGovernance(() =>
-      expect(titles()).toEqual(['Backlog', 'Release']),
+      expect(titles()).toEqual(['Existing', 'Backlog', 'Release']),
     );
+
+    // The Settings Section still previews its children even though they are not reorder rows.
+    modal.confirm.mockResolvedValueOnce(false);
+    await act(async () => {
+      await organizer!.remove('existing-section');
+    });
+    expect(modal.confirm.mock.lastCall?.[1]).toContain('Nested');
 
     // Remove asks once; declining writes nothing.
     modal.confirm.mockResolvedValueOnce(false);
@@ -211,8 +227,8 @@ describe('Settings section organizer', () => {
     await act(async () => {
       await organizer!.remove(launch);
     });
-    expect(modal.confirm).toHaveBeenCalledTimes(2);
-    await waitForHomeGovernance(() => expect(titles()).toEqual(['Backlog']));
+    expect(modal.confirm).toHaveBeenCalledTimes(3);
+    await waitForHomeGovernance(() => expect(titles()).toEqual(['Existing', 'Backlog']));
     expect(writes.filter((write) => write !== 'update')).toEqual([
       'create',
       'create',

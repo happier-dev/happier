@@ -26,6 +26,7 @@ export function useSessionSectionMenu(
     onChangeIcon: (icon: IconName) => void | Promise<void>;
     onRemove: () => void | Promise<void>;
     onNewSession?: () => void;
+    onNewFolder?: () => void | Promise<void>;
     onArchiveAll?: () => void | Promise<void>;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
@@ -46,6 +47,7 @@ export function useSessionSectionMenu(
     : theme.colors.text.secondary;
   const sectionIcon = resolveSessionSectionIcon(props.icon);
   const hasNewSession = Boolean(props.onNewSession);
+  const hasNewFolder = Boolean(props.onNewFolder);
   const hasArchiveAll = Boolean(props.onArchiveAll);
   const hasMoveUp = Boolean(props.onMoveUp);
   const hasMoveDown = Boolean(props.onMoveDown);
@@ -83,6 +85,11 @@ export function useSessionSectionMenu(
           })),
         },
       },
+      ...(hasNewFolder ? [{
+        id: 'new-folder', title: t('sessionsList.newFolderDefaultName'),
+        icon: <Icon name="folder-plus" size={16} color={iconColor} />,
+        disabled: props.disabled === true, category: 'edit',
+      }] : []),
       ...(hasNewSession
         ? [
             {
@@ -125,6 +132,8 @@ export function useSessionSectionMenu(
       archiveIconColor,
       hasArchiveAll,
       hasNewSession,
+      hasNewFolder,
+      props.disabled,
       hasMoveUp,
       hasMoveDown,
       iconColor,
@@ -143,6 +152,10 @@ export function useSessionSectionMenu(
       }
       if (itemId === 'archive-all') {
         if (!archiveDisabled) await current.onArchiveAll?.();
+        return;
+      }
+      if (itemId === 'new-folder') {
+        if (!current.disabled) await current.onNewFolder?.();
         return;
       }
       if (actionsDisabled) return;

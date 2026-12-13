@@ -695,7 +695,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     jsonrpc: "2.0",
                     id: 31,
                     method: "tools/call",
-                    params: { name: findMcpToolNameForActionId("session.sections.list"), arguments: {} },
+                    params: { name: findMcpToolNameForActionId("session.folders.list"), arguments: {} },
                 },
             }));
             expect(response.statusCode).toBe(200);

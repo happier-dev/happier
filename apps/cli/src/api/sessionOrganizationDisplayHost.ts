@@ -2,7 +2,7 @@ import { CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessio
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { createSessionOrganizationDisplayReaderV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
 import type { SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
-import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionSections';
+import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import type { HomeDomainActionIdV1, SessionOrganizationContentEnvelope } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { getRandomBytes } from '@/api/encryption';
@@ -35,6 +35,7 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
     || envelope.t === (storage.mode === 'e2ee' ? 'encrypted' : 'plain');
   return {
     assertCurrent,
+    accountEncryptionMode: storage.mode,
     prepareFolderInput: (request: CreateOrUpdateSessionOrganizationFolderRequest): CreateOrUpdateSessionOrganizationFolderRequest =>
       ({ ...request, display: prepare(request.display) }),
     openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => {

@@ -1,7 +1,7 @@
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { SetSessionPinRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import type { SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
-import { SessionSectionSetResultV1Schema, type SessionSectionSetSessionResultV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { SessionSectionSetResultV1Schema, type SessionSectionSetSessionResultV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -9,9 +9,6 @@ import { HappyError } from '@/utils/errors/errors';
 import { parseToken } from '@/utils/auth/parseToken';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
-    areSessionFolderDefinitionsEqual,
-    type SessionFolderV1,
-    type SessionFoldersV1,
 } from '@/sync/domains/session/folders/types';
 import {
     getServerProfileById,
@@ -23,7 +20,6 @@ import {
     type SessionOrganizationOrderItemAddress,
 } from '@/sync/domains/session/organization/viewState';
 
-import { deleteSessionFolder } from './deleteSessionFolder';
 import { deleteSessionLabel } from './deleteSessionLabel';
 import { reorderSessionOrganization } from './reorderSessionOrganization';
 import { sessionOrganizationActions } from './sessionOrganizationActions';
@@ -33,7 +29,6 @@ import { areSessionAppearanceColorsEqual, parseSessionAppearanceColor, type Sess
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationDisplayRecord } from '@/sync/domains/session/organization/displayRecord';
 import { setSessionTagLabels, type SessionTagLabelMode } from './setSessionTagLabels';
-import { upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionLabel } from './upsertSessionLabel';
 import type { SessionTagActionExecute } from './upsertSessionTag';
 
@@ -241,7 +236,7 @@ export async function writeSessionOrganizationFolderAssignments(params: Readonly
 /** Creates, edits or removes a section definition on the scope's captured Home and Account. */
 export async function writeSessionSectionDefinition(params: Readonly<{
     scope: SessionOrganizationMutationScope;
-    actionId: 'session.sections.create' | 'session.sections.update' | 'session.sections.delete';
+    actionId: 'session.folders.create' | 'session.folders.update' | 'session.folders.delete';
     input: Readonly<Record<string, unknown>>;
 }>): Promise<unknown> {
     params.scope.assertCurrent?.();
@@ -306,57 +301,6 @@ export async function writeSessionOrganizationWorkspaceOrder(params: Readonly<{
         ...params.scope,
         request,
     })));
-}
-
-function buildFolderDisplay(
-    folder: SessionFolderV1,
-): { t: 'plain'; v: { name: string; workspace: SessionFolderV1['workspace'] } } {
-    return {
-        t: 'plain',
-        v: {
-            name: folder.name,
-            workspace: folder.workspace,
-        },
-    };
-}
-
-export async function writeSessionOrganizationFolders(params: Readonly<{
-    scope: SessionOrganizationMutationScope;
-    current: SessionFoldersV1;
-    next: SessionFoldersV1;
-}>): Promise<void> {
-    const currentById = new Map(params.current.folders.map((folder) => [folder.id, folder]));
-    const nextById = new Map(params.next.folders.map((folder) => [folder.id, folder]));
-    const writes: Promise<unknown>[] = [];
-
-    for (const folder of nextById.values()) {
-        const current = currentById.get(folder.id);
-        if (current && areSessionFolderDefinitionsEqual(current, folder)) continue;
-        writes.push(upsertSessionFolder({
-            ...params.scope,
-            request: {
-                folderId: folder.id,
-                folderKey: folder.id,
-                parentFolderId: folder.parentId,
-                parentFolderKey: folder.parentId,
-                sortKey: folder.sortKey ?? null,
-                display: buildFolderDisplay(folder),
-            },
-        }));
-    }
-
-    for (const folder of currentById.values()) {
-        if (nextById.has(folder.id)) continue;
-        writes.push(deleteSessionFolder({
-            ...params.scope,
-            request: {
-                folderId: folder.id,
-                assignmentBehavior: 'moveAssignmentsToParent',
-            },
-        }));
-    }
-
-    await Promise.all(writes);
 }
 
 export async function writeSessionOrganizationAppearance(params: Readonly<{

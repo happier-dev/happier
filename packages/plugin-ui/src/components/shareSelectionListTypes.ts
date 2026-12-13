@@ -67,6 +67,8 @@ type SelectionListOptionBase = Readonly<{
     testID?: string;
     /** Plain-text label used for matching and as the synchronous fallback. */
     label: string;
+    /** Nest this option by the shared collection tree step. */
+    treeDepth?: number;
     /** Rich visual label, resolved only by a mounted row; `label` remains its matching/spoken name. */
     labelContent?: SelectionListLazyVisual;
     /** An inline mark after the label, such as a "Default" tag; rendered by the row's `Item`. */

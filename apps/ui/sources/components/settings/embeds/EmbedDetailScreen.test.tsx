@@ -7,7 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import { parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
-import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionSections';
+import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionFolders';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -136,11 +136,11 @@ function daysFromNow(expiresAt: unknown): number {
 describe('Settings → Embeds detail (create, real token controller)', () => {
     it.each([false, true])('offers a producer-created Account section and retains placement across creation changes (creation=%s)', async (creation) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
-        const { executeSessionSectionActionV1 } = await import('@happier-dev/protocol/actions/sessionSections');
+        const { executeSessionSectionActionV1 } = await import('@happier-dev/protocol/actions/sessionFolders');
         const { storage } = await import('@/sync/domains/state/storageStore');
         const folders: SessionSectionFolderV1[] = [];
         // Only persistence is substituted: the real section producer supplies the stored display.
-        await executeSessionSectionActionV1('session.sections.create', { name: 'Leads' }, {
+        await executeSessionSectionActionV1('session.folders.create', { name: 'Leads' }, {
             assertCurrent: () => {}, allocateFolderId: () => 'leads',
             readSnapshot: async () => ({ folders, folderAssignments: [] }),
             upsertFolder: async request => {

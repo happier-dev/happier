@@ -1,3 +1,4 @@
+import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -6,7 +7,7 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { sessionAddressKey } from '../sessionAddress';
-import { buildSessionSectionGroupKey, projectSessionSectionListIndex, type SessionSection } from '../organization/sections';
+import { buildSessionSectionGroupKey, type SessionSection } from '../organization/sections';
 import { computeVisibleSessionListIndex, computeVisibleSessionListProjection, type ComputeVisibleSessionListIndexParams } from './computeVisibleSessionListIndex';
 
 describe('supplied out-of-space attention placement', () => {
@@ -282,12 +283,11 @@ describe('supplied out-of-space attention placement', () => {
         expect(ids(filterCollapsedSessionListItems(projected, { 'sessions:s2': true }))).toEqual(['own', 'outside']);
     });
 
-    it('keeps flat Account Sections in their own Home context through supplemental append', () => {
+    it('keeps Account Sections in their own Home context through supplemental append', () => {
         const sections: SessionSection[] = [
             { address: { serverId: 's1', sectionId: 'queue' }, sortKey: 'a0',
                 display: { status: 'available', value: { name: 'A queue', icon: null } },
-                legacyContext: { workspace: null, ancestors: [{ address: { serverId: 's1', sectionId: 'legacy-parent' },
-                    display: { status: 'available', value: { name: 'Legacy parent', icon: null } } }] } },
+                parentId: 'legacy-parent' },
             { address: { serverId: 's2', sectionId: 'queue' }, sortKey: 'a0',
                 display: { status: 'available', value: { name: 'B queue', icon: null } } },
             { address: { serverId: 's2', sectionId: 'empty' }, sortKey: 'a1',
@@ -303,7 +303,7 @@ describe('supplied out-of-space attention placement', () => {
         const assignmentsBySessionKey = { [key('own')]: 'queue',
             [sessionAddressKey({ serverId: 's2', sessionId: 'outside' })]: 'queue',
             [sessionAddressKey({ serverId: 's2', sessionId: 'quiet' })]: 'queue' };
-        const filed = projectSessionSectionListIndex({ source, sections, assignmentsBySessionKey }).items;
+        const filed = renderSessionFolderTreeFixture({ source, sections, assignmentsBySessionKey }).items;
         const foreign = { ...rows.get('own')!, id: 'foreign', projectKey: 'foreign-project' };
         const projected = computeVisibleSessionListIndex({ ...base, source: filed,
             resolveSessionRow: (_serverId, sessionId) => sessionId === 'foreign' ? foreign : rows.get(sessionId) ?? null,

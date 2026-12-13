@@ -809,6 +809,12 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.draft.model.set",
   "session.draft.open",
   "session.exchange.control",
+  "session.folder.set",
+  "session.folders.archive",
+  "session.folders.create",
+  "session.folders.delete",
+  "session.folders.reorder",
+  "session.folders.update",
   "session.fork",
   "session.goal.clear",
   "session.goal.set",
@@ -863,12 +869,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.roles.remove",
   "session.rollback",
   "session.runtime.refresh",
-  "session.section.set",
-  "session.sections.archive",
-  "session.sections.create",
-  "session.sections.delete",
-  "session.sections.reorder",
-  "session.sections.update",
   "session.space_membership.set",
   "session.spawn_new",
   "session.status.clear",
@@ -3543,6 +3543,17 @@ export type GeneratedActions = Readonly<{
     readonly exchange: Readonly<{
       readonly control: (input: PublicActionInputById["session.exchange.control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.exchange.control">>;
     }> ;
+    readonly folder: Readonly<{
+      readonly set: (input: PublicActionInputById["session.folder.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folder.set">>;
+    }> ;
+    readonly folders: Readonly<{
+      readonly archive: (input: PublicActionInputById["session.folders.archive"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.archive">>;
+      readonly create: (input: PublicActionInputById["session.folders.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.create">>;
+      readonly delete: (input: PublicActionInputById["session.folders.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.delete">>;
+      readonly list: (input: PublicActionInputById["session.folders.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.list">>;
+      readonly reorder: (input: PublicActionInputById["session.folders.reorder"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.reorder">>;
+      readonly update: (input: PublicActionInputById["session.folders.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.folders.update">>;
+    }> ;
     readonly fork: (input: PublicActionInputById["session.fork"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.fork">>;
     readonly goal: Readonly<{
       readonly clear: (input: PublicActionInputById["session.goal.clear"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.goal.clear">>;
@@ -3690,17 +3701,6 @@ export type GeneratedActions = Readonly<{
     readonly rollback: (input: PublicActionInputById["session.rollback"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.rollback">>;
     readonly runtime: Readonly<{
       readonly refresh: (input: PublicActionInputById["session.runtime.refresh"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.runtime.refresh">>;
-    }> ;
-    readonly section: Readonly<{
-      readonly set: (input: PublicActionInputById["session.section.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.section.set">>;
-    }> ;
-    readonly sections: Readonly<{
-      readonly archive: (input: PublicActionInputById["session.sections.archive"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.archive">>;
-      readonly create: (input: PublicActionInputById["session.sections.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.create">>;
-      readonly delete: (input: PublicActionInputById["session.sections.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.delete">>;
-      readonly list: (input: PublicActionInputById["session.sections.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.list">>;
-      readonly reorder: (input: PublicActionInputById["session.sections.reorder"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.reorder">>;
-      readonly update: (input: PublicActionInputById["session.sections.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.sections.update">>;
     }> ;
     readonly skillCatalog: Readonly<{
       readonly list: (input: PublicActionInputById["session.skill_catalog.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.skill_catalog.list">>;
@@ -7071,6 +7071,17 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         exchange: {
           control: (input: PublicActionInputById["session.exchange.control"], options?: ActionExecutionOptions) => execute("session.exchange.control", input, options),
         },
+        folder: {
+          set: (input: PublicActionInputById["session.folder.set"], options?: ActionExecutionOptions) => execute("session.folder.set", input, options),
+        },
+        folders: {
+          archive: (input: PublicActionInputById["session.folders.archive"], options?: ActionExecutionOptions) => execute("session.folders.archive", input, options),
+          create: (input: PublicActionInputById["session.folders.create"], options?: ActionExecutionOptions) => execute("session.folders.create", input, options),
+          delete: (input: PublicActionInputById["session.folders.delete"], options?: ActionExecutionOptions) => execute("session.folders.delete", input, options),
+          list: (input: PublicActionInputById["session.folders.list"], options?: ActionExecutionOptions) => execute("session.folders.list", input, options),
+          reorder: (input: PublicActionInputById["session.folders.reorder"], options?: ActionExecutionOptions) => execute("session.folders.reorder", input, options),
+          update: (input: PublicActionInputById["session.folders.update"], options?: ActionExecutionOptions) => execute("session.folders.update", input, options),
+        },
         fork: (input: PublicActionInputById["session.fork"], options?: ActionExecutionOptions) => execute("session.fork", input, options),
         goal: {
           clear: (input: PublicActionInputById["session.goal.clear"], options?: ActionExecutionOptions) => execute("session.goal.clear", input, options),
@@ -7218,17 +7229,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         rollback: (input: PublicActionInputById["session.rollback"], options?: ActionExecutionOptions) => execute("session.rollback", input, options),
         runtime: {
           refresh: (input: PublicActionInputById["session.runtime.refresh"], options?: ActionExecutionOptions) => execute("session.runtime.refresh", input, options),
-        },
-        section: {
-          set: (input: PublicActionInputById["session.section.set"], options?: ActionExecutionOptions) => execute("session.section.set", input, options),
-        },
-        sections: {
-          archive: (input: PublicActionInputById["session.sections.archive"], options?: ActionExecutionOptions) => execute("session.sections.archive", input, options),
-          create: (input: PublicActionInputById["session.sections.create"], options?: ActionExecutionOptions) => execute("session.sections.create", input, options),
-          delete: (input: PublicActionInputById["session.sections.delete"], options?: ActionExecutionOptions) => execute("session.sections.delete", input, options),
-          list: (input: PublicActionInputById["session.sections.list"], options?: ActionExecutionOptions) => execute("session.sections.list", input, options),
-          reorder: (input: PublicActionInputById["session.sections.reorder"], options?: ActionExecutionOptions) => execute("session.sections.reorder", input, options),
-          update: (input: PublicActionInputById["session.sections.update"], options?: ActionExecutionOptions) => execute("session.sections.update", input, options),
         },
         skillCatalog: {
           list: (input: PublicActionInputById["session.skill_catalog.list"], options?: ActionExecutionOptions) => execute("session.skill_catalog.list", input, options),

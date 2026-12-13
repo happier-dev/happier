@@ -31,6 +31,8 @@ import {
     type SessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
 
+import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
+
 import { buildSessionListDragIntent } from './drag/sessionListDragIntent';
 import { buildSessionListDragSnapshot } from './drag/sessionListDragSnapshot';
 import { resolveSessionListDragPointer } from './drag/resolveSessionListDragPointer';
@@ -183,7 +185,12 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const workspaceOrderRef = React.useRef(input.currentWorkspaceOrderMap);
     workspaceOrderRef.current = input.currentWorkspaceOrderMap;
     const sectionsRef = React.useRef(input.sessionSections);
+    const sessionSectionsByFolderKey = React.useMemo(() => new Map(input.sessionSections.map(section => [
+        buildSessionOrganizationServerKey(section.address.serverId, section.address.sectionId), section,
+    ])), [input.sessionSections]);
+    const sectionsByFolderKeyRef = React.useRef(sessionSectionsByFolderKey);
     sectionsRef.current = input.sessionSections;
+    sectionsByFolderKeyRef.current = sessionSectionsByFolderKey;
     const spaceMembershipTargetsRef = React.useRef(input.spaceMembershipTargets);
     spaceMembershipTargetsRef.current = input.spaceMembershipTargets;
     const spaceMembershipSourceSpaceIdRef = React.useRef(input.spaceMembershipSourceSpaceId);
@@ -399,6 +406,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             latestItems: listItemsRef.current,
             latestTree: latestTreeRef.current,
             sessionSections: sectionsRef.current,
+            sessionSectionsByFolderKey: sectionsByFolderKeyRef.current,
             spaceMembershipTargets: spaceMembershipTargetsRef.current,
             spaceMembershipSourceSpaceId: spaceMembershipSourceSpaceIdRef.current,
             sessionTagIdsBySessionKey: sessionTagIdsRef.current,

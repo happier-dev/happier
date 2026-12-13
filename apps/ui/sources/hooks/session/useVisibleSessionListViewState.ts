@@ -32,7 +32,8 @@ import {
 } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { areSessionListIndexItemsEqual, buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { projectSessionSectionListIndex, type SessionSection } from '@/sync/domains/session/organization/sections';
+import type { SessionFolderList } from '@/sync/domains/session/folders/types';
+import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
 import {
     resolveNextSessionAttentionReminderWakeAtMs,
     type SessionAttentionStandingPolicy,
@@ -115,14 +116,15 @@ export type VisibleSessionListViewStateOptions = Readonly<{
     fixedTeam?: Parameters<typeof computeVisibleSessionListProjection>[0]['fixedTeam'];
 }>;
 
-function buildSectionSessionListIndex(params: Readonly<{
+function buildFolderSessionListIndex(params: Readonly<{
     source: ReadonlyArray<SessionListIndexItem>;
-    sessionSections: readonly SessionSection[];
+    sessionFolders: SessionFolderList;
     sessionFolderAssignmentsBySessionKey: Readonly<Record<string, string | null>>;
 }>) {
-    return projectSessionSectionListIndex({
+    return applySessionFolderTreeToSessionListIndex({
         source: params.source,
-        sections: params.sessionSections,
+        folders: params.sessionFolders,
+        collapsedGroupKeys: {},
         assignmentsBySessionKey: params.sessionFolderAssignmentsBySessionKey,
     });
 }
@@ -393,7 +395,7 @@ function areNonRowProjectionInputsEqual(
         && areSessionListGroupOrderMapsEqual(leftGroupOrder, rightGroupOrder)
         && areSessionWorkspaceOrderMapsEqual(leftWorkspaceOrder, rightWorkspaceOrder)
         && areStringListsEqual(left.selection.allowedServerIds, right.selection.allowedServerIds)
-        && (left.sessionSections === right.sessionSections || sameStrictJsonValue(left.sessionSections, right.sessionSections))
+        && (left.sessionFolders === right.sessionFolders || sameStrictJsonValue(left.sessionFolders, right.sessionFolders))
         && areScalarRecordsEqual(left.sessionFolderAssignmentsBySessionKey, right.sessionFolderAssignmentsBySessionKey)
         && areStringListsEqual(left.retainWorkingSessionKeys, right.retainWorkingSessionKeys);
 }
@@ -496,9 +498,9 @@ function buildVisibleSessionListIndex(params: Readonly<{
     sessionFoldersFeatureEnabled: boolean;
     selection: ReturnType<typeof useVisibleSessionListSourceState>['selection'];
     storageFilter: SessionListStorageFilter;
-    sessionSections: readonly SessionSection[];
+    sessionFolders: SessionFolderList;
     sessionFolderAssignmentsBySessionKey: Readonly<Record<string, string | null>>;
-    baseSectionSource?: ReturnType<typeof buildSectionSessionListIndex>;
+    baseFolderSource?: ReturnType<typeof buildFolderSessionListIndex>;
     resolveScopeId?: ProfileScopeResolver;
     retainWorkingSessionKeys: ReadonlyArray<string>;
     nowMs: number;
@@ -597,10 +599,10 @@ function buildVisibleSessionListIndex(params: Readonly<{
         if (kept) return kept;
     }
     const projectedSource = projectSource();
-    const sectionSource = projectedSource === params.source && params.baseSectionSource
-        ? params.baseSectionSource
-        : buildSectionSessionListIndex({ ...params, source: projectedSource });
-    return computeVisibleSessionListProjection(computeParams(sectionSource.items));
+    const folderSource = projectedSource === params.source && params.baseFolderSource
+        ? params.baseFolderSource
+        : buildFolderSessionListIndex({ ...params, source: projectedSource });
+    return computeVisibleSessionListProjection(computeParams(folderSource.items));
 }
 
 export function useVisibleSessionListViewState(
@@ -872,7 +874,7 @@ export function useVisibleSessionListViewState(
     const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1 as PinnedSessionKeysV1;
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
-    const sessionSections = folderOrganizationListViewState.sections;
+    const sessionFolders = folderOrganizationListViewState.sessionFoldersV1;
     const sessionFolderAssignmentsBySessionKey = folderOrganizationListViewState.sessionFolderAssignmentsBySessionKey;
     const previousVisibleSessionListIndexForRetention = resolvePreviousVisibleSessionListIndexForRetention(
         previousVisibleSessionListIndexRef.current,
@@ -888,25 +890,25 @@ export function useVisibleSessionListViewState(
         stableRetainWorkingSessionKeysRef.current = rawRetainWorkingSessionKeys;
     }
     const retainWorkingSessionKeys = stableRetainWorkingSessionKeysRef.current;
-    const baseSectionSource = React.useMemo(() => {
+    const baseFolderSource = React.useMemo(() => {
         if (!surfaceDataActive || !source) return undefined;
-        return buildSectionSessionListIndex({
+        return buildFolderSessionListIndex({
             source,
-            sessionSections,
+            sessionFolders,
             sessionFolderAssignmentsBySessionKey,
         });
-    }, [sessionFolderAssignmentsBySessionKey, sessionSections, source, surfaceDataActive]);
+    }, [sessionFolderAssignmentsBySessionKey, sessionFolders, source, surfaceDataActive]);
 
     const normalizedGroupOrder = React.useMemo(() => {
-        if (!surfaceDataActive || !baseSectionSource) return sessionListGroupOrderV1;
+        if (!surfaceDataActive || !baseFolderSource) return sessionListGroupOrderV1;
         if (sessionListLayoutChoice !== 'projects') return sessionListGroupOrderV1;
         return normalizeSessionListGroupOrderV1ForIndexSource({
-            source: baseSectionSource.items,
+            source: baseFolderSource.items,
             pinnedSessionKeysV1,
             sessionListGroupOrderV1,
         });
     }, [
-        baseSectionSource,
+        baseFolderSource,
         pinnedSessionKeysV1,
         sessionListGroupOrderV1,
         sessionListLayoutChoice,
@@ -979,7 +981,7 @@ export function useVisibleSessionListViewState(
         sessionFoldersFeatureEnabled,
         selection,
         storageFilter,
-        sessionSections,
+        sessionFolders,
         sessionFolderAssignmentsBySessionKey,
         retainWorkingSessionKeys,
     }), [
@@ -1005,7 +1007,7 @@ export function useVisibleSessionListViewState(
         sessionAttentionStandingPolicy,
         sessionFolderAssignmentsBySessionKey,
         sessionFoldersFeatureEnabled,
-        sessionSections,
+        sessionFolders,
         sessionListGroupOrderV1,
         sessionListLayoutChoice,
         sessionListAttentionPlacementV1,
@@ -1103,7 +1105,7 @@ export function useVisibleSessionListViewState(
             const projection = !source && (!workflowRunWindow || workflowRunWindow.status === 'loading')
                 ? null : buildVisibleSessionListIndex({
                         ...inputs,
-                        baseSectionSource,
+                        baseFolderSource,
                         resolveScopeId,
                         rowChange,
                         previousMembership: cachedProjection?.membership,
@@ -1191,7 +1193,7 @@ export function useVisibleSessionListViewState(
                 filterMatchedEntityIds, filterAttentionSupplementEntityIds,
                 runFactsUnavailable: projection?.membership.runFactsUnavailable ?? false };
         };
-    }, [baseSectionSource, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
+    }, [baseFolderSource, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),

@@ -96,36 +96,36 @@ it('reads a ceiling request as binary memory, available room and the consequence
 
 describe('acknowledged Action result facts', () => {
     it('offers the exact captured inverse only for a committed section assignment', () => {
-        expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
-            sessionId: 'session-a', sectionId: 'launch', previousSectionId: 'planning',
-        } })).toEqual({
-            kind: 'session_section_changed', sessionId: 'session-a', sectionId: 'launch', previousSectionId: 'planning',
-            inverse: { actionId: 'session.section.set', input: { sessionId: 'session-a', sectionId: 'planning' } },
+        expect(readAcknowledgedActionResult({ actionId: 'session.folder.set', result: { results: [{ ok: true,
+            sessionId: 'session-a', folderId: 'launch', previousFolderId: 'planning',
+        }] } })).toEqual({
+            kind: 'session_section_changed', sessionId: 'session-a', folderId: 'launch', previousFolderId: 'planning',
+            inverse: { actionId: 'session.folder.set', input: { sessionIds: ['session-a'], folderId: 'planning' } },
         });
-        expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
-            sessionId: 'session-a', sectionId: null, previousSectionId: 'planning',
-        } })).toMatchObject({ inverse: { input: { sectionId: 'planning' } } });
+        expect(readAcknowledgedActionResult({ actionId: 'session.folder.set', result: { results: [{ ok: true,
+            sessionId: 'session-a', folderId: null, previousFolderId: 'planning',
+        }] } })).toMatchObject({ inverse: { input: { folderId: 'planning' } } });
     });
 
     it('offers no inverse for unknown, failed, malformed or tool-supplied instructions', () => {
         for (const result of [
             { ok: false, errorCode: 'outcome_unknown' },
-            { entityKind: 'workflow', entityId: 'workflow-a', sectionId: 'launch', previousSectionId: null },
-            { status: 'unknown', sessionId: 'session-a', sectionId: 'launch', previousSectionId: null },
-            { sessionId: 'session-a', sectionId: 'launch' },
-            { sessionId: 'session-a', sectionId: 'launch', previousSectionId: null, inverse: { command: 'arbitrary' } },
-        ]) expect(readAcknowledgedActionResult({ actionId: 'session.section.set', result })).toBeNull();
+            { entityKind: 'workflow', entityId: 'workflow-a', folderId: 'launch', previousFolderId: null },
+            { status: 'unknown', sessionId: 'session-a', folderId: 'launch', previousFolderId: null },
+            { sessionId: 'session-a', folderId: 'launch' },
+            { sessionId: 'session-a', folderId: 'launch', previousFolderId: null, inverse: { command: 'arbitrary' } },
+        ]) expect(readAcknowledgedActionResult({ actionId: 'session.folder.set', result })).toBeNull();
         expect(readAcknowledgedActionResult({ actionId: 'other.tool', result: {
-            sessionId: 'session-a', sectionId: 'launch', previousSectionId: null,
+            sessionId: 'session-a', folderId: 'launch', previousFolderId: null,
         } })).toBeNull();
     });
 
     it('does not undo an intervening membership change, including a return to the Project', () => {
-        const fact = readAcknowledgedActionResult({ actionId: 'session.section.set', result: {
-            sessionId: 'session-a', sectionId: 'launch', previousSectionId: null,
-        } })!;
+        const fact = readAcknowledgedActionResult({ actionId: 'session.folder.set', result: { results: [{ ok: true,
+            sessionId: 'session-a', folderId: 'launch', previousFolderId: null,
+        }] } })!;
         expect(resolveAcknowledgedActionInverse(fact, 'launch')).toEqual({
-            actionId: 'session.section.set', input: { sessionId: 'session-a', sectionId: null },
+            actionId: 'session.folder.set', input: { sessionIds: ['session-a'], folderId: null },
         });
         expect(resolveAcknowledgedActionInverse(fact, 'another-section')).toBeNull();
         expect(resolveAcknowledgedActionInverse(fact, null)).toBeNull();

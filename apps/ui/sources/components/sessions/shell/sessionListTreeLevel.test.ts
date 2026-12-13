@@ -31,6 +31,13 @@ const row = (fields: Partial<Row>): Row => ({
  * rows; a folder (a Project group such as Storefront, and its subfolders) indents its children one step per level.
  */
 describe('session list tree level', () => {
+  it('indents the folder heading at each level under the Section edge', () => {
+    const groupKey = buildSessionSectionGroupKey({ serverId: 'srv', sectionId: 'nested' });
+    expect(resolveSessionListTreeLevel(header({ headerKind: 'folder', groupKey, folderDepth: 1 }))).toBe(1);
+    expect(resolveSessionListTreeLevel(row({ groupKind: 'folder', groupKey, folderDepth: 2 }))).toBe(2);
+    expect(resolveSessionListTreeLevel(header({ headerKind: 'folder', groupKey, folderDepth: 2 }))).toBe(2);
+    expect(resolveSessionListTreeLevel(row({ groupKind: 'folder', groupKey, folderDepth: 3 }))).toBe(3);
+  });
   it('keeps section labels and their rows flush', () => {
     expect(
       resolveSessionListTreeLevel(header({ headerKind: 'sessions' })),

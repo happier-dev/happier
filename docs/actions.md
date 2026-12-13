@@ -10042,7 +10042,7 @@ responsibility consent, not proof that resources were deleted or authority to
 retry without normal Action admission.
 
 Session Actions include `session.delete` (the existing durable Session deletion;
-the daemon owns managed-folder cleanup), `session.section.set` and `session.tags.set`
+the daemon owns managed-folder cleanup), `session.folder.set` and `session.tags.set`
 (the existing Session-organization assignment routes).
 
 In 0.3 development, the canonical `session.delete` executor owns the bounded
@@ -10104,19 +10104,20 @@ target; previews never contain credential values or private credential paths.
 Session and native Action delivery retain current Account and Machine custody
 checks even when the caller has configured an approval waiver.
 
-In unreleased 0.3 source, `session.sections.list/create/update/reorder/delete/archive`
-and `session.section.set` expose Account sections through the existing organization
-snapshot and folder mutation owners. A section belongs to one Account on one Home;
-it can contain Sessions from different Projects and Machines without changing where
-they execute. Public operands use `sectionId`. Persisted folder identities and the
-existing folder HTTP DTOs keep `folderId`; the Action seam translates once. The
-generated Action reference owns the exact schemas.
+In unreleased 0.3 source, `session.folders.list/create/update/reorder/delete/archive`
+and `session.folder.set` use the existing Session organization owner. List returns
+each folder's `folderId`, `parentId` and effective `project`. Create takes
+`parentId` for a child or `project` for a root in a Project group. Update can
+move the folder and its descendants. Reorder operates among siblings. A root
+without a Project is a Section and can hold Sessions from different Projects
+and Machines. A Project folder refuses a Session from another Project with
+`folder_project_mismatch`. The generated Action reference owns the exact schemas.
 
 Names and icons remain private display content. The host seals `{name,icon}` for
 the persisted Account encryption mode and opens it for authorized reads. Retained
 0.2 folder displays and assignments remain readable; a locked display retains its
 identity and membership. Update preserves omitted fields, and the folder record's
-`sortKey` alone orders sections. Tag Actions keep their existing upsert contract.
+`sortKey` orders siblings. Tag Actions keep their existing upsert contract.
 
 Explicit reorder may normalize retained null, padded or duplicate order keys.
 An opened sibling with no name, including a retained `display:null`, does not
@@ -10135,8 +10136,8 @@ still performs its older recursive removal; a 0.3 client adds no alternate route
 or negotiation for that operation.
 
 Section organization and removal are safe Actions under the ordinary configurable
-approval policy. Archive reads exact section assignment membership, including
-unloaded Sessions, and invokes each member's existing `session.archive` policy.
+approval policy. Archive reads the folder subtree's exact assignment membership,
+including unloaded Sessions, and invokes each member's existing `session.archive` policy.
 Its result distinguishes archived, failed and unknown members. An acknowledged
 assignment result includes captured previous membership for an inverse move;
 unknown outcomes supply no Undo. Undo rechecks membership when activated and

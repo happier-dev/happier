@@ -247,6 +247,7 @@ export type SessionListDragCommitNoOpReason =
     | 'target-missing'
     | 'container-missing'
     | 'scope-mismatch'
+    | 'folder_project_mismatch'
     | 'descendant-cycle'
     | 'date-ordering-mode'
     | 'no-change'

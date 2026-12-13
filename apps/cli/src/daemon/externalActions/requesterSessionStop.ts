@@ -4,7 +4,7 @@ import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { ExternalActionRequesterAccountContextPurposeV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isSessionStopChildRootV1, isSessionStopPhaseRootV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isSessionStopChildRootV1, isSessionStopPhaseRootV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';

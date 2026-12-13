@@ -121,7 +121,7 @@ describe('machine installation identity protocol', () => {
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
             accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
             serverIdentityId: 'home', machineId: 'source', custodianAccountId: 'account', installationId: 'source-installation',
-            actionId: 'session.sections.archive', requestId: originalActionEnvelope.requestId,
+            actionId: 'session.folders.archive', requestId: originalActionEnvelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), target: originalActionEnvelope.target,
         } });
         const target = { kind: 'session' as const, sessionId: 'member' };

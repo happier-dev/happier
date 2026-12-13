@@ -1,3 +1,4 @@
+import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { describe, expect, it, vi } from 'vitest';
 import * as workspaceDisplay from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -5,7 +6,6 @@ import { t } from '@/text';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
-import { projectSessionSectionListIndex } from '@/sync/domains/session/organization/sections';
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
 import { projectGroupIdentityKey, readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
@@ -359,7 +359,7 @@ describe('accepted Project title ownership', () => {
             serverScope: { serverId }, layoutV1: 'projects' });
         const baseDisplay = buildSessionListProjectHeaderViewModels({ listItems: base, workspaceRefs: [] });
         expect([...baseDisplay.projectHeaderViewModelByGroupKey.values()].map(header => header.displayTitle)).toEqual(['Home folder']);
-        const listItems = projectSessionSectionListIndex({
+        const listItems = renderSessionFolderTreeFixture({
             source: base.filter(item => item.type === 'session'), sections: [section],
             assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, session.id)]: section.address.sectionId },
         }).items;
@@ -398,7 +398,7 @@ describe('accepted Project title ownership', () => {
             display: { status: 'available' as const, value: { name: 'Leads', icon: null } }, sortKey: null };
         const base = buildSessionListIndexWithServerScope({ sessions: { [session.id]: session }, machines: {},
             serverScope: { serverId }, layoutV1: 'projects' });
-        const listItems = projectSessionSectionListIndex({
+        const listItems = renderSessionFolderTreeFixture({
             source: base.filter(item => item.type === 'session'), sections: [section],
             assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, session.id)]: section.address.sectionId },
         }).items;

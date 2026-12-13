@@ -107,7 +107,9 @@ function reasonMessage(code: string): string {
         case 'descendant-cycle': return t('entityDragDrop.reasons.descendantCycle');
         case 'max-depth-exceeded': return t('entityDragDrop.reasons.maxDepth');
         // The tree's structural blocks: each says why, so a refusal never reads "can't · can't".
+        case 'folder_project_mismatch':
         case 'workspace-scope-mismatch': return t('entityDragDrop.reasons.otherGroup');
+        case 'invalid-parent-folder':
         case 'leaf-cannot-be-parent': return t('entityDragDrop.reasons.cantHold');
         case 'unsupported-item': return t('entityDragDrop.reasons.fixedItem');
         case 'scope-unavailable': return t('entityDragDrop.reasons.unavailable');

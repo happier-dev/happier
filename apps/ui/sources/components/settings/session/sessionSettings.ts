@@ -108,7 +108,7 @@ export const SESSION_SETTINGS = { ...SESSION_PAGE, settings: { ...SESSION_PAGE.s
 
 /**
  * Sections (Settings → Sessions → Sections): the organizer over the section Actions. Its anchor is the
- * page's navigation target; each row's controls dispatch `session.sections.*`, never a settings write.
+ * page's navigation target; each row's controls dispatch `session.folders.*`, never a settings write.
  */
 export const SESSION_SECTIONS_SETTINGS = defineSettingsPage({
     pageId: 'session',

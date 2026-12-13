@@ -17,7 +17,7 @@ export const sessionOrganizationActions = {
         expectedAccountId: string;
     }>) {
         execute ??= createFrontDoorActionExecute();
-        return execute('session.section.set', { sessionIds: [...sessionIds], sectionId }, {
+        return execute('session.folder.set', { sessionIds: [...sessionIds], folderId: sectionId }, {
             surface: 'ui', serverId: options.serverId, expectedAccountId: options.expectedAccountId,
         });
     },
@@ -31,7 +31,7 @@ export const sessionOrganizationActions = {
             { serverId: address.serverId, expectedAccountId: options.expectedAccountId }));
     },
     /** Section definitions (create, rename/icon, remove) through the same Action admission as agents. */
-    editSection(actionId: 'session.sections.create' | 'session.sections.update' | 'session.sections.delete',
+    editSection(actionId: 'session.folders.create' | 'session.folders.update' | 'session.folders.delete',
         input: Readonly<Record<string, unknown>>, options: Readonly<{ serverId: string; expectedAccountId: string }>) {
         execute ??= createFrontDoorActionExecute();
         return execute(actionId, input, { surface: 'ui', serverId: options.serverId, expectedAccountId: options.expectedAccountId });
@@ -39,7 +39,7 @@ export const sessionOrganizationActions = {
     /** Archives a section's exact membership; each member keeps its own archive policy. */
     archiveSection(sectionId: string, options: Readonly<{ serverId: string; expectedAccountId: string }>) {
         execute ??= createFrontDoorActionExecute();
-        return execute('session.sections.archive', { sectionId }, { surface: 'ui', serverId: options.serverId, expectedAccountId: options.expectedAccountId });
+        return execute('session.folders.archive', { folderId: sectionId }, { surface: 'ui', serverId: options.serverId, expectedAccountId: options.expectedAccountId });
     },
     /** One pin batch for Sessions of one Home; each Session reports its own result. */
     setPins(sessionIds: readonly string[], pinned: boolean, options: Readonly<{

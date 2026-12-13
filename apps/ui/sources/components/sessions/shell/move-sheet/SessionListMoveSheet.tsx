@@ -4,6 +4,7 @@ import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { useEntityDragChooser, type EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { t } from '@/text';
+import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { isComposerEntityDropDestination } from '@/components/ui/treeDragDrop/useEntityDragChooser';
 
 export type SessionListMoveSheetProps = Readonly<{
@@ -65,7 +66,13 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
             id: 'root', title: props.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
             inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
             sections: sections.map((section, index) => ({ kind: 'static', id: String(index), title: section.title,
-                options: section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })) })),
+                options: section.options.map(option => {
+                    const destination = destinations[Number(option.id)]?.destination;
+                    return buildSessionFolderSelectionListOption({
+                        id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled,
+                    }, destination && typeof destination === 'object' && 'depth' in destination
+                        && typeof destination.depth === 'number' ? destination.depth : undefined);
+                }) })),
         };
     }, [destinations, props.composerOnly, props.sourceLabel]);
     const handleSelect = React.useCallback((id: string) => {

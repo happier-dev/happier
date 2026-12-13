@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
+import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
 import { resolveSessionSectionChoiceLabel, type SectionAddress, type SessionSection } from '@/sync/domains/session/organization/sections';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -24,7 +25,6 @@ import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions
 
 type PlacementChip = Readonly<{
     key: string;
-    /** The section is where the session is filed (location rail); tags describe it (setup rail). */
     controlId: 'organization' | 'tags';
     /** Defaults to the control's own placement; the space chip is a second organization placement. */
     placement?: AgentInputControlPlacement;
@@ -128,6 +128,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
     tagIds: readonly string[];
     /** Readable sections on the chosen Account; foreign or unavailable ones are not offered. */
     sections: readonly SessionSection[];
+    folderTargets?: readonly Readonly<{ section: SessionSection; depth: number }>[];
     tags: readonly Readonly<{ id: string; label: string }>[];
     iconColor: string;
     onSectionSelect: (next: SectionAddress | null) => void;
@@ -138,7 +139,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
 }>): readonly AgentInputExtraActionChip[] {
     if (!params.enabled) return [];
     const unavailableLabel = t('common.unavailable');
-    const choices = params.sections.filter(section => section.display.status === 'available');
+    const choices = params.folderTargets ?? params.sections.filter(section => section.display.status === 'available').map(section => ({ section, depth: 0 }));
     const selected = params.sectionAddress
         ? params.sections.find(section => section.address.serverId === params.sectionAddress?.serverId
             && section.address.sectionId === params.sectionAddress.sectionId) ?? null
@@ -155,13 +156,13 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
                 { id: NO_SECTION_OPTION_ID, label: t('sessionsList.noSection'),
                     icon: () => normalizeNodeForView(<Icon name="folder" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
                     onSelect: () => params.onSectionSelect(null) },
-                ...choices.map((section) => ({
+                ...choices.map(({ section, depth }) => buildSessionFolderSelectionListOption({
                     id: section.address.sectionId,
                     label: resolveSessionSectionChoiceLabel(section, { unavailableLabel }).choiceLabel,
                     icon: () => normalizeNodeForView(<Icon name={resolveSessionSectionIcon(section.display.status === 'available'
                         ? section.display.value.icon : null)} size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
                     onSelect: () => params.onSectionSelect(section.address),
-                })),
+                }, depth)),
             ],
         }],
     };
@@ -176,6 +177,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
     // reachable so it can be cleared.
     const hasSectionChoice = params.sectionAddress !== null || choices.length > 0;
     return [
+        ...(params.space ? [createSpaceChip(params.space, params.iconColor)] : []),
         ...(hasSectionChoice ? [createPlacementChip({
             key: 'organization-folder',
             controlId: 'organization',
@@ -187,12 +189,13 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
             selectedOptionId: params.sectionAddress?.sectionId ?? NO_SECTION_OPTION_ID,
             chosen: params.sectionAddress !== null,
         })] : []),
-        ...(params.space ? [createSpaceChip(params.space, params.iconColor)] : []),
         createPlacementChip({
             key: 'organization-tags',
             controlId: 'tags',
             title: t('sessionTags.editTagsLabel'),
-            label: t('sessionTags.editTagsLabel'),
+            label: params.tagIds.length === 0 ? t('sessionTags.editTagsLabel')
+                : params.tagIds.map(id => params.tags.find(tag => tag.id === id)?.label ?? unavailableLabel).join(', '),
+            chosen: params.tagIds.length > 0,
             // Tag names are short: the list stays compact under its chip instead of spanning the composer.
             icon: 'tag',
             maxWidthCap: 360,

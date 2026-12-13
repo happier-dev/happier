@@ -35,7 +35,7 @@ export const SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 = {
   pin: 'session.organization.pin.set',
   attentionStanding: 'session.attention.set',
   tags: 'session.tags.set',
-  folder: 'session.section.set',
+  folder: 'session.folder.set',
 } as const satisfies Record<SessionOrganizationBatchOpKindV1, string>;
 
 /**

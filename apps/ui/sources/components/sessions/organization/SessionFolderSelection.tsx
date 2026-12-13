@@ -2,7 +2,8 @@ import * as React from 'react';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
-import { useSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
+import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { buildSessionFolderSelectionListOption } from './sessionFolderSelectionOptions';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { t } from '@/text';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from './sessionSectionMoveMenu';
@@ -16,6 +17,8 @@ export type SessionSectionChooserProps = Readonly<{
     onCreate?: () => Promise<SectionAddress | null>;
     disabledReason?: string;
     projectTitle?: string | null;
+    project?: SessionFolderProjectFactsV1;
+    entityKind?: 'session' | 'workflow';
     unassignedLabel?: string;
     /** Bulk selections retain each member's current assignment without inventing one common value. */
     currentSectionIds?: readonly (string | null)[];
@@ -24,13 +27,12 @@ export type SessionSectionChooserProps = Readonly<{
 
 /** Controlled Info/bulk chooser. Loading, Account lifetime and writes remain with its host. */
 export function SessionSectionChooser(props: SessionSectionChooserProps): React.ReactElement {
-    const sectionChoiceLabels = useSessionSectionChoiceLabels(props.sections, props.serverId, t('common.unavailable'));
     const items = buildSessionSectionMoveMenuItems({
         serverId: props.serverId, sections: props.sections,
         currentSectionIds: props.currentSectionIds ?? [props.value?.serverId === props.serverId ? props.value.sectionId : null],
         projectTitle: props.projectTitle ?? null, canCreate: Boolean(props.onCreate),
         unassignedLabel: props.unassignedLabel,
-        sectionChoiceLabels,
+        project: props.project, entityKind: props.entityKind,
     });
     const [busy, select] = useHappyAction(async (id: string) => {
         if (props.disabledReason) return;
@@ -54,9 +56,9 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
         emptyStateLabel: props.disabledReason ?? t('sessionsList.moveSheetEmpty'),
         sections: [{
             kind: 'static', id: 'folders',
-            options: items.map(item => ({ id: item.id, label: item.title,
+            options: items.map(item => buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
                 disabled: busy || Boolean(props.disabledReason) || item.disabled || item.checked,
-                ...(item.icon ? { icon: item.icon } : {}) })),
+                ...(item.icon ? { icon: item.icon } : {}) }, item.depth)),
         }],
     };
     return <SelectionList rootStep={rootStep}

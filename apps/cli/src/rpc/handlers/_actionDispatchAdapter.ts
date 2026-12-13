@@ -11,7 +11,7 @@ import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncSourceContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import type { VerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { ActionOperationCancellation } from '@/daemon/actionOperations/actionOperationTypes';
 import type { ExternalSessionOperationAccountAdmission } from '@/session/actions/externalSessions/operationRecordStore';

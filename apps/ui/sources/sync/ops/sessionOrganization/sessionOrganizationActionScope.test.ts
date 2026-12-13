@@ -6,6 +6,7 @@ import {
 import { type SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
 import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchOpV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 // Network and device credentials are the genuine boundaries; encryption-mode
@@ -110,9 +111,9 @@ describe('Session organization Action scope', () => {
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const execute = scopedHomeActionExecutor({ serverId, accountId });
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const };
-        expect(await execute('session.sections.list', {}, context))
+        expect(await execute('session.folders.list', {}, context))
             .toMatchObject({ ok: false, errorCode: 'section_membership_unavailable' });
-        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId: 'destination' }, context))
+        expect(await execute('session.folder.set', { sessionIds: ['session-a'], folderId: 'destination' }, context))
             .toMatchObject({ ok: false, errorCode: 'section_membership_unavailable' });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
@@ -124,29 +125,29 @@ describe('Session organization Action scope', () => {
     it('checks current membership on Undo activation and preserves intervening changes and Account scope', async () => {
         const accountId = 'account-undo';
         const serverId = await home.addHome({ name: 'Undo Home', serverUrl: 'https://undo.example', accountId });
-        let sectionId: string | null = 'destination';
+        let folderId: string | null = 'destination';
         let assignmentWrites = 0;
         home.answer(serverId, 'GET /v2/session-organization', { select: () => ({ body: { snapshot: {
             schemaVersion: 1, version: 1, pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [], folders: [],
-            folderAssignments: sectionId ? [{ sessionId: 'session-a', folderId: sectionId }] : [],
+            folderAssignments: folderId ? [{ sessionId: 'session-a', folderId: folderId }] : [],
         } } }) });
         home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => {
             assignmentWrites += 1;
-            sectionId = SetSessionFolderAssignmentRequestSchema.parse(input).folderId;
-            return { sessionId, folderId: sectionId };
+            folderId = SetSessionFolderAssignmentRequestSchema.parse(input).folderId;
+            return { sessionId, folderId: folderId };
         } }));
         const { readAcknowledgedActionResult } = await import('@/components/approvals/actionResultFacts');
         const { executeAcknowledgedActionInverse } = await import('@/sync/ops/actions/executeAcknowledgedActionInverse');
-        const fact = readAcknowledgedActionResult({ actionId: 'session.section.set', result: { results: [{
-            sessionId: 'session-a', ok: true, sectionId: 'destination', previousSectionId: null,
+        const fact = readAcknowledgedActionResult({ actionId: 'session.folder.set', result: { results: [{
+            sessionId: 'session-a', ok: true, folderId: 'destination', previousFolderId: null,
         }] } })!;
         expect(home.requests.filter(row => row.path.startsWith('/v2/session-organization'))).toHaveLength(0);
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
-            .toMatchObject({ ok: true, result: { sessionId: 'session-a', sectionId: null } });
-        sectionId = 'changed-after-result';
+            .toMatchObject({ ok: true, result: { sessionId: 'session-a', folderId: null } });
+        folderId = 'changed-after-result';
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
             .toMatchObject({ ok: false, errorCode: 'section_membership_changed' });
-        expect(sectionId).toBe('changed-after-result');
+        expect(folderId).toBe('changed-after-result');
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId: 'foreign-account' }))
             .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
         expect(assignmentWrites).toBe(1);
@@ -190,13 +191,13 @@ describe('Session organization Action scope', () => {
         const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
         const execute = scopedHomeActionExecutor({ serverId, accountId });
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const };
-        expect(await execute('session.sections.create', { name: 'Launch', icon: 'rocket-outline' }, context))
-            .toMatchObject({ ok: true, result: { section: { displayState: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } } } });
-        const sectionId = folders[0]!.folderId;
-        expect(await execute('session.sections.update', { sectionId, name: 'Release' }, context))
-            .toMatchObject({ ok: true, result: { section: { displayState: { value: { name: 'Release', icon: 'rocket-outline' } } } } });
-        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId }, context))
-            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, sectionId, previousSectionId: null }] } });
+        expect(await execute('session.folders.create', { name: 'Launch', icon: 'rocket-outline' }, context))
+            .toMatchObject({ ok: true, result: { folder: { displayState: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } } } });
+        const folderId = folders[0]!.folderId;
+        expect(await execute('session.folders.update', { folderId, name: 'Release' }, context))
+            .toMatchObject({ ok: true, result: { folder: { displayState: { value: { name: 'Release', icon: 'rocket-outline' } } } } });
+        expect(await execute('session.folder.set', { sessionIds: ['session-a'], folderId }, context))
+            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, folderId, previousFolderId: null }] } });
         // Historical QA rows have the same nullable display admitted by 0.2's
         // physical folder DTO; the host must not confuse absent text with lost bytes.
         const retained = ['qa-live2-intake', 'qa-live2-questions', 'qa-live3b-intake', 'qa-live3b-questions']
@@ -204,34 +205,35 @@ describe('Session organization Action scope', () => {
                 parentFolderId: null, parentFolderKey: null, sortKey: null, display: null,
                 archivedAt: null, createdAt: 1, updatedAt: 1 }));
         folders.push(...retained);
-        expect(await execute('session.sections.list', {}, context)).toMatchObject({ ok: true, result: {
-            sections: expect.arrayContaining(retained.map(folder => expect.objectContaining({ sectionId: folder.folderId,
+        expect(await execute('session.folders.list', {}, context)).toMatchObject({ ok: true, result: {
+            folders: expect.arrayContaining(retained.map(folder => expect.objectContaining({ folderId: folder.folderId,
                 displayState: { status: 'locked', reason: 'invalid_stored_display' } }))),
         } });
-        expect(await execute('session.sections.reorder', { sectionId, beforeSectionId: null }, context))
-            .toMatchObject({ ok: true, result: { sectionId } });
+        expect(await execute('session.folders.reorder', { folderId, beforeFolderId: null }, context))
+            .toMatchObject({ ok: true, result: { folderId } });
         expect(folders.filter(folder => retained.some(row => row.folderId === folder.folderId))
             .map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder))
             .toEqual(retained.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder));
-        expect(await execute('session.section.set', { sessionIds: ['session-a'], sectionId: null }, context))
-            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, sectionId: null, previousSectionId: sectionId }] } });
-        const namedSection = folders.find(folder => folder.folderId === sectionId)!;
+        expect(await execute('session.folder.set', { sessionIds: ['session-a'], folderId: null }, context))
+            .toEqual({ ok: true, result: { results: [{ sessionId: 'session-a', ok: true, folderId: null, previousFolderId: folderId }] } });
+        const namedSection = folders.find(folder => folder.folderId === folderId)!;
         folders.push({ ...namedSection, folderId: 'legacy-child', folderKey: 'legacy-child-key',
-            parentFolderId: sectionId, parentFolderKey: namedSection.folderKey,
+            parentFolderId: folderId, parentFolderKey: namedSection.folderKey,
             sortKey: null, display: { t: 'plain', v: { name: 'Child' } } });
-        expect(await execute('session.sections.list', {}, context))
-            .toMatchObject({ ok: true, result: { sections: expect.arrayContaining([
-                expect.objectContaining({ sectionId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } }),
+        expect(await execute('session.folders.list', {}, context))
+            .toMatchObject({ ok: true, result: { folders: expect.arrayContaining([
+                expect.objectContaining({ folderId, displayState: { status: 'available', value: { name: 'Release', icon: 'rocket-outline' } } }),
+                expect.objectContaining({ folderId: 'legacy-child', parentId: folderId }),
             ]) } });
-        home.answer(serverId, `DELETE /v2/session-organization/folders/${sectionId}`, { select: () => {
-            folders = folders.filter(folder => folder.folderId !== sectionId).map(folder => folder.parentFolderId === sectionId
+        home.answer(serverId, `DELETE /v2/session-organization/folders/${folderId}`, { select: () => {
+            folders = folders.filter(folder => folder.folderId !== folderId).map(folder => folder.parentFolderId === folderId
                 ? { ...folder, parentFolderId: null, parentFolderKey: null } : folder);
             const affectedAssignmentCount = assignments.size;
             assignments.clear();
-            return { body: { deletedFolderIds: [sectionId], assignmentTargetFolderId: null, affectedAssignmentCount } };
+            return { body: { deletedFolderIds: [folderId], assignmentTargetFolderId: null, affectedAssignmentCount } };
         } });
-        expect(await execute('session.sections.delete', { sectionId }, context))
-            .toEqual({ ok: true, result: { sectionId, removed: true, affectedAssignmentCount: 0 } });
+        expect(await execute('session.folders.delete', { folderId }, context))
+            .toEqual({ ok: true, result: { folderId, removed: true, affectedAssignmentCount: 0 } });
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { buildSessionOrganizationServerKey } = await import('@/sync/domains/session/organization/keys');
         expect(getStorage().getState().sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, 'legacy-child')])
@@ -240,7 +242,7 @@ describe('Session organization Action scope', () => {
     it('admits section membership, tag-label assignment and attention through Actions before writing', async () => {
         const serverId = await home.addHome({ name: 'Info Home', serverUrl: 'https://info-home.example', accountId: 'account-a' });
         home.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { 'session.section.set': { enabled: false }, 'session.tags.create': { enabled: false }, 'session.tags.set': { enabled: false }, 'session.attention.set': { enabled: false } } },
+            actionsSettingsV1: { v: 1, actions: { 'session.folder.set': { enabled: false }, 'session.tags.create': { enabled: false }, 'session.tags.set': { enabled: false }, 'session.attention.set': { enabled: false } } },
         } } } });
         const { resolveSessionOrganizationMutationScope, writeSessionOrganizationTagLabels, writeSessionOrganizationFolderAssignment } = await import('./sessionOrganizationMutationOwner');
         const resolved = await resolveSessionOrganizationMutationScope(serverId);
@@ -373,6 +375,9 @@ describe('Session organization Action scope', () => {
 
     it.each(['order', 'folder assignment'] as const)('does not apply an acknowledged %s response into a replacement Account', async (kind) => {
         const serverId = await home.addHome({ name: 'Order Home', serverUrl: 'https://order-home.example', accountId: 'account-a' });
+        if (kind === 'folder assignment') home.answer(serverId, 'GET /v2/session-organization', {
+            body: createSectionSnapshotResponseFixture({ folderId: 'folder-a', name: 'Leads' }),
+        });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
@@ -400,10 +405,10 @@ describe('Session organization Action scope', () => {
             scope,
             next: { project: [itemKey] },
             orderItemAddressByItemKey: { [itemKey]: { itemKind: 'session', serverId, sessionId: 'session-a' } },
-        }) : createSessionOrganizationResourceAction(account)({ actionId: 'session.section.set',
-            input: { sessionIds: ['session-a'], sectionId: 'folder-a' }, context: {} });
+        }) : createSessionOrganizationResourceAction(account)({ actionId: 'session.folder.set',
+            input: { sessionIds: ['session-a'], folderId: 'folder-a' }, context: {} });
         const result = writing.then(() => 'completed', () => 'retired');
-        await started.promise;
+        await Promise.race([started.promise, result.then(value => { throw new Error(`Write settled before dispatch: ${value}`); })]);
         await home.switchAccount(serverId, 'account-b');
         const readProjection = () => kind === 'order'
             ? getStorage().getState().sessionOrganizationOrderEntriesByScopeKey
@@ -440,23 +445,29 @@ describe('Session organization Action scope', () => {
         release();
         expect(await settled).toBe('retired');
         const { getStorage } = await import('@/sync/domains/state/storageStore');
-        expect(Object.values(getStorage().getState().sessionOrganizationFoldersByFolderKey)
-            .some(value => value.folderId === folder.folderId)).toBe(false);
+        const { buildSessionOrganizationServerKey } = await import('@/sync/domains/session/organization/keys');
+        expect(getStorage().getState().sessionOrganizationFoldersByFolderKey[
+            buildSessionOrganizationServerKey(serverId, folder.folderId)
+        ]).toBeUndefined();
         account.dispose();
     });
-    it('projects the section-set acknowledgement and captured prior membership through the scoped writer', async () => {
+    it('projects the folder acknowledgement and captured prior membership through the scoped writer', async () => {
         const serverId = await home.addHome({ name: 'Folder Home', serverUrl: 'https://folder-home.example', accountId: 'account-a' });
+        const previousAssignment = { sessionId: 'session-a', folderId: 'previous' };
+        home.answer(serverId, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({
+            folderId: 'folder-a', name: 'Leads', folderAssignments: [previousAssignment],
+        }) });
         home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => ({ sessionId,
             folderId: SetSessionFolderAssignmentRequestSchema.parse(input).folderId }) }));
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const { getStorage } = await import('@/sync/domains/state/storageStore');
-        getStorage().getState().applySessionFolderAssignments(serverId, [{ sessionId: 'session-a', folderId: 'previous' }]);
+        getStorage().getState().applySessionFolderAssignments(serverId, [previousAssignment]);
         const { createSessionOrganizationResourceAction, isSessionOrganizationResourceAction } = await import('./sessionOrganizationAction');
-        expect(isSessionOrganizationResourceAction('session.section.set')).toBe(true);
+        expect(isSessionOrganizationResourceAction('session.folder.set')).toBe(true);
         const execute = createSessionOrganizationResourceAction(account);
-        expect(await execute({ actionId: 'session.section.set', input: { sessionIds: ['session-a'], sectionId: 'folder-a' }, context: {} }))
-            .toEqual({ results: [{ sessionId: 'session-a', ok: true, sectionId: 'folder-a', previousSectionId: 'previous' }] });
+        expect(await execute({ actionId: 'session.folder.set', input: { sessionIds: ['session-a'], folderId: 'folder-a' }, context: {} }))
+            .toEqual({ results: [{ sessionId: 'session-a', ok: true, folderId: 'folder-a', previousFolderId: 'previous' }] });
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization');
         expect(getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, 'session-a')])
             .toEqual(expect.objectContaining({ sessionId: 'session-a', folderId: 'folder-a' }));

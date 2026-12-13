@@ -1,17 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import type { SessionFolderV1, SessionFoldersV1 } from '@/sync/domains/session/folders';
 import { storage as hydratedStorage } from '@/sync/domains/state/storage';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { writeSessionOrganizationWorkspaceDisplay as writeHydratedWorkspaceDisplay } from './sessionOrganizationMutationOwner';
 
 const mocks = vi.hoisted(() => ({
-    deleteSessionOrganizationFolder: vi.fn(),
     deleteSessionOrganizationLabel: vi.fn(),
     getCredentialsForServerUrl: vi.fn(),
     setSessionOrganizationPin: vi.fn(),
-    upsertSessionOrganizationFolder: vi.fn(),
     upsertSessionOrganizationLabel: vi.fn(),
     reorderSessionOrganization: vi.fn(),
 }));
@@ -39,46 +36,18 @@ vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>();
     return {
         ...actual,
-        deleteSessionOrganizationFolder: mocks.deleteSessionOrganizationFolder,
         deleteSessionOrganizationLabel: mocks.deleteSessionOrganizationLabel,
         // One Session's server answer inside the pin batch.
         applySessionOrganizationBatch: async ({ request, ...rest }: { request: { sessionIds: string[]; op: { request: unknown } } } & Record<string, unknown>) => ({
             results: await Promise.all(request.sessionIds.map(async sessionId => ({ sessionId, ok: true,
                 result: await mocks.setSessionOrganizationPin({ ...rest, sessionId, request: request.op.request }) }))),
         }),
-        upsertSessionOrganizationFolder: mocks.upsertSessionOrganizationFolder,
         upsertSessionOrganizationLabel: mocks.upsertSessionOrganizationLabel,
         reorderSessionOrganization: mocks.reorderSessionOrganization,
     };
 });
 
 const credentials = { token: 'token-a' };
-
-function folder(params: Readonly<{
-    id: string;
-    name: string;
-    parentId?: string | null;
-    sortKey?: string;
-}>): SessionFolderV1 {
-    return {
-        id: params.id,
-        workspace: {
-            t: 'workspaceScope',
-            serverId: 'srv_current_identity',
-            machineId: 'machine-a',
-            rootPath: '/repo',
-        },
-        parentId: params.parentId ?? null,
-        name: params.name,
-        createdAt: 1,
-        updatedAt: 1,
-        ...(params.sortKey ? { sortKey: params.sortKey } : {}),
-    };
-}
-
-function folders(...entries: SessionFolderV1[]): SessionFoldersV1 {
-    return { v: 1, folders: entries };
-}
 
 describe('sessionOrganizationMutationOwner', () => {
     it('resets workspace colours after snapshot hydration while retaining names and unknown fields', async () => {
@@ -176,11 +145,9 @@ describe('sessionOrganizationMutationOwner', () => {
     beforeEach(() => {
         vi.resetModules();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `session-organization-owner-${Math.random()}`;
-        mocks.deleteSessionOrganizationFolder.mockReset();
         mocks.deleteSessionOrganizationLabel.mockReset();
         mocks.getCredentialsForServerUrl.mockReset();
         mocks.setSessionOrganizationPin.mockReset();
-        mocks.upsertSessionOrganizationFolder.mockReset();
         mocks.upsertSessionOrganizationLabel.mockReset();
         mocks.reorderSessionOrganization.mockReset();
     });
@@ -284,25 +251,7 @@ describe('sessionOrganizationMutationOwner', () => {
         });
     }, 120_000);
 
-    it('writes only changed folder definitions and workspace labels from current to next state', async () => {
-        mocks.upsertSessionOrganizationFolder.mockImplementation(async ({ request }) => ({
-            folder: {
-                folderId: request.folderId,
-                folderKey: request.folderKey,
-                parentFolderId: request.parentFolderId,
-                parentFolderKey: request.parentFolderKey,
-                sortKey: request.sortKey,
-                display: request.display,
-                archivedAt: null,
-                createdAt: 1,
-                updatedAt: 2,
-            },
-        }));
-        mocks.deleteSessionOrganizationFolder.mockImplementation(async ({ request }) => ({
-            deletedFolderIds: [request.folderId],
-            assignmentTargetFolderId: null,
-            affectedAssignmentCount: 0,
-        }));
+    it('writes only changed workspace labels from current to next state', async () => {
         mocks.upsertSessionOrganizationLabel.mockImplementation(async ({ request }) => ({
             label: {
                 labelKind: request.labelKind,
@@ -318,10 +267,7 @@ describe('sessionOrganizationMutationOwner', () => {
             scopeKey: request.scopeKey,
             archived: true,
         }));
-        const {
-            writeSessionOrganizationFolders,
-            writeSessionOrganizationWorkspaceLabels,
-        } = await import('./sessionOrganizationMutationOwner');
+        const { writeSessionOrganizationWorkspaceLabels } = await import('./sessionOrganizationMutationOwner');
         const scope = {
             credentials,
             serverId: 'srv_current_identity',
@@ -336,17 +282,6 @@ describe('sessionOrganizationMutationOwner', () => {
                 displayState: { status: 'available', value }, archivedAt: null, createdAt: 1, updatedAt: 1,
             });
         }
-        const unchanged = folder({ id: 'folder-unchanged', name: 'Unchanged', sortKey: '0001' });
-        const changedBefore = folder({ id: 'folder-changed', name: 'Before', sortKey: '0002' });
-        const changedAfter = folder({ id: 'folder-changed', name: 'After', sortKey: '0002' });
-        const removed = folder({ id: 'folder-removed', name: 'Removed', sortKey: '0003' });
-        const added = folder({ id: 'folder-added', name: 'Added', sortKey: '0004' });
-
-        await writeSessionOrganizationFolders({
-            scope,
-            current: folders(unchanged, changedBefore, removed),
-            next: folders(unchanged, changedAfter, added),
-        });
         await writeSessionOrganizationWorkspaceLabels({
             scope,
             current: {
@@ -361,23 +296,6 @@ describe('sessionOrganizationMutationOwner', () => {
             },
         });
 
-        expect(mocks.upsertSessionOrganizationFolder).toHaveBeenCalledTimes(2);
-        expect(mocks.upsertSessionOrganizationFolder.mock.calls.map(([call]) => call.request)).toEqual([
-            expect.objectContaining({
-                folderId: 'folder-changed',
-                display: { t: 'plain', v: expect.objectContaining({ name: 'After' }) },
-            }),
-            expect.objectContaining({
-                folderId: 'folder-added',
-                display: { t: 'plain', v: expect.objectContaining({ name: 'Added' }) },
-            }),
-        ]);
-        expect(mocks.deleteSessionOrganizationFolder).toHaveBeenCalledWith(expect.objectContaining({
-            request: {
-                folderId: 'folder-removed',
-                assignmentBehavior: 'moveAssignmentsToParent',
-            },
-        }));
         expect(mocks.upsertSessionOrganizationLabel).toHaveBeenCalledTimes(2);
         expect(mocks.upsertSessionOrganizationLabel.mock.calls.map(([call]) => call.request)).toEqual([
             {

@@ -3,8 +3,8 @@ import * as React from 'react';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
-import type { SessionSection } from '@/sync/domains/session/organization/sections';
-import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
+import { projectSessionFolderPickerRows, type SessionSection } from '@/sync/domains/session/organization/sections';
+import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { t } from '@/text';
 
 import { resolveSessionSectionIcon } from './sessionSectionIcons';
@@ -45,8 +45,8 @@ export type SessionSectionMoveMenuInput = Readonly<{
     /** The menu's glyph colour; a chooser without one draws them in the secondary text role. */
     iconColor?: string;
     canCreate: boolean;
-    /** The mounted chooser's live selection from the shared label owner; lazy menus read it on open. */
-    sectionChoiceLabels?: ReadonlyMap<string, string>;
+    project?: SessionFolderProjectFactsV1;
+    entityKind?: 'session' | 'workflow';
 }>;
 
 /**
@@ -54,16 +54,17 @@ export type SessionSectionMoveMenuInput = Readonly<{
  * "Sections", then New section… and Back to {project}. The row menu draws it as a submenu and bulk move offers
  * the same choices, so every entry point files through the same places with the same names.
  */
-export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): DropdownMenuItem[] {
-    const sections = input.sections.filter((section) => section.address.serverId === input.serverId
-        && section.display.status === 'available');
-    const labels = input.sectionChoiceLabels ?? readSessionSectionChoiceLabels(sections, input.serverId, t('common.unavailable'));
+export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): (DropdownMenuItem & { depth?: number })[] {
+    const rows = projectSessionFolderPickerRows(input.sections, input.serverId, input.project, {
+        includeAllProjects: input.entityKind === 'workflow',
+    });
     const allIn = (sectionId: string | null) => input.currentSectionIds.length > 0
         && input.currentSectionIds.every((current) => current === sectionId);
     const category = t('sessionsList.sectionsMenuTitle');
-    const items: DropdownMenuItem[] = sections.map((section) => ({
+    const items: (DropdownMenuItem & { depth?: number })[] = rows.map(({ section, title, depth }) => ({
         id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
-        title: labels.get(section.address.sectionId) ?? section.address.sectionId,
+        title,
+        depth,
         category,
         icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null)}
             color={input.iconColor} />,

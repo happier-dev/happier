@@ -22,7 +22,7 @@ import { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceRoutingV1Schema, Wor
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { readDeploymentArchiveRpcEffectV1 } from '../../deployments/deploymentArchiveRpcV1.js';
 import { deploymentOperationForRootActionV1 } from '../../deployments/deploymentActionIdsV1.js';
-import { isSessionStopChildV1 } from '../../actions/sessionSectionArchive.js';
+import { isSessionStopChildV1 } from '../../actions/sessionFolderArchive.js';
 import { readReviewedMachineRpcChildFamilyV1 } from '../peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ExternalActionActionIdV1Schema, ExternalActionRequestIdV1Schema, ExternalActionWorkflowOriginV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';

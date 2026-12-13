@@ -95,7 +95,7 @@ it.each(['plain', 'e2ee'] as const)('retains the Section root only for its exact
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
     accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
     machineId: 'source', custodianAccountId: 'account', installationId: 'source-installation',
-    actionId: 'session.sections.archive', requestId: envelope.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: envelope.target,
+    actionId: 'session.folders.archive', requestId: envelope.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: envelope.target,
   } });
   const execution = { v: 1 as const, authorization, effectActionId: 'session.stop',
     target: { kind: 'session' as const, sessionId: 'member' }, installationId: 'source-installation', machineSignature: 'a'.repeat(86) };
@@ -107,8 +107,8 @@ it.each(['plain', 'e2ee'] as const)('retains the Section root only for its exact
     { externalActionExecution: { ...execution, effectActionId: 'session.archive' } },
     { externalActionExecution: { ...execution, target: { kind: 'machine', machineId: 'worker' } } },
     { externalActionExecution: { ...execution, authorization: { ...authorization,
-      binding: { ...authorization.binding, actionId: 'session.sections.delete' } } } },
-    { originalActionEnvelope: { ...envelope, input: { sectionId: 'section', memberIds: ['forged'] } } },
+      binding: { ...authorization.binding, actionId: 'session.folders.delete' } } } },
+    { originalActionEnvelope: { ...envelope, input: { folderId: 'section', memberIds: ['forged'] } } },
   ]) expect(WorkspaceSyncSourceExecutionV1Schema.safeParse({ ...retainedPacket, ...changed }).success).toBe(false);
   const received: string[] = [];
   const retained: boolean[] = [];

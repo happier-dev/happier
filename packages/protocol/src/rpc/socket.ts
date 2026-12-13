@@ -54,7 +54,7 @@ import { SessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
-import { isSessionStopChildV1 } from '../actions/sessionSectionArchive.js';
+import { isSessionStopChildV1 } from '../actions/sessionFolderArchive.js';
 
 import type { ExternalActionMachineRpcExecutionV1, ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '../actions/externalActionApi.js';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema } from '../actions/externalActionApi.js';

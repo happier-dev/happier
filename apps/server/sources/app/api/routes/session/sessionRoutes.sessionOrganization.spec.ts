@@ -721,7 +721,7 @@ describe("session organization routes", () => {
         });
 
         expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-folder" });
+        expect(response).toEqual({ error: "invalid-parent-folder" });
         expect(txSessionOrganizationFolderUpsert).not.toHaveBeenCalled();
     });
 
@@ -753,7 +753,7 @@ describe("session organization routes", () => {
         });
 
         expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-folder" });
+        expect(response).toEqual({ error: "invalid-parent-folder" });
         expect(txSessionOrganizationFolderUpsert).not.toHaveBeenCalled();
     });
 
@@ -788,7 +788,7 @@ describe("session organization routes", () => {
         });
 
         expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-folder" });
+        expect(response).toEqual({ error: "invalid-parent-folder" });
         expect(txSessionOrganizationFolderUpsert).not.toHaveBeenCalled();
     });
 
@@ -829,7 +829,7 @@ describe("session organization routes", () => {
         });
 
         expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-folder" });
+        expect(response).toEqual({ error: "invalid-parent-folder" });
         expect(txSessionOrganizationFolderUpsert).not.toHaveBeenCalled();
     });
 

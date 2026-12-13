@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeSessionSectionActionV1, type SessionSectionActionPortV1 } from './sessionSections.js';
+import { executeSessionSectionActionV1, type SessionSectionActionPortV1 } from './sessionFolders.js';
 import { projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
 
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
@@ -184,12 +184,12 @@ describe('createActionExecutor (session control)', () => {
       },
       upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
-      setAssignment: async () => { throw new Error('unexpected_assignment'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
     };
     const archived: string[] = [];
     const executor = createExecutor({
       homeDomainAction: ({ actionId, input, archiveSession }) => {
-        if (actionId !== 'session.sections.archive') throw new Error('unexpected_action');
+        if (actionId !== 'session.folders.archive') throw new Error('unexpected_action');
         return executeSessionSectionActionV1(actionId, input, { ...port, archiveSession });
       },
       sessionArchiveSet: async ({ sessionId }) => {
@@ -202,16 +202,19 @@ describe('createActionExecutor (session control)', () => {
       },
     });
     const context = { surface: 'cli', serverId: 'home', authority: 'present_user', actionRequestId: 'section-archive' } as const;
-    expect(await executor.execute('session.sections.archive', { sectionId: 'launch' }, context)).toEqual({ ok: true, result: {
+    expect(await executor.execute('session.folders.archive', { folderId: 'launch' }, context)).toEqual({ ok: true, result: {
       archivedSessionIds: ['unloaded'], failures: [{ sessionId: 'failed', code: 'session_access_denied' },
         { sessionId: 'not-admitted', code: 'action_not_admitted' }], unknownSessionIds: ['unknown', 'transport-unknown'],
     } });
     expect(archived).toEqual(['unloaded', 'failed', 'not-admitted', 'unknown', 'transport-unknown']);
-    expect(membershipReads).toEqual([{ includeFolders: true, includeTags: false, includeLabels: false, folderIds: ['launch'], includeAllFolderAssignments: false }]);
+    expect(membershipReads).toEqual([
+      { includeFolders: true, includeTags: false, includeLabels: false },
+      { includeFolders: false, includeTags: false, includeLabels: false, folderIds: ['launch'] },
+    ]);
     archived.length = 0;
     // Membership is not authority: an Agent without a proved led subtree may
     // still archive only its admitted current Session through ordinary scope.
-    expect(await executor.execute('session.sections.archive', { sectionId: 'launch' }, {
+    expect(await executor.execute('session.folders.archive', { folderId: 'launch' }, {
       surface: 'agent', serverId: 'home', defaultSessionId: 'unloaded',
     })).toEqual({ ok: true, result: { archivedSessionIds: ['unloaded'], failures: [
       { sessionId: 'failed', code: 'unsupported_action' }, { sessionId: 'not-admitted', code: 'unsupported_action' },
@@ -221,14 +224,14 @@ describe('createActionExecutor (session control)', () => {
     archived.length = 0;
     let approvalAction: string | undefined;
     const withApproval = createExecutor({ homeDomainAction: ({ actionId, input, archiveSession }) => {
-      if (actionId !== 'session.sections.archive') throw new Error('unexpected_action');
+      if (actionId !== 'session.folders.archive') throw new Error('unexpected_action');
       return executeSessionSectionActionV1(actionId, input, { ...port, archiveSession });
     }, sessionArchiveSet: async ({ sessionId }) => { archived.push(sessionId); return { sessionId, archivedAt: 1 }; },
     readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.archive': { approvalRequiredSurfaces: [context.surface] } } }),
     approvalsCreate: async ({ request }) => { approvalAction = request.actionId; return { artifactId: 'archive-approval' }; },
     });
-    expect(await withApproval.execute('session.sections.archive', { sectionId: 'launch' }, { ...context,
-      bypassApprovals: true, presentUserConfirmation: { actionId: 'session.sections.archive' },
+    expect(await withApproval.execute('session.folders.archive', { folderId: 'launch' }, { ...context,
+      bypassApprovals: true, presentUserConfirmation: { actionId: 'session.folders.archive' },
     })).toMatchObject({ ok: true, result: {
       archivedSessionIds: [], failures: [{ sessionId: 'unloaded', code: 'approval_pending' }, { sessionId: 'failed', code: 'approval_pending' },
         { sessionId: 'not-admitted', code: 'approval_pending' }, { sessionId: 'unknown', code: 'approval_pending' },
@@ -680,24 +683,24 @@ describe('createActionExecutor (session control)', () => {
     // This port is the Home's HTTP boundary; registry admission and result parsing remain real.
     const executor = createExecutor({
       readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
-        approvalWaivedSurfaces: { 'session.sections.list': [context.surface], 'session.tags.list': [context.surface], 'session.sections.delete': [context.surface], 'session.tags.delete': [context.surface], 'session.sections.create': [context.surface], 'session.sections.update': [context.surface], 'session.tags.create': [context.surface], 'session.tags.rename': [context.surface] } }),
+        approvalWaivedSurfaces: { 'session.folders.list': [context.surface], 'session.tags.list': [context.surface], 'session.folders.delete': [context.surface], 'session.tags.delete': [context.surface], 'session.folders.create': [context.surface], 'session.folders.update': [context.surface], 'session.tags.create': [context.surface], 'session.tags.rename': [context.surface] } }),
        homeDomainAction: async ({ actionId }) => {
       const id = String(actionId);
-      if (id === 'session.sections.list') return { sections: [section] };
+      if (id === 'session.folders.list') return { folders: [section] };
       if (id === 'session.tags.list') return { snapshot };
-      if (id === 'session.sections.delete') return { sectionId: 'folder-1', removed: true, affectedAssignmentCount: 0 };
+      if (id === 'session.folders.delete') return { folderId: 'folder-1', removed: true, affectedAssignmentCount: 0 };
       if (id === 'session.tags.delete') return { tagId: 'tag-1', removedAssignmentCount: 0 };
-      return id.startsWith('session.sections.') ? { section } : { tag };
+      return id.startsWith('session.folders.') ? { folder: section } : { tag };
     } });
-    const section = { sectionId: 'folder-1', sortKey: null,
+    const section = { folderId: 'folder-1', parentId: null, project: null, sortKey: null,
       displayState: { status: 'available' as const, value: { name: 'Leads', icon: null } } };
     const tagInput = { tagId: 'tag-1', tagKey: 'tag-1', sortKey: null,
       display: { t: 'plain' as const, v: { label: 'Warm' } } };
     for (const [id, input, result] of [
-      ['session.sections.list', {}, { sections: [section] }],
-      ['session.sections.create', { name: 'Leads' }, { section }],
-      ['session.sections.update', { sectionId: 'folder-1', name: 'Leads' }, { section }],
-      ['session.sections.delete', { sectionId: 'folder-1' }, { sectionId: 'folder-1', removed: true, affectedAssignmentCount: 0 }],
+      ['session.folders.list', {}, { folders: [section] }],
+      ['session.folders.create', { name: 'Leads' }, { folder: section }],
+      ['session.folders.update', { folderId: 'folder-1', name: 'Leads' }, { folder: section }],
+      ['session.folders.delete', { folderId: 'folder-1' }, { folderId: 'folder-1', removed: true, affectedAssignmentCount: 0 }],
       ['session.tags.list', {}, { snapshot }],
       ['session.tags.create', tagInput, { tag }],
       ['session.tags.rename', tagInput, { tag }],
@@ -814,13 +817,13 @@ describe('createActionExecutor (session control)', () => {
 
   it('executes delete and organization assignment through the existing Home HTTP owner', async () => {
     const homeDomainAction = vi.fn(async ({ actionId }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) =>
-      actionId === 'session.section.set' ? { results: [{ sessionId: 's1', ok: true, sectionId: null, previousSectionId: null }] }
+      actionId === 'session.folder.set' ? { results: [{ sessionId: 's1', ok: true, folderId: null, previousFolderId: null }] }
         : actionId === 'session.tags.set' ? { results: [{ sessionId: 's1', ok: true, result: { sessionId: 's1', tagIds: ['tag-1'] } }] }
           : { success: true });
     const executor = createExecutor({ homeDomainAction });
     for (const [actionId, input] of [
       ['session.delete', { sessionId: 's1' }],
-      ['session.section.set', { sessionIds: ['s1'], sectionId: null }],
+      ['session.folder.set', { sessionIds: ['s1'], folderId: null }],
       ['session.tags.set', { sessionIds: ['s1'], tagIds: ['tag-1'] }],
     ] as const) {
       await expect(executor.execute(actionId, input, {

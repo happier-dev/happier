@@ -4,6 +4,7 @@ import type { WindowBounds, WindowPointer } from '@/components/ui/treeDragDrop';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
+import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
 
 import { buildSessionListDragSource } from '../buildSessionListDragSource';
 import { buildSessionListTreeRows } from '../buildSessionListTreeRows';
@@ -97,6 +98,19 @@ function mixedWorkspaceItems(): SessionListIndexItem[] {
     ];
 }
 
+it('retains the parent of a nested folder and admits dropping a sibling folder inside it', () => {
+    const root = treeRowId.folder('server-a', 'folder-a');
+    const child = treeRowId.folder('server-a', 'child-a');
+    const sibling = treeRowId.folder('server-a', 'folder-b');
+    const tree = buildSessionListTreeRows({ items: mixedWorkspaceItems(), rowBoundsById: {
+        [root]: bounds(0), [child]: bounds(40), [sibling]: bounds(80),
+    } });
+    expect(tree.rowMetadataById.get(child)).toMatchObject({ parentRowId: root, folderDepth: 1 });
+    const result = resolveSessionListInstruction({ tree, source: buildSessionListDragSource({ tree, sourceRowId: sibling }),
+        pointer: pointer(60), foldersFeatureEnabled: true });
+    expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: child });
+});
+
 function pinnedItems(): SessionListIndexItem[] {
     return [
         { type: 'header', title: 'Pinned', headerKind: 'pinned', groupKey: PINNED_GROUP_KEY_V1 },
@@ -148,6 +162,40 @@ function buildTree(items = mixedWorkspaceItems()) {
 }
 
 describe('resolveSessionListInstruction', () => {
+    describe('moving a folder with children', () => {
+        function tryMove(sourceId: string, targetId: string) {
+            const folders = [
+                { id: 'release', depth: 0 },
+                { id: 'notes', depth: 1 },
+                ...Array.from({ length: SESSION_FOLDER_MAX_DEPTH }, (_, depth) => ({ id: `target-${depth}`, depth })),
+            ];
+            const rowId = (id: string) => treeRowId.folder('server-a', id);
+            const tree = buildSessionListTreeRows({
+                items: [projectHeader('project-a', workspaceA), ...folders.map(({ id, depth }) => folderHeader({
+                    id, groupKey: `project-a:folder:${id}`, depth, workspace: workspaceA,
+                }))],
+                rowBoundsById: new Map(folders.map(({ id }, index) => [rowId(id), bounds(index * 40)])),
+            });
+            return resolveSessionListInstruction({
+                tree,
+                source: buildSessionListDragSource({ tree, sourceRowId: rowId(sourceId) }),
+                pointer: pointer(folders.findIndex(({ id }) => id === targetId) * 40 + 20),
+                foldersFeatureEnabled: true,
+            }).instruction;
+        }
+
+        it('offers nesting when the entire branch fits and refuses its own descendant', () => {
+            expect(tryMove('release', 'target-1')).toMatchObject({ kind: 'nest-into' });
+            expect(tryMove('release', 'notes')).toMatchObject({ kind: 'blocked', reason: 'descendant-cycle' });
+        });
+
+        it.fails('counts the branch depth before offering a nested destination (Folders U1)', () => {
+            expect(tryMove('release', `target-${SESSION_FOLDER_MAX_DEPTH - 1}`)).toMatchObject({
+                kind: 'blocked', reason: 'max-depth-exceeded',
+            });
+        });
+    });
+
     it('keeps mirror geometry separate while drag metadata retains one Session address', () => {
         const base = sessionItem({ id: 'mirrored', groupKey: 'project-a', folderId: null, depth: 0, workspace: workspaceA });
         const shelf = { ...base, occurrenceRole: 'needsYou' as const, groupKey: 'attention' };
@@ -432,12 +480,8 @@ describe('resolveSessionListInstruction', () => {
                 groupKey: 'project-a',
                 groupKind: 'project',
             },
-            folderHeader({
-                id: 'folder-a',
-                groupKey: 'project-a:folder:folder-a',
-                depth: 0,
-                workspace: workspaceA,
-            }),
+            { type: 'header', headerKind: 'folder', title: 'Section A', folderId: 'folder-a',
+                groupKey: 'section-a', folderDepth: 0, serverId: 'server-a' },
         ];
         const tree = buildSessionListTreeRows({
             items,
@@ -462,7 +506,7 @@ describe('resolveSessionListInstruction', () => {
         expect(result.sessionListBlockReason).toBeUndefined();
     });
 
-    it('admits same-Home sections across workspace roots', () => {
+    it('refuses another Project’s folder on the same Home', () => {
         const tree = buildTree();
 
         const result = resolveSessionListInstruction({
@@ -472,7 +516,33 @@ describe('resolveSessionListInstruction', () => {
             foldersFeatureEnabled: true,
         });
 
-        expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: treeRowId.folder('server-a', 'folder-c') });
+        expect(result.instruction.kind).toBe('blocked');
+        expect(result.sessionListBlockReason).toBe('folder_project_mismatch');
+    });
+
+    it('honors a retained checkout-scoped folder inside a shared Project group', () => {
+        const projectKey = { serverId: 'server-a', projectKey: 'shared-project' };
+        const target = treeRowId.folder('server-a', 'checkout-a');
+        const tree = buildSessionListTreeRows({
+            items: [
+                { ...projectHeader('shared', workspaceB), projectKey },
+                { ...folderHeader({ id: 'checkout-a', groupKey: 'shared:checkout-a', depth: 0, workspace: workspaceB }),
+                    folderWorkspace: workspaceA },
+                { ...sessionItem({ id: 'checkout-b', groupKey: 'shared', folderId: null, depth: 0, workspace: workspaceB }), projectKey },
+            ],
+            rowBoundsById: new Map([
+                [treeRowId.workspaceRoot('shared'), bounds(0)],
+                [target, bounds(40)],
+                [treeRowId.session('server-a', 'checkout-b'), bounds(80)],
+            ]),
+        });
+
+        const result = resolveSessionListInstruction({ tree,
+            source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'checkout-b') }),
+            pointer: pointer(60), foldersFeatureEnabled: true });
+
+        expect(result.instruction.kind).toBe('blocked');
+        expect(result.sessionListBlockReason).toBe('folder_project_mismatch');
     });
 
     it('resolves a session drop into a sibling folder as a nest instruction', () => {
@@ -627,11 +697,11 @@ describe('resolveSessionListInstruction', () => {
         expect(result.visual).toEqual({ kind: 'none' });
     });
 
-    it('keeps imported child sections flat and refuses nesting their definitions', () => {
+    it('keeps imported folders nested and refuses a move into their descendants', () => {
         const tree = buildTree();
 
         const source = buildSessionListDragSource({ tree, sourceRowId: treeRowId.folder('server-a', 'folder-a') });
-        expect(source.excludedDescendantIds.has(treeRowId.folder('server-a', 'child-a'))).toBe(false);
+        expect(source.excludedDescendantIds.has(treeRowId.folder('server-a', 'child-a'))).toBe(true);
 
         const result = resolveSessionListInstruction({
             tree,
@@ -642,7 +712,7 @@ describe('resolveSessionListInstruction', () => {
 
         expect(result.instruction).toEqual({
             kind: 'blocked',
-            reason: 'workspace-scope-mismatch',
+            reason: 'descendant-cycle',
             hintTargetId: treeRowId.folder('server-a', 'child-a'),
         });
     });

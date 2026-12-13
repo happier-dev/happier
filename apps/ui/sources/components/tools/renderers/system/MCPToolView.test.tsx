@@ -403,17 +403,17 @@ describe('MCPToolView', () => {
     });
 
     it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {
-        const result = { ok: true, result: { sessionId: 'session_1', sectionId: null, previousSectionId: 'launch' } };
+        const result = { ok: true, result: { results: [{ ok: true, sessionId: 'session_1', folderId: null, previousFolderId: 'launch' }] } };
         const text = JSON.stringify(result);
         const tool = makeToolCall({
             name: 'mcp__happier__action_execute',
             state: 'completed',
-            input: { actionId: 'session.section.set', input: { sessionId: 'session_1', sectionId: null } },
+            input: { actionId: 'session.folder.set', input: { sessionIds: ['session_1'], folderId: null } },
             result: { content: [{ type: 'text', text }], structuredContent: null, text, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
         });
         const rendered = (await renderView(tool, 'summary')).getTextContent();
         expect(rendered).toContain('Moved this session back to its project');
-        expect(rendered).not.toContain('previousSectionId');
+        expect(rendered).not.toContain('previousFolderId');
     });
 
     it('exports subtitle precedence for subtitle, title, path, and query', async () => {

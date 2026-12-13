@@ -1,3 +1,4 @@
+import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -12,7 +13,7 @@ import { listSessionListEntityDropDestinations, readSessionListFolderAssignmentD
     readSessionListSpaceMembershipDestination, resolveSessionListSpaceMembershipDrop, resolveSessionListEntityDrop } from './resolveSessionListEntityDrop';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders';
-import { buildSessionSectionGroupKey, projectSessionSectionListIndex } from '@/sync/domains/session/organization/sections';
+import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { projectSessionListIndexForLayout } from '@/sync/domains/session/listing/sessionListLayout';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
 import { resolvePutUnderEligibility } from '@/components/sessions/work/putUnderCandidates';
@@ -270,7 +271,7 @@ describe('Account section destinations', () => {
             preview: () => ({ verb: 'Return', target: 'Project' }), reason: code => ({ code, message: code }),
         });
         expect(resolve(ownProject)).toMatchObject({ status: 'allowed', effect: {
-            actionId: 'session.section.set', input: { sessionId: 'filed', sectionId: null },
+            actionId: 'session.folder.set', input: { sessionIds: ['filed'], folderId: null },
         } });
         expect(resolve(foreignProject)).toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
@@ -291,13 +292,36 @@ describe('Account section destinations', () => {
         const input = { item: { kind: 'session', scope, address: { serverId: 'server-a', sessionId: 'filed' } } as const,
             intent, context, preview: () => ({ verb: 'Return', target: 'Project' }), reason: (code: string) => ({ code, message: code }) };
         expect(resolveSessionListEntityDrop(input)).toMatchObject({ status: 'allowed', effect: {
-            actionId: 'session.section.set', input: { sessionId: 'filed', sectionId: null },
+            actionId: 'session.folder.set', input: { sessionIds: ['filed'], folderId: null },
         } });
         expect(resolveSessionListEntityDrop({ ...input, intent: { ...intent, containerId: treeRowId.workspaceRoot('project-b') } }))
             .toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
         expect(resolveSessionListEntityDrop({ ...input, intent: { ...intent, containerId: treeRowId.workspaceRoot('foreign-key-home') } }))
             .toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
+    });
+
+    it('preserves the Project folder refusal for a staged tree move and a folder picker selection', () => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const projectKey = { serverId: scope.serverId, projectKey: 'accepted-project' };
+        const folderId = 'retained-checkout';
+        const targetRowId = treeRowId.folder(scope.serverId, folderId);
+        const sessionId = 'from-other-checkout';
+        const item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId } } as const;
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: [{ ...projectHeader(), projectKey },
+                { ...folderHeader(folderId, folderAGroupKey, 0), folderWorkspace: workspaceA },
+                { ...sessionItem(sessionId, projectGroupKey, null, 0), projectKey, workspace: otherProject.workspace }],
+            sessionSections: [{ address: { serverId: scope.serverId, sectionId: folderId }, project: workspaceA,
+                display: { status: 'available', value: { name: 'Retained checkout', icon: null } }, sortKey: null }] });
+        const preview = () => ({ verb: 'Move', target: 'Retained checkout' });
+        const reason = (code: string) => ({ code, message: code });
+        const refusal = { status: 'refused', reason: { code: 'folder_project_mismatch' } };
+
+        expect(resolveSessionListEntityDrop({ item, context, preview, reason, intent: {
+            ...sectionIntent(sessionId), targetRowId, containerId: targetRowId, parentRowId: targetRowId,
+        } })).toMatchObject(refusal);
+        expect(resolveSessionListFolderAssignmentDrop({ item, folderId, context, preview, reason })).toMatchObject(refusal);
     });
 
     it('orders section records without writing a mixed session/folder order', async () => {
@@ -363,7 +387,7 @@ describe('Account section destinations', () => {
         const input = { item, folderId: 'folder-a', context, preview: () => ({ verb: 'Move', target: 'Launch' }),
             reason: (code: string) => ({ code, message: code }) };
         expect(resolveSessionListFolderAssignmentDrop(input)).toMatchObject({ status: 'allowed', effect: {
-            actionId: 'session.section.set', input: { sessionId: 'root-a', sectionId: 'folder-a' },
+            actionId: 'session.folder.set', input: { sessionIds: ['root-a'], folderId: 'folder-a' },
         } });
         expect(resolveSessionListFolderAssignmentDrop({ ...input, context: { ...context, sessionSections: [] } }).status).toBe('refused');
     });
@@ -539,7 +563,7 @@ describe('session list chooser destinations independent of folder presentation',
         const session = createSessionFixture({ id: 'root-a', metadata: { machineId: 'machine-a', path: '/repo/a', host: 'a' } });
         const source = buildSessionListIndexWithServerScope({ sessions: { 'root-a': session }, machines: {},
             layoutV1, serverScope: { serverId: 'server-a' } });
-        const assigned = projectSessionSectionListIndex({ source,
+        const assigned = renderSessionFolderTreeFixture({ source,
             sections: folders().folders.map(folder => ({ address: { serverId: 'server-a', sectionId: folder.id },
                 display: { status: 'available', value: { name: folder.name, icon: null } }, sortKey: folder.sortKey ?? null })),
             assignmentsBySessionKey: { [buildSessionFolderAssignmentKey('server-a', 'root-a')]: 'folder-a' },
@@ -577,7 +601,7 @@ describe('session list chooser destinations independent of folder presentation',
             folderId, context: current, preview: () => ({ verb: 'Move', target: 'Folder' }),
             reason: code => ({ code, message: code }) });
         expect(resolve('folder-a')).toEqual(expect.objectContaining({ status: 'allowed', effect: expect.objectContaining({
-            actionId: 'session.section.set', input: { sessionId: 'root-a', sectionId: 'folder-a' },
+            actionId: 'session.folder.set', input: { sessionIds: ['root-a'], folderId: 'folder-a' },
         }) }));
         expect(resolve(null).status).toBe('refused');
         expect(resolve('removed-folder').status).toBe('refused');
@@ -959,7 +983,7 @@ describe('commitSessionListDragIntent', () => {
         expect(result.ok).toBe(true);
     });
 
-    it('refuses nesting section definitions, including imported parent/child records', async () => {
+    it('refuses moving a folder under its own descendant', async () => {
         // folder-b nested under folder-a in the latest tree; moving folder-a into
         // folder-b would cycle.
         const latestItems: SessionListIndexItem[] = [
@@ -978,11 +1002,11 @@ describe('commitSessionListDragIntent', () => {
             edge: null,
             sourceSnapshotSignature: 'sig',
         };
-        const { context, spies } = makeContext({ latestItems });
+        const { context } = makeContext({ latestItems });
 
         const result = await commitSessionListDragIntent({ intent, context });
 
-        expect(result).toEqual({ ok: false, reason: 'scope-mismatch' });
+        expect(result).toEqual({ ok: false, reason: 'blocked-intent' });
     });
 
     it('commits a move-to-root intent rebased onto the latest tree', async () => {

@@ -1,52 +1,131 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getActionSpec } from './actionSpecs.js';
-import { executeSessionSectionActionV1, isSessionStopChildV1, readSessionSectionActionHttpPurposeV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionSections.js';
+import { executeSessionSectionActionV1, isSessionStopChildV1, readSessionSectionActionHttpPurposeV1, type SessionSectionActionPortV1, type SessionSectionFolderV1 } from './sessionFolders.js';
 import { SessionOrganizationFolderSchema, compareSessionSectionOrderV1, projectSessionSectionV1 } from '../sessions/organization/folders.js';
 import { openSessionOrganizationDisplayEnvelopeV1 } from '../sessions/organization/content.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 describe('Session section Actions', () => {
-  it.each(['session.sections.archive', 'session.delete'])('admits only the captured signed Session operand of the %s Stop child', rootActionId => {
+  it('refuses another Project before writing to a child with inherited Project scope', async () => {
+    const project = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };
+    const display = { name: 'Root', workspace: project };
+    const parent: SessionSectionFolderV1 = { folderId: 'root', folderKey: 'root', parentFolderId: null,
+      parentFolderKey: null, sortKey: null, display: { t: 'plain', v: display }, displayState: { status: 'available', value: display },
+      archivedAt: null, createdAt: 1, updatedAt: 1 };
+    const child: SessionSectionFolderV1 = { ...parent, folderId: 'child', folderKey: 'child', parentFolderId: 'root',
+      parentFolderKey: 'root', display: { t: 'plain', v: { name: 'Child' } }, displayState: { status: 'available', value: { name: 'Child' } } };
+    const setAssignments = vi.fn(async () => ({ results: [{ sessionId: 's', ok: true as const, result: { sessionId: 's', folderId: 'child' } }] }));
+    const port = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused', readSnapshot: async () => ({ folders: [parent, child], folderAssignments: [] }),
+      readSessionProjects: async () => new Map([['s', { projectKey: { serverId: 'home', projectKey: 'project-b' } }]]),
+      upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); }, setAssignments,
+    };
+    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s'], folderId: 'child' }, port))
+      .toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
+    expect(setAssignments).not.toHaveBeenCalled();
+  });
+
+  it('creates a child under its stored parent and projects its parent id', async () => {
+    const parent: SessionSectionFolderV1 = {
+      folderId: 'parent', folderKey: 'stored-parent-key', parentFolderId: null, parentFolderKey: null,
+      sortKey: 'a7', display: { t: 'plain', v: { name: 'Release' } },
+      displayState: { status: 'available', value: { name: 'Release' } },
+      archivedAt: null, createdAt: 1, updatedAt: 1,
+    };
+    const folders = [parent];
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'child',
+      readSnapshot: async () => ({ folders, folderAssignments: [] }),
+      upsertFolder: async request => {
+        const row: SessionSectionFolderV1 = {
+          ...request, folderId: 'child', displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: request.display }),
+          archivedAt: null, createdAt: 2, updatedAt: 2,
+        };
+        folders.push(row);
+        return row;
+      },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    expect(await executeSessionSectionActionV1('session.folders.create', { name: 'Hotfixes', parentId: 'parent' }, port))
+      .toMatchObject({ folder: { folderId: 'child', parentId: 'parent', sortKey: 'a0' } });
+    expect(await executeSessionSectionActionV1('session.folders.list', {}, port))
+      .toMatchObject({ folders: expect.arrayContaining([expect.objectContaining({ folderId: 'child', parentId: 'parent' })]) });
+    expect(folders[1]?.parentFolderKey).toBe('stored-parent-key');
+  });
+
+  it('moves a folder by parent id and carries the Home parent refusal back to the caller', async () => {
+    const root: SessionSectionFolderV1 = { folderId: 'root', folderKey: 'root-key', parentFolderId: null,
+      parentFolderKey: null, sortKey: null, display: { t: 'plain', v: { name: 'Root' } },
+      displayState: { status: 'available', value: { name: 'Root' } }, archivedAt: null, createdAt: 1, updatedAt: 1 };
+    const child = { ...root, folderId: 'child', folderKey: 'child-key', parentFolderId: root.folderId, parentFolderKey: root.folderKey };
+    let rows = [root, child];
+    let refused = false;
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => ({ folders: rows, folderAssignments: [] }),
+      upsertFolder: async request => {
+        if (refused) return { ok: false, errorCode: 'invalid-parent-folder', error: 'invalid-parent-folder' };
+        const row = { ...child, ...request, folderId: child.folderId, updatedAt: 2 };
+        rows = [root, row];
+        return row;
+      },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    expect(await executeSessionSectionActionV1('session.folders.update', { folderId: child.folderId, parentId: null }, port))
+      .toMatchObject({ folder: { folderId: child.folderId, parentId: null } });
+    refused = true;
+    expect(await executeSessionSectionActionV1('session.folders.update', { folderId: child.folderId, parentId: root.folderId }, port))
+      .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
+    expect(rows[1]).toMatchObject({ parentFolderId: null, parentFolderKey: null });
+  });
+  it.each(['session.folders.archive', 'session.delete'])('admits only the captured signed Session operand of the %s Stop child', rootActionId => {
     const child = { rootActionId, effectActionId: 'session.stop', method: 'stop-session',
       target: { kind: 'session', sessionId: 'member' }, params: { sessionId: 'member' },
-      rootInput: rootActionId === 'session.delete' ? { sessionId: 'member' } : { sectionId: 'launch' } };
+      rootInput: rootActionId === 'session.delete' ? { sessionId: 'member' } : { folderId: 'launch' } };
     expect(isSessionStopChildV1(child)).toBe(true);
     for (const changed of [
       { effectActionId: 'session.unarchive' }, { method: 'spawn-happy-session' },
       { params: { sessionId: 'foreign' } }, { target: { kind: 'machine', machineId: 'carrier' } },
-      { rootInput: { sectionId: 'launch', memberIds: ['forged'] } },
+      { rootInput: { folderId: 'launch', memberIds: ['forged'] } },
       { rootInput: { sessionId: 'another-owned-session' } },
     ]) expect(isSessionStopChildV1({ ...child, ...changed })).toBe(false);
   });
   it('loads the semantic owner before its catalog without losing the declared schemas', async () => {
     vi.resetModules();
-    await import('./sessionSections.js');
+    await import('./sessionFolders.js');
     const catalog = await import('./actionSpecs.js');
-    expect(catalog.getActionSpec('session.sections.create').inputSchema.parse({ name: 'Launch' })).toEqual({ name: 'Launch' });
-    expect(catalog.getActionSpec('session.section.set').inputSchema.parse({ sessionIds: ['s'], sectionId: null })).toEqual({ sessionIds: ['s'], sectionId: null });
+    expect(catalog.getActionSpec('session.folders.create').inputSchema.parse({ name: 'Launch' })).toEqual({ name: 'Launch' });
+    expect(catalog.getActionSpec('session.folder.set').inputSchema.parse({ sessionIds: ['s'], folderId: null })).toEqual({ sessionIds: ['s'], folderId: null });
   });
   it('admits semantic section inputs and refuses storage authority or empty updates', () => {
-    expect(getActionSpec('session.sections.create').inputSchema.parse({ name: 'Launch', icon: null })).toEqual({ name: 'Launch', icon: null });
-    expect(getActionSpec('session.sections.create').inputSchema.safeParse({ name: 'Launch', folderKey: 'forged' }).success).toBe(false);
-    expect(getActionSpec('session.sections.update').inputSchema.safeParse({ sectionId: 'launch' }).success).toBe(false);
-    expect(getActionSpec('session.section.set').inputSchema.parse({ sessionIds: ['s'], sectionId: null })).toEqual({ sessionIds: ['s'], sectionId: null });
-    expect(getActionSpec('session.sections.delete').safety).toBe('safe');
+    expect(getActionSpec('session.folders.create').inputSchema.parse({ name: 'Launch', icon: null })).toEqual({ name: 'Launch', icon: null });
+    expect(getActionSpec('session.folders.create').inputSchema.safeParse({ name: 'Launch', folderKey: 'forged' }).success).toBe(false);
+    expect(getActionSpec('session.folders.update').inputSchema.safeParse({ folderId: 'launch' }).success).toBe(false);
+    expect(getActionSpec('session.folder.set').inputSchema.parse({ sessionIds: ['s'], folderId: null })).toEqual({ sessionIds: ['s'], folderId: null });
+    expect(getActionSpec('session.folders.delete').safety).toBe('safe');
   });
 
   it('requires strict section results and publishes a captured inverse only after matching acknowledgement', async () => {
-    const section = { sectionId: 'launch', sortKey: null, displayState: { status: 'available', value: { name: 'Launch', icon: null } } };
-    expect(getActionSpec('session.sections.list').outputSchema!.parse({ sections: [section] })).toEqual({ sections: [section] });
-    expect(getActionSpec('session.sections.list').outputSchema!.safeParse({ sections: [{ ...section, accountId: 'forged' }] }).success).toBe(false);
-    const sectionResult = getActionSpec('session.section.set').outputSchema!;
-    expect(sectionResult.safeParse({ results: [{ sessionId: 's', ok: true, sectionId: 'launch' }] }).success).toBe(false);
-    expect(sectionResult.parse({ results: [{ sessionId: 's', ok: true, sectionId: 'launch', previousSectionId: null }] }))
-      .toEqual({ results: [{ sessionId: 's', ok: true, sectionId: 'launch', previousSectionId: null }] });
+    const section = { folderId: 'launch', parentId: null, project: null, sortKey: null,
+      displayState: { status: 'available', value: { name: 'Launch', icon: null } } };
+    expect(getActionSpec('session.folders.list').outputSchema!.parse({ folders: [section] })).toEqual({ folders: [section] });
+    expect(getActionSpec('session.folders.list').outputSchema!.safeParse({ folders: [{ ...section, accountId: 'forged' }] }).success).toBe(false);
+    const sectionResult = getActionSpec('session.folder.set').outputSchema!;
+    expect(sectionResult.safeParse({ results: [{ sessionId: 's', ok: true, folderId: 'launch' }] }).success).toBe(false);
+    expect(sectionResult.parse({ results: [{ sessionId: 's', ok: true, folderId: 'launch', previousFolderId: null }] }))
+      .toEqual({ results: [{ sessionId: 's', ok: true, folderId: 'launch', previousFolderId: null }] });
     let mode: 'matched' | 'mismatched' | 'unknown' = 'matched';
     const stored = new Map([['s', 'captured'], ['t', 'other']]);
     const writes: Array<readonly string[]> = [];
     const port: SessionSectionActionPortV1 = {
       assertCurrent: () => {}, allocateFolderId: () => 'unused',
-      readSnapshot: async request => ({ folders: [], folderAssignments: (request.assignmentSessionIds ?? [])
+      readSnapshot: async request => ({ folders: request.includeFolders ? [{ folderId: 'launch', folderKey: 'launch',
+        parentFolderId: null, parentFolderKey: null, sortKey: 'a0', display: { t: 'plain', v: { name: 'Launch' } },
+        displayState: { status: 'available', value: { name: 'Launch' } }, archivedAt: null, createdAt: 1, updatedAt: 1 }] : [],
+        folderAssignments: (request.assignmentSessionIds ?? [])
         .filter(sessionId => stored.has(sessionId)).map(sessionId => ({ sessionId, folderId: stored.get(sessionId)! })) }),
       upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
@@ -60,19 +139,19 @@ describe('Session section Actions', () => {
           : { sessionId, ok: true as const, result: { sessionId: mode === 'matched' ? sessionId : 'different', folderId } }) };
       },
     };
-    expect(await executeSessionSectionActionV1('session.section.set', { sessionIds: ['s', 't', 'gone'], sectionId: 'launch' }, port))
+    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s', 't', 'gone'], folderId: 'launch' }, port))
       .toEqual({ results: [
-        { sessionId: 's', ok: true, sectionId: 'launch', previousSectionId: 'captured' },
-        { sessionId: 't', ok: true, sectionId: 'launch', previousSectionId: 'other' },
+        { sessionId: 's', ok: true, folderId: 'launch', previousFolderId: 'captured' },
+        { sessionId: 't', ok: true, folderId: 'launch', previousFolderId: 'other' },
         { sessionId: 'gone', ok: false, error: 'session-not-found' },
       ] });
     // One write names every Session.
     expect(writes).toEqual([['s', 't', 'gone']]);
     mode = 'mismatched';
-    expect(await executeSessionSectionActionV1('session.section.set', { sessionIds: ['s'], sectionId: 'launch' }, port))
+    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s'], folderId: 'launch' }, port))
       .toEqual({ results: [{ sessionId: 's', ok: false, error: 'outcome_unknown' }] });
     mode = 'unknown';
-    expect(await executeSessionSectionActionV1('session.section.set', { sessionIds: ['s'], sectionId: 'launch' }, port))
+    expect(await executeSessionSectionActionV1('session.folder.set', { sessionIds: ['s'], folderId: 'launch' }, port))
       .toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
   });
   it.each([
@@ -109,8 +188,8 @@ describe('Session section Actions', () => {
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
       setAssignments: async () => { throw new Error('unexpected_assignment'); },
     };
-    expect(await executeSessionSectionActionV1('session.sections.create', { name: 'New' }, port)).toEqual({
-      section: { sectionId: 'new-section', sortKey: expectedKey,
+    expect(await executeSessionSectionActionV1('session.folders.create', { name: 'New' }, port)).toEqual({
+      folder: { folderId: 'new-section', parentId: null, project: null, sortKey: expectedKey,
         displayState: { status: 'available', value: { name: 'New', icon: null } } },
     });
     expect(allocations).toBe(1);
@@ -149,8 +228,8 @@ describe('Session section Actions', () => {
     };
     expect(projectSessionSectionV1(folders[0]!).displayState).toEqual({ status: 'available', value: { name: 'first', icon: null } });
     expect(projectSessionSectionV1(folders[2]!).displayState).toEqual({ status: 'locked', reason: 'invalid_stored_display' });
-    const result = await executeSessionSectionActionV1('session.sections.reorder', { sectionId: 'second', beforeSectionId: 'first' }, port);
-    expect(result).toMatchObject({ sectionId: 'second', sortKey: expect.any(String) });
+    const result = await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'second', beforeFolderId: 'first' }, port);
+    expect(result).toMatchObject({ folderId: 'second', sortKey: expect.any(String) });
     expect(folders.map(projectSessionSectionV1).sort(compareSessionSectionOrderV1).map(section => section.sectionId))
       .toEqual(['second', 'first', 'qa-live2-intake', 'qa-live2-questions', 'qa-live3b-intake', 'qa-live3b-questions']);
     expect(folders.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...row }) => row))
@@ -169,11 +248,11 @@ describe('Session section Actions', () => {
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
       setAssignments: async () => { throw new Error('unexpected_assignment'); },
     };
-    expect(await executeSessionSectionActionV1('session.sections.reorder', { sectionId: 'locked', beforeSectionId: null }, port)).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
+    expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'locked', beforeFolderId: null }, port)).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
     expect(writes).toEqual([]);
     const named: SessionSectionFolderV1 = { ...locked, folderId: 'named', folderKey: 'named',
       display: { t: 'plain', v: { name: 'Named' } }, displayState: { status: 'available', value: { name: 'Named' } } };
-    expect(await executeSessionSectionActionV1('session.sections.reorder', { sectionId: 'named', beforeSectionId: 'locked' }, {
+    expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'named', beforeFolderId: 'locked' }, {
       ...port, readSnapshot: async () => ({ folders: [named, locked], folderAssignments: [] }),
     })).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
     expect(writes).toEqual([]);
@@ -191,28 +270,28 @@ describe('Session section Actions', () => {
       setAssignments: async () => { throw new Error('unexpected_assignment'); },
       archiveSession: async () => { throw new Error('must_not_enter_archive'); },
     };
-    expect(await executeSessionSectionActionV1('session.sections.archive', { sectionId: 'section' }, port))
+    expect(await executeSessionSectionActionV1('session.folders.archive', { folderId: 'section' }, port))
       .toEqual({ archivedSessionIds: [], failures: [{ sessionId: 'member', code: 'action_not_admitted' }], unknownSessionIds: [] });
   });
 });
 
-describe('session.section.set signed HTTP purpose', () => {
+describe('session.folder.set signed HTTP purpose', () => {
   const body = { sessionIds: ['a', 'b'], op: { kind: 'folder', request: { folderId: 'section' } } };
   const request = { method: 'POST', path: '/v2/session-organization/batch', body };
 
   it('admits the raw batch body bound to its first Session and the exact route input', () => {
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', { ...request, sessionRouteSessionId: 'a', routeInput: body }))
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request, sessionRouteSessionId: 'a', routeInput: body }))
       .toEqual({ sessionIds: ['a', 'b'] });
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', request)).toEqual({ sessionIds: ['a', 'b'] });
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', request)).toEqual({ sessionIds: ['a', 'b'] });
   });
 
   it('refuses a route Session, route input or op that does not match the body', () => {
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', { ...request, sessionRouteSessionId: 'b' })).toBeNull();
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', { ...request,
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request, sessionRouteSessionId: 'b' })).toBeNull();
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request,
       routeInput: { ...body, sessionIds: ['a'] } })).toBeNull();
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', { ...request,
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request,
       body: { ...body, op: { kind: 'tags', request: { tagIds: [] } } } })).toBeNull();
-    expect(readSessionSectionActionHttpPurposeV1('session.section.set', { ...request,
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request,
       body: { ...body, op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'section' } } } })).toBeNull();
   });
 });

@@ -262,7 +262,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             body: CreateOrUpdateSessionOrganizationFolderRequestSchema,
             response: {
                 200: CreateOrUpdateSessionOrganizationFolderResponseSchema,
-                400: z.object({ error: z.literal("invalid-session-organization-folder") }),
+                400: z.object({ error: z.enum(["invalid-session-organization-folder", "invalid-parent-folder"]) }),
                 409: z.object({ error: z.literal("session-organization-folder-limit-exceeded") }),
             },
         },
@@ -280,7 +280,8 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             if (result.error === "session-organization-folder-limit-exceeded") {
                 return reply.code(409).send({ error: result.error });
             }
-            return reply.code(400).send({ error: "invalid-session-organization-folder" });
+            return reply.code(400).send({ error: result.error === "invalid-parent-folder"
+                ? result.error : "invalid-session-organization-folder" });
         }
         return reply.send(result);
     });

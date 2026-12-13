@@ -8,26 +8,26 @@ import {
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 
 export type ReviewSectionResult = ActionApprovalRequestCreatedResult | Readonly<{
-    sections: PluginActionResultById['session.sections.list']['sections'];
-    section: PluginActionResultById['session.sections.create']['section'];
-    assignment: PluginActionResultById['session.section.set'];
+    folders: PluginActionResultById['session.folders.list']['folders'];
+    folder: PluginActionResultById['session.folders.create']['folder'];
+    assignment: PluginActionResultById['session.folder.set'];
 }>;
 
 /** The invocation's host Actions service owns Home, Account, policy and acknowledgement. */
 export async function fileReviewSessionInNewSection(
     actions: Pick<ActionsService, 'execute'>,
     sessionId: string,
-    input: PluginActionInputById['session.sections.create'],
+    input: PluginActionInputById['session.folders.create'],
     options?: PluginCancellationOptions,
 ): Promise<ReviewSectionResult> {
-    const listed = await actions.execute('session.sections.list', {}, options);
+    const listed = await actions.execute('session.folders.list', {}, options);
     if (isPluginActionApprovalRequestCreated(listed)) return listed;
-    const created = await actions.execute('session.sections.create', input, options);
+    const created = await actions.execute('session.folders.create', input, options);
     // An approval request is not an executed create. Let the host settle it before dependent work.
     if (isPluginActionApprovalRequestCreated(created)) return created;
-    const assignment = await actions.execute('session.section.set', {
-        sessionIds: [sessionId], sectionId: created.section.sectionId,
+    const assignment = await actions.execute('session.folder.set', {
+        sessionIds: [sessionId], folderId: created.folder.folderId,
     }, options);
     if (isPluginActionApprovalRequestCreated(assignment)) return assignment;
-    return { sections: listed.sections, section: created.section, assignment };
+    return { folders: listed.folders, folder: created.folder, assignment };
 }

@@ -197,7 +197,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
                     name: '',
                     createdAt: 1,
                     updatedAt: 1,
-                    displayState: { status: 'locked', reason: 'key_unavailable' },
+                    displayState: { status: 'locked', reason: 'account_key_unavailable' },
                 },
                 {
                     id: 'locked-child',
@@ -208,7 +208,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
                     name: '',
                     createdAt: 1,
                     updatedAt: 1,
-                    displayState: { status: 'locked', reason: 'key_unavailable' },
+                    displayState: { status: 'locked', reason: 'account_key_unavailable' },
                 },
                 {
                     id: 'unrendered-locked',
@@ -219,7 +219,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
                     name: '',
                     createdAt: 1,
                     updatedAt: 1,
-                    displayState: { status: 'locked', reason: 'key_unavailable' },
+                    displayState: { status: 'locked', reason: 'account_key_unavailable' },
                 },
                 {
                     id: 'visible-folder',
@@ -249,8 +249,8 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
         expect(folderHeaderIds).toEqual([
             ['locked-parent', 0],
             ['locked-child', 1],
-            ['visible-folder', 0],
             ['unrendered-locked', 0],
+            ['visible-folder', 0],
         ]);
         const sessionItems = result.items.filter((item): item is Extract<SessionListIndexItem, { type: 'session' }> => item.type === 'session');
         expect(sessionItems.map((s) => [s.sessionId, s.folderId, s.folderDepth])).toEqual([

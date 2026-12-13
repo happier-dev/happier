@@ -8,10 +8,13 @@ import { describeSessionListDropReason } from './sessionListDropPresentation';
 /** Acknowledged applied/refused or unknown, in the owner's words. */
 export function projectActionOutcome(actionId: string, executed: ActionExecuteResult): EntityDropOutcomeV1 {
     // A dragged Session is a one-Session section batch: its own refusal is the drop's refusal.
-    const result = actionId === 'session.section.set' ? projectSingleSessionActionResult(executed) : executed;
+    const result = actionId === 'session.folder.set' ? projectSingleSessionActionResult(executed) : executed;
     if (!result.ok) {
         if (actionId === 'session.manager.set' && isManagerRefusal(result.errorCode)) {
             return { status: 'refused', reason: { code: result.errorCode, message: describeManagerRefusal(result.errorCode) } };
+        }
+        if (result.errorCode === 'invalid-parent-folder' || result.errorCode === 'folder_project_mismatch') {
+            return { status: 'refused', reason: describeSessionListDropReason(result.errorCode) };
         }
         if (result.errorCode === 'credential_scope_denied') {
             return { status: 'refused', reason: { code: result.errorCode, message: t('errors.permissionDenied') } };

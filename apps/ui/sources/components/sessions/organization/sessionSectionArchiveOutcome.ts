@@ -1,4 +1,4 @@
-import { SessionSectionsArchiveResultV1Schema } from '@happier-dev/protocol/actions/sessionSections';
+import { SessionSectionsArchiveResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 
 /**
  * What a section's Archive all says afterwards (P5 §7). Every member archived says nothing: the rows

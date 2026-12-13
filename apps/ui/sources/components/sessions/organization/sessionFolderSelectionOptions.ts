@@ -1,3 +1,4 @@
+import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 
 export type SessionFolderSelectionTarget = Readonly<{ folderId: string; title: string; depth: number }>;
@@ -17,6 +18,14 @@ export function buildSessionFolderSelectionOptions(
         { id: SESSION_FOLDER_SELECTION_ROOT_ID, folderId: null, label: t('sessionsList.moveToWorkspaceRoot'), depth: 0 },
         ...folderTargets.map((folder) => ({ id: folder.folderId, folderId: folder.folderId, label: folder.title, depth: folder.depth })),
     ];
+}
+
+/** Shared option presentation for draft placement and committed moves. */
+export function buildSessionFolderSelectionListOption(
+    option: SelectionListOption,
+    depth: number | undefined,
+): SelectionListOption {
+    return depth ? { ...option, treeDepth: depth } : option;
 }
 
 /** The selected folder's label, or the no-folder label; a folder that is no longer eligible says so. */

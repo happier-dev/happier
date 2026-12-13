@@ -141,7 +141,7 @@ import {
   createHttpStatusError,
   readHttpStatus,
 } from '@/api/client/httpStatusError';
-import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
   ManagedInstallationServerOriginV1Schema,

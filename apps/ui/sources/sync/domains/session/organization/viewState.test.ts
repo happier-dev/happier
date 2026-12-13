@@ -6,7 +6,6 @@ import {
     buildSessionOrganizationReorderRequestFromGroupOrder,
     buildSessionOrganizationReorderRequestFromWorkspaceOrder,
     completeSessionOrganizationOrderItemAddresses,
-    partitionSessionFolderWritesByServerId,
     partitionSessionOrganizationGroupOrderByServerId,
     partitionSessionWorkspaceOrderByServerId,
 } from './viewState';
@@ -19,8 +18,8 @@ import { sessionAddressKey } from '../sessionAddress';
 import type { SessionOrganizationProjection, UiSessionOrganizationFolder } from './types';
 import { buildSessionOrganizationProjection } from './projection';
 import { buildSessionOrganizationSessionKey } from './keys';
-import type { SessionOrganizationOrderItemAddress } from './viewState';
 import { resolveSessionSectionChoiceLabel } from './sections';
+import type { SessionOrganizationOrderItemAddress } from './viewState';
 import {
     buildSessionFolderWorkspaceTargets,
     selectAvailableSessionFolders,
@@ -104,7 +103,7 @@ describe('buildSessionOrganizationListViewState', () => {
         expect(folder.display).toEqual(reason === null ? null : { t: 'plain', v: { name: 'Do not disclose' } });
     });
 
-    it('retains controlled legacy breadcrumbs and same-name workspace context without disclosing locked ancestors', () => {
+    it('retains parent and Project scope for upgraded folders, including orphaned and locked branches', () => {
         const legacyFolder = (folderId: string, name: string, rootPath: string, parentFolderId: string | null = null): UiSessionOrganizationFolder => {
             const value = { name, workspace: { t: 'workspaceScope' as const, serverId: 'home-a', machineId: rootPath, rootPath } };
             return { folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId,
@@ -123,37 +122,11 @@ describe('buildSessionOrganizationListViewState', () => {
             },
         } });
         const byId = new Map(state.sections.map(section => [section.address.sectionId, section]));
-        expect(byId.get('first')?.legacyContext?.workspace).toMatchObject({ rootPath: '/first' });
-        expect(byId.get('second')?.legacyContext?.workspace).toMatchObject({ rootPath: '/second' });
-        expect(byId.get('nested')?.legacyContext?.ancestors).toEqual([{
-            address: { serverId: 'home-a', sectionId: 'parent' },
-            display: { status: 'available', value: { name: 'Reviews', icon: null } },
-        }]);
-        expect(byId.get('child')?.legacyContext?.ancestors).toEqual([{
-            address: { serverId: 'home-a', sectionId: 'locked' },
-            display: { status: 'locked', reason: 'account_key_unavailable' },
-        }]);
-        expect(byId.get('locked')?.legacyContext).toBeUndefined();
-        const label = (id: string) => resolveSessionSectionChoiceLabel(byId.get(id)!, { unavailableLabel: 'Unavailable' });
-        expect(label('first')).toEqual({ title: 'Queue', contextLabel: '/first', choiceLabel: 'Queue — /first' });
-        expect(label('second').choiceLabel).toBe('Queue — /second');
-        expect(label('nested').choiceLabel).toBe('Queue — /first · Reviews');
-        expect(label('child').choiceLabel).toBe('Queue — /first · Locked section');
-        expect(label('locked').title).toBe('Locked section');
-        const opaqueWorkspace = { ...byId.get('first')!, legacyContext: {
-            ancestors: [], workspace: { t: 'workspaceRef' as const, serverId: 'home-a', workspaceRefId: 'opaque' },
-        } };
-        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable' }).choiceLabel)
-            .toBe('Queue — Unavailable');
-        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable',
-            workspaceDisplayByKey: { 'workspaceRef:home-a:opaque': 'Held project name' } }).choiceLabel)
-            .toBe('Queue — Held project name');
-        expect(resolveSessionSectionChoiceLabel(byId.get('first')!, { unavailableLabel: 'Unavailable',
-            workspaceDisplayByKey: { 'workspaceScope:home-a:/first:/first': null } }).choiceLabel)
-            .toBe('Queue — Unavailable');
-        expect(resolveSessionSectionChoiceLabel(opaqueWorkspace, { unavailableLabel: 'Unavailable',
-            workspaceDisplayByKey: { 'workspaceRef:home-a:opaque': ' ' } }).choiceLabel)
-            .toBe('Queue — Unavailable');
+        expect(byId.get('first')?.project).toMatchObject({ rootPath: '/first' });
+        expect(byId.get('second')?.project).toMatchObject({ rootPath: '/second' });
+        expect(byId.get('nested')).toMatchObject({ parentId: 'parent', project: { rootPath: '/first' } });
+        expect(byId.get('child')).toMatchObject({ parentId: 'locked', project: null });
+        expect(byId.get('locked')?.display).toEqual({ status: 'locked', reason: 'account_key_unavailable' });
     });
 
     it('omits predecessor folder mixed-order entries from the current Session order', () => {
@@ -190,9 +163,9 @@ describe('buildSessionOrganizationListViewState', () => {
             },
         });
         expect(state.sections).toEqual([
-            { address: { serverId: 'home-a', sectionId: 'locked' }, sortKey: '0001',
+            { address: { serverId: 'home-a', sectionId: 'locked' }, parentId: null, project: null, sortKey: '0001',
                 display: { status: 'locked', reason: 'account_key_unavailable' } },
-            { address: { serverId: 'home-a', sectionId: 'launch' }, sortKey: '0002',
+            { address: { serverId: 'home-a', sectionId: 'launch' }, parentId: null, project: null, sortKey: '0002',
                 display: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } },
         ]);
         expect(state.sectionMemberSessionKeysBySectionKey['["home-a","launch"]']).toEqual([
@@ -991,81 +964,5 @@ describe('multi-Home organization order writes', () => {
             orderItemAddressByItemKey: state.orderItemAddressByItemKey,
             memberHomes: [{ serverId: 'home-a', sessionIds: ['same-session'] }],
         })).toBe(state.orderItemAddressByItemKey);
-    });
-});
-
-describe('partitionSessionFolderWritesByServerId', () => {
-    const folderAt = (serverId: string, id: string, name: string): SessionFolderV1 => ({
-        id,
-        name,
-        parentId: null,
-        createdAt: 1,
-        updatedAt: 1,
-        workspace: { t: 'workspaceScope', serverId, machineId: null, rootPath: '/repo' },
-    });
-    const folders = (...list: readonly SessionFolderV1[]): SessionFoldersV1 => ({ v: 1, folders: [...list] });
-    const homeAFolder = folderAt('home-a', 'folder-home-a', 'Home A folder');
-    const homeBFolder = folderAt('home-b', 'shared-folder-id', 'Home B folder');
-    const orderItemAddressByItemKey: Readonly<Record<string, SessionOrganizationOrderItemAddress>> = {
-        [folderKey('home-a', 'folder-home-a')]: { itemKind: 'folder', serverId: 'home-a', folderId: 'folder-home-a' },
-        [folderKey('home-b', 'shared-folder-id')]: { itemKind: 'folder', serverId: 'home-b', folderId: 'shared-folder-id' },
-    };
-
-    it('renames a folder only at the Home that stores it', () => {
-        const renamedHomeBFolder = { ...homeBFolder, name: 'Renamed on Home B', updatedAt: 2 };
-        const current = folders(homeAFolder, homeBFolder);
-        const next = folders(homeAFolder, renamedHomeBFolder);
-
-        // The merged tree carries both Homes' folder ids. Sending it to the focused Home would
-        // recreate Home B's folder there and leave the real one untouched.
-        expect(partitionSessionFolderWritesByServerId({
-            current,
-            next,
-            orderItemAddressByItemKey,
-            fallbackServerId: 'home-a',
-        })).toEqual({
-            'home-b': {
-                current: folders(homeBFolder),
-                next: folders(renamedHomeBFolder),
-            },
-        });
-    });
-
-    it('deletes a folder only at the Home that stores it, even when another Home reuses the id', () => {
-        const homeADuplicate = folderAt('home-a', 'shared-folder-id', 'Home A duplicate');
-
-        const partitioned = partitionSessionFolderWritesByServerId({
-            current: folders(homeADuplicate, homeBFolder),
-            next: folders(homeADuplicate),
-            orderItemAddressByItemKey,
-            fallbackServerId: 'home-a',
-        });
-
-        expect(Object.keys(partitioned)).toEqual(['home-b']);
-        expect(partitioned['home-b']?.next.folders).toEqual([]);
-    });
-
-    it('creates a new folder at the Home its workspace names rather than the focused Home', () => {
-        const created = folderAt('home-b', 'folder-new', 'New');
-
-        const partitioned = partitionSessionFolderWritesByServerId({
-            current: folders(homeAFolder, homeBFolder),
-            next: folders(homeAFolder, homeBFolder, created),
-            orderItemAddressByItemKey,
-            fallbackServerId: 'home-a',
-        });
-
-        expect(Object.keys(partitioned)).toEqual(['home-b']);
-        expect(partitioned['home-b']?.next.folders.map((folder) => folder.id))
-            .toEqual(['shared-folder-id', 'folder-new']);
-    });
-
-    it('emits nothing when no Home has a changed folder definition', () => {
-        expect(partitionSessionFolderWritesByServerId({
-            current: folders(homeAFolder, homeBFolder),
-            next: folders(homeAFolder, { ...homeBFolder, updatedAt: 99 }),
-            orderItemAddressByItemKey,
-            fallbackServerId: 'home-a',
-        })).toEqual({});
     });
 });

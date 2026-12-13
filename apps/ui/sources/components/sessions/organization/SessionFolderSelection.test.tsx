@@ -1,16 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createStore } from 'zustand/vanilla';
-import { flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { describe, expect, it, vi } from 'vitest';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { Modal, ModalProvider } from '@/modal';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
 import { openSessionFolderSelection } from './SessionFolderSelection';
 import { buildSessionSectionMoveMenuItems } from './sessionSectionMoveMenu';
-import { registerStorageStateReader, registerStorageStateSubscribe } from '@/sync/domains/state/storageStateReaderBridge';
-import type { StorageState } from '@/sync/store/types';
-import type { ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
-import { readSessionSectionChoiceLabels, useSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
+import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -23,79 +19,36 @@ const sections: readonly SessionSection[] = [
     { address: { serverId: 'home', sectionId: 'locked' }, display: { status: 'locked', reason: 'content_unreadable' }, sortKey: null },
 ];
 
-afterEach(() => {
-    registerStorageStateReader(() => ({ projectAccountRows: null }) as unknown as StorageState);
-    registerStorageStateSubscribe(() => () => {});
-});
-
 describe('qualified Session Section selection', () => {
     it('names the current unreadable Section without substituting a foreign Home name or offering it as a move destination', async () => {
         const scopedSections: readonly SessionSection[] = [sections[0]!, sections[2]!, {
             address: { serverId: 'other-home', sectionId: 'locked' }, sortKey: null,
             display: { status: 'available', value: { name: 'Foreign private name', icon: null } },
         }];
-        const hook = await renderHook(() => useSessionSectionChoiceLabels(scopedSections, 'home', 'Unavailable'));
-        expect(hook.getCurrent().get('locked')).toBe('Unavailable section');
         expect(readSessionSectionChoiceLabels(scopedSections, 'home', 'Unavailable').get('locked')).toBe('Unavailable section');
-        expect(hook.getCurrent().get('id:with:separators')).toBe('Planning');
         expect(buildSessionSectionMoveMenuItems({ serverId: 'home', sections: scopedSections,
             currentSectionIds: ['locked'], projectTitle: null, canCreate: false }).map(item => item.title))
             .not.toContain('Foreign private name');
         expect(buildSessionSectionMoveMenuItems({ serverId: 'home', sections: scopedSections,
             currentSectionIds: ['locked'], projectTitle: null, canCreate: false }).map(item => item.id))
             .not.toContain('session.section.move:section:locked');
-        await hook.unmount();
     });
 
-    it('uses held Project titles for duplicate Section names in both the chooser and list menu without caller display props', async () => {
-        const scope = { serverId: 'home', accountId: 'account' };
-        let projectPathReads = 0;
-        const rows: ProjectAccountRowsSnapshot = { scope, status: 'ready', coverage: 'complete',
-            workspaceRefs: [
-                { id: 'sales-base', serverId: 'home', projectKey: 'sales', machineId: 'machine',
-                    get rootPath() { projectPathReads += 1; return '/sales'; }, createdAtMs: 1 },
-                { id: 'sales-other', serverId: 'home', projectKey: 'sales', machineId: 'machine', rootPath: '/worktree', createdAtMs: 2 },
-                { id: 'payments', serverId: 'home', projectKey: 'payments', machineId: 'machine', rootPath: '/payments', label: 'Payments', createdAtMs: 1 },
-                { id: 'sales-other', serverId: 'foreign-home', projectKey: 'foreign', machineId: 'machine', rootPath: '/private-foreign', createdAtMs: 1 },
-            ], organizations: [{ key: { kind: 'project-organization', serverId: 'home', projectKey: 'sales' },
-                revision: 1, value: { label: 'Sales' } }], relationships: [], revisionsByPhysicalKey: {} };
-        const storage = createStore<{ profileScope: typeof scope; projectAccountRows: ProjectAccountRowsSnapshot }>()(() => ({
-            profileScope: scope, projectAccountRows: rows,
-        }));
-        // Genuine held-state boundary: keep the real Account admission, Project and label projections.
-        registerStorageStateReader(() => storage.getState() as unknown as StorageState);
-        registerStorageStateSubscribe(listener => storage.subscribe((state, previous) => listener(
-            state as unknown as StorageState, previous as unknown as StorageState,
-        )));
-        const duplicateSections: readonly SessionSection[] = ['sales-other', 'payments'].map((id) => ({
-            address: { serverId: 'home', sectionId: id }, sortKey: null,
-            display: { status: 'available', value: { name: 'Leads', icon: null } },
-            legacyContext: { ancestors: [], workspace: { t: 'workspaceRef', serverId: 'home', workspaceRefId: id } },
-        }));
+    it('files in a nested destination and omits another Project’s folders', async () => {
+        const nested: SessionSection = { address: { serverId: 'home', sectionId: 'hotfixes' },
+            parentId: sections[0]!.address.sectionId, sortKey: null,
+            display: { status: 'available', value: { name: 'Hotfixes', icon: null } } };
+        const foreignProject: SessionSection = { ...nested, address: { serverId: 'home', sectionId: 'project-folder' },
+            parentId: null, project: { t: 'workspaceRef', serverId: 'home', workspaceRefId: 'other-project' },
+            display: { status: 'available', value: { name: 'Other Project folder', icon: null } } };
         const screen = await renderScreen(<ModalProvider children={null} />);
         let selection!: Promise<SectionAddress | null | undefined>;
-        await act(async () => { selection = openSessionFolderSelection({ sourceLabel: 'Session', serverId: 'home',
-            sections: duplicateSections, value: null }); });
-        const menuTitles = () => buildSessionSectionMoveMenuItems({ serverId: 'home', sections: duplicateSections,
-            currentSectionIds: [null], projectTitle: null, canCreate: false }).slice(0, 2).map(item => item.title);
-        expect(screen.getTextContent()).toContain('Leads — Sales');
-        expect(screen.getTextContent()).toContain('Leads — Payments');
-        expect(menuTitles()).toEqual(['Leads — Sales', 'Leads — Payments']);
-        projectPathReads = 0;
-        await act(async () => storage.setState({ projectAccountRows: { ...rows, relationships: [] } }));
-        // An unrelated Project publication must not revisit even the held title candidates.
-        expect(projectPathReads).toBe(0);
-        await act(async () => storage.setState({ projectAccountRows: { ...rows, organizations: [
-            { ...rows.organizations[0]!, revision: 2, value: { label: 'Sales renamed' } },
-        ] } }));
-        expect(screen.getTextContent()).toContain('Leads — Sales renamed');
-        expect(menuTitles()).toEqual(['Leads — Sales renamed', 'Leads — Payments']);
-        await act(async () => storage.setState({ profileScope: { ...scope, accountId: 'other-account' } }));
-        expect(screen.getTextContent()).not.toContain('Sales renamed');
-        expect(screen.getTextContent()).not.toContain('Payments');
-        expect(menuTitles()).toEqual(['Leads — Unavailable', 'Leads — Unavailable']);
-        await act(async () => { vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.onRequestClose?.(); });
-        await expect(selection).resolves.toBeUndefined();
+        await act(async () => { selection = openSessionFolderSelection({
+            sourceLabel: 'Workflow', serverId: 'home', sections: [...sections, nested, foreignProject], value: null,
+        }); });
+        expect(screen.getTextContent()).not.toContain('Other Project folder');
+        await screen.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:hotfixes');
+        await expect(selection).resolves.toEqual(nested.address);
         await screen.unmount();
     });
 
@@ -110,7 +63,6 @@ describe('qualified Session Section selection', () => {
         expect(screen.findByTestId('session-folder-selection:root:option:session.section.move:section:locked')).toBeNull();
         await screen.pressByTestIdAsync(`session-folder-selection:root:option:session.section.move:${choice}`);
         await expect(selection).resolves.toEqual(choice === 'project' ? null : sections[0]!.address);
-        expect(screen.findByTestId('session-folder-selection')).toBeNull();
         await screen.unmount();
     });
 
@@ -129,7 +81,6 @@ describe('qualified Session Section selection', () => {
         const config = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
         await act(async () => { config?.onRequestClose?.(); });
         await expect(selection).resolves.toBeUndefined();
-        expect(screen.findByTestId('session-folder-selection')).toBeNull();
         await screen.unmount();
     });
 

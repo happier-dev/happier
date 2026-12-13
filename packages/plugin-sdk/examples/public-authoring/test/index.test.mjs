@@ -146,29 +146,29 @@ test('files a review Session through typed public section Actions without replay
   const actions = { async execute(actionId, input, options) {
     assert.equal(options.signal, controller.signal);
     options.signal.throwIfAborted();
-    if (actionId === 'session.sections.list') return { sections: [...sections] };
-    if (actionId === 'session.sections.create') {
+    if (actionId === 'session.folders.list') return { folders: [...sections] };
+    if (actionId === 'session.folders.create') {
       if (disposition === 'approval') return { kind: 'approval_request_created', artifactId: 'approval-a', actionId };
       if (disposition === 'unknown') throw Object.assign(new Error('Outcome is unknown'), { code: 'action_outcome_unknown' });
-      const section = { sectionId: 'review-section', sortKey: 'a0', displayState: {
+      const section = { folderId: 'review-section', parentId: null, project: null, sortKey: 'a0', displayState: {
         status: 'available', value: { name: input.name, icon: input.icon ?? null },
       } };
       sections.push(section);
-      return { section };
+      return { folder: section };
     }
-    assert.equal(actionId, 'session.section.set');
+    assert.equal(actionId, 'session.folder.set');
     return { results: input.sessionIds.map(sessionId => {
-      const previousSectionId = assignments.get(sessionId) ?? null;
-      assignments.set(sessionId, input.sectionId);
-      return { sessionId, ok: true, sectionId: input.sectionId, previousSectionId };
+      const previousFolderId = assignments.get(sessionId) ?? null;
+      assignments.set(sessionId, input.folderId);
+      return { sessionId, ok: true, folderId: input.folderId, previousFolderId };
     }) };
   } };
   const result = await example.fileReviewSessionInNewSection(actions, 'session-a', {
     name: 'Review', icon: 'checkmark-circle-outline',
   }, { signal: controller.signal });
-  assert.deepEqual(result.sections, []);
-  assert.equal(result.section.sectionId, 'review-section');
-  assert.deepEqual(result.assignment, { results: [{ sessionId: 'session-a', ok: true, sectionId: 'review-section', previousSectionId: null }] });
+  assert.deepEqual(result.folders, []);
+  assert.equal(result.folder.folderId, 'review-section');
+  assert.deepEqual(result.assignment, { results: [{ sessionId: 'session-a', ok: true, folderId: 'review-section', previousFolderId: null }] });
   assert.equal(assignments.get('session-a'), 'review-section');
   disposition = 'approval';
   assert.equal((await example.fileReviewSessionInNewSection(actions, 'session-b', { name: 'Deferred' },

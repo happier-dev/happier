@@ -9,7 +9,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
-import { resolveSessionSectionChoiceLabel, type SectionAddress, type SessionSection } from '@/sync/domains/session/organization';
+import { type SectionAddress, type SessionSection } from '@/sync/domains/session/organization';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -17,6 +17,11 @@ import {
     createSessionOrganizationTagWithLabel,
     requireSessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
+import { projectSessionFolderPickerRows } from '@/sync/domains/session/organization/sections';
+import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -102,14 +107,24 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
     const { binding } = useServerCredentialAccountScopeBinding(serverId || null);
     const viewState = React.useMemo(() => buildSessionOrganizationListViewState({ serverId, projection }), [projection, serverId]);
     const sections = viewState.sections;
-    const folderTargets = React.useMemo(
-        () => sections.flatMap(section => section.display.status === 'available'
-            ? [{ folderId: section.address.sectionId, title: resolveSessionSectionChoiceLabel(section, {
-                unavailableLabel: t('common.unavailable'),
-            }).choiceLabel, depth: 0 }]
-            : []),
-        [sections],
-    );
+    const machineId = params.executionTarget && 'machineId' in params.executionTarget ? params.executionTarget.machineId : null;
+    const projectRows = useProjectAccountRows(rows => rows?.coverage === 'complete'
+        && areServerAccountScopesEqual(rows.scope, binding?.scope) ? rows : null,
+    enabled && params.directoryKind !== 'managed' && Boolean(machineId && params.directory));
+    const folderTargets = React.useMemo(() => {
+        const metadata = { machineId, path: params.directory };
+        const project = machineId && params.directory && projectRows
+            ? projectRows.sessionProjectKeyResolver?.(metadata, serverId)
+                ?? resolveSessionProjectKeyV1(metadata, serverId, projectRows.workspaceRefs, workspaceRefResolutionContextV1())
+            : null;
+        return projectSessionFolderPickerRows(sections, serverId, {
+            projectKey: project?.kind === 'resolved' ? project.projectKey : null,
+            workspaceId: project?.kind === 'resolved' ? project.ref?.id : null,
+            workspace: normalizeSessionFolderWorkspaceRef(params.directoryKind === 'managed'
+                ? { t: 'managedSessions', serverId, machineId }
+                : { t: 'workspaceScope', serverId, machineId, rootPath: params.directory }),
+        });
+    }, [sections, serverId, machineId, params.directoryKind, params.directory, projectRows]);
     const placementTargets = React.useMemo(() => folderTargets.map(folder => ({ folderId: folder.folderId, serverId })),
         [folderTargets, serverId]);
     const tags = React.useMemo(() => {
@@ -192,13 +207,14 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         sectionAddress: selectedSectionAddress,
         tagIds: placement.tagIds,
         sections,
+        folderTargets,
         tags,
         iconColor: theme.colors.text.secondary,
         onSectionSelect: setSectionAddress,
         onTagToggle: toggleTagId,
         onTagCreate: createTag,
         ...(spaceChoice ? { space: spaceChoice } : {}),
-    }), [createTag, enabled, spaceChoice, placement.tagIds, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
+    }), [createTag, enabled, folderTargets, spaceChoice, placement.tagIds, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
     const valid = isNewSessionOrganizationPlacementAvailable({
         featureEnabled: enabled,
         placement,

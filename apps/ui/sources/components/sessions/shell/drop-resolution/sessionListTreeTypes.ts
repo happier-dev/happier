@@ -15,6 +15,7 @@ export type SessionListInstructionBlockReason =
     | 'feature-disabled'
     | 'ordering-mode'
     | 'scope-unavailable'
+    | 'folder_project_mismatch'
     | 'no-row-above'
     | 'unsupported-item';
 

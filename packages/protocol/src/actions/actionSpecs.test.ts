@@ -649,7 +649,7 @@ const RESULT_NONE_DEFERRED_ACTION_IDS = [
   'follow.preview',
   'session.stop',
   'session.delete',
-  'session.section.set',
+  'session.folder.set',
   'session.tags.set',
   'session.title.set',
   'session.approval_reviewer.set',

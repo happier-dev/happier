@@ -70,7 +70,7 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from '../drop-resolution/sessionListTreeTypes';
-import { canMoveSessionListSourceToContainer, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 type SessionWorkspaceOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -102,6 +102,7 @@ export type CommitSessionListDragIntentContext = Readonly<{
     /** Mounted list's existing indexed projection; reused only for the exact current item array. */
     latestTree?: SessionListTreeModel;
     sessionSections?: readonly SessionSection[];
+    sessionSectionsByFolderKey?: ReadonlyMap<string, SessionSection>;
     /** Admitted catalog targets from the list's canonical Spaces binding. */
     spaceMembershipTargets?: readonly (SessionSpaceMembershipTargetV1 & Readonly<{
         name: string;
@@ -139,16 +140,6 @@ export type CommitSessionListDragIntentContext = Readonly<{
 
 function noOp(reason: SessionListDragCommitNoOpReason): Readonly<{ ok: false; reason: SessionListDragCommitNoOpReason }> {
     return { ok: false, reason };
-}
-
-/**
- * The same Home/Section/Project scope decision used by pointer admission.
- */
-function isScopeMismatch(params: Readonly<{
-    source: SessionListTreeRowMetadata;
-    container: SessionListTreeContainerMetadata;
-}>): boolean {
-    return !canMoveSessionListSourceToContainer(params.source, params.container);
 }
 
 /**
@@ -272,7 +263,7 @@ function organizationDestinationKey(params: Readonly<{
     nextOrder: Readonly<Record<string, readonly string[]>> | null;
     context: CommitSessionListDragIntentContext;
 }>): string | null {
-    if (params.source.metadata.kind === 'folder') return JSON.stringify(['section-order', params.source.metadata.serverId,
+    if (params.source.metadata.kind === 'folder') return JSON.stringify(['folder-placement', params.destination.container.containerId,
         resolveSessionListSectionBeforeId(params)]);
     const keys = params.nextOrder?.[params.destination.container.groupKey];
     const movedKey = params.source.metadata.orderKey;
@@ -291,7 +282,7 @@ function isNoChangeCommit(params: Readonly<{
     nextOrder: Record<string, string[]> | null;
 }>): boolean {
     const { tree, source, context, destination, nextOrder } = params;
-    if (source.metadata.kind === 'folder' && destination.container.destinationKind === 'section-order') {
+    if (source.metadata.kind === 'folder') {
         const siblings = readSessionListSectionOrderIds(params);
         const index = source.metadata.folderId ? siblings.indexOf(source.metadata.folderId) : -1;
         return source.metadata.containerId === destination.container.containerId && index >= 0
@@ -398,9 +389,8 @@ export function resolveSessionListDragIntent(params: Readonly<{
     if (!container) return noOp('container-missing');
 
     // Incompatible workspace / server / scope between source and destination.
-    if (isScopeMismatch({ source: sourceMetadata, container })) {
-        return noOp('scope-mismatch');
-    }
+    const placement = resolveSessionListContainerMove(sourceMetadata, container);
+    if (placement !== 'allowed') return noOp(placement === 'folder_project_mismatch' ? placement : 'scope-mismatch');
     // An unanchored root destination names containment, not "append to this order".
     // Pointer, staged moves and the same-pane chooser share this no-change verdict.
     if (intent.instructionKind === 'move-to-root' && intent.edge === null
@@ -413,6 +403,7 @@ export function resolveSessionListDragIntent(params: Readonly<{
     if (typeof rebasedResult === 'string') return noOp(rebasedResult);
 
     const source = buildSessionListDragSource({ tree, sourceRowId: intent.sourceRowId });
+    if (container.parentRowId && source.excludedDescendantIds?.has(container.parentRowId)) return noOp('blocked-intent');
     const result: SessionListTreeDropResult = rebasedResult;
 
     // No real change once rebased onto latest state.

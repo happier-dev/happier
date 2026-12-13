@@ -10,7 +10,7 @@ import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/dep
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { readSessionStopChildTargetV1 } from '../../actions/sessionSectionArchive.js';
+import { readSessionStopChildTargetV1 } from '../../actions/sessionFolderArchive.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';

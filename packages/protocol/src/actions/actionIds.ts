@@ -814,7 +814,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.exchange.control',
     'session.runtime.refresh',
     'session.delete',
-    'session.section.set',
+    'session.folder.set',
     'session.tags.set',
     'session.space_membership.set',
     'session.title.set',
@@ -854,7 +854,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.presentation.apply',
   ],
   session_organization_resources: [
-    'session.sections.list', 'session.sections.create', 'session.sections.update', 'session.sections.reorder', 'session.sections.delete', 'session.sections.archive',
+    'session.folders.list', 'session.folders.create', 'session.folders.update', 'session.folders.reorder', 'session.folders.delete', 'session.folders.archive',
     'session.tags.list', 'session.tags.create', 'session.tags.rename', 'session.tags.delete',
   ],
   collection_space_membership: ['collection.space.membership.set'],

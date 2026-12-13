@@ -2,7 +2,8 @@ import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
 import { CreateOrUpdateSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagRequestSchema, SetWorkflowFolderAssignmentResponseV1Schema, type MutateSessionTagAssignmentsRequest } from '@happier-dev/protocol/sessions/organization/mutations';
-import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -10,6 +11,9 @@ import { applySessionOrganizationBatch } from '@/sync/api/session/sessionOrganiz
 import type { SessionOrganizationDisplayState } from '@/sync/domains/session/organization';
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
 import { allocateSessionOrganizationFolderId, upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionTag } from './upsertSessionTag';
@@ -43,17 +47,30 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
             return await executeSessionSectionActionV1(actionId, input, {
                 assertCurrent: account.assertCurrent,
                 allocateFolderId: () => allocateSessionOrganizationFolderId(account.serverId),
+                readSessionProjects: async (sessionIds: readonly string[]) => {
+                    const snapshots = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
+                        activeRequest: account.request, ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}) },
+                    authority => readSessionSnapshotsForAuthority({ authority, sessionIds, includeTurns: false, ownerMetadataOnly: true,
+                        isCurrent: account.accountLifetime.isCurrent }));
+                    account.assertCurrent();
+                    return new Map([...snapshots].flatMap(([id, result]) => {
+                        if (!result.ok) return [];
+                        const { session } = result.snapshot;
+                        return [[id, readSessionFolderProjectFactsV1({ serverId: account.serverId, projectKey: session.projectKey,
+                            metadata: readSessionOwnerMetadataView(session) })] as const];
+                    }));
+                },
                 readSnapshot: async request => {
                     account.assertCurrent();
                     const state = getStorage().getState();
                     // Editing preserves omitted private display fields from the current opened
                     // definition. Assignments use the same admitted projection as a mounted move.
-                    if (actionId === 'session.sections.update' && request.folderIds?.length) {
+                    if (actionId === 'session.folders.update' && request.folderIds?.length) {
                         const folders = request.folderIds.map(id => state.sessionOrganizationFoldersByFolderKey[
                             buildSessionOrganizationServerKey(account.serverId, id)]);
                         if (folders.every(folder => folder !== undefined)) return { folders, folderAssignments: [] };
                     }
-                    if (actionId === 'session.section.set' && request.assignmentSessionIds?.length) {
+                    if (actionId === 'session.folder.set' && !request.includeFolders && request.assignmentSessionIds?.length) {
                         const assignments = request.assignmentSessionIds.map(sessionId => ({ sessionId,
                             assignment: state.sessionOrganizationFolderAssignmentsBySessionKey[
                                 buildSessionOrganizationSessionKey(account.serverId, sessionId)] }));

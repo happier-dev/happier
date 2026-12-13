@@ -1,6 +1,10 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import type { SessionSection } from '@/sync/domains/session/organization/sections';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
 
 /**
@@ -11,10 +15,11 @@ import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutc
 /** New (no current name) or rename. Null when the person cancels, clears the name or keeps it. */
 export async function requestSessionSectionName(
   currentName: string | null,
+  kind: 'section' | 'folder' = 'section',
 ): Promise<string | null> {
   const renaming = currentName !== null;
   const name = await Modal.prompt(
-    renaming ? t('common.rename') : t('sessionsList.newSection'),
+    renaming ? t('common.rename') : kind === 'folder' ? t('sessionsList.newFolderDefaultName') : t('sessionsList.newSection'),
     undefined,
     {
       ...(renaming ? { defaultValue: currentName } : {}),
@@ -26,23 +31,42 @@ export async function requestSessionSectionName(
   return trimmed && trimmed !== currentName ? trimmed : null;
 }
 
+export function readSessionFolderMemberNames(serverId: string, memberKeys: readonly string[] | undefined): readonly string[] {
+  if (!memberKeys?.length) return [];
+  const members = new Set(memberKeys);
+  const rows = readSessionListRowsForServerId(getStorage().getState().sessionListRowsByServerId, serverId);
+  return Object.values(rows ?? {}).flatMap(row =>
+    members.has(buildSessionOrganizationSessionKey(serverId, row.id)) ? [getSessionName(row, serverId)] : []);
+}
+
+export function confirmSessionFolderArchive(title: string, count: number | undefined): Promise<boolean> {
+  return Modal.confirm(t('sessionsList.sectionArchiveAll'),
+    count === undefined ? title : t('sessionsList.folderArchiveConfirm', { count }));
+}
+
 /** Remove asks once (P5 F4): its sessions move to the parent section, or back to their projects. */
 export async function confirmSessionSectionRemoval(
   title: string,
   section: SessionSection | undefined,
+  folders: readonly SessionSection[] = [],
+  sessionNames: readonly string[] = [],
+  projectTitle?: string,
 ): Promise<boolean> {
-  const parent = section?.legacyContext?.ancestors.at(-1);
+  const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
+    && folder.address.sectionId === section?.parentId);
   const parentName =
-    parent?.display?.status === 'available' ? parent.display.value.name : null;
+    parent ? resolveSessionSectionDisplayTitle(parent.display) : projectTitle;
+  const childNames = section ? folders.filter(folder => folder.address.serverId === section.address.serverId
+    && folder.parentId === section.address.sectionId).map(folder => resolveSessionSectionDisplayTitle(folder.display)) : [];
+  const contents = [...childNames, ...sessionNames];
+  const description = parentName
+    ? t('sessionsList.removeNestedSectionConfirmDescription', { parent: parentName })
+    : t('sessionsList.removeSectionConfirmDescription');
   return await Modal.confirm(
     t('sessionsList.removeSectionConfirmTitle', {
       name: title || t('common.unavailable'),
     }),
-    parentName
-      ? t('sessionsList.removeNestedSectionConfirmDescription', {
-          parent: parentName,
-        })
-      : t('sessionsList.removeSectionConfirmDescription'),
+    contents.length ? [description, ...contents].join('\n') : description,
     {
       confirmText: t('sessionsList.removeSectionConfirm'),
       cancelText: t('common.cancel'),
@@ -50,7 +74,7 @@ export async function confirmSessionSectionRemoval(
   );
 }
 
-/** Archive all does not confirm (archive is reversible); it speaks only when some members stayed (P5 §7). */
+/** Keep the completion message for partial or unknown Archive all outcomes. */
 export function presentSessionSectionArchiveOutcome(result: unknown): void {
   const outcome = resolveSessionSectionArchiveOutcome(result);
   if (!outcome) return;

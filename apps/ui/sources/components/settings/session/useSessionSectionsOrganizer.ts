@@ -3,8 +3,10 @@ import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchore
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
 import {
+  confirmSessionFolderArchive,
   confirmSessionSectionRemoval,
   presentSessionSectionArchiveOutcome,
+  readSessionFolderMemberNames,
   requestSessionSectionName,
 } from '@/components/sessions/organization/sessionSectionEditing';
 import {
@@ -16,10 +18,11 @@ import {
 import { Modal } from '@/modal';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
+  buildSessionSectionGroupKey,
+  projectSessionFolderSubtreeMembership,
   resolveSessionSectionDisplayTitle,
   type SessionSection,
 } from '@/sync/domains/session/organization/sections';
-import { useSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import {
   archiveSessionSection,
@@ -35,7 +38,6 @@ import { HappyError } from '@/utils/errors/errors';
 
 export type SessionSectionsOrganizerRow = Readonly<{
   sectionId: string;
-  /** The chooser's label: plain, or with its legacy context where two sections share a name. */
   title: string;
   icon: string | null;
   locked: boolean;
@@ -58,52 +60,25 @@ export function useSessionSectionRows() {
       }),
     [projection, serverId],
   );
-  const sections = viewState.sections;
-  const labels = useSessionSectionChoiceLabels(
-    sections,
-    serverId ?? '',
-    t('common.unavailable'),
-  );
+  const folders = viewState.sections;
+  const sections = React.useMemo(() => folders.filter(folder => !folder.parentId && !folder.project), [folders]);
+  const memberKeysByFolder = viewState.sectionMemberSessionKeysBySectionKey;
   const membershipComplete = serverId
     ? viewState.sectionMembershipCompleteByServerId[serverId] === true
     : false;
-  const rows = React.useMemo(
-    (): readonly SessionSectionsOrganizerRow[] =>
-      !serverId
-        ? EMPTY_ROWS
-        : sections.map((section) => {
-            const members =
-              viewState.sectionMemberSessionKeysBySectionKey[
-                buildSessionOrganizationServerKey(
-                  serverId,
-                  section.address.sectionId,
-                )
-              ];
-            return {
-              sectionId: section.address.sectionId,
-              title:
-                labels.get(section.address.sectionId) ??
-                resolveSessionSectionDisplayTitle(section.display),
-              icon:
-                section.display.status === 'available'
-                  ? section.display.value.icon
-                  : null,
-              locked: section.display.status !== 'available',
-              ...(membershipComplete
-                ? { memberCount: members?.length ?? 0 }
-                : {}),
-            };
-          }),
-    [
-      labels,
-      membershipComplete,
-      sections,
-      serverId,
-      viewState.sectionMemberSessionKeysBySectionKey,
-    ],
-  );
+  const rows = React.useMemo((): readonly SessionSectionsOrganizerRow[] => {
+    if (!serverId) return EMPTY_ROWS;
+    const membership = membershipComplete ? projectSessionFolderSubtreeMembership(folders, memberKeysByFolder) : null;
+    return sections.map((section) => ({
+      sectionId: section.address.sectionId,
+      title: resolveSessionSectionDisplayTitle(section.display),
+      icon: section.display.status === 'available' ? section.display.value.icon : null,
+      locked: section.display.status !== 'available',
+      ...(membership ? { memberCount: membership.get(buildSessionSectionGroupKey(section.address))?.count ?? 0 } : {}),
+    }));
+  }, [folders, memberKeysByFolder, membershipComplete, sections, serverId]);
 
-  return { scope, serverId, sections, rows };
+  return { scope, serverId, sections, rows, folders, memberKeysByFolder };
 }
 
 /**
@@ -112,9 +87,9 @@ export function useSessionSectionRows() {
  * Action the list and agents use; this owns no section state of its own.
  */
 export function useSessionSectionsOrganizer() {
-  const { scope, serverId, sections, rows } = useSessionSectionRows();
-  const latest = React.useRef({ serverId, rows, sections });
-  latest.current = { serverId, rows, sections };
+  const { scope, serverId, sections, rows, folders, memberKeysByFolder } = useSessionSectionRows();
+  const latest = React.useRef({ serverId, rows, sections, folders, memberKeysByFolder });
+  latest.current = { serverId, rows, sections, folders, memberKeysByFolder };
   const run = React.useCallback(
     async (mutation: (serverId: string) => Promise<void>) => {
       const current = latest.current.serverId;
@@ -150,7 +125,7 @@ export function useSessionSectionsOrganizer() {
     () =>
       run(async (home) => {
         const name = await requestSessionSectionName(null);
-        if (name) await write(home, 'session.sections.create', { name });
+        if (name) await write(home, 'session.folders.create', { name });
       }),
     [run, write],
   );
@@ -161,14 +136,14 @@ export function useSessionSectionsOrganizer() {
         if (!row || row.locked) return;
         const name = await requestSessionSectionName(row.title);
         if (name)
-          await write(home, 'session.sections.update', { sectionId, name });
+          await write(home, 'session.folders.update', { folderId: sectionId, name });
       }),
     [run, write],
   );
   const changeIcon = React.useCallback(
     (sectionId: string, icon: string) =>
       run(async (home) => {
-        await write(home, 'session.sections.update', { sectionId, icon });
+        await write(home, 'session.folders.update', { folderId: sectionId, icon });
       }),
     [run, write],
   );
@@ -181,14 +156,18 @@ export function useSessionSectionsOrganizer() {
           latest.current.sections.find(
             (candidate) => candidate.address.sectionId === sectionId,
           );
-        if (!(await confirmSessionSectionRemoval(row.title, section))) return;
-        await write(home, 'session.sections.delete', { sectionId });
+        const { folders, memberKeysByFolder } = latest.current;
+        const names = readSessionFolderMemberNames(home, memberKeysByFolder[buildSessionOrganizationServerKey(home, sectionId)]);
+        if (!(await confirmSessionSectionRemoval(row.title, section, folders, names))) return;
+        await write(home, 'session.folders.delete', { folderId: sectionId });
       }),
     [run, write],
   );
   const archive = React.useCallback(
     (sectionId: string) =>
       run(async (home) => {
+        const row = latest.current.rows.find(candidate => candidate.sectionId === sectionId);
+        if (!row || !(await confirmSessionFolderArchive(row.title, row.memberCount))) return;
         presentSessionSectionArchiveOutcome(
           await archiveSessionSection({
             scope: await requireSessionOrganizationMutationScope(home),
@@ -228,10 +207,10 @@ export function useSessionSectionsOrganizer() {
         return {
           status: 'allowed',
           effect: {
-            actionId: 'session.sections.reorder',
+            actionId: 'session.folders.reorder',
             input: {
-              sectionId,
-              beforeSectionId: moved[moved.indexOf(sectionId) + 1] ?? null,
+              folderId: sectionId,
+              beforeFolderId: moved[moved.indexOf(sectionId) + 1] ?? null,
             },
             preview: entityReorderPreview(position, items),
           },

@@ -1,6 +1,6 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
-import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';

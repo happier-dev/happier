@@ -10,7 +10,7 @@ import { SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENTS_DEFAULT } from '../../sessi
 import { ResourceSpaceMembershipMutationV1Schema, ResourceSpaceMembershipMutationResultV1Schema } from '../../collections/spaces/resourceSpaceMembershipV1.js';
 import { SessionSectionRefV1Schema, SessionSectionsCreateInputV1Schema, SessionSectionsUpdateInputV1Schema,
   SessionSectionsReorderInputV1Schema, SessionSectionsListResultV1Schema, SessionSectionResultV1Schema,
-  SessionSectionsReorderResultV1Schema, SessionSectionsDeleteResultV1Schema, SessionSectionsArchiveResultV1Schema } from '../sessionSections.js';
+  SessionSectionsReorderResultV1Schema, SessionSectionsDeleteResultV1Schema, SessionSectionsArchiveResultV1Schema } from '../sessionFolders.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -46,19 +46,19 @@ function createSessionOrganizationResourceActionSpecs() {
     safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/resource-space-memberships',
     cliPath: ['collection', 'space', 'membership', 'set'], inputSchema: lazyZodSchema(() => ResourceSpaceMembershipMutationV1Schema),
     outputSchema: lazyZodSchema(() => ResourceSpaceMembershipMutationResultV1Schema) }),
-  row({ id: 'session.sections.list', approval: {result: 'none'}, title: 'List Session sections', description: 'Read all section definitions on the selected Home.',
-    safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'sections', 'list'], inputSchema: listInput, outputSchema: lazyZodSchema(() => SessionSectionsListResultV1Schema) }),
-  row({ id: 'session.sections.create', approval: {result: 'none'}, title: 'Create Session section', description: 'Create a named Account section with an optional icon.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'sections', 'create'], inputSchema: lazyZodSchema(() => SessionSectionsCreateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
-  row({ id: 'session.sections.update', approval: {result: 'none'}, title: 'Update Session section', description: 'Change a section name or icon, preserving omitted display fields.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'sections', 'update'], inputSchema: lazyZodSchema(() => SessionSectionsUpdateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
-  row({ id: 'session.sections.reorder', approval: {result: 'none'}, title: 'Reorder Session section', description: 'Move a section before another section; null appends.',
-    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'sections', 'reorder'], inputSchema: lazyZodSchema(() => SessionSectionsReorderInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsReorderResultV1Schema) }),
-  row({ id: 'session.sections.delete', approval: {result: 'none'}, title: 'Remove Session section', description: 'Remove only this section. Its own assignments and direct legacy children return to its parent; Sessions survive.',
-    inputHints: { fields: [{ path: 'sectionId', title: 'Section ID', prompt: 'Use session.sections.list on the selected Home to find the section.', widget: 'text', required: true }] },
-    safety: 'safe', sideEffectClass: 'external', method: 'DELETE', path: '/v2/session-organization/folders/:sectionId', cliPath: ['session', 'sections', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),
-  row({ id: 'session.sections.archive', approval: {result: 'none'}, title: 'Archive Sessions in section', description: 'Archive exact section membership through each Session archive policy, including unloaded members.',
-    safety: 'safe', sideEffectClass: 'external', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'sections', 'archive'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsArchiveResultV1Schema) }),
+  row({ id: 'session.folders.list', approval: {result: 'none'}, title: 'List Session folders', description: 'List every folder on the selected Home with its parent and Project scope.',
+    safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'folders', 'list'], inputSchema: listInput, outputSchema: lazyZodSchema(() => SessionSectionsListResultV1Schema) }),
+  row({ id: 'session.folders.create', approval: {result: 'none'}, title: 'Create Session folder', description: 'Create a Section, a folder under a parent, or a root folder scoped to a Project.',
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'create'], inputSchema: lazyZodSchema(() => SessionSectionsCreateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
+  row({ id: 'session.folders.update', approval: {result: 'none'}, title: 'Update Session folder', description: 'Change a folder name or icon, or move the folder to a new parent.',
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'update'], inputSchema: lazyZodSchema(() => SessionSectionsUpdateInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionResultV1Schema) }),
+  row({ id: 'session.folders.reorder', approval: {result: 'none'}, title: 'Reorder Session folder', description: 'Move a folder before a sibling. Use null to append among siblings.',
+    safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'reorder'], inputSchema: lazyZodSchema(() => SessionSectionsReorderInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsReorderResultV1Schema) }),
+  row({ id: 'session.folders.delete', approval: {result: 'none'}, title: 'Remove Session folder', description: 'Remove the folder and move its direct child folders and assignments up one level.',
+    inputHints: { fields: [{ path: 'folderId', title: 'Folder ID', prompt: 'Use session.folders.list on the selected Home to find the folder.', widget: 'text', required: true }] },
+    safety: 'safe', sideEffectClass: 'external', method: 'DELETE', path: '/v2/session-organization/folders/:folderId', cliPath: ['session', 'folders', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),
+  row({ id: 'session.folders.archive', approval: {result: 'none'}, title: 'Archive Sessions in folder', description: 'Archive sessions in this folder and its descendants, including unloaded sessions.',
+    safety: 'safe', sideEffectClass: 'external', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'folders', 'archive'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsArchiveResultV1Schema) }),
   row({ id: 'session.tags.list', approval: {result: 'required'}, title: 'List Session tags', description: 'Read the existing organization snapshot, including tag and folder identities and display envelopes.',
     safety: 'safe', sideEffectClass: 'read', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'tags', 'list'], inputSchema: listInput, outputSchema: SessionOrganizationSnapshotResponseSchema }),
   row({ id: 'session.tags.create', approval: {result: 'required'}, title: 'Create Session tag', description: 'Create a tag for labelling sessions.',

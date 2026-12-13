@@ -1,12 +1,6 @@
 // Imported from the folder type owner rather than the domain barrel: this projection is loaded by
 // list, search and mutation paths that must not pull the whole folder/tree runtime with them.
-import {
-    areSessionFolderDefinitionsEqual,
-    type SessionFolderList,
-    type SessionFolderV1,
-    type SessionFolderWorkspaceRefV1,
-    type SessionFoldersV1,
-} from '@/sync/domains/session/folders/types';
+import type { SessionFolderList } from '@/sync/domains/session/folders/types';
 import {
     buildSessionListFolderOrderItemKey,
     PINNED_GROUP_KEY_V1,
@@ -29,7 +23,6 @@ import type {
     UiSessionOrganizationLabel,
 } from './types';
 import { sessionFolderAddressKey } from '../folders/assignmentKeys';
-import { normalizeSessionFolderWorkspaceRef } from '../folders/workspaceRefs';
 import { buildSessionOrganizationTagLabelById, readSessionOrganizationSpaceMembership } from './tagLabels';
 import { projectSessionOrganizationSections, projectSessionSectionMembership, buildSessionSectionGroupKey,
     readLegacySessionFolderGroupScope, readSessionSectionGroupAddress, type SessionSection } from './sections';
@@ -117,14 +110,6 @@ function readLabel(
 export function readSessionOrganizationWorkspaceLabel(label: UiSessionOrganizationLabel | undefined): string | undefined {
     if (!label || label.labelKind !== 'workspace' || label.archivedAt != null) return undefined;
     return readLabel(label.displayState, label.display) ?? undefined;
-}
-
-function readWorkspaceRef(
-    displayState: SessionOrganizationDisplayState,
-    display: unknown,
-): SessionFolderWorkspaceRefV1 | null {
-    const record = readDisplayRecord(displayState, display);
-    return normalizeSessionFolderWorkspaceRef(record?.workspace);
 }
 
 function compareBySortKey(a: { sortKey?: string | null }, b: { sortKey?: string | null }): number {
@@ -409,86 +394,6 @@ export function completeSessionOrganizationOrderItemAddresses(params: Readonly<{
     return completed ?? params.orderItemAddressByItemKey;
 }
 
-/**
- * Splits one merged multi-Home folder tree into the exact per-Home writes it represents.
- *
- * The tree a person edits contains every selected Home's folders at once. Sending that merged
- * tree to the focused Home would recreate another Home's folder there, delete a same-id folder
- * that Home happens to own, and leave the folder actually edited untouched. Each folder's own
- * workspace names its Home; the published folder addresses confirm that Home really stores it,
- * and only a folder that names no Home at all falls back to the Home the surface is acting on.
- */
-export function partitionSessionFolderWritesByServerId(params: Readonly<{
-    current: SessionFoldersV1;
-    next: SessionFoldersV1;
-    orderItemAddressByItemKey: Readonly<Record<string, SessionOrganizationOrderItemAddress>>;
-    fallbackServerId: string;
-}>): Record<string, Readonly<{ current: SessionFoldersV1; next: SessionFoldersV1 }>> {
-    const fallbackServerId = params.fallbackServerId.trim();
-    // Two Homes may publish the same Home-local folder id, so a folder id alone never identifies
-    // an owner: only the exact qualified key does.
-    const publishedServerIdsByFolderId = new Map<string, Set<string>>();
-    for (const address of Object.values(params.orderItemAddressByItemKey)) {
-        if (address.itemKind !== 'folder') continue;
-        const serverIds = publishedServerIdsByFolderId.get(address.folderId) ?? new Set<string>();
-        serverIds.add(address.serverId);
-        publishedServerIdsByFolderId.set(address.folderId, serverIds);
-    }
-    const ownerForFolder = (folder: SessionFolderV1): string => {
-        const workspaceServerId = (folder.workspace.serverId ?? '').trim();
-        if (workspaceServerId) return workspaceServerId;
-        const publishedServerIds = publishedServerIdsByFolderId.get(folder.id);
-        const onlyPublishedServerId = publishedServerIds?.size === 1
-            ? [...publishedServerIds][0]
-            : null;
-        return onlyPublishedServerId ?? fallbackServerId;
-    };
-
-    const currentByServerId = new Map<string, SessionFolderV1[]>();
-    const nextByServerId = new Map<string, SessionFolderV1[]>();
-    const collect = (
-        target: Map<string, SessionFolderV1[]>,
-        folders: readonly SessionFolderV1[],
-    ): void => {
-        for (const folder of folders) {
-            const serverId = ownerForFolder(folder);
-            if (!serverId) continue;
-            const bucket = target.get(serverId) ?? [];
-            bucket.push(folder);
-            target.set(serverId, bucket);
-        }
-    };
-    collect(currentByServerId, params.current.folders);
-    collect(nextByServerId, params.next.folders);
-
-    const writes: Record<string, Readonly<{ current: SessionFoldersV1; next: SessionFoldersV1 }>> = {};
-    for (const serverId of new Set([...currentByServerId.keys(), ...nextByServerId.keys()])) {
-        const current = currentByServerId.get(serverId) ?? [];
-        const next = nextByServerId.get(serverId) ?? [];
-        if (!hasSessionFolderWrite(current, next)) continue;
-        writes[serverId] = {
-            current: { v: 1, folders: current },
-            next: { v: 1, folders: next },
-        };
-    }
-    return writes;
-}
-
-function hasSessionFolderWrite(
-    current: readonly SessionFolderV1[],
-    next: readonly SessionFolderV1[],
-): boolean {
-    const currentById = new Map(current.map((folder) => [folder.id, folder]));
-    if (next.some((folder) => {
-        const previous = currentById.get(folder.id);
-        return !previous || !areSessionFolderDefinitionsEqual(previous, folder);
-    })) {
-        return true;
-    }
-    const nextIds = new Set(next.map((folder) => folder.id));
-    return current.some((folder) => !nextIds.has(folder.id));
-}
-
 export function buildSessionOrganizationListViewState(params: Readonly<{
     serverId: string;
     projection: SessionOrganizationProjection | null;
@@ -601,7 +506,7 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
         .map((folder) => {
             const section = sectionsById.get(folder.folderId)!;
             const name = section.display.status === 'available' ? section.display.value.name : null;
-            const workspace = readWorkspaceRef(folder.displayState, folder.display);
+            const workspace = section.project;
             mintFolderItemKey(folder.folderId);
             const folderKey = sessionFolderAddressKey({ serverId, folderId: folder.folderId });
             folderDisplayStatesByFolderKey[folderKey] = name
@@ -613,7 +518,7 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
                 id: folder.folderId,
                 serverId,
                 workspace: workspace ?? null,
-                parentId: folder.parentFolderId,
+                parentId: section.parentId ?? null,
                 name: name ?? '',
                 createdAt: folder.createdAt,
                 updatedAt: folder.updatedAt,

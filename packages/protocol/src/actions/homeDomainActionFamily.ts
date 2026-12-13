@@ -122,7 +122,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...ACTION_ID_FAMILIES_V1.review_reads,
   ...Object.values(REVIEW_HUMAN_ACTION_IDS_V1),
   'session.delete',
-  'session.section.set',
+  'session.folder.set',
   'session.tags.set',
   PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1,
   'projects.deploymentDefaults.set',
@@ -167,7 +167,7 @@ export type HomeDomainActionIdV1 =
   | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
   | typeof ACTION_ID_FAMILIES_V1.review_reads[number]
   | ReviewHumanActionIdV1
-  | 'session.delete' | 'session.section.set' | 'session.tags.set'
+  | 'session.delete' | 'session.folder.set' | 'session.tags.set'
   | typeof PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1
   | 'projects.deploymentDefaults.set'
   | typeof PROJECT_SOURCE_LIST_ACTION_ID_V1

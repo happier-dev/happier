@@ -43,7 +43,7 @@ it('carries the exact Session requester to Home for a Machine observation setup 
 
 const roots = [
   'deployments.deploy', 'registries.updates.check', 'machines.terminal.open', 'machines.terminal.restart',
-  'projects.service.relocate', 'discussion.second_opinion.start', 'session.sections.archive',
+  'projects.service.relocate', 'discussion.second_opinion.start', 'session.folders.archive',
   'execution.run.start', 'execution.run.ensure', 'execution.run.send', 'execution.run.ensure_or_start',
   'projects.prepare', 'projects.script.run', 'projects.compute.exec', 'localServices.launcher.start',
   'projects.worker.status', 'projects.inspect', 'projects.execution.output.read', 'projects.execution.output.copy',

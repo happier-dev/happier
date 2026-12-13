@@ -14,7 +14,10 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Sc
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 import { type AxiosResponse } from 'axios';
 import { createHash, randomUUID } from 'node:crypto';
-import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
+import { readSessionPresentationContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, readSessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
@@ -1816,15 +1819,14 @@ export function createAccountServerActionDeps(input: Readonly<{
         });
       };
       if (isSessionSectionActionIdV1(actionId)) {
-        const sectionCreateFolderId = actionId === 'session.sections.create' && actionContext.actionRequestId
-          ? `folder_${createHash('sha256').update(`session.sections.create\0${actionContext.actionRequestId}`).digest('hex').slice(0, 32)}`
+        const sectionCreateFolderId = actionId === 'session.folders.create' && actionContext.actionRequestId
+          ? `folder_${createHash('sha256').update(`session.folders.create\0${actionContext.actionRequestId}`).digest('hex').slice(0, 32)}`
           : null;
         const assertCurrent = async () => {
           if (signal?.aborted || (input.isCredentialCurrent && !await input.isCredentialCurrent())) {
             throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
           }
         };
-        // Id-only assignment/removal has no private display to open or seal.
         // Capture Account mode/material once, only when this invocation needs it.
         let displayPromise: ReturnType<typeof captureSessionOrganizationDisplayHost> | undefined;
         const getDisplay = () => displayPromise ??= captureSessionOrganizationDisplayHost({
@@ -1858,6 +1860,23 @@ export function createAccountServerActionDeps(input: Readonly<{
           assertCurrent,
           allocateFolderId: () => sectionCreateFolderId ?? `folder_${randomUUID().replaceAll('-', '')}`,
           archiveSession,
+          readSessionProjects: async (sessionIds: readonly string[]) => {
+            const display = await getDisplay();
+            const snapshots = await fetchSessionSnapshotsBatch({ token: credentials.token, serverUrl: serverHttpBaseUrl, sessionIds, signal,
+              resolveAuthorizationHeaders: request => requireExternalActionHeaders(resolveRequestHeaders({
+                context: actionContext, effectActionId: actionId, ...request,
+              })),
+            });
+            await assertCurrent();
+            return new Map([...snapshots].flatMap(([sessionId, snapshot]) => {
+              if (snapshot.detail?.status !== 200) return [];
+              const row = snapshot.detail.body.session;
+              const { metadata } = readSessionPresentationContent({ credentials,
+                accountEncryptionMode: display.accountEncryptionMode, rawSession: row });
+              return [[sessionId, readSessionFolderProjectFactsV1({ serverId: serverIdentityId ?? serverId,
+                projectKey: row.projectKey, metadata })] as const];
+            }));
+          },
           readSnapshot: async requested => {
             const parsed = SessionOrganizationSnapshotRequestSchema.parse(requested);
             const query = new URLSearchParams();

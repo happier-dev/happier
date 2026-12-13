@@ -1,15 +1,15 @@
-import { SessionSectionSetResultV1Schema } from '@happier-dev/protocol/actions/sessionSections';
+import { SessionSectionSetResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 
 export type AcknowledgedActionInverse = Readonly<{
-    actionId: 'session.section.set';
-    input: Readonly<{ sessionIds: readonly [string]; sectionId: string | null }>;
+    actionId: 'session.folder.set';
+    input: Readonly<{ sessionIds: readonly [string]; folderId: string | null }>;
 }>;
 
 export type AcknowledgedActionResult = Readonly<{
     kind: 'session_section_changed';
     sessionId: string;
-    sectionId: string | null;
-    previousSectionId: string | null;
+    folderId: string | null;
+    previousFolderId: string | null;
     inverse: AcknowledgedActionInverse | null;
 }>;
 
@@ -18,7 +18,7 @@ export function resolveAcknowledgedActionInverse(
     fact: AcknowledgedActionResult,
     currentSectionId: string | null,
 ): AcknowledgedActionInverse | null {
-    return currentSectionId === fact.sectionId ? fact.inverse : null;
+    return currentSectionId === fact.folderId ? fact.inverse : null;
 }
 
 /** Only a known Action's strict committed result supplies host-derived inverse intent. */
@@ -26,7 +26,7 @@ export function readAcknowledgedActionResult(input: Readonly<{
     actionId: string;
     result: unknown;
 }>): AcknowledgedActionResult | null {
-    if (input.actionId !== 'session.section.set') return null;
+    if (input.actionId !== 'session.folder.set') return null;
     const envelope = input.result && typeof input.result === 'object' && 'ok' in input.result
         ? input.result : null;
     const parsed = SessionSectionSetResultV1Schema.safeParse(envelope
@@ -36,11 +36,11 @@ export function readAcknowledgedActionResult(input: Readonly<{
     if (!parsed.success || !('results' in parsed.data) || parsed.data.results.length !== 1) return null;
     const entry = parsed.data.results[0]!;
     if (!entry.ok) return null;
-    const { sessionId, sectionId, previousSectionId } = entry;
+    const { sessionId, folderId, previousFolderId } = entry;
     return {
-        kind: 'session_section_changed', sessionId, sectionId, previousSectionId,
-        inverse: sectionId === previousSectionId ? null : {
-            actionId: 'session.section.set', input: { sessionIds: [sessionId], sectionId: previousSectionId },
+        kind: 'session_section_changed', sessionId, folderId, previousFolderId,
+        inverse: folderId === previousFolderId ? null : {
+            actionId: 'session.folder.set', input: { sessionIds: [sessionId], folderId: previousFolderId },
         },
     };
 }

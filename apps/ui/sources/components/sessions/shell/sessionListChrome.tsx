@@ -637,6 +637,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     collapsed: boolean;
     onToggleCollapse: () => void;
     onNewSession?: () => void;
+    onNewFolder?: () => void;
     onRename: () => void | Promise<void>;
     onChangeIcon: (icon: IconName) => void | Promise<void>;
     onRemove: () => void | Promise<void>;
@@ -680,7 +681,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const { items: menuItems, onSelect: handleMenuSelect } = useSessionSectionMenu({
         icon: props.icon, displayLocked, disabled: props.disabled, memberCount: props.memberCount,
         onRename: props.onRename, onChangeIcon: props.onChangeIcon, onRemove: props.onRemove,
-        onNewSession: props.onNewSession, onArchiveAll: props.onArchiveAll,
+        onNewSession: props.onNewSession, onNewFolder: props.onNewFolder, onArchiveAll: props.onArchiveAll,
         onMoveUp: props.onMoveUp, onMoveDown: props.onMoveDown,
     });
     const sectionAccessibilityActions = React.useMemo(() => {

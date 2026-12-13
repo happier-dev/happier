@@ -617,10 +617,10 @@ describe('Home and Teams Action family', () => {
       byAddress.set(address, ids);
     }
     expect(Object.fromEntries([...byAddress].filter(([, ids]) => ids.length > 1))).toEqual({
-      'GET /v2/session-organization': ['session.sections.list', 'session.sections.archive', 'session.tags.list'],
+      'GET /v2/session-organization': ['session.folders.list', 'session.folders.archive', 'session.tags.list'],
       [`POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`]: DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
-      'POST /v2/session-organization/batch': ['session.section.set', 'session.tags.set'],
-      'POST /v2/session-organization/folders': ['session.sections.create', 'session.sections.update', 'session.sections.reorder'],
+      'POST /v2/session-organization/batch': ['session.folder.set', 'session.tags.set'],
+      'POST /v2/session-organization/folders': ['session.folders.create', 'session.folders.update', 'session.folders.reorder'],
       'POST /v2/session-organization/tags': ['session.tags.create', 'session.tags.rename'],
     });
   });

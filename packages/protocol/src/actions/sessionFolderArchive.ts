@@ -4,7 +4,7 @@ import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues
 import { RPC_METHODS } from '../rpc/methods.js';
 
 const id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-export const SessionSectionRefV1Schema = lazyZodSchema(() => z.strictObject({ sectionId: id }));
+export const SessionSectionRefV1Schema = lazyZodSchema(() => z.strictObject({ folderId: id }));
 
 /** The captured member is a signed Session operand, never a new Machine-wide grant. */
 export function readSessionStopChildTargetV1(params: unknown): Readonly<{ kind: 'session'; sessionId: string }> | null {
@@ -12,8 +12,8 @@ export function readSessionStopChildTargetV1(params: unknown): Readonly<{ kind: 
   return parsed.success ? { kind: 'session', sessionId: parsed.data.sessionId } : null;
 }
 
-export function isSessionStopChildRootV1(actionId: unknown): actionId is 'session.sections.archive' | 'session.delete' {
-  return actionId === 'session.sections.archive' || actionId === 'session.delete';
+export function isSessionStopChildRootV1(actionId: unknown): actionId is 'session.folders.archive' | 'session.delete' {
+  return actionId === 'session.folders.archive' || actionId === 'session.delete';
 }
 
 /** Roots whose admitted native Stop runs, and is signed, as the `session.stop` phase. */
@@ -30,7 +30,7 @@ export function isSessionStopChildV1(input: Readonly<{
 }>): boolean {
   if (!isSessionStopChildEffectV1(input.rootActionId, input.effectActionId)
     || input.method !== RPC_METHODS.STOP_SESSION
-    || input.rootActionId === 'session.sections.archive' && input.rootInput !== undefined
+    || input.rootActionId === 'session.folders.archive' && input.rootInput !== undefined
       && !SessionSectionRefV1Schema.safeParse(input.rootInput).success) return false;
   const target = z.strictObject({ kind: z.literal('session'), sessionId: id }).safeParse(input.target);
   if (!target.success) return false;

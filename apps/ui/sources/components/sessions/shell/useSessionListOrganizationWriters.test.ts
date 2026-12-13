@@ -6,14 +6,13 @@ import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { buildSessionWorkspaceOrderScopeKey } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { writeSessionOrganizationFolderAssignment, type SessionOrganizationMutationScope } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
-import type { SessionFolderV1 } from '@/sync/domains/session/folders/types';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { treeRowId } from './drop-resolution/treeRowId';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { createSessionListOrganizationActionAdapter, invokeSessionListOrganizationAction, registerMountedSessionListOrganizationAction } from './drag/sessionListOrganizationAction';
 import { useSessionListOrganizationWriters } from './useSessionListOrganizationWriters';
 
-const boundary = vi.hoisted(() => ({ reorder: vi.fn(), upsertFolder: vi.fn(), credentials: vi.fn(), alert: vi.fn() }));
+const boundary = vi.hoisted(() => ({ reorder: vi.fn(), credentials: vi.fn(), alert: vi.fn() }));
 
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
@@ -21,7 +20,7 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
 });
 vi.mock('@/sync/api/session/sessionOrganizationApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/api/session/sessionOrganizationApi')>();
-    return { ...actual, reorderSessionOrganization: boundary.reorder, upsertSessionOrganizationFolder: boundary.upsertFolder };
+    return { ...actual, reorderSessionOrganization: boundary.reorder };
 });
 vi.mock('@/sync/api/account/apiAccountEncryptionMode', async (importOriginal) => {
     const { createAccountEncryptionModeModuleMock } = await import('@/dev/testkit/mocks/accountEncryptionMode');
@@ -37,7 +36,6 @@ describe('mounted Session list organization writer bridge', () => {
 
     beforeEach(async () => {
         boundary.reorder.mockReset();
-        boundary.upsertFolder.mockReset();
         boundary.credentials.mockReset();
         boundary.alert.mockClear();
         const profile = await upsertServerProfile({ serverUrl: 'https://list-write.example.test', name: 'Writer Home' });
@@ -52,7 +50,6 @@ describe('mounted Session list organization writer bridge', () => {
         boundary.reorder.mockImplementation(() => { requestReached.resolve(); return response.promise; });
         const itemKey = sessionAddressKey({ serverId: scope.serverId, sessionId: 'session-a' });
         const hook = await renderHook(() => useSessionListOrganizationWriters({
-            availableSessionFoldersV1: { v: 1, folders: [] },
             orderItemAddressByItemKey: { [itemKey]: { itemKind: 'session', serverId: scope.serverId, sessionId: 'session-a' } },
         }));
         const writer = kind === 'group' ? hook.getCurrent().setSessionListGroupOrderV1 : hook.getCurrent().setSessionWorkspaceOrderV1;
@@ -72,34 +69,6 @@ describe('mounted Session list organization writer bridge', () => {
         expect(boundary.credentials).not.toHaveBeenCalled();
     });
 
-    it('awaits the captured Home folder write while excluding changed same-id folders from another Home', async () => {
-        const folder = (serverId: string, name: string): SessionFolderV1 => ({
-            id: 'same-folder', name, parentId: null, createdAt: 1, updatedAt: 1,
-            workspace: { t: 'workspaceScope', serverId, machineId: 'machine-a', rootPath: '/repo' },
-        });
-        const requestReached = createDeferred<void>();
-        const response = createDeferred<Awaited<ReturnType<typeof import('@/sync/api/session/sessionOrganizationApi').upsertSessionOrganizationFolder>>>();
-        boundary.upsertFolder.mockImplementation(() => { requestReached.resolve(); return response.promise; });
-        const hook = await renderHook(() => useSessionListOrganizationWriters({
-            availableSessionFoldersV1: { v: 1, folders: [folder(scope.serverId, 'Before'), folder('foreign-home', 'Foreign before')] },
-            orderItemAddressByItemKey: {},
-        }));
-        const pending = hook.getCurrent().setSessionFoldersV1({ v: 1, folders: [folder(scope.serverId, 'After'), folder('foreign-home', 'Foreign after')] }, scope);
-        let settled = false;
-        const outcome = Promise.resolve(pending).then(() => { settled = true; }, (error: unknown) => { settled = true; return error; });
-        expect(await Promise.race([requestReached.promise.then(() => 'dispatched'), outcome])).toBe('dispatched');
-        expect(settled).toBe(false);
-        expect(boundary.upsertFolder.mock.calls.map(([request]) => request)).toEqual([expect.objectContaining({
-            credentials: scope.credentials,
-            serverUrl: scope.serverUrl,
-            request: expect.objectContaining({ folderId: 'same-folder', display: expect.objectContaining({ v: expect.objectContaining({ name: 'After' }) }) }),
-        })]);
-        response.reject(new Error('Folder acknowledgement lost'));
-        expect(await outcome).toMatchObject({ code: 'session_organization_write_failed' });
-        expect(boundary.alert).not.toHaveBeenCalled();
-        expect(boundary.credentials).not.toHaveBeenCalled();
-    });
-
     it('keeps the mounted organization Action pending until the real bridge reports the rejected write as unknown', async () => {
         const requestReached = createDeferred<void>();
         const response = createDeferred<Awaited<ReturnType<typeof import('@/sync/api/session/sessionOrganizationApi').reorderSessionOrganization>>>();
@@ -112,7 +81,7 @@ describe('mounted Session list organization writer bridge', () => {
         ];
         const addresses = Object.fromEntries(['session-a', 'session-b'].map((sessionId) => [sessionAddressKey({ serverId: scope.serverId, sessionId }), { itemKind: 'session' as const, serverId: scope.serverId, sessionId }]));
         await renderHook(() => {
-            const writers = useSessionListOrganizationWriters({ availableSessionFoldersV1: { v: 1, folders: [] }, orderItemAddressByItemKey: addresses });
+            const writers = useSessionListOrganizationWriters({ orderItemAddressByItemKey: addresses });
             React.useEffect(() => registerMountedSessionListOrganizationAction(createSessionListOrganizationActionAdapter(() => ({
                 scope: entityScope, latestItems, sessionFoldersV1: { v: 1, folders: [] }, sessionListGroupOrderV1: {}, sessionWorkspaceOrderV1: {},
                 sessionListOrderingModeV1: 'custom', sessionListSectionModeV1: 'activity', manualSessionOrderingEnabled: true,

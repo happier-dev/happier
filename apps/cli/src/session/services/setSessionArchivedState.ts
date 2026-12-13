@@ -71,7 +71,7 @@ export async function setSessionArchivedState(params: Readonly<{
       ...(signal ? { signal } : {}),
       ...(params.externalAction ? { externalAction: { ...params.externalAction, effectActionId: 'session.stop',
         context: { ...params.externalAction.context,
-          ...(params.externalAction.context.externalActionExecutionAuthorization?.binding.actionId === 'session.sections.archive'
+          ...(params.externalAction.context.externalActionExecutionAuthorization?.binding.actionId === 'session.folders.archive'
             ? { externalActionTarget: { kind: 'session' as const, sessionId: resolved.sessionId } } : {}) } } } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     });

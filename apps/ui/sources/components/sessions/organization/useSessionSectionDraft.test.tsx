@@ -1,3 +1,4 @@
+import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import type { SessionSectionActionPortV1, SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionSections';
+import type { SessionSectionActionPortV1, SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionFolders';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -166,10 +167,10 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
     { keys: ['a0', 'a0', 'a1', 'a30', null], beforeId: 'legacy-3' },
     { keys: ['0001', 'zzz', null], beforeId: 'legacy-1' },
   ])('keeps the draft at the real create landing spot among retained keys $keys', async ({ keys, beforeId }) => {
-    const { executeSessionSectionActionV1, SessionSectionResultV1Schema } = await import('@happier-dev/protocol/actions/sessionSections');
+    const { executeSessionSectionActionV1, SessionSectionResultV1Schema } = await import('@happier-dev/protocol/actions/sessionFolders');
     const { buildSessionOrganizationProjection } = await import('@/sync/domains/session/organization/projection');
     const { buildSessionOrganizationServerKey } = await import('@/sync/domains/session/organization/keys');
-    const { projectSessionOrganizationSections, projectSessionSectionListIndex, buildSessionSectionGroupKey } =
+    const { projectSessionOrganizationSections, buildSessionSectionGroupKey } =
       await import('@/sync/domains/session/organization/sections');
     const { resolveSessionSectionDraftAnchor } = await import('./useSessionSectionDraft');
     const serverId = 'home-b';
@@ -191,7 +192,7 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
       display: { status: 'available', value: { name: 'Other Home', icon: null } } }, ...readSections()];
     const project: SessionListIndexItem = { type: 'header', headerKind: 'project', serverId, groupKey: 'project:b', title: 'Project B' };
     const items = [header('attention:needs', 'attention'), header('pinned', 'pinned'),
-      ...projectSessionSectionListIndex({ source: [project], sections, assignmentsBySessionKey: {} }).items];
+      ...renderSessionFolderTreeFixture({ source: [project], sections, assignmentsBySessionKey: {} }).items];
     const beforeGroupKey = buildSessionSectionGroupKey({ serverId, sectionId: beforeId });
     expect(resolveSessionSectionDraftAnchor(items, { serverId, sections }))
       .toEqual({ groupKey: beforeGroupKey, placement: 'before' });
@@ -205,12 +206,12 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
         return created;
       },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
-      setAssignment: async () => { throw new Error('unexpected_assignment'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
     };
-    const created = SessionSectionResultV1Schema.parse(await executeSessionSectionActionV1('session.sections.create', { name: 'Payments' }, port)).section;
-    const committedItems = projectSessionSectionListIndex({ source: [project], sections: readSections(), assignmentsBySessionKey: {} }).items;
+    const created = SessionSectionResultV1Schema.parse(await executeSessionSectionActionV1('session.folders.create', { name: 'Payments' }, port)).folder;
+    const committedItems = renderSessionFolderTreeFixture({ source: [project], sections: readSections(), assignmentsBySessionKey: {} }).items;
     const createdIndex = committedItems.findIndex(item => item.type === 'header'
-      && item.groupKey === buildSessionSectionGroupKey({ serverId, sectionId: created.sectionId }));
+      && item.groupKey === buildSessionSectionGroupKey({ serverId, sectionId: created.folderId }));
     expect(committedItems[createdIndex + 1]).toMatchObject({ type: 'header', groupKey: beforeGroupKey });
   });
 });

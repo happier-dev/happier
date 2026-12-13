@@ -29,7 +29,7 @@ import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/sele
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
-import { SessionSectionSetInputV1Schema, SessionSectionSetResultV1Schema } from '../../sessionSections.js';
+import { SessionSectionSetInputV1Schema, SessionSectionSetResultV1Schema } from '../../sessionFolders.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../../teams/credentials/resourceV1.js';
 import { SESSION_ARCHIVE_CLI_PROJECTION, SESSION_MODEL_SET_CLI_PROJECTION, SESSION_PERMISSION_MODE_SET_CLI_PROJECTION, SessionPermissionModeSetApplyTimingSchema, SESSION_STATUS_GET_CLI_PROJECTION, SESSION_TITLE_SET_CLI_PROJECTION, SESSION_UNARCHIVE_CLI_PROJECTION } from '../sessionCommandCli.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
@@ -523,20 +523,20 @@ function createSessionStateActionSpecs() {
     cli: { commands: [{ path: ['session', 'delete'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.section.set', approval: {result: 'none'},
-    title: 'Assign session section',
-    description: 'Assign one or more sessions to an Account section, or return them to their own projects with null. Each session reports its own result.',
+    id: 'session.folder.set', approval: {result: 'none'},
+    title: 'Assign session folder',
+    description: 'File sessions or a workflow in a folder. Use null to clear the assignment. Project folders accept sessions from their own Project.',
     safety: 'safe', sideEffectClass: 'external', executionPlacement: 'account', placements: [],
-    bindings: { mcpToolName: 'session_section_set' },
+    bindings: { mcpToolName: 'session_folder_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'folder' },
     inputSchema: lazyZodSchema(() => SessionSectionSetInputV1Schema),
     outputSchema: lazyZodSchema(() => SessionSectionSetResultV1Schema),
-    inputHints: { description: 'Move sessions to a section, or back to their projects.', title: 'Assign session section', fields: [
+    inputHints: { description: 'Move sessions to a folder, or clear their folder assignment.', title: 'Assign session folder', fields: [
       { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
-      { path: 'sectionId', title: 'Section id, or null to clear', widget: 'text', required: true },
+      { path: 'folderId', title: 'Folder id, or null to clear', widget: 'text', required: true },
     ] },
-    cli: { commands: [{ path: ['session', 'section', 'set'], positionals: ['sectionId'], variadicPositional: 'sessionIds', visibility: 'canonical' }] },
+    cli: { commands: [{ path: ['session', 'folder', 'set'], positionals: ['folderId'], variadicPositional: 'sessionIds', visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.tags.set', executionPlacement: 'account', approval: {result: 'none'},

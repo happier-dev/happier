@@ -25,7 +25,7 @@ import { resolveSelectionListPaint } from './selectionListPaint';
 import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
 import { Platform, View, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierCollectionTreeChildIndentPx, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
@@ -488,6 +488,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const isMenu = optionPresentation === 'menu';
   const isSection = optionPresentation === 'section';
   const wrapperStyle = [
+    props.option.treeDepth ? { marginStart: props.option.treeDepth * resolveHappierCollectionTreeChildIndentPx() } : null,
     isMenu ? menuStyles.container : null,
     isSection ? menuStyles.section : null,
     ...(isCard
@@ -499,7 +500,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
       : []),
   ];
   const cardWrapperProps =
-    isCard || isMenu || isSection
+    isCard || isMenu || isSection || props.option.treeDepth
       ? { style: wrapperStyle }
       : {};
   // In card mode the trailing accessory leaves the row's flow entirely and

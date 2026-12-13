@@ -6868,7 +6868,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId,
           input: homeInput,
           context: ctx,
-          ...(actionId === 'session.sections.archive' ? { archiveSession: async (sessionId: string) => {
+          ...(actionId === 'session.folders.archive' ? { archiveSession: async (sessionId: string) => {
             const childContext = { ...ctx, bypassApprovals: false, approvedActionReplay: undefined,
               presentUserConfirmation: undefined, sessionTargetsV1: undefined };
             const archived = await executeHostChild('session.archive', { sessionId, alsoArchiveReports: false }, childContext);

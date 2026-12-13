@@ -1,3 +1,4 @@
+import { compareSessionSectionOrderV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import type {
     SessionFolderV1,
     SessionFolderList,
@@ -59,20 +60,24 @@ export function buildSessionFolderTreeFromFilteredFolders<TItem extends SessionF
     if (filteredFolders.length > 1) {
         const compare = getSessionFolderLocaleComparator();
         const count = filteredFolders.length;
-        const sortKeys = new Array<string>(count);
+        const fallbackNames = new Array<string>(count);
         const indices = new Array<number>(count);
         for (let i = 0; i < count; i += 1) {
             const folder = filteredFolders[i]!;
-            sortKeys[i] = folder.sortKey ?? folder.name.toLocaleLowerCase();
+            fallbackNames[i] = folder.sortKey == null ? folder.name.toLocaleLowerCase() : '';
             indices[i] = i;
         }
         indices.sort((ia, ib) => {
-            const ka = sortKeys[ia]!;
-            const kb = sortKeys[ib]!;
-            if (ka !== kb) return compare(ka, kb);
-            const idA = filteredFolders[ia]!.id;
-            const idB = filteredFolders[ib]!.id;
-            return idA === idB ? 0 : compare(idA, idB);
+            const left = filteredFolders[ia]!;
+            const right = filteredFolders[ib]!;
+            if (left.sortKey == null && right.sortKey == null) {
+                const byName = compare(fallbackNames[ia]!, fallbackNames[ib]!);
+                if (byName !== 0) return byName;
+            }
+            return compareSessionSectionOrderV1(
+                { sectionId: left.id, sortKey: left.sortKey ?? null },
+                { sectionId: right.id, sortKey: right.sortKey ?? null },
+            );
         });
         const sorted = new Array<TItem>(count);
         for (let i = 0; i < count; i += 1) sorted[i] = filteredFolders[indices[i]!]!;
@@ -80,12 +85,14 @@ export function buildSessionFolderTreeFromFilteredFolders<TItem extends SessionF
     } else {
         workspaceFolders = filteredFolders;
     }
+    const availableIds = new Set(workspaceFolders.map(folder => folder.id));
     const childFoldersByParentId = new Map<string | null, TItem[]>();
     for (let i = 0; i < workspaceFolders.length; i += 1) {
         const folder = workspaceFolders[i]!;
-        const siblings = childFoldersByParentId.get(folder.parentId);
+        const parentId = folder.parentId && availableIds.has(folder.parentId) ? folder.parentId : null;
+        const siblings = childFoldersByParentId.get(parentId);
         if (siblings) siblings.push(folder);
-        else childFoldersByParentId.set(folder.parentId, [folder]);
+        else childFoldersByParentId.set(parentId, [folder]);
     }
 
     const nodesById = new Map<string, SessionFolderTreeNode<TItem>>();

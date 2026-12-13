@@ -1,3 +1,5 @@
+import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
+import { Item } from '@/components/ui/lists/Item';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -172,14 +174,16 @@ describe('mounted Session server-start recipe composer', () => {
         const served = storage.getState().machines['machine-1']!;
         storage.getState().applyMachines([{ ...createMachineFixture({ id: 'machine-1' }), ...served, active: true, activeAt: Date.now() }], true, { sourceServerId: serverId });
         storage.getState().upsertSessionOrganizationFolderOptimistic(serverId, {
-            folderId: 'intake', folderKey: 'intake', parentFolderId: null, parentFolderKey: null,
+            folderId: 'delivery', folderKey: 'delivery', parentFolderId: null, parentFolderKey: null,
             sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
-            display: { t: 'plain', v: { name: 'Intake', workspace: {
-                t: 'workspaceScope', serverId, machineId: 'machine-1', rootPath: '/repo',
-            } } },
-            displayState: { status: 'available', value: { name: 'Intake', workspace: {
-                t: 'workspaceScope', serverId, machineId: 'machine-1', rootPath: '/repo',
-            } } },
+            display: { t: 'plain', v: { name: 'Delivery' } },
+            displayState: { status: 'available', value: { name: 'Delivery' } },
+        });
+        storage.getState().upsertSessionOrganizationFolderOptimistic(serverId, {
+            folderId: 'intake', folderKey: 'intake', parentFolderId: 'delivery', parentFolderKey: 'delivery',
+            sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
+            display: { t: 'plain', v: { name: 'Intake' } },
+            displayState: { status: 'available', value: { name: 'Intake' } },
         });
         clearDaemonMergedProjectionCacheForTests();
     });
@@ -261,7 +265,7 @@ describe('mounted Session server-start recipe composer', () => {
         }), { initialProps });
 
         await waitForHomeGovernance(() => {
-            expect(hook.getCurrent().folderTargets.some(target => target.folderId === 'intake')).toBe(true);
+            expect(hook.getCurrent().folderTargets.find(target => target.folderId === 'intake')).toMatchObject({ depth: 1 });
             expect(hook.getCurrent().valid).toBe(true);
         });
         expect(hook.getCurrent().placement).toEqual(draft.organizationPlacement);
@@ -568,8 +572,8 @@ describe('mounted Session server-start recipe composer', () => {
     it('retains section, configuration and tool policy through save/reopen and refuses foreign same-id substitution', async () => {
         const draft = recipe();
         const mounted = await mount(draft);
-        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(DropdownMenu).some(node =>
-            node.props.items?.some((item: { id: string }) => item.id === 'intake'))).toBe(true));
+        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
+            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
         expect(await mounted.submit()).toEqual(draft);
         await mounted.screen.unmount();
         const changed = await mount(draft);
@@ -603,11 +607,11 @@ describe('mounted Session server-start recipe composer', () => {
         });
         const otherHome = await mount(draft, { serverId: otherServerId, machineId: 'machine-1' });
         await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
-        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(DropdownMenu).some(node =>
-            node.props.items?.some((item: { id: string }) => item.id === 'intake'))).toBe(true));
+        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
+            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
         expect(otherHome.submitButton().props.disabled).toBe(true);
         await act(async () => {
-            otherHome.screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'server-start-draft-folder')!.props.onSelect('root');
+            otherHome.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');
         });
         expect((await otherHome.submit()).organizationPlacement).toEqual({ folderId: null, tagIds: [] });
         await otherHome.screen.unmount();
@@ -629,13 +633,13 @@ describe('mounted Session server-start recipe composer', () => {
             const emitted = await mounted.submit();
             expect(emitted).toEqual(draft);
             // The retained Folder stays in view and never reads as the workspace root.
-            const trigger = mounted.screen.findAllByType(DropdownMenu)
-                .find(node => node.props.testID === 'server-start-draft-folder')?.props.itemTrigger;
+            const trigger = mounted.screen.findAllByType(Item)
+                .find(node => node.props.testID === 'server-start-draft-folder')?.props;
             if (projectionState === 'cold') {
-                expect(trigger?.detailFormatter?.(null)).toBe('common.unavailable');
-                expect(trigger?.subtitleFormatter?.(null)).toBe('newSession.recipeComposerFolderRetained');
+                expect(trigger?.detail).toBe('common.unavailable');
+                expect(trigger?.subtitle).toBe('newSession.recipeComposerFolderRetained');
             } else {
-                expect(trigger?.detailFormatter?.(null)).toContain('Intake');
+                expect(trigger?.detail).toContain('Intake');
             }
             await mounted.screen.unmount();
             const reopened = await mount(emitted);
@@ -649,7 +653,7 @@ describe('mounted Session server-start recipe composer', () => {
         const editingFolder = await mount(draft);
         await waitForHomeGovernance(() => expect(editingFolder.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
         await act(async () => {
-            editingFolder.screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'server-start-draft-folder')!.props.onSelect('root');
+            editingFolder.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');
         });
         expect(await editingFolder.submit()).toEqual({ ...draft, organizationPlacement: { folderId: null, tagIds: ['mail'] } });
         await editingFolder.screen.unmount();

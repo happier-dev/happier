@@ -58,7 +58,7 @@ describe('createRequesterSessionStopEffect', () => {
 
   it.each([
     ['session.delete', 'plain', 'session'], ['session.delete', 'e2ee', 'session'],
-    ['session.sections.archive', 'plain', 'session'], ['session.sections.archive', 'e2ee', 'session'],
+    ['session.folders.archive', 'plain', 'session'], ['session.folders.archive', 'e2ee', 'session'],
     ['session.stop', 'plain', 'machine'], ['session.archive', 'plain', 'machine'],
   ] as const)('records and retires a %s local Stop with its admitted target (%s Account)', async (rootActionId, mode, targetKind) => {
     const sessionId = 'cmwlgfetg00vo5jmcd04fj6zb';
@@ -138,7 +138,7 @@ describe('createRequesterSessionStopEffect', () => {
     ['session.stop', 'session.stop'],
     ['session.archive', 'session.stop'],
     ['session.delete', 'session.stop'],
-    ['session.sections.archive', 'session.stop'],
+    ['session.folders.archive', 'session.stop'],
   ] as const)(
     'signs the received native Stop of a %s root as its admitted %s phase',
     async (rootActionId, effect) => {

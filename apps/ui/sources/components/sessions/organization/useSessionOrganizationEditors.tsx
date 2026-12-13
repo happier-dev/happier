@@ -1,13 +1,15 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionSections';
+import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ServerCredentialAccountScopeBindingProvider, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 import { buildSessionOrganizationListViewState, type SessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
-import { useSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
+import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { requireSessionOrganizationMutationScope, writeSessionOrganizationTagLabels } from '@/sync/ops/sessionOrganization';
 import { requireSingleSessionActionValue, requireSingleSessionOrganizationResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
@@ -70,23 +72,25 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
         onCreate: label => updateTags([...labels, label]),
     }), [labelById, labels, selectedIds, theme.colors.text.secondary, updateTags]);
     const currentFolderId = listView.sessionFolderAssignmentsBySessionKey[settingsKey] ?? null;
-    const sectionLabels = useSessionSectionChoiceLabels(listView.sections, serverId, t('common.unavailable'));
+    const sectionLabels = readSessionSectionChoiceLabels(listView.sections, serverId, t('common.unavailable'));
     const currentSectionTitle = currentFolderId ? sectionLabels.get(currentFolderId) ?? t('common.unavailable') : null;
     const moveToFolder = React.useCallback(async () => {
         if (!foldersEnabled) return;
         const selected = await openSessionFolderSelection({
             sourceLabel, serverId, sections: listView.sections,
+            project: readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
+                metadata: readSessionOwnerMetadataView(target.session) }),
             value: currentFolderId ? { serverId, sectionId: currentFolderId } : null,
             onCreate: async () => {
                 const name = await requestSessionSectionName(null);
                 if (!name) return null;
-                const created = SessionSectionResultV1Schema.parse(await actions.executeValue('session.sections.create', { name }));
-                return { serverId, sectionId: created.section.sectionId };
+                const created = SessionSectionResultV1Schema.parse(await actions.executeValue('session.folders.create', { name }));
+                return { serverId, sectionId: created.folder.folderId };
             },
         });
         if (selected === undefined) return;
-        requireSingleSessionActionValue(await actions.executeValue('session.section.set', { sessionIds: [sessionId], sectionId: selected?.sectionId ?? null }));
-    }, [actions.executeValue, currentFolderId, foldersEnabled, listView.sections, serverId, sessionId, sourceLabel]);
+        requireSingleSessionActionValue(await actions.executeValue('session.folder.set', { sessionIds: [sessionId], folderId: selected?.sectionId ?? null }));
+    }, [actions.executeValue, currentFolderId, foldersEnabled, listView.sections, serverId, sessionId, sourceLabel, target.session]);
     const [movingToFolder, performMoveToFolder] = useHappyAction(moveToFolder);
     return { tagsAvailable: Boolean(serverId), foldersAvailable: Boolean(serverId) && foldersEnabled, tagMenuOpen, setTagMenuOpen, editingTags, tagMenuContent, tagsDetail,
         currentSectionTitle, foldersEnabled, movingToFolder, performMoveToFolder, moveToFolder };

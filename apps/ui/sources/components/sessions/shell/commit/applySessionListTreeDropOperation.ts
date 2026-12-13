@@ -13,8 +13,9 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from '../drop-resolution/sessionListTreeTypes';
-import { canMoveSessionListSourceToContainer, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
+import { compareSessionFolderWorkspaceRefs } from '@/sync/domains/session/folders';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 type SessionWorkspaceOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -183,7 +184,7 @@ function classifyDropOperation(params: Readonly<{
             : 'sessionContainerContainmentMove';
     }
 
-    if (source.metadata.kind === 'folder') return destination.container.destinationKind === 'section-order' ? 'folderSiblingReorder' : 'invalid';
+    if (source.metadata.kind === 'folder') return 'folderSiblingReorder';
 
     if (source.metadata.kind === 'workspace-root') return 'workspaceStructuralReorder';
     return 'invalid';
@@ -235,13 +236,18 @@ function resolveFolderSiblingTargetId(target: SessionListTreeRowMetadata | null)
 export function readSessionListSectionOrderIds(params: Readonly<{
     tree: SessionListTreeModel;
     source: SessionListTreeDragSource;
+    destination?: SessionListTreeDropDestination;
     context?: Pick<ApplySessionListTreeDropOperationContext, 'sessionSections'>;
 }>): string[] {
+    const container = params.destination?.container ?? params.tree.containerMetadataById.get(params.source.metadata.containerId);
+    if (!container) return [];
     if (params.context?.sessionSections) return params.context.sessionSections
-        .filter(section => section.address.serverId === params.source.metadata.serverId)
+        .filter(section => section.address.serverId === params.source.metadata.serverId && (section.parentId ?? null) === container.folderId
+            && (container.folderId !== null || (section.project && container.workspace
+                ? compareSessionFolderWorkspaceRefs(section.project, container.workspace) : !section.project && !container.workspace)))
         .map(section => section.address.sectionId);
     return [...params.tree.rowMetadataById.values()].filter(row => row.kind === 'folder'
-        && row.serverId === params.source.metadata.serverId && row.containerId === params.source.metadata.containerId)
+        && row.serverId === params.source.metadata.serverId && row.containerId === container.containerId)
         .sort((left, right) => left.itemIndex - right.itemIndex).flatMap(row => row.folderId ? [row.folderId] : []);
 }
 
@@ -272,7 +278,7 @@ async function applyFolderDrop(params: Readonly<{
     const serverId = source.metadata.serverId;
     if (!folderId || !serverId) return false;
 
-    if (destination.container.destinationKind === 'section-order') {
+    if (destination.container.containerId === source.metadata.containerId) {
         if (!context.reorderSessionSection) return false;
         await context.reorderSessionSection({ serverId, sectionId: folderId,
             beforeSectionId: resolveSessionListSectionBeforeId(params) });
@@ -318,7 +324,7 @@ export async function applySessionListTreeDropOperation(params: Readonly<{
             reason: params.result.instruction.kind,
         };
     }
-    if (!canMoveSessionListSourceToContainer(params.source.metadata, destination.container)) {
+    if (resolveSessionListContainerMove(params.source.metadata, destination.container) !== 'allowed') {
         return { ok: false, reason: 'scope-mismatch' };
     }
 

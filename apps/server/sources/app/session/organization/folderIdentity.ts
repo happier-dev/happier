@@ -9,7 +9,6 @@ export interface ActiveSessionOrganizationFolderRef {
 }
 
 interface ActiveSessionOrganizationFolderTreeRow {
-    readonly id: string;
     readonly folderKey: string;
     readonly parentKey: string | null;
 }
@@ -77,28 +76,9 @@ export async function resolveActiveSessionOrganizationParentFolder(params: Reado
     return parent;
 }
 
-function resolveFolderDepth(params: Readonly<{
-    folderKey: string | null;
-    foldersByKey: ReadonlyMap<string, ActiveSessionOrganizationFolderTreeRow>;
-}>): number | null {
-    let depth = 0;
-    let folderKey = params.folderKey;
-    const seen = new Set<string>();
-    while (folderKey !== null) {
-        if (seen.has(folderKey)) return null;
-        seen.add(folderKey);
-        const folder = params.foldersByKey.get(folderKey);
-        if (!folder) return null;
-        depth += 1;
-        folderKey = folder.parentKey;
-    }
-    return depth;
-}
-
 export async function validateSessionOrganizationFolderParentChange(params: Readonly<{
     tx: SessionOrganizationTx;
     accountId: string;
-    folderId: string | undefined;
     folderKey: string;
     parentFolderKey: string | null;
 }>): Promise<boolean> {
@@ -107,17 +87,15 @@ export async function validateSessionOrganizationFolderParentChange(params: Read
 
     const folders = await params.tx.sessionOrganizationFolder.findMany({
         where: { accountId: params.accountId, archivedAt: null },
-        select: { id: true, folderKey: true, parentKey: true },
+        select: { folderKey: true, parentKey: true },
     }) as ActiveSessionOrganizationFolderTreeRow[];
     const foldersByKey = new Map(folders.map((folder) => [folder.folderKey, folder]));
-    const foldersById = new Map(folders.map((folder) => [folder.id, folder]));
-    const existingFolder = params.folderId ? foldersById.get(params.folderId) ?? null : null;
-    const currentFolderKey = existingFolder?.folderKey ?? params.folderKey;
+    const existingFolder = foldersByKey.get(params.folderKey);
 
     let ancestorKey: string | null = params.parentFolderKey;
     const seenAncestors = new Set<string>();
     while (ancestorKey !== null) {
-        if (ancestorKey === currentFolderKey || ancestorKey === params.folderKey) return false;
+        if (ancestorKey === params.folderKey) return false;
         if (seenAncestors.has(ancestorKey)) return false;
         seenAncestors.add(ancestorKey);
         const ancestor = foldersByKey.get(ancestorKey);
@@ -125,9 +103,18 @@ export async function validateSessionOrganizationFolderParentChange(params: Read
         ancestorKey = ancestor.parentKey;
     }
 
-    const parentDepth = resolveFolderDepth({
-        folderKey: params.parentFolderKey,
-        foldersByKey,
-    });
-    return parentDepth !== null && parentDepth + 1 <= SESSION_FOLDER_MAX_DEPTH;
+    const branchRootDepth = seenAncestors.size + 1;
+    if (branchRootDepth > SESSION_FOLDER_MAX_DEPTH) return false;
+    if (!existingFolder || existingFolder.parentKey === params.parentFolderKey) return true;
+
+    const childrenByParentKey = new Map<string, string[]>();
+    for (const folder of folders) {
+        if (folder.parentKey === null) continue;
+        const children = childrenByParentKey.get(folder.parentKey);
+        if (children) children.push(folder.folderKey);
+        else childrenByParentKey.set(folder.parentKey, [folder.folderKey]);
+    }
+    const fits = (key: string, depth: number): boolean => depth <= SESSION_FOLDER_MAX_DEPTH
+        && (childrenByParentKey.get(key) ?? []).every(child => fits(child, depth + 1));
+    return fits(params.folderKey, branchRootDepth);
 }

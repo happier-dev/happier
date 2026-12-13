@@ -120,7 +120,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         const executor = createDefaultActionExecutor();
         for (const [actionId, input] of [
             ['session.organization.pin.set', { sessionId: 'sid-1', pinned: false }],
-            ['session.section.set', { sessionId: 'sid-1', sectionId: null }],
+            ['session.folder.set', { sessionIds: ['sid-1'], folderId: null }],
             ['session.attention.set', { sessionId: 'sid-1', standing: null }],
         ] as const) {
             await expect(executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: home.id }))

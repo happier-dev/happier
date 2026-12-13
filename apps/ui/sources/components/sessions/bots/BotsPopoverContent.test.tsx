@@ -1106,7 +1106,6 @@ describe('Bots roster', () => {
         getCommitContext: mutationScope => ({ latestItems: items, sessionFoldersV1: { v: 1, folders: [] },
           sessionListGroupOrderV1: { [PINNED_GROUP_KEY_V1]: ids.map(sessionId => sessionAddressKey({ serverId, sessionId })) },
           manualSessionOrderingEnabled: true, sessionListOrderingModeV1: 'custom', now: Date.now,
-          setSessionFoldersV1: async () => { throw new Error('unexpected_folder_write'); },
           setSessionFolderAssignment: async () => { throw new Error('unexpected_assignment_write'); },
           setSessionListGroupOrderV1: async next => {
             if (!mutationScope) throw new Error('missing_captured_scope');

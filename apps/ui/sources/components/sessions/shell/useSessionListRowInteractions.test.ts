@@ -6,7 +6,7 @@ import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authori
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { buildSessionSectionGroupKey, projectSessionSectionListIndex } from '@/sync/domains/session/organization/sections';
+import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { UseSessionListRowInteractionsInput } from './useSessionListRowInteractions';
@@ -23,6 +23,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSectionSnapshotResponseFixture, renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { buildSessionOrganizationListViewStateForServers } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
@@ -98,7 +99,7 @@ describe('useSessionListRowInteractions', () => {
             home.answer(homeId, path, { body: await response.json() });
         }
         connection = await restoreServerAccountForTest({ serverUrl: MUTATION_SCOPE.serverUrl,
-            serverIdentityId: ACTIVE_SCOPE.serverId, accountId: ACTIVE_SCOPE.accountId, request: home.request,
+            serverIdentityId: ACTIVE_SCOPE.serverId, accountId: ACTIVE_SCOPE.accountId, credentials: MUTATION_SCOPE.credentials, request: home.request,
             additionalRequestOrigins: ['https://server-b.example.test'] });
         await waitForHomeGovernance(() => {
             expect(getStorage().getState().profileScope).toEqual(ACTIVE_SCOPE);
@@ -210,13 +211,17 @@ describe('useSessionListRowInteractions', () => {
         const sectionKey = buildSessionOrganizationServerKey(serverId, sectionId);
         const destination = direction === 'file' ? sectionId : null;
         const committedMembers = direction === 'file' ? 1 : 0;
+        const folderAssignments = direction === 'file' ? [] : [{ sessionId: 's1', folderId: sectionId }];
+        home.answer(serverId, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({
+            folderId: sectionId, name: 'Payments', folderAssignments,
+        }) });
         getStorage().getState().applySessionOrganizationSnapshot(serverId, {
             schemaVersion: 1, version: 1, pins: [], folders: [{
                 folderId: sectionId, folderKey: sectionId, parentFolderId: null, parentFolderKey: null,
                 sortKey: 'a0', archivedAt: null, createdAt: 1, updatedAt: 1,
                 display: { t: 'plain', v: { name: 'Payments', icon: null } },
                 displayState: { status: 'available', value: { name: 'Payments', icon: null } },
-            }], folderAssignments: direction === 'file' ? [] : [{ sessionId: 's1', folderId: sectionId }],
+            }], folderAssignments,
             tags: [], tagAssignments: [], orderEntries: [], labels: [],
         }, { includeAllFolderAssignments: true });
         let answer = () => {};
@@ -227,7 +232,7 @@ describe('useSessionListRowInteractions', () => {
         const hook = await renderHook(() => {
             const projections = useSessionOrganizationProjections([serverId]);
             const organization = buildSessionOrganizationListViewStateForServers({ serverIds: [serverId], projectionsByServerId: projections });
-            const live = projectSessionSectionListIndex({ source: listItems, sections: organization.sections,
+            const live = renderSessionFolderTreeFixture({ source: listItems, sections: organization.sections,
                 assignmentsBySessionKey: organization.sessionFolderAssignmentsBySessionKey }).items;
             const interactions = useSessionListRowInteractions(buildInteractionsInput({ listItems: live, sessionSections: organization.sections }));
             const presented = useFrozenSessionListItemsDuringDrag({ activeSnapshot: interactions.activeDragSnapshot, liveViewItems: live });
@@ -295,6 +300,9 @@ describe('useSessionListRowInteractions', () => {
             if (!response) throw new Error('Session bootstrap fixture unavailable');
             home.answer(homeB, path, { body: await response.json() });
         }
+        home.answer(homeB, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({
+            folderId: 'section-b', name: 'B Section',
+        }) });
         home.answer(homeB, folderAssignmentPath, { body: folderAssignmentAnswer('other', 'section-b') });
         const hook = await renderInteractions({ listItems: [...listItems,
             { type: 'header', headerKind: 'project', title: 'Other Project', groupKey: 'project-b', workspaceKey: 'project-b', serverId },
@@ -310,7 +318,7 @@ describe('useSessionListRowInteractions', () => {
                 if (!source) return;
                 expect(hook.getCurrent().entityDragDrop.runtime.getDestinations(source.sourceId)).toEqual(expect.arrayContaining([
                     expect.objectContaining({ admission: expect.objectContaining({ status: 'allowed', effect: expect.objectContaining({
-                        actionId: 'session.section.set', input: { sessionIds: ['other'], sectionId: 'section-b' },
+                        actionId: 'session.folder.set', input: { sessionIds: ['other'], folderId: 'section-b' },
                     }) }) }),
                 ]));
                 source.dispose();
@@ -332,11 +340,14 @@ describe('useSessionListRowInteractions', () => {
         }
     });
 
-    it('retires a captured Home-B approval only when that source Account retires', async () => {
+    it('retires a captured Home-B automation approval only when that source Account retires', async () => {
         const serverId = 'srv_server_b';
         const homeB = await home.addHome({ name: 'Captured Drag Home', serverUrl: 'https://server-b.example.test',
             serverIdentityId: serverId, accountId: 'account-b', active: false });
-        await home.requireUiApproval(homeB, 'session.section.set');
+        home.answer(homeB, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({
+            folderId: 'section-b', name: 'B Section',
+        }) });
+        await home.requireUiApproval(homeB, 'session.folder.set');
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
         const hook = await renderHook(() => ({
@@ -346,8 +357,9 @@ describe('useSessionListRowInteractions', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().bindings.get(serverId)?.isCurrent()).toBe(true));
             const captured = hook.getCurrent().bindings.get(serverId)!;
             let result: Promise<ActionExecuteResult> | undefined;
-            act(() => { result = hook.getCurrent().actions.executeCaptured(captured, 'session.section.set',
-                { sessionIds: ['other'], sectionId: 'section-b' }); });
+            act(() => { result = hook.getCurrent().actions.executeCaptured(captured, 'session.folder.set',
+                { sessionIds: ['other'], folderId: 'section-b' }, undefined,
+                { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' } }); });
             await waitForHomeGovernance(() => expect(hook.getCurrent().actions.approval.approvalId).not.toBeNull());
             const artifactId = hook.getCurrent().actions.approval.approvalId;
             await act(async () => { await home.switchAccount(ACTIVE_SCOPE.serverId, 'replacement-a'); });
@@ -824,7 +836,7 @@ describe('useSessionListRowInteractions', () => {
             let resolved: UseSessionInlineDragResolvedDrop | undefined;
             act(() => { resolved = hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 520 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission).toMatchObject({ status: 'allowed',
-                effect: { actionId: 'session.section.set', input: { sessionIds: ['s2'], sectionId: folderId } } });
+                effect: { actionId: 'session.folder.set', input: { sessionIds: ['s2'], folderId } } });
             expect(resolved!.geometry).toMatchObject({ kind: 'outline',
                 targetId: treeRowId.folder(ACTIVE_SCOPE.serverId, folderId), geometry: { top: 400, height: 40 } });
         } finally {
@@ -878,7 +890,7 @@ describe('useSessionListRowInteractions', () => {
         let finishMeasurement = () => {};
         const { runtime } = hook.getCurrent().entityDragDrop;
         let releaseOutcome: unknown;
-        const unsubscribe = runtime.subscribe(() => {
+        const unsubscribe = (runtime.subscribeSnapshot ?? runtime.subscribe)(() => {
             if (runtime.getSnapshot().outcome) releaseOutcome = runtime.getSnapshot().outcome;
         });
         const retire = runtime.registerTarget({ id: 'native-neighbor', scope, acceptedKinds: ['session'],
@@ -1039,7 +1051,7 @@ describe('useSessionListRowInteractions', () => {
             const destinations = runtime.getDestinations('chooser-session');
             expect(destinations).toEqual(expect.arrayContaining([
                 expect.objectContaining({ destination: { kind: 'folder-assignment', folderId: 'folder-a' },
-                    admission: expect.objectContaining({ status: 'allowed', effect: expect.objectContaining({ actionId: 'session.section.set' }) }) }),
+                    admission: expect.objectContaining({ status: 'allowed', effect: expect.objectContaining({ actionId: 'session.folder.set' }) }) }),
                 expect.objectContaining({ destination: expect.objectContaining({ instructionKind: 'reorder-after' }),
                     admission: expect.objectContaining({ status: 'refused', reason: expect.objectContaining({ code: 'date-ordering-mode' }) }) }),
             ]));
@@ -1061,6 +1073,9 @@ describe('useSessionListRowInteractions', () => {
     });
 
     it('uses the Section Action for mounted membership and refuses a generic move policy bypass', async () => {
+        home.answer(ACTIVE_SCOPE.serverId, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({
+            folderId: 'folder-a', name: 'Folder A',
+        }) });
         home.requests.length = 0;
         const folderItems: SessionListIndexItem[] = [
             listItems[0]!,

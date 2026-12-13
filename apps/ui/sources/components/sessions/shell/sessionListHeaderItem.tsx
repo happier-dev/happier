@@ -2,6 +2,7 @@ import * as React from 'react';
 import { GestureDetector } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 
+import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { t } from '@/text';
@@ -153,7 +154,9 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
         const moveActionHandlers = rowId ? props.getRowMoveActionHandlers?.({
             sourceRowId: rowId, sourceLabel: props.item.title,
         }) : undefined;
-        const sectionFacts = props.sectionFactsByGroupKey?.get(props.item.groupKey ?? '');
+        const sectionFacts = folderServerId && props.item.folderId
+            ? props.sectionFactsByGroupKey?.get(buildSessionSectionGroupKey({ serverId: folderServerId, sectionId: props.item.folderId }))
+            : undefined;
         const folderHeader = (
             <SessionSectionHeader
                 title={props.item.title}
@@ -164,6 +167,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 onToggleCollapse={() => props.onToggleCollapse(collapseKey)}
                 onNewSession={props.newSessionEnabled !== false && props.onCreateSessionInSection
                     ? () => props.onCreateSessionInSection?.(props.item) : undefined}
+                onNewFolder={folderServerId && props.item.folderId ? () => props.onAddFolderToWorkspace(props.item) : undefined}
                 onRename={() => props.onRenameSection?.(props.item)}
                 onChangeIcon={(icon) => props.onChangeSectionIcon?.(props.item, icon)}
                 onRemove={() => props.onRemoveSection?.(props.item)}

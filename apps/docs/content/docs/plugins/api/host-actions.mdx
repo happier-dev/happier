@@ -23265,6 +23265,112 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `format` (select, required): Format
 - `clientId` (text): Client id
 
+## `session.folder.set`
+
+**Assign session folder** — File sessions or a workflow in a folder. Use null to clear the assignment. Project folders accept sessions from their own Project.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `sessionIds` (text_list, required): Session ids
+- `folderId` (text, required): Folder id, or null to clear
+
+## `session.folders.archive`
+
+**Archive Sessions in folder** — Archive sessions in this folder and its descendants, including unloaded sessions.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder id
+
+## `session.folders.create`
+
+**Create Session folder** — Create a Section, a folder under a parent, or a root folder scoped to a Project.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `name` (text, required): Name
+- `icon` (json): Icon
+- `parentId` (text): Parent id
+- `project` (json): Project
+
+## `session.folders.delete`
+
+**Remove Session folder** — Remove the folder and move its direct child folders and assignments up one level.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder ID
+
+## `session.folders.list`
+
+**List Session folders** — List every folder on the selected Home with its parent and Project scope.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
+## `session.folders.reorder`
+
+**Reorder Session folder** — Move a folder before a sibling. Use null to append among siblings.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder id
+- `beforeFolderId` (json, required): Before folder id
+
+## `session.folders.update`
+
+**Update Session folder** — Change a folder name or icon, or move the folder to a new parent.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `folderId` (text, required): Folder id
+- `name` (text): Name
+- `icon` (json): Icon
+- `parentId` (json): Parent id
+
 ## `session.fork`
 
 **Fork session** — Create a new session from the latest state or a selected message using Native or Replay.
@@ -24508,109 +24614,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mode` (select): Restart mode
 - `providerBindingSecurityChangeConfirmationV1` (json): Provider binding security change confirmation v1
 - `connectedAccountModel` (json): Connected account model
-
-## `session.section.set`
-
-**Assign session section** — Assign one or more sessions to an Account section, or return them to their own projects with null. Each session reports its own result.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `sessionIds` (text_list, required): Session ids
-- `sectionId` (text, required): Section id, or null to clear
-
-## `session.sections.archive`
-
-**Archive Sessions in section** — Archive exact section membership through each Session archive policy, including unloaded members.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `sectionId` (text, required): Section id
-
-## `session.sections.create`
-
-**Create Session section** — Create a named Account section with an optional icon.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `name` (text, required): Name
-- `icon` (json): Icon
-
-## `session.sections.delete`
-
-**Remove Session section** — Remove only this section. Its own assignments and direct legacy children return to its parent; Sessions survive.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `sectionId` (text, required): Section ID
-
-## `session.sections.list`
-
-**List Session sections** — Read all section definitions on the selected Home.
-
-- Safety: `safe`; side effect: `read`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-No field hints are published. Use the typed input accepted by `execute`.
-
-## `session.sections.reorder`
-
-**Reorder Session section** — Move a section before another section; null appends.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `sectionId` (text, required): Section id
-- `beforeSectionId` (json, required): Before section id
-
-## `session.sections.update`
-
-**Update Session section** — Change a section name or icon, preserving omitted display fields.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `none` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `sectionId` (text, required): Section id
-- `name` (text): Name
-- `icon` (json): Icon
 
 ## `session.skill_catalog.list`
 

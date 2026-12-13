@@ -23,7 +23,7 @@ import { buildMachineAdmissionFactsSelect, readRestrictedTargetForAccountCustody
 import { hasCurrentMachineWorkspaceSyncStorageInTx, readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
-import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
+import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { inReadSnapshot } from '@/storage/inTx';
 import { db } from '@/storage/db';

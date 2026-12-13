@@ -88,7 +88,7 @@ import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScop
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
-import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
+import { projectSessionFolderPickerRows } from '@/sync/domains/session/organization/sections';
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
@@ -227,8 +227,10 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const { workflowSections } = libraryView;
     const groups = React.useMemo(() => {
         const source = display.groupBy === 'source' ? LIBRARY_GROUPS : workflowLibraryProjectAxis(projects);
-        const sectionGroups = new Map(workflowSections.sections.map(section => [section.address.sectionId, {
-            key: `section:${section.address.sectionId}`, title: resolveSessionSectionDisplayTitle(section.display),
+        const serverId = workflowSections.sections[0]?.address.serverId;
+        const folderRows = serverId ? projectSessionFolderPickerRows(workflowSections.sections, serverId, {}, { includeLocked: true, includeAllProjects: true }) : [];
+        const sectionGroups = new Map(folderRows.map(folder => [folder.folderId, {
+            key: `section:${folder.folderId}`, title: folder.title,
         }]));
         const groupOf = (row: LibraryRow) => {
             const folderId = 'definition' in row ? workflowSections.assignmentFor(row.definition.definitionId) : null;

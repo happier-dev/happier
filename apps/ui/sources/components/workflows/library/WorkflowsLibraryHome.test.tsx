@@ -420,13 +420,18 @@ describe('workflow library page anatomy', () => {
         }
     });
 
-    it('files the mounted saved Workflow through the same section Action and groups its retained row', async () => {
+    it('files the mounted saved Workflow in a subfolder and groups its retained row there', async () => {
         const definitionId = '10000000-0000-4000-8000-000000000098';
         const scope = storage.getState().profileScope!;
         const folder = {
             folderId: 'delivery', folderKey: 'delivery', archivedAt: null, sortKey: null,
             parentFolderId: null, parentFolderKey: null, createdAt: 1, updatedAt: 1,
             display: { t: 'plain', v: { name: 'Delivery', icon: null } },
+        };
+        const subfolder = {
+            ...folder, folderId: 'hotfixes', folderKey: 'hotfixes',
+            parentFolderId: folder.folderId, parentFolderKey: folder.folderKey,
+            display: { t: 'plain', v: { name: 'Hotfixes', icon: null } },
         };
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
@@ -446,7 +451,7 @@ describe('workflow library page anatomy', () => {
                 expect(url.searchParams.get('includeAllFolderAssignments')).toBe('true');
                 expect(url.searchParams.has('assignmentEntityIds')).toBe(false);
                 return Promise.resolve(Response.json({ snapshot: {
-                    schemaVersion: 1, version: 1, folders: [folder], folderAssignments: [], pins: [],
+                    schemaVersion: 1, version: 1, folders: [folder, subfolder], folderAssignments: [], pins: [],
                     tags: [], tagAssignments: [], orderEntries: [], labels: [],
                     entityFolderAssignments: assigned ? [{ entityKind: 'workflow', entityId: definitionId, folderId: assigned }] : [],
                 } }));
@@ -454,7 +459,7 @@ describe('workflow library page anatomy', () => {
             if (url.pathname === '/v2/session-organization/batch' && init?.method === 'POST') {
                 const previousFolderId = assigned;
                 const body = JSON.parse(String(init.body));
-                expect(body).toEqual({ sessionIds: [definitionId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'delivery' } } });
+                expect(body).toEqual({ sessionIds: [definitionId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'hotfixes' } } });
                 assigned = body.op.request.folderId;
                 return Promise.resolve(Response.json({ results: [{ sessionId: definitionId, ok: true, result: {
                     entityKind: 'workflow', entityId: definitionId, folderId: assigned, previousFolderId } }] }));
@@ -468,15 +473,15 @@ describe('workflow library page anatomy', () => {
             await vi.waitFor(() => expect(library().props.model.keys).toEqual([definitionId]));
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             await act(async () => {
-                expect(await createDefaultActionExecutor().execute('session.section.set', {
-                    entityKind: 'workflow', entityId: definitionId, sectionId: folder.folderId,
+                expect(await createDefaultActionExecutor().execute('session.folder.set', {
+                    entityKind: 'workflow', entityId: definitionId, folderId: subfolder.folderId,
                 }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId })).toMatchObject({ ok: true });
             });
             await vi.waitFor(() => expect(library().props.model.sections).toEqual(expect.arrayContaining([
-                expect.objectContaining({ group: expect.objectContaining({ title: 'Delivery' }),
+                expect.objectContaining({ group: expect.objectContaining({ title: 'Hotfixes' }),
                     items: [expect.objectContaining({ key: definitionId })] }),
             ])));
-            expect(assigned).toBe(folder.folderId);
+            expect(assigned).toBe(subfolder.folderId);
         } finally {
             await screen.unmount();
         }

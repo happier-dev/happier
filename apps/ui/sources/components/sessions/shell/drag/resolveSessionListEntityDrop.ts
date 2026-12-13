@@ -2,8 +2,8 @@ import { entityDragScopesEqualV1, type EntityDragItemV1, type EntityDropAdmissio
     type EntityDropPreviewV1, type EntityDropReasonV1 } from '@happier-dev/protocol/plugins/ui';
 import { SetSessionFolderAssignmentRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
-import { resolveSessionSectionChoiceLabels } from '@/sync/domains/session/organization/sections';
-import { t } from '@/text';
+import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
+import { projectSessionFolderPickerRows, resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
 import { SessionOrganizationMoveInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 import { SessionSpaceMembershipSetInputV1Schema, type SessionSpaceMembershipSetInputV1 } from '@happier-dev/protocol/actions';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -16,7 +16,8 @@ import type { SessionListTreeRowMetadata } from '../drop-resolution/sessionListT
 import type { EntityDropSemanticDestination, TreeDropResult } from '@/components/ui/treeDragDrop';
 import { buildSessionListDragIntent } from './sessionListDragIntent';
 import { resolveSessionListSectionBeforeId, resolveSessionListTreeDropDestination } from '../commit/applySessionListTreeDropOperation';
-import { resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { readSessionListItemProjectKey, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
 function sourceRowIdForItem(item: EntityDragItemV1): string | null {
     return item.kind === 'session' ? treeRowId.session(item.address.serverId, item.address.sessionId)
@@ -67,23 +68,24 @@ export function resolveSessionListSpaceMembershipDrop(params: Readonly<{
         preview: params.preview(target.name, params.input.operation) } };
 }
 
+function readFolderAssignmentSource(item: EntityDragItemV1, context: CommitSessionListDragIntentContext) {
+    if (item.kind !== 'session' || item.address.serverId !== item.scope.serverId) return null;
+    const { serverId, sessionId } = item.address;
+    const source = context.latestTree?.rowMetadataById.get(treeRowId.session(serverId, sessionId))?.item
+        ?? context.latestItems.find(candidate => candidate.type === 'session'
+            && candidate.serverId === serverId && candidate.sessionId === sessionId);
+    return source?.type === 'session' && resolveSessionListItemOrganizationEligibility(source, {
+        foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(serverId) === true,
+    }).canUseSessionFolders ? source : null;
+}
+
 function folderAssignmentTargets(item: EntityDragItemV1, context: CommitSessionListDragIntentContext) {
-    if (item.kind !== 'session' || item.address.serverId !== item.scope.serverId || !context.scope || !entityDragScopesEqualV1(item.scope, context.scope)) return [];
-    const source = context.latestItems.find(candidate => candidate.type === 'session'
-        && candidate.serverId === item.address.serverId && candidate.sessionId === item.address.sessionId);
-    if (!source || source.type !== 'session'
-        || !resolveSessionListItemOrganizationEligibility(source, {
-            foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(source.serverId ?? null) === true,
-        }).canUseSessionFolders) return [];
-    const sections = (context.sessionSections ?? []).filter(section => section.address.serverId === item.scope.serverId
-        && section.display.status === 'available');
-    // The same names Move to section shows: plain unless two sections share one.
-    const labels = resolveSessionSectionChoiceLabels(sections, { unavailableLabel: t('common.unavailable') });
-    return [{ id: 'session-section-project', folderId: null, title: '', depth: 0,
-        disabled: (source.folderId ?? null) === null },
-    ...sections.map(section => ({ id: section.address.sectionId, folderId: section.address.sectionId,
-        title: labels.get(section.address.sectionId) ?? section.address.sectionId,
-        depth: 0, disabled: source.folderId === section.address.sectionId }))];
+    const source = readFolderAssignmentSource(item, context);
+    if (!source) return [];
+    const rows = projectSessionFolderPickerRows(context.sessionSections ?? [], item.scope.serverId, {
+        projectKey: readSessionListItemProjectKey(source), workspace: source.workspace,
+    });
+    return [{ folderId: null, title: '', depth: 0 }, ...rows];
 }
 
 /** Session assignment is semantic inventory; it does not add invisible tree geometry. */
@@ -97,12 +99,28 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     const refuse = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: params.reason(code) });
     if (!params.context.scope || !entityDragScopesEqualV1(params.item.scope, params.context.scope)) return refuse('scope-mismatch');
     if (params.item.kind !== 'session') return refuse('unsupported-item');
-    const target = folderAssignmentTargets(params.item, params.context).find(candidate => candidate.folderId === params.folderId);
-    if (!target) return refuse('unavailable');
-    if (target.disabled) return refuse('no-change');
-    return { status: 'allowed', effect: { actionId: 'session.section.set', input: {
-        sessionIds: [params.item.address.sessionId], sectionId: target.folderId,
-    }, preview: params.preview(target.folderId === null ? null : target.title) } };
+    const source = readFolderAssignmentSource(params.item, params.context);
+    if (!source) return refuse('unavailable');
+    const { folderId } = params;
+    if ((source.folderId ?? null) === folderId) return refuse('no-change');
+    let folderTitle: string | null = null;
+    if (folderId !== null) {
+        const { serverId } = params.item.scope;
+        const { sessionSectionsByFolderKey, sessionSections } = params.context;
+        const folder = sessionSectionsByFolderKey
+            ? sessionSectionsByFolderKey.get(buildSessionOrganizationServerKey(serverId, folderId))
+            : sessionSections?.find(section => section.address.serverId === serverId && section.address.sectionId === folderId);
+        if (!folder) return refuse('unavailable');
+        if (folder.projectLockedReason) return refuse(folder.projectLockedReason);
+        if (folder.display.status !== 'available') return refuse('unavailable');
+        if (!sessionFolderProjectAcceptsSessionV1(folder.project ?? null, {
+            projectKey: readSessionListItemProjectKey(source), workspace: source.workspace,
+        })) return refuse('folder_project_mismatch');
+        folderTitle = resolveSessionSectionDisplayTitle(folder.display);
+    }
+    return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
+        sessionIds: [params.item.address.sessionId], folderId,
+    }, preview: params.preview(folderTitle) } };
 }
 
 /** Current semantic places, including denied applicable rows. The resolver alone admits them. */
@@ -116,7 +134,7 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
     const { item, context } = params;
     if (!context.scope || !entityDragScopesEqualV1(item.scope, context.scope)) return [];
     const destinations: EntityDropSemanticDestination[] = folderAssignmentTargets(item, context).map(target => ({
-        destination: { kind: 'folder-assignment', folderId: target.folderId },
+        destination: { kind: 'folder-assignment', folderId: target.folderId, ...(target.depth ? { depth: target.depth } : {}) },
         label: params.folderPreview(target.folderId === null ? null : target.title).verb,
     }));
     if (item.kind === 'session' && item.address.serverId === item.scope.serverId) {
@@ -142,7 +160,8 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
         const intent = buildSessionListDragIntent({ result, sourceRowId: source.rowId,
             sourceKind: source.kind === 'session' ? 'leaf' : 'container', snapshotSignature: '' });
         const { scope: _scope, sourceSnapshotSignature: _signature, ...destination } = intent;
-        destinations.push({ destination, label: params.preview(intent, target).verb });
+        destinations.push({ destination: { ...destination, ...(target?.folderDepth ? { depth: target.folderDepth } : {}) },
+            label: params.preview(intent, target).verb });
     };
     for (const target of tree.rowMetadataById.values()) {
         if (target.rowId === source.rowId || target.serverId !== item.scope.serverId) continue;
@@ -157,7 +176,7 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
                     visual: { kind: 'line', targetId: target.rowId, edge, depth: target.folderDepth } }, target);
             }
         }
-        if (source.kind === 'session' && (target.kind === 'folder' || target.kind === 'session' || target.kind === 'workspace-root')) {
+        if (target.kind === 'folder' || (source.kind === 'session' && (target.kind === 'session' || target.kind === 'workspace-root'))) {
             append({ instruction: { kind: 'nest-into', targetId: target.rowId,
                 containerId: target.childContainerId ?? target.containerId,
                 parentId: target.rowId, depth: target.folderDepth + 1 },
@@ -208,14 +227,19 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     const destination = resolveSessionListTreeDropDestination(admission);
     if (!destination) return refuse('unavailable');
     if (admission.source.metadata.kind === 'folder') {
-        return { status: 'allowed', effect: { actionId: 'session.sections.reorder', input: {
-            sectionId: admission.source.metadata.folderId!, beforeSectionId: resolveSessionListSectionBeforeId({ ...admission, destination, context }),
+        if (admission.source.metadata.containerId !== destination.container.containerId) {
+            return { status: 'allowed', effect: { actionId: 'session.folders.update', input: {
+                folderId: admission.source.metadata.folderId!, parentId: destination.container.folderId,
+            }, preview: params.preview(admission) } };
+        }
+        return { status: 'allowed', effect: { actionId: 'session.folders.reorder', input: {
+            folderId: admission.source.metadata.folderId!, beforeFolderId: resolveSessionListSectionBeforeId({ ...admission, destination, context }),
         }, preview: params.preview(admission) } };
     }
     const destinationFolderId = resolveSessionListDestinationFolderId(admission.source.metadata, destination.container);
     if (admission.source.metadata.kind === 'session' && admission.source.metadata.folderId !== destinationFolderId) {
-        return { status: 'allowed', effect: { actionId: 'session.section.set', input: {
-            sessionIds: [admission.source.metadata.sessionId!], sectionId: destinationFolderId,
+        return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
+            sessionIds: [admission.source.metadata.sessionId!], folderId: destinationFolderId,
         }, preview: params.preview(admission) } };
     }
     const { sourceSnapshotSignature: _signature, ...semanticInput } = intent;

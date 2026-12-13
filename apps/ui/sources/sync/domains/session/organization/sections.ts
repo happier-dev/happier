@@ -1,31 +1,28 @@
 import {
-    projectSessionSectionV1,
+    projectSessionOrganizationFolderTreeV1,
+    sessionFolderProjectAcceptsSessionV1,
     compareSessionSectionOrderV1,
+    type SessionFolderProjectFactsV1,
     type QualifiedSessionSectionV1,
     type SessionSectionV1,
+    type SessionOrganizationLockedReasonV1,
     QualifiedSessionSectionV1Schema,
 } from '@happier-dev/protocol/sessions/organization/folders';
 
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from './keys';
 import type { SessionOrganizationProjection } from './types';
 import type { SessionFolderWorkspaceRefV1 } from '../folders/types';
-import { buildSessionFolderWorkspaceRefKey, normalizeSessionFolderWorkspaceRef } from '../folders/workspaceRefs';
-import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-import { buildSessionFolderAssignmentKey } from '../folders/assignmentKeys';
+import { buildSessionFolderTreeFromFilteredFolders, type SessionFolderTreeNode } from '../folders/tree';
 import { t } from '@/text';
 
 export type SectionAddress = QualifiedSessionSectionV1;
-export type SessionSectionLegacyContext = Readonly<{
-    ancestors: readonly Readonly<{ address: SectionAddress; display: SessionSectionV1['displayState'] | null }>[];
-    /** Retained display context only, never execution placement or eligibility. */
-    workspace: SessionFolderWorkspaceRefV1 | null;
-}>;
 export type SessionSection = Readonly<{
     address: SectionAddress;
     display: SessionSectionV1['displayState'];
     sortKey: string | null;
-    legacyContext?: SessionSectionLegacyContext;
+    parentId?: string | null;
+    project?: SessionFolderWorkspaceRefV1 | null;
+    projectLockedReason?: SessionOrganizationLockedReasonV1;
 }>;
 
 export function buildSessionSectionGroupKey(address: SectionAddress): string {
@@ -40,20 +37,26 @@ export function isSessionSectionGroupKey(groupKey: string | null | undefined): b
 }
 
 /** One codec for current and proven predecessor scopes; workspace members stay opaque. */
-function readSessionSectionScope(scopeKey: string): Readonly<{ legacy: boolean; serverId: string; sectionId: string | null }> | null {
+function readSessionSectionScope(scopeKey: string): Readonly<{
+    legacy: boolean;
+    serverId: string;
+    sectionId: string | null;
+    workspaceKey: string | null;
+}> | null {
     let value: unknown;
     try { value = JSON.parse(scopeKey); } catch { return null; }
     if (!Array.isArray(value)) return null;
     const legacy = value.length === 4 && value[0] === 'folder-group' && typeof value[2] === 'string';
     const current = value.length === 3 && value[0] === 'session-section';
     if (!legacy && !current) return null;
+    const workspaceKey = legacy && typeof value[2] === 'string' ? value[2] : null;
     const sectionId = value[legacy ? 3 : 2];
     if (legacy && sectionId === null) {
         const home = QualifiedSessionSectionV1Schema.shape.serverId.safeParse(value[1]);
-        return home.success ? { legacy, serverId: home.data, sectionId: null } : null;
+        return home.success ? { legacy, serverId: home.data, sectionId: null, workspaceKey } : null;
     }
     const address = QualifiedSessionSectionV1Schema.safeParse({ serverId: value[1], sectionId });
-    return address.success ? { legacy, ...address.data } : null;
+    return address.success ? { legacy, ...address.data, workspaceKey } : null;
 }
 
 export function readSessionSectionGroupAddress(scopeKey: string): SectionAddress | null {
@@ -61,63 +64,26 @@ export function readSessionSectionGroupAddress(scopeKey: string): SectionAddress
     return scope && !scope.legacy && scope.sectionId !== null ? { serverId: scope.serverId, sectionId: scope.sectionId } : null;
 }
 
-export function readLegacySessionFolderGroupScope(scopeKey: string): Readonly<{ serverId: string; sectionId: string | null }> | null {
+/** The ordered Project folder group and its qualified folder, when this is not the Project root. */
+export function readSessionProjectFolderGroupScope(scopeKey: string): Readonly<{
+    serverId: string;
+    workspaceKey: string;
+    folderId: string | null;
+}> | null {
     const scope = readSessionSectionScope(scopeKey);
-    return scope?.legacy ? { serverId: scope.serverId, sectionId: scope.sectionId } : null;
+    return scope?.workspaceKey != null
+        ? { serverId: scope.serverId, workspaceKey: scope.workspaceKey, folderId: scope.sectionId }
+        : null;
+}
+
+export function readLegacySessionFolderGroupScope(scopeKey: string): Readonly<{ serverId: string; sectionId: string | null }> | null {
+    const scope = readSessionProjectFolderGroupScope(scopeKey);
+    return scope ? { serverId: scope.serverId, sectionId: scope.folderId } : null;
 }
 
 export function readLegacySessionSectionGroupAddress(scopeKey: string): SectionAddress | null {
     const scope = readLegacySessionFolderGroupScope(scopeKey);
     return scope && scope.sectionId !== null ? { serverId: scope.serverId, sectionId: scope.sectionId } : null;
-}
-
-/** Flat Account filing only. Pins, eligible lead nesting and attention remain downstream. */
-export function projectSessionSectionListIndex(params: Readonly<{
-    source: ReadonlyArray<SessionListIndexItem>;
-    sections: readonly SessionSection[];
-    assignmentsBySessionKey: Readonly<Record<string, string | null | undefined>>;
-}>): Readonly<{ items: ReadonlyArray<SessionListIndexItem> }> {
-    const sectionsByKey = new Map(params.sections.map(section => [buildSessionOrganizationServerKey(
-        section.address.serverId, section.address.sectionId,
-    ), section]));
-    const members = new Map<string, SessionListIndexItem[]>();
-    const remainder: SessionListIndexItem[] = [];
-    let changed = params.sections.length > 0;
-    for (const item of params.source) {
-        if (item.type !== 'session') {
-            remainder.push(item);
-            continue;
-        }
-        const folderId = params.assignmentsBySessionKey[buildSessionFolderAssignmentKey(
-            item.serverId, item.sessionId, item.keyParts,
-        )] ?? null;
-        const annotated = (item.folderId ?? null) === folderId ? item : { ...item, folderId };
-        const section = folderId && item.serverId ? sectionsByKey.get(buildSessionOrganizationServerKey(item.serverId, folderId)) : undefined;
-        if (!section) {
-            remainder.push(annotated);
-            changed ||= annotated !== item;
-            continue;
-        }
-        const groupKey = buildSessionSectionGroupKey(section.address);
-        const rows = members.get(groupKey) ?? [];
-        rows.push({ ...annotated, groupKey, groupKind: 'folder', folderDepth: 1 });
-        members.set(groupKey, rows);
-        changed = true;
-    }
-    if (!changed) return { items: params.source };
-    const items: SessionListIndexItem[] = [];
-    for (const section of params.sections) {
-        const groupKey = buildSessionSectionGroupKey(section.address);
-        items.push({ type: 'header', headerKind: 'folder', groupKey,
-            serverId: section.address.serverId, folderId: section.address.sectionId, folderDepth: 0,
-            title: section.display.status === 'available' ? section.display.value.name : '',
-            displayState: section.display.status === 'available'
-                ? { status: 'available', value: section.display.value.name } : section.display,
-        });
-        items.push(...(members.get(groupKey) ?? []));
-    }
-    items.push(...remainder);
-    return { items };
 }
 
 /** A state label when private display is unavailable, never a replacement stored name. */
@@ -126,85 +92,67 @@ export function resolveSessionSectionDisplayTitle(display: SessionSection['displ
     return display.reason === 'account_key_unavailable' ? t('sessionsList.lockedSection') : t('sessionsList.unavailableSection');
 }
 
-/** One label projection for every controlled section chooser, including legacy disambiguation. */
-export function resolveSessionSectionChoiceLabel(section: SessionSection, options: Readonly<{
-    unavailableLabel: string;
-    /** Already-held, opened display metadata only. A null value explicitly means unavailable. */
-    workspaceDisplayByKey?: Readonly<Record<string, string | null>>;
-}>): Readonly<{ title: string; contextLabel: string | null; choiceLabel: string }> {
+export function resolveSessionSectionChoiceLabel(
+    section: SessionSection,
+    _options?: Readonly<{ unavailableLabel: string; workspaceDisplayByKey?: Readonly<Record<string, string | null>> }>,
+): Readonly<{ title: string; contextLabel: null; choiceLabel: string }> {
     const title = resolveSessionSectionDisplayTitle(section.display);
-    const context: string[] = [];
-    const legacy = section.legacyContext;
-    if (legacy?.workspace) {
-        const key = buildSessionFolderWorkspaceRefKey(legacy.workspace);
-        const held = options.workspaceDisplayByKey;
-        const label = held && Object.prototype.hasOwnProperty.call(held, key)
-            ? held[key]?.trim() || options.unavailableLabel
-            : legacy.workspace.t === 'workspaceScope'
-                ? formatSessionPath(legacy.workspace.rootPath)
-                : options.unavailableLabel;
-        context.push(label);
-    }
-    if (legacy?.ancestors.length) {
-        context.push(legacy.ancestors.map(ancestor => ancestor.display
-            ? resolveSessionSectionDisplayTitle(ancestor.display) : t('sessionsList.unavailableSection')).join(' / '));
-    }
-    const contextLabel = context.length ? context.join(' · ') : null;
-    return { title, contextLabel, choiceLabel: contextLabel ? `${title} — ${contextLabel}` : title };
+    return { title, contextLabel: null, choiceLabel: title };
 }
 
-/**
- * Labels for one chooser's choices, keyed by section id: a section is named plainly, and gains its legacy
- * context only where another choice shares its name (the disambiguation P5 asks for, not a suffix on every row).
- */
 export function resolveSessionSectionChoiceLabels(
     sections: readonly SessionSection[],
-    options: Parameters<typeof resolveSessionSectionChoiceLabel>[1],
+    _options?: Parameters<typeof resolveSessionSectionChoiceLabel>[1],
 ): ReadonlyMap<string, string> {
-    const resolved = sections.map(section => [section.address.sectionId, resolveSessionSectionChoiceLabel(section, options)] as const);
-    const nameKey = (title: string) => title.trim().toLocaleLowerCase();
-    const counts = new Map<string, number>();
-    for (const [, label] of resolved) counts.set(nameKey(label.title), (counts.get(nameKey(label.title)) ?? 0) + 1);
-    return new Map(resolved.map(([sectionId, label]) => [sectionId,
-        (counts.get(nameKey(label.title)) ?? 0) > 1 ? label.choiceLabel : label.title]));
+    return new Map(sections.map(section => [section.address.sectionId, resolveSessionSectionDisplayTitle(section.display)]));
 }
 
-/** Product projection of the incumbent opened folder records, with no workspace eligibility rule. */
+export type SessionFolderPickerRow = Readonly<{
+    section: SessionSection;
+    folderId: string;
+    title: string;
+    depth: number;
+}>;
+
+/** Ordered filing destinations for one Home. A Project branch is offered only in that Project. */
+export function projectSessionFolderPickerRows(
+    sections: readonly SessionSection[],
+    serverId: string,
+    project: SessionFolderProjectFactsV1 = {},
+    options: Readonly<{ includeLocked?: boolean; includeAllProjects?: boolean }> = {},
+): readonly SessionFolderPickerRow[] {
+    const folders = sections.flatMap(section => {
+        if (section.address.serverId !== serverId || (!options.includeLocked && section.projectLockedReason)) return [];
+        const workspace = section.project ?? null;
+        if (!options.includeAllProjects && !sessionFolderProjectAcceptsSessionV1(workspace, project)) return [];
+        return [{ section, id: section.address.sectionId, name: resolveSessionSectionDisplayTitle(section.display),
+            parentId: section.parentId ?? null, workspace, sortKey: section.sortKey ?? undefined }];
+    });
+    const rows: SessionFolderPickerRow[] = [];
+    const append = (node: SessionFolderTreeNode<(typeof folders)[number]>) => {
+        if (options.includeLocked || node.section.display.status === 'available') {
+            rows.push({ section: node.section, folderId: node.id, title: node.name, depth: node.depth });
+        }
+        node.children.forEach(append);
+    };
+    buildSessionFolderTreeFromFilteredFolders(folders).rootNodes.forEach(append);
+    return rows;
+}
+
+/** The one opened folder projection shared by list, workflow and composer consumers. */
 export function projectSessionOrganizationSections(
     serverId: string,
     projection: Pick<SessionOrganizationProjection, 'foldersById'>,
 ): SessionSection[] {
-    const folders = Object.values(projection.foldersById).filter(folder => folder.archivedAt === null);
-    const sectionsById = new Map(folders.map(folder => [folder.folderId, projectSessionSectionV1(folder)]));
-    return folders.map(folder => {
-        const section = sectionsById.get(folder.folderId)!;
-        const ancestors: Array<SessionSectionLegacyContext['ancestors'][number]> = [];
-        const visited = new Set([folder.folderId]);
-        let parentId = folder.parentFolderId;
-        // Legacy parent graphs may be partial. Do not recover an unavailable parent's name
-        // from its raw envelope or walk a retained cycle indefinitely.
-        while (parentId && !visited.has(parentId)) {
-            visited.add(parentId);
-            const parent = sectionsById.get(parentId);
-            ancestors.push({ address: { serverId, sectionId: parentId }, display: parent?.displayState ?? null });
-            if (!parent) break;
-            parentId = projection.foldersById[parentId]?.parentFolderId ?? null;
-        }
-        ancestors.reverse();
-        const value = section.displayState.status === 'available' && folder.displayState.status === 'available'
-            ? folder.displayState.value ?? (folder.display?.t === 'plain' ? folder.display.v : null) : null;
-        const workspace = normalizeSessionFolderWorkspaceRef(value && typeof value === 'object' && !Array.isArray(value)
-            && 'workspace' in value ? value.workspace : null);
-        return {
+    const folders = projectSessionOrganizationFolderTreeV1(Object.values(projection.foldersById));
+    return [...folders.values()].sort(compareSessionSectionOrderV1).map(section => ({
             address: { serverId, sectionId: section.sectionId },
             display: section.displayState,
+            parentId: section.parentId,
+            project: section.project,
+            ...(section.projectLockedReason ? { projectLockedReason: section.projectLockedReason } : {}),
             sortKey: section.sortKey,
-            ...(ancestors.length > 0 || workspace ? { legacyContext: { ancestors, workspace } } : {}),
-        };
-    }).sort((left, right) => compareSessionSectionOrderV1(
-        { sectionId: left.address.sectionId, sortKey: left.sortKey },
-        { sectionId: right.address.sectionId, sortKey: right.sortKey },
-    ));
+    }));
 }
 
 /** Assignment membership ignores loaded bodies/tree placement; coverage is carried separately. */
@@ -222,4 +170,39 @@ export function projectSessionSectionMembership(
         (membership[key] ??= []).push(buildSessionOrganizationSessionKey(serverId, sessionId));
     }
     return membership;
+}
+
+/** Count each folder's attached Sessions once, then roll up the same counts to its ancestors. */
+export function projectSessionFolderSubtreeMembership(
+    sections: readonly SessionSection[],
+    memberKeysByFolder: Readonly<Record<string, readonly string[]>>,
+    groupsWithVisibleMembers?: ReadonlySet<string>,
+): ReadonlyMap<string, Readonly<{ count: number; hasVisibleMembers: boolean }>> {
+    const childrenByGroup = new Map<string, SessionSection[]>();
+    for (const section of sections) {
+        if (!section.parentId) continue;
+        const parentGroup = buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId });
+        const children = childrenByGroup.get(parentGroup);
+        if (children) children.push(section);
+        else childrenByGroup.set(parentGroup, [section]);
+    }
+    const memberships = new Map<string, { count: number; hasVisibleMembers: boolean }>();
+    const resolve = ({ address }: SessionSection): { count: number; hasVisibleMembers: boolean } => {
+        const groupKey = buildSessionSectionGroupKey(address);
+        const cached = memberships.get(groupKey);
+        if (cached) return cached;
+        const membership = {
+            count: memberKeysByFolder[buildSessionOrganizationServerKey(address.serverId, address.sectionId)]?.length ?? 0,
+            hasVisibleMembers: groupsWithVisibleMembers?.has(groupKey) ?? false,
+        };
+        memberships.set(groupKey, membership);
+        for (const child of childrenByGroup.get(groupKey) ?? []) {
+            const descendant = resolve(child);
+            membership.count += descendant.count;
+            membership.hasVisibleMembers ||= descendant.hasVisibleMembers;
+        }
+        return membership;
+    };
+    sections.forEach(resolve);
+    return memberships;
 }

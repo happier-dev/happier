@@ -1,6 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { generateKeyBetween } from 'fractional-indexing';
+import { SessionFolderWorkspaceRefV1Schema, SessionFolderWorkspaceRefV1StoredSchema, type SessionFolderWorkspaceRefV1 } from '../folders/folderSettings.js';
+import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
+import type { QualifiedProjectKeyV1 } from '../../workspaces/workspaceRefV1.js';
+import { readSessionDirectoryKind } from '../metadata/sessionDirectoryV1.js';
+import { resolveSessionWorkspaceRootForMachine } from '../metadata/sessionWorkspaceLocationV1.js';
 
 import {
   SESSION_ORGANIZATION_MAX_ID_LENGTH,
@@ -43,6 +48,8 @@ export type SessionSectionDisplayStateV1 = z.infer<typeof SessionSectionDisplayS
 
 export const SessionSectionV1Schema = lazyZodSchema(() => z.strictObject({
   sectionId: SessionOrganizationFolderIdSchema,
+  parentId: z.nullable(SessionOrganizationFolderIdSchema),
+  project: z.nullable(SessionFolderWorkspaceRefV1Schema),
   displayState: SessionSectionDisplayStateV1Schema,
   sortKey: z.nullable(SessionOrganizationSortKeySchema),
 }));
@@ -108,12 +115,122 @@ export function readSessionSectionDisplayV1(
 
 export function projectSessionSectionV1(folder: Readonly<{
   folderId: string;
+  parentFolderId: string | null;
   sortKey: string | null;
   displayState: SessionOrganizationOpenedDisplayStateV1;
   display?: z.infer<typeof SessionOrganizationContentEnvelopeSchema> | null;
 }>): SessionSectionV1 {
-  return { sectionId: folder.folderId, sortKey: folder.sortKey,
+  return { sectionId: folder.folderId, parentId: folder.parentFolderId, project: readSessionOrganizationFolderProject(folder),
+    sortKey: folder.sortKey,
     displayState: readSessionSectionDisplayV1(folder.displayState, folder.display) };
+}
+
+/** Resolve the effective scope from the root, while keeping every folder addressable. */
+export function projectSessionOrganizationFolderTreeV1(
+  folders: readonly (Parameters<typeof projectSessionSectionV1>[0] & Readonly<{ archivedAt: number | null }>)[],
+): ReadonlyMap<string, SessionSectionV1 & Readonly<{ projectLockedReason: SessionOrganizationLockedReasonV1 | null }>> {
+  const rows = new Map(folders.filter(folder => folder.archivedAt === null).map(folder => [folder.folderId, {
+    ...projectSessionSectionV1(folder),
+    projectLockedReason: folder.displayState.status === 'locked' ? folder.displayState.reason : null,
+  }]));
+  type TreeRow = NonNullable<ReturnType<typeof rows.get>>;
+  const projected = new Map<string, TreeRow>();
+  const resolve = (row: TreeRow, seen: Set<string>): TreeRow => {
+    const cached = projected.get(row.sectionId);
+    if (cached) return cached;
+    const parent = row.parentId ? rows.get(row.parentId) : undefined;
+    seen.add(row.sectionId);
+    const root = parent && !seen.has(parent.sectionId) ? resolve(parent, seen) : null;
+    const value = root
+      ? { ...row, project: root.project, projectLockedReason: root.projectLockedReason }
+      : { ...row, parentId: null };
+    projected.set(row.sectionId, value);
+    return value;
+  };
+  for (const row of rows.values()) resolve(row, new Set());
+  return projected;
+}
+
+export type SessionFolderProjectFactsV1 = Readonly<{
+  projectKey?: QualifiedProjectKeyV1 | null;
+  workspace?: SessionFolderWorkspaceRefV1 | null;
+  workspaceId?: string | null;
+  serverId?: string;
+}>;
+
+/** Filing does not change the Session's Project or execution checkout. */
+export function sessionFolderProjectAcceptsSessionV1(
+  folder: SessionFolderWorkspaceRefV1 | null,
+  session: SessionFolderProjectFactsV1,
+  folderProject?: QualifiedProjectKeyV1 | null,
+): boolean {
+  if (!folder && !folderProject) return true;
+  if (folderProject && session.projectKey) return folderProject.serverId === session.projectKey.serverId
+    && folderProject.projectKey === session.projectKey.projectKey;
+  if (!folder) return false;
+  if (folder.t === 'workspaceRef') {
+    const serverId = session.projectKey?.serverId ?? session.serverId ?? session.workspace?.serverId;
+    if (folder.serverId !== serverId) return false;
+    return folder.workspaceRefId === session.projectKey?.projectKey || folder.workspaceRefId === session.workspaceId
+      || (session.workspace?.t === 'workspaceRef' && folder.workspaceRefId === session.workspace.workspaceRefId);
+  }
+  const workspace = session.workspace;
+  if (!workspace || workspace.serverId !== folder.serverId || workspace.t !== folder.t) return false;
+  if (folder.t === 'managedSessions') return workspace.t === 'managedSessions' && workspace.machineId === folder.machineId;
+  const root = normalizeWorkspaceRootPathV1(folder.rootPath);
+  return root !== null && workspace.t === 'workspaceScope' && workspace.machineId === folder.machineId
+    && normalizeWorkspaceRootPathV1(workspace.rootPath) === root;
+}
+
+export function readSessionFolderProjectFactsV1(input: Readonly<{
+  serverId: string;
+  projectKey?: string | null;
+  workspaceId?: string | null;
+  metadata?: unknown;
+}>): SessionFolderProjectFactsV1 {
+  const { serverId, projectKey, metadata } = input;
+  const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  const workspaceId = input.workspaceId ?? ('workspaceId' in record && typeof record.workspaceId === 'string'
+    ? record.workspaceId : null);
+  const machineId = 'machineId' in record && typeof record.machineId === 'string' ? record.machineId.trim() : null;
+  const rootPath = 'path' in record && typeof record.path === 'string' && machineId
+    ? normalizeWorkspaceRootPathV1(resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath: record.path }).machinePath)
+    : null;
+  const workspace = machineId && readSessionDirectoryKind(metadata) === 'managed'
+    ? { t: 'managedSessions' as const, serverId, machineId }
+    : rootPath && machineId ? { t: 'workspaceScope' as const, serverId, machineId, rootPath }
+      : workspaceId ? { t: 'workspaceRef' as const, serverId, workspaceRefId: workspaceId } : null;
+  return { serverId, projectKey: projectKey ? { serverId, projectKey } : null, workspaceId, workspace };
+}
+
+export function readSessionOrganizationFolderProject(folder: Readonly<{
+  displayState: SessionOrganizationOpenedDisplayStateV1;
+  display?: z.infer<typeof SessionOrganizationContentEnvelopeSchema> | null;
+}>): z.infer<typeof SessionFolderWorkspaceRefV1Schema> | null {
+  if (folder.displayState.status !== 'available') return null;
+  const value = folder.displayState.value ?? (folder.display?.t === 'plain' ? folder.display.v : null);
+  if (!value || typeof value !== 'object' || !('workspace' in value)) return null;
+  const parsed = SessionFolderWorkspaceRefV1StoredSchema.safeParse(value.workspace);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The stored tree can contain unloaded Sessions. Walk definitions, then look up only these assignments. */
+export function collectSessionOrganizationFolderSubtreeIds(
+  folders: readonly Readonly<{ folderId: string; parentFolderId: string | null; archivedAt: number | null }>[],
+  rootId: string,
+): ReadonlySet<string> {
+  const children = new Map<string, string[]>();
+  for (const folder of folders) {
+    if (folder.archivedAt !== null || !folder.parentFolderId) continue;
+    const siblings = children.get(folder.parentFolderId);
+    if (siblings) siblings.push(folder.folderId);
+    else children.set(folder.parentFolderId, [folder.folderId]);
+  }
+  const ids = new Set([rootId]);
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) ids.add(child);
+  }
+  return ids;
 }
 
 export const SessionOrganizationFolderSchema = lazyZodSchema(() => z.strictObject({

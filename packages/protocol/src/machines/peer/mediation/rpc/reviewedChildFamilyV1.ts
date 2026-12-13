@@ -8,7 +8,7 @@ import { computeActionInputApprovalDigestV1 } from '../../../../actions/decision
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
 import { MachineVitalsGetInputV1Schema } from '../../../vitals/machineVitalsRpcV1.js';
 import { readProjectSetupSetChildRpcEffectV1 } from '../../../../actions/projectActionIdsV1.js';
-import { isSessionStopChildRootV1 } from '../../../../actions/sessionSectionArchive.js';
+import { isSessionStopChildRootV1 } from '../../../../actions/sessionFolderArchive.js';
 import {
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   deploymentChildEffectActionIdForRootV1,

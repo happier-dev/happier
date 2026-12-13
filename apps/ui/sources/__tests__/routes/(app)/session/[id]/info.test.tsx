@@ -2067,7 +2067,7 @@ describe('/session/[id]/info', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('refuses a foreign Home Section at the mounted Section chooser public session.section.set boundary and leaves exact Home readback unfiled', async () => {
+    it('refuses a foreign Home Section at the mounted Section chooser public session.folder.set boundary and leaves exact Home readback unfiled', async () => {
         mockServerId = 'server-1';
         sessionFoldersFeatureEnabled = true;
         mockSession = createSessionFixture({ id: 'session-1', active: false });
