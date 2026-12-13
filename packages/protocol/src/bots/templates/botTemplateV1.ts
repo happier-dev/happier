@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
 import { MachineRecipeReferenceV1Schema } from '../../machines/setup/machineRecipeReferenceV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
 import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
@@ -80,6 +81,7 @@ const identity = lazyZodSchema(() => z.strictObject({ name: text(), description:
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), instructions: z.strictObject({ markdown: z.string() }),
+  toolCalls: z.optional(TranscriptToolCallsSchema),
   memoryRules: z.array(BotTemplateMemoryRuleV1Schema), skills: z.array(BotTemplateSkillV1Schema),
   needs: z.strictObject({ software: z.array(BotTemplateSoftwareNeedV1Schema),
     connectedAccounts: z.array(BotTemplateAccountNeedV1Schema), mcpServers: z.array(BotTemplateMcpNeedV1Schema),

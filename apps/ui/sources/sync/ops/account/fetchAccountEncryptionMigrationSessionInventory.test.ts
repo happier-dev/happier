@@ -94,7 +94,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
                 hasNext: false, nextCursor: null })),
         });
         expect(rows[0]?.ownerMetadata).toEqual({ t: 'plain', v: { v: 1, work: {
-            bot: { kind: 'bot' }, createdAsBot: true, viewPreferences: { showToolCalls: false },
+            bot: { kind: 'bot' }, createdAsBot: true, viewPreferences: { toolCalls: 'grouped' },
         } } });
     });
     it('observes retained Session modes before layout and ownership filtering, including archived Sessions', async () => {

@@ -51,7 +51,7 @@ describe('portable Session and connected-account preferences', () => {
     expect(mutation).toEqual({ [key]: value });
     const after = accountSettingsParse({ ...before, ...mutation });
     expect(readBuiltInAccountSettingValueV1(declaration, after)).toEqual(value);
-    expect(after.transcriptShowToolCalls).toBe(false);
+    expect(after.transcriptToolCalls).toBe('grouped');
     expect(buildBuiltInAccountSettingMutationV1(declaration, before, false)).toBeNull();
   });
 

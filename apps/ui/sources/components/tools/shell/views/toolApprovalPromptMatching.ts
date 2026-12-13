@@ -9,6 +9,7 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { inferToolHeaderName } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 
 function canonicalizeForJson(value: unknown, seen?: Set<object>): unknown {
     if (!value || typeof value !== 'object') return value;
@@ -454,6 +455,20 @@ export function selectMatchingToolApprovalRequests(params: ToolApprovalMatch & R
     if (sameRequests(previous, result)) return previous!;
     index.selections.set(key, result);
     return result;
+}
+
+/** Whether hiding a tool would hide a pending approval attached to its row or Script child. */
+export function toolCallHasOpenApproval(params: Omit<ToolApprovalMatch, 'normalizedToolName'> & Readonly<{ requests: Requests }>): boolean {
+    const tool = normalizeToolCallCached(params.tool);
+    const { normalizedToolName } = inferToolHeaderName(tool);
+    if (selectMatchingToolApprovalRequests({ ...params, tool, normalizedToolName })
+        .some(({ approval }) => approval.status === 'open')) return true;
+    return normalizedToolName === 'Script' && selectScriptChildApprovalRequest({
+        requests: params.requests,
+        sessionId: params.sessionId,
+        messageId: params.messageId,
+        parentToolCallId: tool.id,
+    })?.approval.status === 'open';
 }
 
 /** Narrow the list/turn/group's props before they reach memoized message and tool rows. */

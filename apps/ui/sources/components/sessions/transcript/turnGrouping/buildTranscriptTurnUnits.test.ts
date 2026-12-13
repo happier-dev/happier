@@ -88,6 +88,47 @@ function collapsedAlways(): boolean {
     return false;
 }
 
+describe('Hidden tool calls', () => {
+    it('keeps actionable requests and reveals grouped steps for only the selected turn', () => {
+        const approval = toolMessage('approval', 3, 3);
+        approval.tool.permission = { id: 'permission-1', status: 'pending' };
+        const messages = [
+            userMessage('first', 1, 1),
+            toolMessage('read', 2, 2),
+            approval,
+            agentMessage('answer', 4, 4),
+            userMessage('second', 5, 5),
+            toolMessage('search', 6, 6),
+        ];
+        const messagesById = indexMessages(messages);
+        const { turns } = buildTranscriptTurnsCached({
+            cache: null,
+            messageIdsOldestFirst: messages.map(({ id }) => id),
+            messagesById,
+            groupToolCalls: true,
+            toolCallsGroupStrategy: 'consecutive_tools',
+        });
+        const input = {
+            items: turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: collapsedAlways,
+            collapsedPreviewCount: 0,
+            toolCalls: 'hidden' as const,
+        };
+        expect(buildTranscriptTurnUnits(input).map(({ id }) => id)).toEqual([
+            'msg:first', 'msg:approval', 'msg:answer', 'msg:second',
+        ]);
+        const disclosedInput = {
+            ...input,
+            shownToolStepsTurnIds: new Set([turns[0]!.id]),
+        };
+        const disclosed = buildTranscriptTurnUnits(disclosedInput);
+        expect(disclosed.filter((row) => row.kind === 'tool-group-header').map((row) => row.toolMessageIds))
+            .toEqual([['read']]);
+        expect(disclosed.some(({ id }) => id === 'msg:approval')).toBe(true);
+    });
+});
+
 describe('buildTranscriptTurnUnits', () => {
     it('keeps a workflow invocation and its reply together for row-local quiet-turn disclosure', () => {
         const user = { ...userMessage('habit', 1, 1), meta: { happierProvenanceV1: {
@@ -105,6 +146,15 @@ describe('buildTranscriptTurnUnits', () => {
             anchor: { itemId: 'msg:reply', messageId: 'reply', seq: 3 } })).toBe(0);
         expect(resolveTranscriptViewportAnchorIndex({ items: result,
             anchor: { itemId: 'msg:habit-tool', messageId: 'habit-tool', seq: 2 } })).toBe(0);
+
+        const hidden = buildTranscriptTurnUnits({
+            items: [item], getMessageById: lookupIn(messagesById), isGroupExpanded: collapsedAlways,
+            collapsedPreviewCount: 0, quietWorkflowTurnIds: new Set(['turn:habit']), toolCalls: 'hidden',
+        });
+        expect(hidden).toEqual([{
+            ...item, turn: { ...item.turn, content: [{ kind: 'message', messageId: 'reply' }] },
+            toolStepsMessageId: 'habit',
+        }]);
     });
 
     it('keeps pending user actions outside folded turns in chronological order', () => {

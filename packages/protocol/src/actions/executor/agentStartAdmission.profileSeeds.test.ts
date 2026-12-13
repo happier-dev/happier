@@ -61,7 +61,7 @@ describe('Profile seeds at new Session admission', () => {
   });
 
   it.each(['user', 'inherited', 'role', 'fresh'] as const)('adds the final Profile seeds once and keeps explicit exclusions (%s)', async caller => {
-    const profile = { v: 2, id: 'seed-profile', name: 'Seed Profile', createdAt: 1, updatedAt: 1 };
+    const profile = { v: 2, id: 'seed-profile', name: 'Seed Profile', createdAt: 1, updatedAt: 1, toolCalls: 'hidden' };
     let record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
       enabled: true, promptStack: [], secretBindings: {}, skillSeeds: ['lint', 'review'] });
     let catalogReads = 0;
@@ -78,7 +78,7 @@ describe('Profile seeds at new Session admission', () => {
     } });
     const input = { creationKey: 'seed-session', executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      profileId: profile.id, capabilitySelection: { skills: {
+      profileId: profile.id, ...(caller === 'fresh' ? { initialToolCalls: 'shown' } : {}), capabilitySelection: { skills: {
       v: 1, forceIncludeSkillIds: ['custom'], forceExcludeSkillIds: ['lint'], excludeNativeSkillNames: ['native'] },
       mcp: { v: 1, forceIncludeServerIds: [], forceExcludeServerIds: ['server'] } } };
     const agentCaller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
@@ -106,6 +106,7 @@ describe('Profile seeds at new Session admission', () => {
     expect(spawned).toMatchObject({ capabilitySelection: { skills: {
       forceIncludeSkillIds: ['custom', caller === 'fresh' ? 'format' : 'review'], forceExcludeSkillIds: ['lint'], excludeNativeSkillNames: ['native'],
     }, mcp: input.capabilitySelection.mcp } });
+    expect(spawned?.admittedInput?.initialToolCalls).toBe(caller === 'fresh' ? 'shown' : 'hidden');
     if (!admitted.ok) throw new Error('Expected admission');
     expect(SessionCapabilitySelectionAuthoringV1Schema.safeParse(spawned?.capabilitySelection).success).toBe(true);
     // One actual Account catalog read supplies the final seeds; an early probe

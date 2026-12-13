@@ -107,7 +107,7 @@ import {
   SESSION_ACTION_RENAME_ID,
   SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
   SESSION_ACTION_RESUME_ID,
-  SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
+  SESSION_ACTION_TOOL_CALLS_MENU_ID,
   resolveManualReadStateFromSessionActionId,
 } from '@/components/sessions/actions/sessionActionIds';
 import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
@@ -166,6 +166,7 @@ import {
   type SessionHeaderMenuGroup,
 } from './sessionHeaderMenuGroups';
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
+import { readSessionToolCallsMenuChoice } from './sessionToolCallsMenuState';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { useOpenSessionSimulatorPreview } from '@/components/sessions/simulator/useOpenSessionSimulatorPreview';
 import { NO_SESSION_HEADER_TASK_LINKS, SESSION_HEADER_TASK_MENU_ID_PREFIX, useSessionHeaderTaskLinks } from '@/components/sessions/shell/view/SessionHeaderTaskLinks';
@@ -677,7 +678,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       projection: daemonMergedProjection.inputs?.pluginProjectionV2,
     });
   }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.phase, externalSessionLink]);
-  const accountShowToolCalls = useSetting('transcriptShowToolCalls');
+  const accountToolCalls = useSetting('transcriptToolCalls');
   // How much of each turn this device's transcript shows (#996): the first row of the menu, one tap away.
   const transcriptDensityChoice = useTranscriptDensityChoice();
   // Rows mount on first open and stay: later opens list the Tasks at once, as the chip form would. Only a
@@ -804,11 +805,11 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         actionId,
         target: sessionActionTarget,
         iconColor: theme.colors.chrome.header.foreground,
-        accountShowToolCalls,
+        accountToolCalls,
         archivePending,
       });
       if (item) push(getSessionActionMetadata(actionId)?.group ?? 'session', item);
-      if (item && actionId === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID) pushDensity();
+      if (item && actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) pushDensity();
     }
     if (!densityPushed) pushDensity();
 
@@ -934,7 +935,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     sessionServerId,
     reachableMachineId,
     sessionActionTarget,
-    accountShowToolCalls,
+    accountToolCalls,
     transcriptDensityChoice.preference,
     transcriptDensityChoice.autoDensity,
     workspaceOpen.presentationItems,
@@ -1121,6 +1122,11 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       target: sessionActionTarget,
       surface: 'sessionHeader',
     }));
+    const toolCallsChoice = readSessionToolCallsMenuChoice(actionId);
+    if (toolCallsChoice && handledSessionActionIds.has(SESSION_ACTION_TOOL_CALLS_MENU_ID)) {
+      return executeSessionAction({ actionId: SESSION_ACTION_TOOL_CALLS_MENU_ID, target: sessionActionTarget,
+        input: { toolCalls: toolCallsChoice.toolCalls } }).catch(handleActionError);
+    }
     if (manualReadState || handledSessionActionIds.has(actionId)) {
       return (async () => {
         try {

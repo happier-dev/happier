@@ -97,6 +97,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const postBirthNeeds = projectBotTemplatePostBirthNeedsV1(content.needs, content.pausedWorkflows);
     const spawnInput = SessionSpawnNewActionInputV2Schema.parse({ ...creationSelection,
       ...(initialTriggers.length ? { initialTriggers } : {}),
+      ...(content.toolCalls === undefined ? {} : { initialToolCalls: content.toolCalls }),
       ...(setup.connectedServices ? { connectedServices: setup.connectedServices } : {}),
       title: input.name ?? content.identity.name,
       identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });

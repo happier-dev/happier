@@ -79,6 +79,7 @@ export type SessionSpawnNewInputV2 = {
         reviewComments?: ActionDtoShape_9f1193c6719b985d;
     };
     initialTriggers?: ActionDtoShape_25414116d6bb1733;
+    initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
     initialAccess?: ActionDtoShape_b7855f48544cb6c4;
     manager?: undefined | {
         sessionId: string;
@@ -157,6 +158,7 @@ export type SessionServerStartSpawnDraftV1 = {
     discussionParticipant?: ActionDtoShape_5e01244afb866c77;
     promptStack?: ActionDtoShape_455403265fc74056;
     initialTriggers?: ActionDtoShape_25414116d6bb1733;
+    initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
     initialAccess?: ActionDtoShape_b7855f48544cb6c4;
     agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;

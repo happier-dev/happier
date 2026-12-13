@@ -35,7 +35,7 @@ describe('Transcript preferences through Actions', () => {
     it('refuses disabled UI settings writes and accepts them after explicit waiver', async () => {
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://visual-settings.test', accountId: 'alice' });
-        let saved: Record<string, unknown> = { agentHtmlNetworkPolicy: 'allowed', transcriptShowToolCalls: false, transcriptShowTurnDuration: true,
+        let saved: Record<string, unknown> = { agentHtmlNetworkPolicy: 'allowed', transcriptToolCalls: 'grouped', transcriptShowTurnDuration: true,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } };
         let version = 1;
         const writes: unknown[] = [];
@@ -82,7 +82,7 @@ describe('Transcript preferences through Actions', () => {
         await screen.pressByTestIdAsync(hideSuggestedRepliesId);
         await vi.waitFor(() => expect(saved.transcriptHideSuggestedRepliesAfterReply).toBe(false));
         expect(settingsParse(saved).transcriptHideSuggestedRepliesAfterReply).toBe(false);
-        expect(saved.transcriptShowToolCalls).toBe(false);
+        expect(saved.transcriptToolCalls).toBe('grouped');
         // GIF consent sits with the other external-content choice and writes through the same Settings Action.
         const askBeforeGifsId = 'settings-session-transcript-ask-before-gifs';
         expect(storage.getState().settings.askBeforeLoadingExternalGifs).toBe(false);

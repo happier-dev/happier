@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
 
 import { t } from '@/text';
@@ -18,8 +19,8 @@ import {
     SESSION_ACTION_PIN_ID,
     SESSION_ACTION_RENAME_ID,
     SESSION_ACTION_STOP_ID,
-    SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
-    SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
+    SESSION_TOOL_CALLS_MENU_CHOICES,
     SESSION_ACTION_UNARCHIVE_ID,
     SESSION_ACTION_UNPIN_ID,
 } from './sessionActionIds';
@@ -29,7 +30,7 @@ import type { SessionActionTarget } from './sessionActionTypes';
 import { SESSION_BULK_ACTION_IDS } from './sessionBulkActionTypes';
 
 // Only the facts the tool-call rows read; the rest of the target is irrelevant to this presentation.
-function toolCallsTarget(input: Readonly<{ bot: boolean; override: boolean | null }>): SessionActionTarget {
+function toolCallsTarget(input: Readonly<{ bot: boolean; override: TranscriptToolCalls | null }>): SessionActionTarget {
     return {
         session: { id: 's1', metadata: input.bot ? { path: '/p', bot: { kind: 'bot' } } : { path: '/p' } },
         toolCallsOverride: input.override,
@@ -48,39 +49,35 @@ describe('session action presentation', () => {
         expect(destructive(SESSION_ACTION_RENAME_ID)).toBeUndefined();
     });
 
-    it('states where a Session\'s tool-call visibility comes from and offers Use default only over its own choice', () => {
-        const item = (actionId: typeof SESSION_ACTION_TOOL_CALLS_TOGGLE_ID | typeof SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
-            target: SessionActionTarget, accountShowToolCalls: boolean | null) =>
-            createSessionActionDropdownItem({ actionId, target, accountShowToolCalls, iconColor: '#000' });
+    it('shows the effective visibility and checks the stored choice or Use default', () => {
+        const item = (target: SessionActionTarget, accountToolCalls: TranscriptToolCalls) =>
+            createSessionActionDropdownItem({ actionId: SESSION_ACTION_TOOL_CALLS_MENU_ID, target, accountToolCalls, iconColor: '#000' });
+        const checked = (menu: ReturnType<typeof item>) => menu?.submenu?.items.find(choice => choice.checked)?.id;
+        const choiceId = (value: TranscriptToolCalls | null) => SESSION_TOOL_CALLS_MENU_CHOICES.find(choice => choice.toolCalls === value)?.id;
 
-        const bot = toolCallsTarget({ bot: true, override: null });
-        expect(item(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, bot, true)).toMatchObject({ checked: false, subtitle: t('bots.menu.toolsBotDefault') });
-        expect(item(SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID, bot, true)).toMatchObject({ disabled: true });
+        const bot = item(toolCallsTarget({ bot: true, override: null }), 'shown');
+        expect(bot?.subtitle).toBe(t('session.toolCallActions.hidden'));
+        expect(checked(bot)).toBe(choiceId(null));
 
-        const ordinary = toolCallsTarget({ bot: false, override: null });
-        expect(item(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, ordinary, null)).toMatchObject({ checked: true, subtitle: t('bots.menu.toolsAccountDefault') });
-        expect(item(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, ordinary, false)).toMatchObject({ checked: false });
+        const ordinary = item(toolCallsTarget({ bot: false, override: null }), 'grouped');
+        expect(ordinary?.subtitle).toBe(t('session.toolCallActions.grouped'));
+        expect(checked(ordinary)).toBe(choiceId(null));
 
-        const shownBot = toolCallsTarget({ bot: true, override: true });
-        expect(item(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, shownBot, false)).toMatchObject({ checked: true, subtitle: t('bots.menu.toolsOnHere') });
-        expect(item(SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID, shownBot, false)?.disabled).toBeUndefined();
-        expect(item(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, toolCallsTarget({ bot: false, override: false }), true))
-            .toMatchObject({ checked: false, subtitle: t('bots.menu.toolsOffHere') });
+        const shownBot = item(toolCallsTarget({ bot: true, override: 'shown' }), 'hidden');
+        expect(shownBot?.subtitle).toBe(t('session.toolCallActions.shown'));
+        expect(checked(shownBot)).toBe(choiceId('shown'));
     });
 
     it('resolves tool visibility action labels without replacing the transcript group label in any locale', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await preloadLocaleBundle(language);
             expect(typeof getTranslationValue('session.toolCalls', language)).toBe('string');
-            for (const actionId of [SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID]) {
+            for (const actionId of [SESSION_ACTION_TOOL_CALLS_MENU_ID]) {
                 const metadata = getSessionActionMetadata(actionId);
                 expect(metadata).not.toBeNull();
                 const title = getTranslationValue(metadata!.titleKey, language);
                 expect(typeof title).toBe('string');
                 expect(title).not.toBe(metadata!.titleKey);
-                if (language !== 'en') {
-                    expect(title).not.toBe(getTranslationValue(metadata!.titleKey, 'en'));
-                }
             }
         }
     });

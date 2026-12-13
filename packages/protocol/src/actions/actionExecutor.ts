@@ -7834,6 +7834,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!deps.sessionSpawnNew) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(admittedSpawnInput, deps, ctx);
           if (!profileAdmission.ok) return profileAdmission;
+          const initialToolCalls = admittedSpawnInput.initialToolCalls ?? profileAdmission.profileToolCalls;
           const spawnInput = profileAdmission.input;
           const permissionResolution = assertAgentPermission(ctx, spawnInput.permissionMode, undefined,
             ctx.sessionCreationDefaults?.defaultPermissionMode);
@@ -7856,7 +7857,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!spawnArgs) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
-          const args = { ...spawnArgs, admittedInput: admittedSpawnInput,
+          const args = { ...spawnArgs, admittedInput: initialToolCalls === undefined
+            ? admittedSpawnInput
+            : { ...admittedSpawnInput, initialToolCalls },
             executeSessionIsolationAcquire: (childInput: import('../machines/managed/actionsV1.js').ManagedAcquireInputV1, childContext: ActionExecutorContext) =>
               executeHostChild(MANAGED_ACQUIRE_ACTION_ID_V1, childInput, childContext),
             invokeAgentReadinessAction: (childId: SessionAgentReadinessActionIdV1, childInput: unknown) => {

@@ -61,6 +61,7 @@ export type SavedSecretSharingActionInputById = {
                             placement?: ActionDtoShape_750b8515a3bec0fc;
                             checkout?: 'ask' | 'create_worktree' | 'reuse_workspace' | undefined;
                             codingPromptBehaviorOverrides?: ActionDtoShape_8ad81deb5b2b06f7;
+                            toolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
                             extraEnvironmentVariables?: ActionDtoShape_bc4b9a9a8625dec8;
                             envVarRequirements?: ActionDtoShape_b1076b54ec5747e7;
                         };

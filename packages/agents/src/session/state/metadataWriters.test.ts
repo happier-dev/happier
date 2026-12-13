@@ -31,6 +31,15 @@ describe('metadataWriters', () => {
     }).work.memoryEnabled).toBe(false);
   });
 
+  it('writes the birth preference into private metadata using the mutable view binding', () => {
+    const metadata = metadataWriters.buildCommittedLaunchMetadata({ options: { initialToolCalls: 'hidden' } });
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'hidden' } } } });
+    expect(metadataWriters.applySessionStateUpdatesToMetadata(metadata, [{
+      fieldId: 'view.transcriptToolCalls', value: 'shown',
+    }])).toMatchObject({ work: { viewPreferences: { toolCalls: 'shown' } } });
+  });
+
   it('keeps the selected Team model source intact at Session birth', () => {
     const modelSelection = { v: 2 as const, updatedAt: 17, ref: { source: 'team_resource' as const,
       teamId: 'team-model-owner', resourceId: 'model-resource', expectedResourceRevision: 3,

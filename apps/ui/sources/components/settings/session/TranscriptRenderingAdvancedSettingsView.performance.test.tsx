@@ -38,11 +38,10 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { Modal } = await import('@/modal');
-const { TRANSCRIPT_SETTINGS } = await import('./transcriptSettings');
 await import('./TranscriptSettingsView');
 
 beforeEach(async () => {
-    await account.restore({ machines: [], settings: { transcriptStreamingCoalesceEnabled: true, transcriptStreamingCoalesceWindowMs: 16, transcriptShowToolCalls: true } });
+    await account.restore({ machines: [], settings: { transcriptStreamingCoalesceEnabled: true, transcriptStreamingCoalesceWindowMs: 16, transcriptToolCalls: 'shown' } });
 });
 afterEach(async () => {
     standardCleanup();
@@ -77,10 +76,12 @@ describe('Transcript advanced settings (performance)', () => {
 
     it.each([
         { page: 'advanced', load: () => import('./TranscriptRenderingAdvancedSettingsView'),
-            key: 'transcriptStreamingCoalesceEnabled' as const, title: 'settingsSession.transcript.advanced.coalesceEnabledTitle' },
+            key: 'transcriptStreamingCoalesceEnabled' as const, before: true, after: false,
+            choose: (screen: Awaited<ReturnType<typeof renderSettingsView>>) => screen.pressRowByTitle('settingsSession.transcript.advanced.coalesceEnabledTitle') },
         { page: 'transcript', load: () => import('./TranscriptSettingsView'),
-            key: 'transcriptShowToolCalls' as const, title: TRANSCRIPT_SETTINGS.settings.showToolCalls.titleKey },
-    ])('shows why the $page toggle cannot apply until its credential binding resolves, then saves once', async ({ load, key, title }) => {
+            key: 'transcriptToolCalls' as const, before: 'shown', after: 'hidden',
+            choose: (screen: Awaited<ReturnType<typeof renderSettingsView>>) => screen.pressByTestId('settings-session-transcript-tool-calls-choice:hidden') },
+    ])('shows why the $page setting cannot apply until its credential binding resolves, then saves once', async ({ load, key, before, after, choose }) => {
         await resolveServerCredentialAccountScope(storage.getState().settingsScope!.serverId);
         const credentialsReady = createDeferred<void>();
         const credentialReadEntered = createDeferred<void>();
@@ -103,9 +104,9 @@ describe('Transcript advanced settings (performance)', () => {
             await act(async () => { await credentialReadEntered.promise; });
             vi.mocked(Modal.alert).mockClear();
             await act(async () => {
-                screen.pressRowByTitle(title);
+                choose(screen);
             });
-            expect(storage.getState().settings[key]).toBe(true);
+            expect(storage.getState().settings[key]).toBe(before);
             expect(account.home.requests.filter(request => request.path === '/v2/account/settings' && request.method === 'POST')).toHaveLength(0);
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settings.writeContextChanged'));
             expect(Modal.alert).toHaveBeenCalledTimes(1);
@@ -116,9 +117,9 @@ describe('Transcript advanced settings (performance)', () => {
                 await resolveServerCredentialAccountScope(storage.getState().settingsScope!.serverId);
             });
             await act(async () => {
-                screen.pressRowByTitle(title);
+                choose(screen);
             });
-            await vi.waitFor(() => expect(storage.getState().settings[key]).toBe(false));
+            await vi.waitFor(() => expect(storage.getState().settings[key]).toBe(after));
             expect(account.home.requests.filter(request => request.path === '/v2/account/settings' && request.method === 'POST')).toHaveLength(1);
         } finally {
             await act(async () => {

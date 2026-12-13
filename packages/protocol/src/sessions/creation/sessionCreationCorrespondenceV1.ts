@@ -21,6 +21,7 @@ import { SessionOrganizationPlacementV1Schema } from './sessionSpawnNewResultV1.
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
+import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedResourceDependencyV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
@@ -157,6 +158,7 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   transcriptStorage: SessionAuthoringSelectionFieldsV1.transcriptStorage,
   terminal: z.nullable(SessionAuthoringTerminalV1Schema),
   initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
+  initialToolCalls: z.optional(TranscriptToolCallsSchema),
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   agentSessionStartupInstructionsMarkerV1:
     z.nullable(AgentSessionStartupInstructionsMarkerV1Schema),

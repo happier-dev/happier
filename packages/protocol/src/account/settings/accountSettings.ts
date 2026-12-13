@@ -2,6 +2,7 @@ import { ActionToolExposureModeSchema, ActionToolExposureSchema, ActionToolExpos
 import type { SettingAnalyticsMetadata } from '../../settings/registry/settingDefinition.js';
 import { ScmGitIdentitySchema } from '../../scm/gitIdentity.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { migrateLegacyTranscriptToolCalls, TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
 import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, migrateAccountSettingsFeaturePreferences } from './featurePreferenceMigration.js';
 export { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, migrateAccountSettingsFeaturePreferences } from './featurePreferenceMigration.js';
 import { MAX_IDLE_COMPACTION_CACHE_WINDOW_MS } from './idleCompactionPreferences.js';
@@ -2071,7 +2072,7 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
         serializeCurrentProperties: buildOverrideCountSummaryProperties,
     }),
     transcriptGroupingMode: withAccountSettingAnalytics(accountPreference(z.enum(['linear', 'turns']), 'turns', 'transcript presentation'), trackAccountEnum),
-    transcriptShowToolCalls: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
+    transcriptToolCalls: withAccountSettingAnalytics(accountPreference(TranscriptToolCallsSchema, 'shown', 'transcript presentation'), trackAccountEnum),
     transcriptGroupToolCalls: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptTurnToolCallsGroupStrategy: withAccountSettingAnalytics(accountPreference(z.enum(['consecutive_tools', 'all_tools_in_turn', 'by_plan_step']), 'consecutive_tools', 'transcript presentation'), trackAccountEnum),
     transcriptToolCallsCollapsedPreviewCount: withAccountSettingAnalytics(accountPreference((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value): unknown => typeof value === 'number' && Number.isFinite(value)
@@ -2547,6 +2548,8 @@ export const AccountSettingsSchema: z.ZodMiniPipe<
     delete effective.providerSettingsV1;
     delete effective.connectedAccountServiceConfigurationsV1;
     delete effective.petsDesktopOverlayDefaultVisibilityMode;
+    effective.transcriptToolCalls ??= migrateLegacyTranscriptToolCalls(effective.transcriptShowToolCalls);
+    delete effective.transcriptShowToolCalls;
     return effective;
 }), z.looseObject(ACCOUNT_SETTING_ARTIFACTS.shape)));
 

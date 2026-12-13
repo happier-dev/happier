@@ -11,6 +11,7 @@ import { PluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOrigin
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { SessionOwnerMetadataV1, SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, SessionRolesV1, SessionCapabilitySelectionV1, AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
@@ -39,6 +40,7 @@ import {
 import { MODEL_OVERRIDE_KEY, MODEL_SELECTION_INTENT_KEY } from './bindings/metadataKeys.js';
 import { writeRuntimeDescriptorSessionState } from './bindings/runtimeDescriptor.js';
 import { summaryTextBinding } from './bindings/summaryText.js';
+import { writeTranscriptToolCallsViewPreferences } from './bindings/transcriptToolCalls.js';
 import { writeProviderSessionIdSessionState, type ProviderSessionIdMetadataKey } from './bindings/providerSessionId.js';
 import {
   clearSessionStateFieldFromMetadata,
@@ -407,6 +409,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
+  initialToolCalls?: TranscriptToolCalls;
   permissionMode?: SessionStateFieldWriteValue<'intent.permissionMode'>['permissionMode'];
   permissionModeUpdatedAt?: number;
   modelSelection?: SessionModelSelection;
@@ -430,7 +433,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
     metadata: TMetadata,
     facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
         attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
-        authoringOrigin?: PluginUiNewSessionSeedOriginV1;
+        authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls;
         accountSettings?: Readonly<Record<string, unknown>> }>,
 ): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & SessionIdentityAdditions
     & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
@@ -460,6 +463,9 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         ...(facts.workspaceWrites === undefined ? {} : { workspaceWrites: facts.workspaceWrites }),
         ...(facts.nativeSandbox === undefined ? {} : { nativeSandbox: facts.nativeSandbox }),
         work: { ...work,
+            ...(facts.initialToolCalls === undefined ? {} : {
+                viewPreferences: writeTranscriptToolCallsViewPreferences(work?.viewPreferences, facts.initialToolCalls),
+            }),
             ...(facts.authoringOrigin === undefined ? {} : { authoringOriginV1: PluginUiNewSessionSeedOriginV1Schema.parse(facts.authoringOrigin) }),
             ...(facts.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(facts.promptStack) }),
             memoryEnabled },
@@ -558,7 +564,10 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
             : applyModelIntentSessionMetadata(metadata, { v: 1, updatedAt: model.updatedAt, selection: model.ref });
     }
     return applySessionConfigOptionOverridesToMetadata(
-        applyInitialSessionCreationFactsToMetadata(metadata, { ...options, accountSettings: input.accountSettings }),
+        applyInitialSessionCreationFactsToMetadata(metadata, {
+            ...options, accountSettings: input.accountSettings,
+            initialToolCalls: options.sessionCreationCorrespondence?.recipe.initialToolCalls ?? options.initialToolCalls,
+        }),
         options.sessionConfigOptionOverrides
             ? (() => { const parsed = AcpConfigOptionOverridesV1Schema.safeParse(options.sessionConfigOptionOverrides); return parsed.success ? parsed.data : null; })() : null,
     );

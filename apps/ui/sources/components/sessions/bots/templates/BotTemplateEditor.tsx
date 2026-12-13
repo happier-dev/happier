@@ -18,6 +18,8 @@ import { buildBotTemplateEditorRoute } from './botTemplateEditorDestination';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -152,8 +154,24 @@ function EditorSections(props: LoadedProps) {
         <BotTemplateSkillsSection buffer={props.buffer} save={props.save} />
         <BotTemplateNeedsSection buffer={props.buffer} save={props.save} scope={props.scope} />
         <BotTemplateAgentSection buffer={props.buffer} save={props.save} />
+        <BotTemplateToolCalls buffer={props.buffer} save={props.save} />
         <TemplateField buffer={props.buffer} save={props.save} field="firstTask" />
     </>;
+}
+
+function BotTemplateToolCalls({ buffer, save }: Pick<LoadedProps, 'buffer' | 'save'>) {
+    const toolCalls = useBotTemplateEditorValue(buffer, (state) => state.draft.content.toolCalls);
+    return <SegmentedChoiceItem
+        title={t('session.toolCallActions.title')}
+        options={transcriptToolCallsOptionsWithDefault()}
+        value={toolCalls ?? 'default'}
+        onChange={(choice) => {
+            buffer.edit((draft) => ({ ...draft, content: {
+                ...draft.content, toolCalls: choice === 'default' ? undefined : choice,
+            } }));
+            void buffer.commit(save);
+        }}
+    />;
 }
 
 /** The recipient's summary of this draft, said once beside the sections it summarises. */

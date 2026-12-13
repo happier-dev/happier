@@ -10,6 +10,7 @@ import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromp
 import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { LaunchProfilePlacementPreferenceV1Schema, LaunchProfileCheckoutPreferenceV1Schema } from '../launchPreferencesV1.js';
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
+import { TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
 import { EnvironmentVariableSchema, EnvVarRequirementSchema } from '../environmentVariables.js';
 import { LaunchProfileIdV2Schema, ProfileRecordIdV1Schema } from './profileId.js';
 
@@ -65,6 +66,7 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.strictObject({
   placement: z.optional(LaunchProfilePlacementPreferenceV1Schema),
   checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
+  toolCalls: z.optional(TranscriptToolCallsSchema),
   createdAt: z.number().check(z.nonnegative()),
   updatedAt: z.number().check(z.nonnegative()),
 }).check(z.superRefine((profile, ctx) => {

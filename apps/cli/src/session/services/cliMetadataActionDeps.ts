@@ -285,7 +285,7 @@ export function createCliMetadataActionDeps(
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
-        : fieldId === 'intent.context' ? { work: res.metadata.work } : { showToolCalls: value }), version: res.version };
+        : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version: res.version };
     },
 
     currentSessionPresentationApply: async ({ input, context, signal }) => {

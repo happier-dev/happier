@@ -1,48 +1,39 @@
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 
 import { resolveTranscriptToolVisibility } from '@/components/sessions/transcript/resolveTranscriptToolVisibility';
-import type { TranslationKeyNoParams } from '@/text';
+import { t } from '@/text';
 
 import type { SessionActionTarget } from './sessionActionTypes';
+import { SESSION_TOOL_CALLS_MENU_CHOICES } from './sessionActionIds';
 
-export type SessionToolCallsMenuState = Readonly<{
-  /** What the transcript shows now: the same precedence the transcript owner applies. */
-  showToolCalls: boolean;
-  /** The Session's own explicit choice; `null` follows the Bot/Account default. */
-  override: boolean | null;
-  /** The row's description: the state, never a restatement of the title. */
-  subtitleKey: TranslationKeyNoParams;
-}>;
-
-/**
- * The Show tool calls menu row of one Session (60s4, lab `b-tools M/Mo`, `b-promote A`): checked from the
- * effective visibility, described by where that visibility comes from, and Use default offered only while
- * the Session carries its own choice. Precedence stays with `resolveTranscriptToolVisibility`.
- */
 export function resolveSessionToolCallsMenuState(
   params: Readonly<{
     target: Pick<SessionActionTarget, 'session' | 'toolCallsOverride'>;
-    accountShowToolCalls: boolean | null | undefined;
+    accountToolCalls?: TranscriptToolCalls;
   }>,
-): SessionToolCallsMenuState {
-  const override =
-    typeof params.target.toolCallsOverride === 'boolean'
-      ? params.target.toolCallsOverride
-      : null;
-  const isBot =
-    readSessionBotV1(params.target.session.metadata?.bot)?.kind === 'bot';
-  const { showToolCalls } = resolveTranscriptToolVisibility({
+) {
+  const override = params.target.toolCallsOverride ?? null;
+  const isBot = readSessionBotV1(params.target.session.metadata?.bot)?.kind === 'bot';
+  const { toolCalls } = resolveTranscriptToolVisibility({
     sessionOverride: override ?? undefined,
     isBot,
-    accountShowToolCalls: params.accountShowToolCalls ?? undefined,
+    accountToolCalls: params.accountToolCalls,
   });
-  const subtitleKey: TranslationKeyNoParams =
-    override !== null
-      ? override
-        ? 'bots.menu.toolsOnHere'
-        : 'bots.menu.toolsOffHere'
-      : isBot
-        ? 'bots.menu.toolsBotDefault'
-        : 'bots.menu.toolsAccountDefault';
-  return { showToolCalls, override, subtitleKey };
+  return {
+    subtitle: override !== null || isBot || params.accountToolCalls !== undefined
+      ? t(`session.toolCallActions.${toolCalls}`)
+      : t('session.toolCallActions.useDefault'),
+    choices: SESSION_TOOL_CALLS_MENU_CHOICES.map((choice) => ({
+      id: choice.id,
+      checked: choice.toolCalls === override,
+      title: choice.toolCalls === null
+        ? t('session.toolCallActions.useDefault')
+        : t(`session.toolCallActions.${choice.toolCalls}`),
+    })),
+  };
+}
+
+export function readSessionToolCallsMenuChoice(id: string) {
+  return SESSION_TOOL_CALLS_MENU_CHOICES.find((choice) => choice.id === id);
 }

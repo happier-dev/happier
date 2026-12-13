@@ -24,6 +24,7 @@ import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
+import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
@@ -127,6 +128,7 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   promptStack: zMini.optional(SessionPromptStackV1Schema),
   initialInput: z.optional(SessionSpawnNewInitialInputV1Schema),
   initialTriggers: z.optional(z.array(z.lazy(() => SessionInitialTriggerV1Schema))),
+  initialToolCalls: z.optional(TranscriptToolCallsSchema),
   initialAccess: zMini.optional(SessionInitialAccessDraftV1Schema),
   manager: zMini.optional(SessionManagerV1Schema),
   agentSessionStartupInstructionsV1: zMini.optional(AgentSessionStartupInstructionsV1Schema),

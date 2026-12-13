@@ -25,6 +25,7 @@ import {
 } from '@/components/sessions/chatListItems';
 import { projectPendingTranscriptItems } from '@/components/sessions/transcript/items/projectPendingTranscriptItems';
 import { MessageViewWithSessionCommon } from '@/components/sessions/transcript/MessageView';
+import { ShowTurnStepsContext } from './messageActions/useCommittedMessageActions';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -223,20 +224,22 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const messageIdsOldestFirst = React.useMemo(() => props.messages.map((message) => message.id), [props.messages]);
     const messagesById = React.useMemo(() => buildMessagesById(props.messages), [props.messages]);
 
-    const groupingMode = transcriptGroupingMode === 'turns' ? 'turns' : 'linear';
     const toolVisibility = resolveTranscriptToolVisibility({
-        sessionOverride: readSessionOwnerMetadataViewPreferences(props.metadata)?.showToolCalls,
+        sessionOverride: readSessionOwnerMetadataViewPreferences(props.metadata)?.toolCalls,
         isBot: readSessionBotV1(props.metadata?.bot) !== null,
-        accountShowToolCalls: transcriptShowToolCalls,
+        accountToolCalls: transcriptToolCalls,
+        groupingMode: transcriptGroupingMode,
         groupToolCalls: transcriptGroupToolCalls === true && toolViewTimelineChromeMode === 'activity_feed',
         collapsedPreviewCount: transcriptSessionCommon.toolChrome.transcriptToolCallsCollapsedPreviewCount,
     });
+    const groupingMode = toolVisibility.groupingMode;
     const groupToolCalls = toolVisibility.groupToolCalls;
     const toolChromeCommon = React.useMemo(() => ({
         ...transcriptSessionCommon.toolChrome,
+        toolCalls: toolVisibility.toolCalls,
         showToolCalls: toolVisibility.showToolCalls,
         transcriptToolCallsCollapsedPreviewCount: toolVisibility.collapsedPreviewCount,
-    }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls]);
+    }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls, toolVisibility.toolCalls]);
     const toolCallsGroupStrategy =
         normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
 
@@ -303,7 +306,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         const ownershipAction = resolveRowLayoutMutationViewportOwnershipAction({ reason: mutation.reason });
         if (ownershipAction === 'arm-visible-anchor-hold') listRef.current?.armVisibleAnchorHold?.();
     }, []);
-    const { expandedToolCallsAnchorMessageIds, applyToolCallsGroupExpanded } = useTranscriptToolCallsExpansionState({
+    const { expandedToolCallsAnchorMessageIds, applyToolCallsGroupExpanded, shownToolStepsTurnIds, showToolSteps } = useTranscriptToolCallsExpansionState({
         showToolCalls: toolVisibility.showToolCalls,
         prepareExpansionStateChange: prepareRowLayoutMutation,
     });
@@ -332,8 +335,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     discardedMessages: targetDiscardedMessages,
                 }),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
+                toolCalls: toolVisibility.toolCalls,
+                shownToolStepsTurnIds,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
-                collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
+                collapsedPreviewCount: transcriptToolCallsCollapsedPreviewCountSetting,
             });
             return groupThoughts(turnUnits);
         }
@@ -344,7 +349,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
         }));
-    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, targetDiscardedMessages, targetPendingMessages, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();
@@ -687,9 +692,11 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         const message = messagesById[item.messageId];
         if (!message) return null;
         const isThinking = message.kind === 'agent-text' && message.isThinking === true;
+        const toolStepsTurnId = item.toolStepsTurnId;
 
         return (
             <View testID={`${testIdPrefix}-${message.id}`}>
+                <ShowTurnStepsContext.Provider value={toolStepsTurnId ? () => showToolSteps(toolStepsTurnId) : null}>
                 <MessageViewWithSessionCommon
                     message={message}
                     metadata={props.metadata}
@@ -706,6 +713,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     toolChromeCommon={toolChromeCommon}
                     toolRouteCommon={transcriptSessionCommon.toolRoute}
                 />
+                </ShowTurnStepsContext.Provider>
             </View>
         );
     }, [
@@ -722,6 +730,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         resolveThinkingExpanded,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        showToolSteps,
         testIdPrefix,
         transcriptSessionCommon.fork,
         transcriptSessionCommon.messageDisplay,

@@ -12,6 +12,7 @@ import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '../pr
 import { SessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from '../sessions/instructions/sessionVoicePreferenceV1Schema.js';
 import { ApprovalProfileIdV1Schema } from './approvalProfiles.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { TranscriptToolCallsSchema, type TranscriptToolCalls } from '../sessions/metadata/transcriptToolCalls.js';
 
 export const SessionTitleSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
@@ -50,7 +51,7 @@ export const SessionStatusProgressSetResultSchema = lazyZodSchema(() => z.strict
 
 export const SessionToolCallsSetInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema),
-  showToolCalls: z.nullable(z.boolean()),
+  toolCalls: z.nullable(TranscriptToolCallsSchema),
 }));
 
 const SessionReviewedContextTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -72,7 +73,7 @@ export const SESSION_STATE_FIELD_ACTIONS = {
   [SESSION_STATUS_CLEAR_ACTION_ID_V1]: { fieldId: 'display.statusProgress' },
   'session.bot.set': { fieldId: 'display.bot', inputKey: 'bot' },
   'session.bot.face.set': { fieldId: 'display.botFace', inputKey: 'face' },
-  'session.view.toolCalls.set': { fieldId: 'view.transcriptToolCalls', inputKey: 'showToolCalls' },
+  'session.view.toolCalls.set': { fieldId: 'view.transcriptToolCalls', inputKey: 'toolCalls' },
   'session.memory.set': { fieldId: 'intent.memoryEnabled', inputKey: 'enabled' },
   'session.approval_profile.set': { fieldId: 'intent.approvalProfileId', inputKey: 'approvalProfileId' },
   'session.voice.preference.set': { fieldId: 'intent.voicePreference', inputKey: 'preference' },
@@ -87,7 +88,7 @@ export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.statusProgress'; value: SessionStatusProgressV1 | null | 'clear' }>
   | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null }>
   | Readonly<{ fieldId: 'display.botFace'; value: SessionBotFaceV1 | null }>
-  | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: boolean | null }>
+  | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: TranscriptToolCalls | null }>
   | Readonly<{ fieldId: 'intent.memoryEnabled'; value: boolean; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.approvalProfileId'; value: string | null; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.voicePreference'; value: SessionVoicePreferenceV1 | null; expectedMetadataRevision: number }>
@@ -164,7 +165,7 @@ export function resolveSessionStateFieldActionWrite(
     return { fieldId: 'display.botFace', value: (input as AdmittedActionInputById['session.bot.face.set']).face };
   }
   if (actionId === 'session.view.toolCalls.set') {
-    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: (input as AdmittedActionInputById['session.view.toolCalls.set']).showToolCalls };
+    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: (input as AdmittedActionInputById['session.view.toolCalls.set']).toolCalls };
   }
   const title = (input as AdmittedActionInputById['session.title.set']).title;
   return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: title };

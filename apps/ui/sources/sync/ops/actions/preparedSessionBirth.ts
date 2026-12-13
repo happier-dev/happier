@@ -148,6 +148,7 @@ export async function createUiPreparedSessionBirthV1(
         configuration: input.configuration ?? null, connectedServices: input.connectedServices ?? null,
         capabilitySelection: input.capabilitySelection ?? null, transcriptStorage: input.transcriptStorage ?? null,
         terminal: input.terminal ?? null, allowedTools: input.allowedTools, unlistedTools: input.unlistedTools,
+        ...(input.initialToolCalls ? { initialToolCalls: input.initialToolCalls } : {}),
         ...(input.initialVoiceConversation ? {
             initialVoiceConversation: input.initialVoiceConversation,
             ...(input.agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsMarkerV1: {

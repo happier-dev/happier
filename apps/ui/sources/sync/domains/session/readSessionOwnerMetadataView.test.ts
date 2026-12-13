@@ -12,9 +12,9 @@ const METADATA = Object.freeze({ path: '/Users/tester/project', host: 'tester.lo
 describe('readSessionOwnerMetadataViewPreferences', () => {
     it('reads preferences emitted by the canonical owner-metadata producer', () => {
         const created = createSessionOwnerMetadataV1({ metadata: { ...METADATA,
-            work: { viewPreferences: { showToolCalls: false } } } });
+            work: { viewPreferences: { toolCalls: 'hidden' } } } });
         if (!created.ok) throw new Error('Expected valid owner metadata');
-        expect(readSessionOwnerMetadataViewPreferences(created.ownerMetadata)).toEqual({ showToolCalls: false });
+        expect(readSessionOwnerMetadataViewPreferences(created.ownerMetadata)).toEqual({ toolCalls: 'hidden' });
     });
     it.each([0, 1])('reads known preferences from layout %s without changing retained plugin work', layout => {
         const work = { viewPreferences: { showToolCalls: false, futurePreference: true }, pluginWork: { retained: true } };
@@ -22,8 +22,8 @@ describe('readSessionOwnerMetadataViewPreferences', () => {
         const view = readSessionOwnerMetadataView({ metadataLayoutVersion: layout,
             metadata: { ...METADATA, work: { viewPreferences: { showToolCalls: true } } },
             ownerMetadataView: owner });
-        const expected = layout === 0 ? true : false;
-        expect(readSessionOwnerMetadataViewPreferences(view)).toEqual({ showToolCalls: expected });
+        const expected = layout === 0 ? 'shown' : 'grouped';
+        expect(readSessionOwnerMetadataViewPreferences(view)).toEqual({ toolCalls: expected });
         expect(owner.work).toBe(work);
         expect(owner.work.pluginWork).toEqual({ retained: true });
     });

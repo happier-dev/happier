@@ -27,6 +27,7 @@ import { SessionForkVisualsV1Schema } from '../board/forkVisualCopies.js';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '../userActionRequiredOccurrenceV1.js';
 import { SessionCapabilityNoticeV1Schema } from '../messages/sessionCapabilityNoticeV1.js';
 import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
+import { TranscriptViewPreferencesSchema } from './transcriptToolCalls.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 export { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
@@ -1482,7 +1483,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   templateInstance: z.optional(BotTemplateInstanceSchema),
   promptStack: z.optional(SessionPromptStackV1Schema),
   disabledInheritedEntryIds: z.optional(SessionDisabledInheritedEntryIdsV1Schema),
-  viewPreferences: z.optional(z.strictObject({ showToolCalls: z.optional(z.boolean()) })),
+  viewPreferences: z.optional(TranscriptViewPreferencesSchema),
   sessionRolesV1: z.optional(SessionRolesV1Schema),
   authoringOriginV1: z.optional(PluginUiNewSessionSeedOriginV1Schema),
   sessionWorkStateV1: z.optional(SessionOwnerWorkStateV1Schema),

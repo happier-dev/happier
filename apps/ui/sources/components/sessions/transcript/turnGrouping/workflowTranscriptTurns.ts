@@ -23,6 +23,7 @@ export type WorkflowTranscriptTurnItem = {
     kind: 'turn';
     id: string;
     turn: TranscriptTurn;
+    toolStepsMessageId?: string;
     /** Original linear rows, retained verbatim when quiet evidence does not admit a fold. */
     linearItems?: readonly ChatListItem[];
     /** Present on the one folded row of a run that continued this session through its origin input (05 §5.2). */

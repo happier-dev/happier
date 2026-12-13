@@ -81,7 +81,7 @@ describe('sessionControl contract exports', () => {
       } } },
     };
     expect(V2SessionRecordSchema.parse(row).ownerMetadata).toEqual({ t: 'plain', v: { v: 1, work: {
-      bot: { kind: 'bot' }, createdAsBot: true, viewPreferences: { showToolCalls: false },
+      bot: { kind: 'bot' }, createdAsBot: true, viewPreferences: { toolCalls: 'grouped' },
     } } });
     expect(V2SessionRecordSchema.safeParse({ ...row,
       ownerMetadata: { t: 'plain', v: { v: 1, work: { bot: { kind: 'ordinary' } } } },

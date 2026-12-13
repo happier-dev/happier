@@ -340,10 +340,10 @@ function deterministicRandomBytes(seed: number): (length: number) => Uint8Array 
 
 describe('Bot identity metadata', () => {
   it('round-trips private tool visibility without disclosing it in shared metadata', () => {
-    const metadata = { path: '/private/project', work: { viewPreferences: { showToolCalls: false },
+    const metadata = { path: '/private/project', work: { viewPreferences: { toolCalls: 'hidden' },
       sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep' } } };
     const created = createSessionOwnerMetadataV1({ metadata });
-    expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { showToolCalls: false } } } });
+    expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'hidden' } } } });
     if (!created.ok) throw new Error('View preference rejected');
     expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: projectSessionSharedMetadataV1({ metadata }), ownerMetadata: created.ownerMetadata })).toMatchObject(metadata);
     expect(projectSessionSharedMetadataV1({ metadata })).not.toHaveProperty('work');

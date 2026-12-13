@@ -19,6 +19,16 @@ function readKnownToolKeys(): string[] {
     return cachedKnownToolKeys;
 }
 
+export function inferToolHeaderName(tool: ToolCall): ReturnType<typeof inferToolNameForRendering> {
+    if (tool.name.startsWith('mcp__')) return { normalizedToolName: tool.name, source: 'original' };
+    return inferToolNameForRendering({
+        toolName: tool.name,
+        toolInput: tool.input,
+        toolDescription: tool.description,
+        knownToolKeys: readKnownToolKeys(),
+    });
+}
+
 export type ToolHeaderTextPresentation = Readonly<{
     normalizedToolName: string;
     usedInferenceFallback: boolean;
@@ -113,12 +123,7 @@ export function resolveToolHeaderTextPresentation(params: {
         };
     }
 
-    const inferred = inferToolNameForRendering({
-        toolName: tool.name,
-        toolInput: tool.input,
-        toolDescription: tool.description,
-        knownToolKeys: readKnownToolKeys(),
-    });
+    const inferred = inferToolHeaderName(tool);
     const normalizedToolName = inferred.normalizedToolName;
     const usedInferenceFallback = inferred.source !== 'original' && inferred.normalizedToolName !== tool.name;
 

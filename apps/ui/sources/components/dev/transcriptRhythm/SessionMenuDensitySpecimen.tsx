@@ -14,12 +14,12 @@ import {
     readTranscriptDensityMenuSelection,
     useTranscriptDensityChoice,
 } from '@/components/sessions/transcript/density/transcriptDensityChoice';
-import { SESSION_ACTION_TOOL_CALLS_TOGGLE_ID } from '@/components/sessions/actions/sessionActionIds';
+import { SESSION_ACTION_TOOL_CALLS_MENU_ID } from '@/components/sessions/actions/sessionActionIds';
 import { getSessionActionMetadata } from '@/components/sessions/actions/sessionActionMetadata';
 import { t } from '@/text';
 
 /** The Show tool calls row files where the header files it (its metadata owner names the group). */
-const toolCallsGroup = getSessionActionMetadata(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID)?.group ?? 'display';
+const toolCallsGroup = getSessionActionMetadata(SESSION_ACTION_TOOL_CALLS_MENU_ID)?.group ?? 'display';
 
 /**
  * Dev-only: the session ⋯ menu's groups as the header composes them (#996), opened over a page: the density
@@ -33,7 +33,7 @@ export function SessionMenuDensitySpecimen() {
     const items = React.useMemo(() => composeSessionHeaderMenu([
         { group: 'open', item: { id: 'open.log', title: 'Session log', icon: <Icon name="file-text" size={16} color={iconColor} /> } },
         { group: 'session', item: { id: 'session.unread', title: 'Mark as unread', icon: <Icon name="eye" size={16} color={iconColor} /> } },
-        { group: toolCallsGroup, item: { id: SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, title: 'Show tool calls', subtitle: 'Your default', checked: true,
+        { group: toolCallsGroup, item: { id: SESSION_ACTION_TOOL_CALLS_MENU_ID, title: 'Tool calls', subtitle: 'Shown',
             icon: <Icon name="list-bullets" size={16} color={iconColor} /> } },
         { group: 'display', item: buildTranscriptDensityMenuItem({ preference: choice.preference, autoDensity: choice.autoDensity,
             icon: <Icon name="list" size={16} color={iconColor} /> }) },

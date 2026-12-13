@@ -125,7 +125,7 @@ export function useChatListRootState(props: ChatListProps) {
     });
     const transcriptGroupingMode = useSetting('transcriptGroupingMode');
     const transcriptGroupToolCalls = useSetting('transcriptGroupToolCalls');
-    const transcriptShowToolCalls = useSetting('transcriptShowToolCalls');
+    const transcriptToolCalls = useSetting('transcriptToolCalls');
     const transcriptTurnToolCallsGroupStrategy = useSetting('transcriptTurnToolCallsGroupStrategy');
     const transcriptSessionCommon = useTranscriptSessionCommon();
     const toolViewTimelineChromeMode = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode;
@@ -277,20 +277,22 @@ export function useChatListRootState(props: ChatListProps) {
         presentation: externalSessionOperationPresentation,
     });
 
-    const groupingMode = transcriptGroupingMode === 'turns' ? 'turns' : 'linear';
     const toolVisibility = resolveTranscriptToolVisibility({
-        sessionOverride: readSessionOwnerMetadataViewPreferences(stableSessionMetadata)?.showToolCalls,
+        sessionOverride: readSessionOwnerMetadataViewPreferences(stableSessionMetadata)?.toolCalls,
         isBot: readSessionBotV1(props.session.metadata?.bot) !== null,
-        accountShowToolCalls: transcriptShowToolCalls,
+        accountToolCalls: transcriptToolCalls,
+        groupingMode: transcriptGroupingMode,
         groupToolCalls: transcriptGroupToolCalls === true && toolViewTimelineChromeMode === 'activity_feed',
         collapsedPreviewCount: transcriptSessionCommon.toolChrome.transcriptToolCallsCollapsedPreviewCount,
     });
+    const groupingMode = toolVisibility.groupingMode;
     const groupToolCalls = toolVisibility.groupToolCalls;
     const toolChromeCommon = React.useMemo(() => ({
         ...transcriptSessionCommon.toolChrome,
+        toolCalls: toolVisibility.toolCalls,
         showToolCalls: toolVisibility.showToolCalls,
         transcriptToolCallsCollapsedPreviewCount: toolVisibility.collapsedPreviewCount,
-    }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls]);
+    }), [transcriptSessionCommon.toolChrome, toolVisibility.collapsedPreviewCount, toolVisibility.showToolCalls, toolVisibility.toolCalls]);
     const toolCallsGroupStrategy =
         normalizeTranscriptTurnToolCallsGroupStrategy(transcriptTurnToolCallsGroupStrategy);
     // Only plan-step grouping reads the plan; other strategies never project it.

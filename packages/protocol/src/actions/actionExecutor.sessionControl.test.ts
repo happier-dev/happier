@@ -324,7 +324,7 @@ describe('createActionExecutor (session control)', () => {
       readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
     });
     for (const surface of ['agent', 'mcp'] as const) {
-      const input = { sessionId: 's1', showToolCalls: false };
+      const input = { sessionId: 's1', toolCalls: 'hidden' };
       const context = { surface, authority: 'account_automation', defaultSessionId: 's1', actionCaller: { kind: 'host' } } as const;
       expect(await executor.execute('session.view.toolCalls.set', input, context))
         .toMatchObject({ ok: false, errorCode: 'action_disabled' });
@@ -335,7 +335,7 @@ describe('createActionExecutor (session control)', () => {
       expect(writes).toEqual([]);
     }
     // An approved CLI invocation is not refused by a present-user floor.
-    expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls: false },
+    expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: 'hidden' },
       { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true }))
       .not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
   });
@@ -344,7 +344,7 @@ describe('createActionExecutor (session control)', () => {
     const executor = createExecutor({ settingsDeclarationAction });
     for (const surface of ['agent', 'mcp'] as const) {
       for (const actionId of ['settings.set', 'settings.reset', 'settings.invoke'] as const) {
-        const input = { anchor: 'transcript.showToolCalls', ...(actionId === 'settings.set' ? { value: false } : {}) };
+        const input = { anchor: 'transcript.showToolCalls', ...(actionId === 'settings.set' ? { value: 'hidden' } : {}) };
         const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' },
           actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) } as const;
         expect(await executor.execute(actionId, input, context))
@@ -528,7 +528,7 @@ describe('createActionExecutor (session control)', () => {
       ui: true, voice: true, cli: true, agent: false, mcp: false, api: false, plugin: false,
     });
     for (const surface of ['agent', 'mcp'] as const) {
-      const result = await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls: true },
+      const result = await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: 'shown' },
         { surface, authority: 'present_user', defaultSessionId: 's1' });
       expect(result, JSON.stringify(result))
         .toMatchObject({ ok: false, errorCode: 'action_disabled' });
@@ -537,8 +537,8 @@ describe('createActionExecutor (session control)', () => {
     const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 });
     for (const surface of ['ui', 'voice', 'cli'] as const) {
       const context = { surface, authority: 'present_user' as const, actionCaller };
-      for (const showToolCalls of [false, null]) {
-        const input = { sessionId: 's1', showToolCalls };
+      for (const toolCalls of ['hidden', null]) {
+        const input = { sessionId: 's1', toolCalls };
         const prepared = await executor.prepare('session.view.toolCalls.set', input, context);
         expect(prepared, JSON.stringify({ surface, prepared }))
           .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_disabled' } });
@@ -556,10 +556,10 @@ describe('createActionExecutor (session control)', () => {
       return { ok: true };
     } });
     for (const surface of ['ui', 'voice', 'cli'] as const) {
-      for (const showToolCalls of [false, true, null]) {
-        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls },
+      for (const toolCalls of ['shown', 'grouped', 'hidden', null] as const) {
+        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls },
           { surface, authority: 'present_user', actionCaller: { kind: 'host' } })).toEqual({ ok: true, result: { ok: true } });
-        expect(writes.at(-1)).toMatchObject({ sessionId: 's1', fieldId: 'view.transcriptToolCalls', value: showToolCalls });
+        expect(writes.at(-1)).toMatchObject({ sessionId: 's1', fieldId: 'view.transcriptToolCalls', value: toolCalls });
       }
     }
   });

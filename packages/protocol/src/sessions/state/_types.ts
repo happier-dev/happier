@@ -1,6 +1,7 @@
 import type { z } from '../../zodRuntimePolicy.js';
 import type { SessionBotV1 } from '../identity/sessionBotV1.js';
 import type { SessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
+import type { TranscriptToolCalls } from '../metadata/transcriptToolCalls.js';
 import type { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
 
 import type { ModelOverrideV1 } from '../metadata/metadataOverridesV1.js';
@@ -89,7 +90,7 @@ export interface SessionStateFieldRegistry {
   'runtime.sessionRunner': { value: SessionRunnerRuntimeStateV1 };
   'view.readState': { value: ReadStateV1 };
   'view.attention': { value: ExternalSessionAttentionV1 };
-  'view.transcriptToolCalls': { value: boolean | null };
+  'view.transcriptToolCalls': { value: TranscriptToolCalls | null };
 }
 
 export type SessionStateFieldValue<F extends SessionStateFieldId> =

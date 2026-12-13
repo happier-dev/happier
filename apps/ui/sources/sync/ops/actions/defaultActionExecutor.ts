@@ -4924,7 +4924,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
         : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
-        : fieldId === 'intent.context' ? { updated: true } : { showToolCalls: value }), version: result.version };
+        : fieldId === 'intent.context' ? { updated: true } : { toolCalls: value }), version: result.version };
     },
 
     sessionPermissionRespond: async ({ sessionId, requestId, turnId, decision, nativeChoice, serverId, mode, reason, allowedTools, updatedPermissions, execPolicyAmendment, signal, context }) => {

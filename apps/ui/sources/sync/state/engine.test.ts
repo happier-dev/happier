@@ -69,7 +69,7 @@ describe('writeUiSessionStateField', () => {
     });
     it('applies registered Bot and view Actions through real bindings to Account persistence', async () => {
         let metadata = buildMetadata({ summary: { text: 'Keep', updatedAt: 1 },
-            work: { sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep' }, viewPreferences: { showToolCalls: true } } });
+            work: { sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep' }, viewPreferences: { toolCalls: 'shown' } } });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             sessionStateFieldSet: write => writeUiSessionStateField({
                 sessionId: write.sessionId, fieldId: write.fieldId,
@@ -87,20 +87,20 @@ describe('writeUiSessionStateField', () => {
         expect(metadata.summary?.text).toBe('Renamed');
         expect(await executor.execute('session.bot.set', { sessionId: 's1', bot: { kind: 'bot' } }, { surface: 'cli' }))
             .toMatchObject({ ok: true, result: { ok: true, version: 5 } });
-        expect(metadata).toMatchObject({ bot: { kind: 'bot' }, work: { memoryEnabled: false, viewPreferences: { showToolCalls: true } } });
-        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls: false },
+        expect(metadata).toMatchObject({ bot: { kind: 'bot' }, work: { memoryEnabled: false, viewPreferences: { toolCalls: 'shown' } } });
+        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: 'hidden' },
             { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
         expect(await executor.execute('session.bot.set', { sessionId: 's1', bot: null }, { surface: 'cli' })).toMatchObject({ ok: true });
         expect(metadata).not.toHaveProperty('bot');
-        expect(metadata.work).toMatchObject({ viewPreferences: { showToolCalls: false } });
-        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', showToolCalls: null },
+        expect(metadata.work).toMatchObject({ viewPreferences: { toolCalls: 'hidden' } });
+        expect(await executor.execute('session.view.toolCalls.set', { sessionId: 's1', toolCalls: null },
             { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
-        expect(metadata.work).not.toHaveProperty('viewPreferences.showToolCalls');
+        expect(metadata.work).not.toHaveProperty('viewPreferences.toolCalls');
         expect(metadata.work).toMatchObject({ sessionRolesV1: { notes: 'Keep' } });
         expect(metadata.summary?.text).toBe('Renamed');
     });
     it('refuses a Bot inverse when refreshed metadata no longer contains the accepted marker', async () => {
-        const changed = buildMetadata({ work: { viewPreferences: { showToolCalls: true } } });
+        const changed = buildMetadata({ work: { viewPreferences: { toolCalls: 'shown' } } });
         let persisted = changed;
         const result = await writeUiSessionStateField({ sessionId: 's1', fieldId: 'display.bot', value: null,
             metadataReason: 'ui-bot-undo', expectedValue: { kind: 'bot' },
@@ -118,11 +118,11 @@ describe('writeUiSessionStateField', () => {
             metadata = updater(metadata);
             return { version: 9 };
         };
-        for (const value of [false, true, null] as const) {
+        for (const value of ['shown', 'grouped', 'hidden', null] as const) {
             expect(await writeUiSessionStateField({ sessionId: 's1', fieldId: 'view.transcriptToolCalls', value,
                 metadataReason: 'ui-tool-visibility', updateSessionMetadataWithRetry })).toEqual({ ok: true, version: 9 });
-            if (value === null) expect(metadata.work).not.toHaveProperty('viewPreferences.showToolCalls');
-            else expect(metadata.work).toMatchObject({ viewPreferences: { showToolCalls: value } });
+            if (value === null) expect(metadata.work).not.toHaveProperty('viewPreferences.toolCalls');
+            else expect(metadata.work).toMatchObject({ viewPreferences: { toolCalls: value } });
             expect(metadata.work).toMatchObject({ sessionRolesV1: { notes: 'Keep' } });
             expect(metadata.summary).toEqual({ text: 'Name', updatedAt: 12 });
         }

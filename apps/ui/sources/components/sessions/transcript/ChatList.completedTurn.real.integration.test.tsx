@@ -393,7 +393,7 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         expect(hasRow('needs-answer')).toBe(true);
     });
 
-    it.fails('keeps actionable rows visible when Work hides ordinary tool steps (Presets and Crews U10, F2)', async () => {
+    it('keeps actionable rows visible when Work hides ordinary tool steps (Presets and Crews U10, F2)', async () => {
         const { hasRow } = await openTranscript('hidden');
         expect(hasRow('needs-approval')).toBe(true);
         expect(hasRow('needs-answer')).toBe(true);
@@ -406,15 +406,15 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
     });
 
-    it.fails('keeps the confidential approval pointer visible in Hidden (Presets and Crews U10, F2)', async () => {
+    it('keeps the confidential approval pointer visible in Hidden (Presets and Crews U10, F2)', async () => {
         const { hasRow, transcript } = await openTranscript('hidden', true);
         expect(hasRow('ordinary-read')).toBe(false);
         expect(hasRow('work-credential-tool')).toBe(true);
         expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
     });
 
-    it.fails('reveals only the selected turn through its menu without persisting the disclosure (Presets and Crews U10, F2)', async () => {
-        const { hasRow, transcript } = await openTranscript('hidden');
+    it('reveals only the selected turn through its menu without persisting the disclosure (Presets and Crews U10, F2)', async () => {
+        const { hasRow, transcript } = await openTranscript('hidden', true);
         expect(hasRow('ordinary-read')).toBe(false);
         const find = (testId: string) => {
             const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
@@ -436,6 +436,7 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         const group = transcript.querySelector<HTMLElement>('[data-testid="transcript-item-toolCalls:turn:work-start:ordinary-read#header"]');
         expect(group).not.toBeNull();
         expect(hasRow('next-read')).toBe(false);
+        expect(transcript.querySelectorAll('[data-testid="approval-pending-pointer"]')).toHaveLength(1);
         expect(getMutations()).toEqual(existingMutations);
     });
 });

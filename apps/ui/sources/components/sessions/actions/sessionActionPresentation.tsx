@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
@@ -17,8 +18,7 @@ import {
     SESSION_ACTION_MARK_READ_ID,
     SESSION_ACTION_MARK_UNREAD_ID,
     SESSION_ACTION_STOP_ID,
-    SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
-    SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
 } from './sessionActionIds';
 import { resolveSessionToolCallsMenuState } from './sessionToolCallsMenuState';
 import { resolveSessionCoordinatorMenuControls } from './sessionActionAvailability';
@@ -52,8 +52,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
     iconColor: string;
     iconSize?: number;
     target?: SessionActionTarget;
-    /** The Account's Show tool calls default, so the tool-call rows state what the transcript does. */
-    accountShowToolCalls?: boolean | null;
+    accountToolCalls?: TranscriptToolCalls;
     archivePending?: boolean;
 }>): DropdownMenuItem | null {
     const metadata = getSessionActionMetadata(params.actionId);
@@ -80,14 +79,9 @@ export function createSessionActionDropdownItem(params: Readonly<{
     if (params.target && params.actionId === SESSION_ACTION_COORDINATOR_ANSWERS_ID) {
         return { ...item, checked: readSessionAnswersWorkerQuestionsV1(params.target.session.metadata) };
     }
-    if (params.target && (params.actionId === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID
-        || params.actionId === SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID)) {
-        const state = resolveSessionToolCallsMenuState({ target: params.target, accountShowToolCalls: params.accountShowToolCalls });
-        if (params.actionId === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID) {
-            return { ...item, subtitle: t(state.subtitleKey), checked: state.showToolCalls };
-        }
-        // Use default is offered, but quiet, while the Session follows the default already.
-        return state.override === null ? { ...item, disabled: true } : item;
+    if (params.target && params.actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) {
+        const state = resolveSessionToolCallsMenuState({ target: params.target, accountToolCalls: params.accountToolCalls });
+        return { ...item, subtitle: state.subtitle, submenu: { items: state.choices } };
     }
     return item;
 }

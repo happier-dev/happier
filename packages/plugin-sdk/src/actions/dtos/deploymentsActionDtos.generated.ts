@@ -240,6 +240,7 @@ export type DeploymentsActionInputById = {
             discussionParticipant?: ActionDtoShape_5e01244afb866c77;
             promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
             initialTriggers?: ActionDtoShape_8a5ca16eda9425c3;
+            initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
             initialAccess?: ActionDtoShape_b7855f48544cb6c4;
             agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
             initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;

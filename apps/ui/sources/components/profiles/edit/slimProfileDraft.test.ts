@@ -203,6 +203,15 @@ describe('buildSlimProfileSave', () => {
 });
 
 describe('buildSlimProfileSave placement and checkout preferences', () => {
+    it('sets Hidden and clears it when the person switches back to Default', () => {
+        const draft = { name: 'Focused', description: '', extraEnvironmentVariables: [] };
+        const hidden = buildSlimProfileSave(base, { ...draft, toolCalls: 'hidden' });
+        expect(hidden).toMatchObject({ status: 'success', profile: { toolCalls: 'hidden' } });
+        if (hidden.status !== 'success') throw new Error('Expected to save a Preset');
+        expect(buildSlimProfileSave(hidden.profile, draft)).toMatchObject({
+            status: 'success', profile: { toolCalls: undefined },
+        });
+    });
     /**
      * `LaunchProfileV2` has owned `placement` and `checkout` since the launch
      * placement work landed, and `resolveTriageActionPlacementV1` reads them on

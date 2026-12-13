@@ -263,7 +263,7 @@ describe('created Session authoring origin', () => {
         const recovered = readNewSessionDraftFromRepository({ scope, draftId });
         if (!recovered?.authoringOrigin) throw new Error('Expected the reopened authoring origin');
         const metadata: Metadata = { path: '/edited', host: 'target-host', machineId: 'edited-machine',
-            work: { memoryEnabled: false, viewPreferences: { showToolCalls: true } } };
+            work: { memoryEnabled: false, viewPreferences: { toolCalls: 'shown' } } };
         const created = createSessionOwnerMetadataV1({ metadata });
         if (!created.ok) throw new Error('Expected admitted Session metadata');
         const envelope = createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata);
@@ -297,11 +297,11 @@ describe('created Session authoring origin', () => {
         });
         expect(committed).toMatchObject({ value: { metadata: {
             path: '/edited', machineId: 'edited-machine', work: {
-                memoryEnabled: false, viewPreferences: { showToolCalls: true }, authoringOriginV1: origin,
+                memoryEnabled: false, viewPreferences: { toolCalls: 'shown' }, authoringOriginV1: origin,
             },
         } } });
         expect(transportWrites).toMatchObject([{ mode: 'owner', ownerMetadata: { t: 'plain', v: {
-            work: { memoryEnabled: false, viewPreferences: { showToolCalls: true }, authoringOriginV1: origin },
+            work: { memoryEnabled: false, viewPreferences: { toolCalls: 'shown' }, authoringOriginV1: origin },
         } } }]);
         const wire = transportWrites[0];
         if (!wire || typeof wire !== 'object' || !('sharedMetadata' in wire)) throw new Error('Expected tuple transport output');

@@ -123,18 +123,30 @@ describe('retained metadata projection', () => {
   });
 
   it('separates retained legacy owner conversion from fresh metadata admission', () => {
-    const metadata = { work: { memoryEnabled: true, viewPreferences: { showToolCalls: true } },
+    const metadata = { work: { memoryEnabled: true, viewPreferences: { toolCalls: 'shown' } },
       sessionModesV2: { v: 2, agentId: 'codex', updatedAt: 10, currentModeId: null,
         availableModes: [{ id: 'plan', name: 'Plan' }] } };
     const expected = createSessionOwnerMetadataV1({ metadata });
     expect(expected.ok).toBe(true);
     const retained = { ...metadata, retired: true,
       work: { ...metadata.work, retired: true,
-        viewPreferences: { ...metadata.work.viewPreferences, retired: true } },
+        viewPreferences: { showToolCalls: true, retired: true } },
       sessionModesV2: { ...metadata.sessionModesV2, retired: true,
         availableModes: [{ ...metadata.sessionModesV2.availableModes[0], retired: true }] } };
     expect(createSessionOwnerMetadataV1({ metadata: retained }, 'stored')).toEqual(expected);
     expect(createSessionOwnerMetadataV1({ metadata: retained }).ok).toBe(false);
     expect(createSessionOwnerMetadataV1({ metadata: { ...retained, work: { memoryEnabled: 'yes' } } }, 'stored').ok).toBe(false);
+  });
+
+  it('converts an old view preference on retained reads and admits Hidden on new writes', () => {
+    const retained = createSessionOwnerMetadataV1({
+      metadata: { work: { viewPreferences: { showToolCalls: false } } },
+    }, 'stored');
+    expect(retained).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'grouped' } } } });
+
+    const created = createSessionOwnerMetadataV1({
+      metadata: { work: { viewPreferences: { toolCalls: 'hidden' } } },
+    });
+    expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'hidden' } } } });
   });
 });

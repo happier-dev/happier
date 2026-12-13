@@ -1,4 +1,5 @@
 import type { SessionBotFaceV1, SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -46,10 +47,10 @@ export const sessionDisplayActions = {
         execute ??= createFrontDoorActionExecute();
         return execute('session.bot.face.set', { sessionId: address.sessionId, face }, { surface: 'ui', serverId: address.serverId });
     },
-    setToolCalls(sessionId: string, showToolCalls: boolean | null, scope?: Readonly<{ serverId?: string | null }>) {
+    setToolCalls(sessionId: string, toolCalls: TranscriptToolCalls | null, scope?: Readonly<{ serverId?: string | null }>) {
         const address = addressFor(sessionId, scope);
         if (!address) return Promise.resolve({ ok: false as const, errorCode: 'session_not_selected', error: 'Session Home is unavailable or ambiguous' });
         execute ??= createFrontDoorActionExecute();
-        return execute('session.view.toolCalls.set', { sessionId: address.sessionId, showToolCalls }, { surface: 'ui', serverId: address.serverId });
+        return execute('session.view.toolCalls.set', { sessionId: address.sessionId, toolCalls }, { surface: 'ui', serverId: address.serverId });
     },
 };

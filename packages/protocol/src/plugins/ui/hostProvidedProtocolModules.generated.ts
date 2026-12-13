@@ -3000,6 +3000,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1': () => import('../../sessions/metadata/sessionWorkspaceLocationV1.js'),
     '@happier-dev/protocol/sessions/metadata/systemSessionV1': () => import('../../sessions/metadata/systemSessionV1.js'),
     '@happier-dev/protocol/sessions/metadata/terminalMetadata': () => import('../../sessions/metadata/terminalMetadata.js'),
+    '@happier-dev/protocol/sessions/metadata/transcriptToolCalls': () => import('../../sessions/metadata/transcriptToolCalls.js'),
     '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode': () => import('../../sessions/metadata/windowsRemoteSessionLaunchMode.js'),
     '@happier-dev/protocol/sessions/metadata/windowsTerminalWindowName': () => import('../../sessions/metadata/windowsTerminalWindowName.js'),
     '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1': () => import('../../sessions/mutations/sessionMutationEqualityV1.js'),

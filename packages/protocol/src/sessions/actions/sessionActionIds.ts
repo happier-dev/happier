@@ -1,11 +1,17 @@
+import { TRANSCRIPT_TOOL_CALLS } from '../metadata/transcriptToolCalls.js';
+
 export const SESSION_ACTION_MARK_READ_ID = 'ui.session.mark-read';
 export const SESSION_ACTION_FOLLOW_ID = 'ui.session.follow';
 export const SESSION_ACTION_MARK_UNREAD_ID = 'ui.session.mark-unread';
 export const SESSION_ACTION_RENAME_ID = 'ui.session.rename';
 export const SESSION_ACTION_MAKE_BOT_ID = 'ui.session.make-bot';
 export const SESSION_ACTION_MAKE_REGULAR_ID = 'ui.session.make-regular';
-export const SESSION_ACTION_TOOL_CALLS_TOGGLE_ID = 'ui.session.tool-calls.toggle';
+export const SESSION_ACTION_TOOL_CALLS_MENU_ID = 'ui.session.tool-calls';
 export const SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID = 'ui.session.tool-calls.use-default';
+export const SESSION_TOOL_CALLS_MENU_CHOICES = [
+    { id: SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID, toolCalls: null },
+    ...TRANSCRIPT_TOOL_CALLS.map((toolCalls) => ({ id: `${SESSION_ACTION_TOOL_CALLS_MENU_ID}.${toolCalls}`, toolCalls })),
+] as const;
 export { SESSION_STATUS_CLEAR_ACTION_ID_V1 as SESSION_ACTION_CLEAR_STATUS_ID } from '../../actions/actionIds.js';
 export const SESSION_ACTION_RESUME_ID = 'ui.session.resume';
 export const SESSION_ACTION_STOP_ID = 'ui.session.stop';

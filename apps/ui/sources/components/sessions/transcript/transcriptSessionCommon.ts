@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -122,6 +123,7 @@ export type TranscriptToolChromeCommon = Pick<TranscriptSessionCommonSettings,
     serverId?: string | null;
     /** Resolved once at the transcript root, including the private Session override. */
     showToolCalls?: boolean;
+    toolCalls?: TranscriptToolCalls;
     /**
      * Tool display settings given as values instead of read from the store. Only surfaces that show
      * sample rows outside a session (settings previews) set it; the transcript host never does.

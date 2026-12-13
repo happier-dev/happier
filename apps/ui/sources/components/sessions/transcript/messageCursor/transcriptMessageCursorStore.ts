@@ -23,7 +23,7 @@ export type TranscriptMessageCursorTarget = Readonly<{
 /** Committed actions with a keyboard command on the focused message. */
 export type TranscriptMessageCursorActionId = Exclude<
   CommittedMessageActionId,
-  'plugins' | 'react'
+  'plugins' | 'react' | 'showSteps'
 >;
 
 export const TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS = {
@@ -39,6 +39,10 @@ export const TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS = {
   secondOpinion: 'transcript.message.secondOpinion',
   makeRepeatable: 'transcript.message.makeRepeatable',
 } as const satisfies Record<TranscriptMessageCursorActionId, KeyboardCommandId>;
+
+export function isTranscriptMessageCursorActionId(id: CommittedMessageActionId): id is TranscriptMessageCursorActionId {
+  return Object.hasOwn(TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, id);
+}
 
 export type TranscriptMessageCursorAction = Readonly<{
   id: TranscriptMessageCursorActionId;

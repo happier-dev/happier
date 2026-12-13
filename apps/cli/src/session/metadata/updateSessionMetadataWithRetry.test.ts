@@ -253,7 +253,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const credentials = { token: 'token-1', encryption: null };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/repo', host: 'host', summary: { text: 'Keep', updatedAt: 1 },
-        work: { viewPreferences: { showToolCalls: false } } }, agentState: null });
+        work: { viewPreferences: { toolCalls: 'grouped' } } }, agentState: null });
     if (fields.ownerMetadata.t !== 'plain') throw new Error('Expected plain owner fixture');
     const rawSession = { id: 'sess_extras', encryptionMode: 'plain', metadataLayoutVersion: 1,
       metadata: JSON.stringify({ ...JSON.parse(fields.sharedMetadata.ciphertext), futureShared: { ignored: true } }),
@@ -266,10 +266,10 @@ describe('updateSessionMetadataWithRetry', () => {
       accountEncryptionCurrentness: plainCurrentness, rawSession,
       updater: metadata => writeSessionStateFieldToMetadata(metadata, 'display.bot', { kind: 'bot' }) });
     expect(result.metadata).toMatchObject({ bot: { kind: 'bot' }, summary: { text: 'Keep', updatedAt: 1 },
-      work: { viewPreferences: { showToolCalls: false } } });
+      work: { viewPreferences: { toolCalls: 'grouped' } } });
     const patch: unknown = patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch;
     expect(patch).toMatchObject({ mode: 'owner', ownerMetadata: { t: 'plain', v: {
-      work: { bot: { kind: 'bot' }, viewPreferences: { showToolCalls: false } },
+      work: { bot: { kind: 'bot' }, viewPreferences: { toolCalls: 'grouped' } },
     } } });
     expect(JSON.stringify(patch)).not.toMatch(/futureShared|futureEnvelope|futureOwner|futureWork|futureView/);
   });

@@ -37,6 +37,11 @@ export function useTranscriptToolCallsExpansionState(params: Readonly<{
     const [expandedToolCallsAnchorMessageIds, setExpandedToolCallsAnchorMessageIds] = React.useState<ReadonlySet<string>>(
         () => new Set<string>(),
     );
+    const [shownToolStepsTurnIds, setShownToolStepsTurnIds] = React.useState<ReadonlySet<string>>(() => new Set());
+    const showToolSteps = React.useCallback((turnId: string) => {
+        params.prepareExpansionStateChange({ reason: 'expand', sourceId: turnId });
+        setShownToolStepsTurnIds((previous) => previous.has(turnId) ? previous : new Set([...previous, turnId]));
+    }, [params.prepareExpansionStateChange]);
     const showToolCalls = params.showToolCalls !== false;
     const previouslyShowedToolCalls = React.useRef(showToolCalls);
     React.useLayoutEffect(() => {
@@ -66,6 +71,6 @@ export function useTranscriptToolCallsExpansionState(params: Readonly<{
         });
         applyToolCallsGroupExpanded(request);
     }, [applyToolCallsGroupExpanded, params.prepareExpansionStateChange]);
-    return { applyToolCallsGroupExpanded, expandedToolCallsAnchorMessageIds,
+    return { applyToolCallsGroupExpanded, expandedToolCallsAnchorMessageIds, shownToolStepsTurnIds, showToolSteps,
         setExpandedToolCallsAnchorMessageIds, setToolCallsGroupExpanded };
 }

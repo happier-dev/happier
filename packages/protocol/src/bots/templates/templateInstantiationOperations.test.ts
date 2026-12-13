@@ -407,6 +407,18 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
 
+  it('carries a template tool-call choice into the ordinary Bot birth', async () => {
+    const f = fixture();
+    const row = f.boundary.rows.get(releaseId);
+    if (!row) throw new Error('Missing template release fixture');
+    const artifact = { v: 1 as const, state: 'released' as const, release: { ...release, content: {
+      ...release.content, toolCalls: 'shown' as const,
+    } } };
+    f.boundary.rows.set(releaseId, { ...row, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) });
+    expect(await f.run()).toMatchObject({ ok: true });
+    expect(f.birthInput()).toMatchObject({ initialToolCalls: 'shown' });
+  });
+
   it('carries a generated outline from the released template into the independent Bot birth', async () => {
     const f = fixture();
     const face = { body: 'tall', shape: { v: 1, fill: ['M 5 15 L 85 15 L 85 85 L 5 85 Z'],

@@ -36,6 +36,16 @@ describe('released Session row layout ingress', () => {
   });
 });
 
+describe('retained tool-call preferences', () => {
+  it('projects both boolean values and keeps an explicit Hidden choice', () => {
+    expect(accountSettingsParse({ transcriptShowToolCalls: true }).transcriptToolCalls).toBe('shown');
+    expect(accountSettingsParse({ transcriptShowToolCalls: false }).transcriptToolCalls).toBe('grouped');
+    const settings = accountSettingsParse({ transcriptShowToolCalls: true, transcriptToolCalls: 'hidden' });
+    expect(settings.transcriptToolCalls).toBe('hidden');
+    expect(settings).not.toHaveProperty('transcriptShowToolCalls');
+  });
+});
+
 import {
   ACCOUNT_SETTING_ARTIFACTS,
   ACCOUNT_SETTING_DEFINITIONS,
@@ -538,9 +548,9 @@ describe('accountSettings', () => {
     }
   });
   it('shows transcript tool calls by default and preserves a saved opt-out', () => {
-    expect(accountSettingsParse({}).transcriptShowToolCalls).toBe(true);
-    expect(accountSettingsParse({ transcriptShowToolCalls: false }).transcriptShowToolCalls).toBe(false);
-    expect(accountSettingsParse({ transcriptShowToolCalls: 'invalid' }).transcriptShowToolCalls).toBe(true);
+    expect(accountSettingsParse({}).transcriptToolCalls).toBe('shown');
+    expect(accountSettingsParse({ transcriptToolCalls: 'hidden' }).transcriptToolCalls).toBe('hidden');
+    expect(accountSettingsParse({ transcriptToolCalls: 'invalid' }).transcriptToolCalls).toBe('shown');
   });
   it('reads predecessor profile and secret collections beyond current write budgets without loss', () => {
     // 0.2 at 682f9f1222bc55fcfa8640d2b796b1acab1c1ac1: accountProfilesSettingDefinitions

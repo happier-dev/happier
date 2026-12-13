@@ -81,6 +81,7 @@ import type {
     TranscriptPlanStepUnitBuild,
     TranscriptPlanStepUnitItem,
 } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 
 const NO_ACTIVE_PLAN_STEP_PIN = Object.freeze({ step: null, sourceIndex: null });
 
@@ -92,6 +93,9 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     canonicalWindowedItemsRef: Ref<readonly ChatTranscriptListItem[]>;
     committedMessagesCount: number;
     expandedToolCallsAnchorMessageIds: ReadonlySet<string>;
+    toolCalls?: TranscriptToolCalls;
+    shownToolStepsTurnIds?: ReadonlySet<string>;
+    hasPendingToolApproval?: (message: Message) => boolean;
     forkMessageMetadataById: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>> | null;
     getMessageById?: (messageId: string) => Message | null;
     getMessageRevisionById?: (messageId: string) => number | null;
@@ -212,6 +216,14 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     const { isSeqRangeLoaded } = jumpWindowFacts;
     const findActive = useTranscriptFindActive();
     const quietWorkflowTurnIds = useQuietWorkflowTurnIds(items, getTurnMessageById, { findActive, jumpToSeq });
+    const hasPendingToolApproval = React.useMemo(() => {
+        const matches = deps.hasPendingToolApproval;
+        if (!matches) return undefined;
+        return (messageId: string) => {
+            const message = getTurnMessageById(messageId);
+            return message !== null && matches(message);
+        };
+    }, [deps.hasPendingToolApproval, getTurnMessageById]);
     // Plan steps: the turn still running shows its steps' durations; each step's default disclosure reads its own
     // facts (still active, rows unread at the open, a call waiting for approval) through the expansion owner.
     const runningTurnId = React.useMemo(() => {
@@ -236,13 +248,14 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             resolveDisclosure: ({ step, memberMessageIds, toolMessageIds }) => resolvePlanStepDisclosure(step.id, {
                 active: step.status !== 'complete' && step.status !== 'cancelled',
                 holdsUnread: memberMessageIds.some(isUnread),
-                awaitsApproval: toolMessageIds.some((messageId) => {
+                awaitsApproval: (hasPendingToolApproval ? memberMessageIds : toolMessageIds).some((messageId) => {
                     const message = getTurnMessageById(messageId);
-                    return message?.kind === 'tool-call' && toolMessageAwaitsApproval(message);
+                    return message?.kind === 'tool-call'
+                        && (toolMessageAwaitsApproval(message) || deps.hasPendingToolApproval?.(message) === true);
                 }),
             }),
         };
-    }, [getTurnMessageById, newDividerAfterSeq, newDividerThroughSeq, planSteps, resolvePlanStepDisclosure, runningTurnId]);
+    }, [deps.hasPendingToolApproval, getTurnMessageById, hasPendingToolApproval, newDividerAfterSeq, newDividerThroughSeq, planSteps, resolvePlanStepDisclosure, runningTurnId]);
     // History windows address individual sequences. Group the tail only after markers are placed.
     const groupThinking = deps.groupThinking === true && !findActive && !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
     // Turn units are rebuilt on each list change; an unchanged unit keeps its identity, so the list and its
@@ -257,6 +270,9 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
             collapsedPreviewCount: showToolCalls === false ? 0 : resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             quietWorkflowTurnIds,
+            toolCalls: deps.toolCalls,
+            shownToolStepsTurnIds: deps.shownToolStepsTurnIds,
+            hasPendingToolApproval,
             planSteps: planStepUnits,
         });
         const marked = insertTranscriptMarkers({
@@ -283,9 +299,12 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         groupThinking,
         deps.rollbackActionsByMessageId,
         deps.rollbackRanges,
+        deps.toolCalls,
+        deps.shownToolStepsTurnIds,
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,
+        hasPendingToolApproval,
         isSeqRangeLoaded,
         items,
         latestNonRenderableSeq,

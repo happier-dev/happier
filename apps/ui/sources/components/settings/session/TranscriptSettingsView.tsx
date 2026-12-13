@@ -3,6 +3,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import { Icon } from '@/components/ui/icons/Icon';
 
 import { Text } from '@/components/ui/text/Text';
@@ -16,6 +17,7 @@ import { TranscriptTemplateSetting } from './TranscriptTemplateSetting';
 import { ChatLinkOpenLocationSetting } from './ChatLinkOpenLocationSetting';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { transcriptToolCallsOptions } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
@@ -64,7 +66,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const popoverBoundaryRef = React.useRef<any>(null);
 
     const [transcriptGroupingMode, setTranscriptGroupingMode] = useSettingMutable('transcriptGroupingMode');
-    const [transcriptShowToolCalls, setTranscriptShowToolCalls] = useSettingMutable('transcriptShowToolCalls');
+    const [transcriptToolCalls, setTranscriptToolCalls] = useSettingMutable('transcriptToolCalls');
     const agentHtmlNetworkPolicy = useSetting('agentHtmlNetworkPolicy');
     const askBeforeLoadingExternalGifs = useSetting('askBeforeLoadingExternalGifs');
     const { setSetting } = useSettingActionFeedback();
@@ -374,19 +376,17 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
 
             <SettingSection section={TRANSCRIPT_SETTINGS.sectionRefs.toolRendering}>
                 <ItemGroup title={t('settingsSessionPages.transcript.toolsSection')} description={`${t('settingsSession.toolRendering.footer')} ${t('session.transcriptDensity.toolsApplyInFull')}`}>
-                    {/* The Account default for Sessions without their own choice; Bots hide tool calls unless chosen (60s4). */}
-                    <SettingRow
-                        setting={TRANSCRIPT_SETTINGS.settings.showToolCalls}
-                        testID="settings-session-transcript-show-tool-calls"
-                        rightElement={
-                            <Switch
-                                value={transcriptShowToolCalls !== false}
-                                onValueChange={(v) => setTranscriptShowToolCalls(Boolean(v))}
-                            />
-                        }
-                        showChevron={false}
-                        onPress={() => setTranscriptShowToolCalls(transcriptShowToolCalls === false)}
-                    />
+                    <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.showToolCalls}>
+                        <SegmentedChoiceItem<TranscriptToolCalls>
+                            testID="settings-session-transcript-show-tool-calls"
+                            testIDPrefix="settings-session-transcript-tool-calls-choice"
+                            title={t('session.toolCallActions.title')}
+                            subtitle={t('settingsSession.transcript.showToolCallsSubtitle')}
+                            options={transcriptToolCallsOptions()}
+                            value={transcriptToolCalls}
+                            onChange={setTranscriptToolCalls}
+                        />
+                    </SettingAnchor>
 
                     <SettingAnchor setting={TRANSCRIPT_SETTINGS.settings.timelineChrome}>
                         <Item

@@ -6,6 +6,8 @@ import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/p
 
 import { EnvironmentVariablesList, type EnvironmentVariableAddition } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -251,6 +253,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             <SlimProfilePromptBehaviorFields
                 value={codingPromptBehaviorOverrides}
                 onChange={setCodingPromptBehaviorOverrides}
+            />
+
+            <SegmentedChoiceItem
+                title={t('session.toolCallActions.title')}
+                options={transcriptToolCallsOptionsWithDefault()}
+                value={toolCalls ?? 'default'}
+                onChange={(choice) => setToolCalls(choice === 'default' ? undefined : choice)}
             />
 
             <ProfileSkillSeedsSection seeds={skillSeeds} library={skillsLibrary} onChange={setSkillSeeds} />

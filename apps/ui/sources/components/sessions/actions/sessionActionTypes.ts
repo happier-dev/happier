@@ -1,4 +1,5 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import type { SessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
@@ -91,8 +92,8 @@ export type SessionActionTarget = Readonly<{
     /** Owner-private field edits require a readable same-Home owner projection. */
     canWriteOwnerMetadata: boolean;
     canClearStatus?: boolean;
-    /** The Session's own Show tool calls choice from its owner metadata; `null`/absent follows the default. */
-    toolCallsOverride?: boolean | null;
+    /** The Session's own choice. Absent follows the default. */
+    toolCallsOverride?: TranscriptToolCalls | null;
     canResume: boolean;
     canDelete: boolean;
     canStopAndDelete: boolean;
@@ -120,8 +121,7 @@ export type SessionActionExecutionInput = Readonly<{
     readState?: 'read' | 'unread';
     tags?: readonly string[];
     folderId?: string | null;
-    /** The requested visibility, computed from the transcript owner's effective choice. */
-    showToolCalls?: boolean;
+    toolCalls?: TranscriptToolCalls | null;
 }>;
 
 export type SessionActionExecutionOperations = Readonly<{

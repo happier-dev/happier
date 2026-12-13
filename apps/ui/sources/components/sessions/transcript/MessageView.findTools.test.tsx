@@ -8,7 +8,7 @@ import { createSessionFixture, createSessionMessagesFixture, createTestSessionTr
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TranscriptFindProvider } from './find/TranscriptFindContext';
-import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
+import { installMessageViewCommonModuleMocks, revealTranscriptMessageActions } from './messageViewTestHelpers';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import { buildChatListItems } from '../chatListItems';
 import type { TranscriptFindCorpus } from './find/useTranscriptFind';
@@ -29,6 +29,7 @@ const { getStorage, useSessionPendingMessages } = await import('@/sync/domains/s
 const { createTranscriptFindModel } = await import('./find/useTranscriptFind');
 const { MessageView } = await import('./MessageView');
 const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
+const { ToolCallsGroupUnitHeaderRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitHeaderRow');
 const { ToolCallsGroupViewWithSessionCommon } = await import('./turns/toolCalls/ToolCallsGroupView');
 const { createTranscriptSessionCommonPropsFixture } = await import('./toolCalls/units/toolCallsGroupUnitsTestFixtures');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
@@ -37,15 +38,70 @@ const { TranscriptFindSurface } = await import('./find/TranscriptFindSurface');
 const { revealTranscriptFindMatch } = await import('./find/revealTranscriptFindMatch');
 const { ChainTranscriptList } = await import('./ChainTranscriptList');
 const { TranscriptFindMessageProvider } = await import('./find/TranscriptFindContext');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { PluginMessageActionsView } = await import('./messageActions/PluginMessageActions');
 
 let environment: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 beforeEach(async () => { environment = await restoreServerAccountForTest({ serverUrl: 'http://find-tools.test' }); });
 afterEach(async () => { standardCleanup(); await environment.dispose(); });
 
 describe('MessageView tool Find identity', () => {
+    it('keeps actionable requests and produced results visible in a Hidden transcript and reveals only one turn', async () => {
+        getStorage().setState(state => ({ settings: { ...state.settings,
+            transcriptToolCalls: 'shown', transcriptGroupingMode: 'linear',
+            toolViewTimelineChromeMode: 'activity_feed',
+        } }));
+        const prompt = (id: string, seq: number): Message => ({
+            kind: 'user-text', id, realID: id, localId: null, seq, createdAt: seq, text: 'Read my notes',
+        });
+        const tool = (id: string, seq: number, overrides: Partial<ToolCallMessage['tool']> = {}): ToolCallMessage => ({
+            kind: 'tool-call', id, realID: id, localId: null, seq, createdAt: seq, children: [],
+            tool: makeToolCall({ id, name: 'Read', input: { file_path: '/workspace/notes.md' }, result: 'Meeting notes', ...overrides }),
+        });
+        const messages: Message[] = [
+            prompt('first-prompt', 1),
+            tool('first-ordinary', 2),
+            tool('approval', 3, { name: 'Bash', state: 'running', permission: { id: 'approval', status: 'pending', kind: 'permission' } }),
+            tool('question', 4, { name: 'AskUserQuestion', state: 'running', permission: { id: 'question', status: 'pending' } }),
+            { ...tool('artifact', 5), meta: { happier: { kind: 'review_comments.v1', payload: { sessionId: 'work-transcript', comments: [] } } } },
+            {
+                kind: 'agent-text', id: 'failure', realID: 'failure', seq: 6, localId: null, createdAt: 6,
+                text: 'Provider failed', isThinking: false,
+                meta: { source: 'runtime', runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', code: 'acp_turn_failed', source: 'agent_session_error',
+                    occurredAt: 6, failureCause: { phase: 'turn', failureReason: 'unknown' },
+                } },
+            },
+            prompt('second-prompt', 7),
+            tool('second-ordinary', 8),
+        ];
+        const sessionId = 'work-transcript';
+        const source = createTestSessionTranscriptSource({ sessionId, messages });
+        const metadata = { path: '/workspace', host: 'runner', work: { viewPreferences: { toolCalls: 'hidden' } } };
+        const screen = await renderWithSessionTranscriptSource(<AppPaneProvider>
+            <ChainTranscriptList sessionId={sessionId} datasetKey="hidden-work-preset" messages={messages}
+                metadata={metadata} interaction={{ canSendMessages: true, canApprovePermissions: true }} />
+        </AppPaneProvider>, source);
+        try {
+            const rows = () => screen.findAllByType(ToolCallsGroupUnitHeaderRowWithSessionCommon);
+            expect(rows()).toHaveLength(0);
+            for (const id of ['approval', 'question', 'artifact', 'failure']) {
+                expect(screen.findAllHostsByTestId(`transcript-message-${id}`).length).toBeGreaterThan(0);
+            }
+            await revealTranscriptMessageActions(screen, 'first-prompt');
+            const menu = screen.findAllByType(PluginMessageActionsView).find(node => node.props.hostOverflowItems.some(
+                (item: { id: string; testID?: string }) => item.id === 'showSteps' && item.testID?.endsWith(':first-prompt'),
+            ));
+            expect(menu).toBeDefined();
+            await act(async () => { menu!.props.onSelectHostOverflow('showSteps'); });
+            expect(rows().map(row => row.props.toolMessages.map((message: ToolCallMessage) => message.id))).toEqual([['first-ordinary']]);
+            expect(metadata.work.viewPreferences.toolCalls).toBe('hidden');
+        } finally { await screen.unmount(); }
+    });
+
     it('preserves stable server routes through real plain and structured child tool units', async () => {
         getStorage().setState(state => ({ settings: { ...state.settings,
-            transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true, transcriptShowToolCalls: true,
+            transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true, transcriptToolCalls: 'shown',
             transcriptTurnToolCallsGroupStrategy: 'all_tools_in_turn',
             toolViewTimelineChromeMode: 'activity_feed', transcriptToolCallsCollapsedPreviewCount: 2,
         } }));

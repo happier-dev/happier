@@ -1,4 +1,6 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { toolCallHasOpenApproval } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import * as React from 'react';
 import {
@@ -705,6 +707,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         setPlanStepExpanded,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        shownToolStepsTurnIds,
+        showToolSteps,
     } = useTranscriptExpansionState({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         recordLocalTranscriptInteractionIntent,
@@ -1026,12 +1030,27 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         [props.toolChromeCommon],
     );
     const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
+    const approvalRequests = props.approvalRequests;
+    const reducerState = props.toolRouteCommon.reducerState;
+    const hasPendingToolApproval = React.useMemo(() => {
+        if (props.toolChromeCommon.toolCalls !== 'hidden'
+            || !approvalRequests?.some(({ approval }) => approval.status === 'open')) return undefined;
+        return (message: Message) => message.kind === 'tool-call' && toolCallHasOpenApproval({
+            requests: approvalRequests,
+            sessionId: props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId,
+            messageId: resolveTranscriptToolRouteMessageId(message, { reducerState }),
+            tool: message.tool,
+        });
+    }, [approvalRequests, props.forkMessageMetadataById, props.sessionId, props.toolChromeCommon.toolCalls, reducerState]);
     const itemsPipeline = useTranscriptItemsPipeline({
         groupThinking: props.messageDisplayCommon?.sessionThinkingDisplayMode === 'inline',
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
         rollbackRanges: props.rollbackRanges,
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolRowsAreRuns: toolCallsGroupChromeVariant !== 'cards',
+        toolCalls: props.toolChromeCommon.toolCalls,
+        hasPendingToolApproval,
+        shownToolStepsTurnIds,
         activeTargetWindowTargetRef,
         activeThinkingMessageId: props.activeThinkingMessageId,
         canonicalWindowedItemsRef,
@@ -1591,6 +1610,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        showToolSteps,
         setPlanStepExpanded,
         toolRouteCommon: props.toolRouteCommon,
     });

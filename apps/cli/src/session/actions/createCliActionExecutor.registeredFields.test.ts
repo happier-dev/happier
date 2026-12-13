@@ -180,7 +180,7 @@ describe('headless registered Session field Actions', () => {
       id: sessionId, seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
       encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 4,
       metadata: JSON.stringify({ path: '/repo', host: 'host', summary: { text: 'Keep', updatedAt: 1 },
-        work: { viewPreferences: { showToolCalls: true } } }),
+        work: { viewPreferences: { toolCalls: 'shown' } } }),
       agentState: null, agentStateVersion: 7, dataEncryptionKey: null,
       effectiveAccess: SessionEffectiveAccessV1Schema.parse({ v: 1, level: 'owner', sources: [{ kind: 'owner' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) }),
@@ -409,26 +409,26 @@ describe('headless registered Session field Actions', () => {
       .toMatchObject({ ok: true, result: { ok: true, version: 5 } });
     const promoted = SessionMetadataOwnerPatchV1Schema.parse(boundary.patches.at(-1));
     expect(promoted.ownerMetadata).toMatchObject({ t: 'plain', v: {
-      work: { memoryEnabled: false, viewPreferences: { showToolCalls: true } },
+      work: { memoryEnabled: false, viewPreferences: { toolCalls: 'shown' } },
     } });
     expect(JSON.parse(promoted.sharedMetadata.ciphertext)).toMatchObject({ bot: { kind: 'bot' } });
     for (const surface of ['ui', 'voice', 'cli'] as const) {
-      for (const showToolCalls of [true, false, null]) {
+      for (const toolCalls of ['shown', 'grouped', 'hidden', null] as const) {
         if (!boundary.session) throw new Error('Missing Home fixture');
         boundary.session = { ...boundary.session, metadata: JSON.stringify({
           path: '/repo', host: 'host', summary: { text: 'Keep', updatedAt: 1 },
-          work: { viewPreferences: { showToolCalls: showToolCalls === true ? false : true } },
+          work: { viewPreferences: { toolCalls: toolCalls === 'shown' ? 'grouped' : 'shown' } },
         }) };
-        expect(await owner.execute('session.view.toolCalls.set', { sessionId, showToolCalls }, {
+        expect(await owner.execute('session.view.toolCalls.set', { sessionId, toolCalls }, {
           surface, authority: 'present_user', serverId: 'home',
         })).toMatchObject({ ok: true, result: { ok: true, version: 5 } });
         const patch = SessionMetadataOwnerPatchV1Schema.parse(boundary.patches.at(-1));
         if (patch.ownerMetadata.t !== 'plain') throw new Error('Expected plain owner metadata');
-        if (showToolCalls === null) {
-          expect(patch.ownerMetadata.v.work?.viewPreferences).not.toHaveProperty('showToolCalls');
+        if (toolCalls === null) {
+          expect(patch.ownerMetadata.v.work?.viewPreferences).not.toHaveProperty('toolCalls');
         } else {
           expect(patch).toMatchObject({ ownerMetadata: { v: {
-            work: { viewPreferences: { showToolCalls } },
+            work: { viewPreferences: { toolCalls } },
           } } });
         }
       }
@@ -573,8 +573,8 @@ describe('headless registered Session field Actions', () => {
     const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
     for (const surface of ['agent', 'mcp', 'ui', 'voice', 'cli'] as const) {
       const context = { surface, serverId: 'home', authority: 'present_user' as const, actionCaller };
-      for (const showToolCalls of [false, null]) {
-        const input = { sessionId, showToolCalls };
+      for (const toolCalls of ['hidden', null] as const) {
+        const input = { sessionId, toolCalls };
         expect(await owner.prepare('session.view.toolCalls.set', input, context))
           .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_disabled' } });
         expect(await owner.execute('session.view.toolCalls.set', input, context))
@@ -583,7 +583,7 @@ describe('headless registered Session field Actions', () => {
       // The Account preference has no per-setting surface gate; without a waiver the
       // agent's write reaches only the default Ask, never the preference itself.
       for (const actionId of ['settings.set', 'settings.invoke'] as const) {
-        const input = { anchor: 'transcript.showToolCalls', ...(actionId === 'settings.set' ? { value: false } : {}) };
+        const input = { anchor: 'transcript.showToolCalls', ...(actionId === 'settings.set' ? { value: 'hidden' } : {}) };
         await owner.execute(actionId, input, context);
       }
     }

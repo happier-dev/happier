@@ -14,6 +14,7 @@ export { resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelect
 import { createPersonalSessionModelSelection, PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection, projectSessionModelSelectionV2ToV1, SessionModelSelectionSchema, type SessionModelSelection } from '../../providers/selection/v2.js';
 import { parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
+import type { TranscriptToolCalls } from '../../sessions/metadata/transcriptToolCalls.js';
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
@@ -136,7 +137,7 @@ export function isSourceAdmittedForwardedRootV1(actionId: string, context: Actio
 /** Only fresh Session creation admits a Profile; resume keeps its stored session selection. */
 export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Record<string, unknown>>,
     deps: Pick<ActionExecutorDeps, 'profileActionExecute'>, context: ActionExecutorContext,
-): Promise<Readonly<{ ok: true; input: Readonly<Record<string, unknown>> }> | ActionExecuteFailure> {
+): Promise<Readonly<{ ok: true; input: Readonly<Record<string, unknown>>; profileToolCalls?: TranscriptToolCalls }> | ActionExecuteFailure> {
     if (typeof input.profileId !== 'string') return { ok: true, input };
     if (!deps.profileActionExecute) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
@@ -147,12 +148,14 @@ export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Reco
     if (!read.success || read.data.status !== 'present') {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
-    const seeds = read.data.profile.skillSeeds ?? [];
-    if (seeds.length === 0) return { ok: true, input };
+    const profile = read.data.profile;
+    const profileToolCalls = 'toolCalls' in profile ? profile.toolCalls : undefined;
+    const seeds = profile.skillSeeds ?? [];
+    if (seeds.length === 0) return { ok: true, input, profileToolCalls };
     const selection = SessionCapabilitySelectionAuthoringV1Schema.parse(input.capabilitySelection ?? {});
     const skills = SessionSkillSelectionAuthoringV1Schema.parse(selection.skills ?? {});
     const excluded = new Set(skills.forceExcludeSkillIds);
-    return { ok: true, input: { ...input, capabilitySelection: { ...selection, skills: { ...skills,
+    return { ok: true, profileToolCalls, input: { ...input, capabilitySelection: { ...selection, skills: { ...skills,
         forceIncludeSkillIds: [...new Set([...skills.forceIncludeSkillIds, ...seeds.filter(id => !excluded.has(id))])],
     } } } };
 }

@@ -26,7 +26,7 @@ function createSettingsExecutor(facts: Partial<ActionExecutorDeps>) {
   return { executor, writes };
 }
 
-const setInput = { anchor: 'transcript.showToolCalls', value: false };
+const setInput = { anchor: 'transcript.showToolCalls', value: 'hidden' };
 
 describe('host approval facts reach the shared router', () => {
   it('routes with the host settings read when the invocation carries no settings', async () => {

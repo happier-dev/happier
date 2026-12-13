@@ -371,15 +371,15 @@ function createSessionStateActionSpecs() {
   {
     // Plan 60 §6: tool visibility belongs to the person reading the transcript;
     // automation must not hide its activity, even with an Action approval waiver.
-    id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Show or hide session tool calls',
+    id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set session tool-call visibility',
     description: 'Save a human-owned transcript view choice; null restores the session default.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     requiredAuthority: 'present_user',
     bindings: { voiceClientToolName: 'setSessionToolCalls' },
     surfaces: { ui: true, voice: true, agent: false, mcp: false, cli: true, rpc: false },
-    inputHints: { description: 'Show or hide tool calls in a session\'s conversation.', title: 'Show tool calls', fields: [
+    inputHints: { description: 'Show, group, or hide tool calls in a session\'s conversation.', title: 'Tool calls', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
-      { path: 'showToolCalls', title: 'Show tool calls, or null to use the default', widget: 'json', required: true },
+      { path: 'toolCalls', title: 'Shown, grouped, hidden, or null to use the default', widget: 'json', required: true },
     ] },
     inputSchema: SessionToolCallsSetInputSchema, outputSchema: StrictJsonValueSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'view', 'tools', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },

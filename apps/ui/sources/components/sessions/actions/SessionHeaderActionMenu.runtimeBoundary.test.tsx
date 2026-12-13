@@ -36,7 +36,7 @@ import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadD
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
 import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
@@ -574,11 +574,11 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
 
     // transcript-follow-1128 round 2 (#996): the transcript's density sits directly under Show tool calls, the two
     // rows of how this transcript reads, leading the menu as its own untitled group.
-    it('leads with Show tool calls and the transcript density directly under it, in one display group', async () => {
+    it('leads with Tool calls and the transcript density directly under it, in one display group', async () => {
         const session = storage.getState().sessions.sess_1!;
         const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
         const rows: ReadonlyArray<{ id: string; category?: string }> = screen.findByType(DropdownMenu).props.items;
-        const toolCallsIndex = rows.findIndex((row) => row.id === SESSION_ACTION_TOOL_CALLS_TOGGLE_ID);
+        const toolCallsIndex = rows.findIndex((row) => row.id === SESSION_ACTION_TOOL_CALLS_MENU_ID);
         expect(toolCallsIndex).toBe(0);
         expect(rows[toolCallsIndex + 1]?.id).toBe(TRANSCRIPT_DENSITY_MENU_ID);
         expect(rows[toolCallsIndex + 1]?.category).toBe(rows[toolCallsIndex]?.category);
@@ -1074,7 +1074,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { storage.getState().applySessions([{ ...session, updatedAt: 2,
             access: { ...session.access!, capabilities: { ...session.access!.capabilities, stopSession: false } },
         }]); });
-        await act(async () => { storage.getState().applySettingsLocal({ transcriptShowToolCalls: !storage.getState().settings.transcriptShowToolCalls }); });
+        await act(async () => { storage.getState().applySettingsLocal({ transcriptToolCalls: storage.getState().settings.transcriptToolCalls === 'hidden' ? 'shown' : 'hidden' }); });
         await flushHookEffects();
         expect({ commits, rows: screen.findByType(DropdownMenu).props.items.length }).toEqual({ commits: 0, rows: 0 });
 

@@ -1,4 +1,5 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
+import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import type { Message } from "@happier-dev/session-core/messages";
 
 import type { WorkflowTranscriptTurnItem } from './workflowTranscriptTurns';
@@ -10,6 +11,7 @@ import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTur
 type CachedTurnUnitsEntry = Readonly<{
     collapsedPreviewCount: number;
     metadataByMessageId: Readonly<Record<string, ForkMessageMetadata>> | undefined;
+    hasPendingToolApproval: ((messageId: string) => boolean) | undefined;
     expandedKey: string;
     anchorMessageId: string;
     anchorMessageRef: Message;
@@ -154,6 +156,7 @@ function buildMessageItem(params: Readonly<{
     messageId: string;
     getMessageById: (messageId: string) => Message | null;
     metadataByMessageId?: Readonly<Record<string, ForkMessageMetadata>>;
+    toolStepsTurnId?: string;
 }>): Extract<ChatListItem, { kind: 'message' }> {
     const message = params.getMessageById(params.messageId);
     const metadata = readMessageMetadata(params.metadataByMessageId, params.messageId);
@@ -161,6 +164,7 @@ function buildMessageItem(params: Readonly<{
         kind: 'message',
         id: message ? resolveTranscriptMessageItemId(message) : `msg:${params.messageId}`,
         messageId: params.messageId,
+        ...(params.toolStepsTurnId === undefined ? {} : { toolStepsTurnId: params.toolStepsTurnId }),
         ...metadataFields(metadata),
         createdAt: normalizeCreatedAt(message),
         seq: normalizeSeq(message),
@@ -348,11 +352,50 @@ type TranscriptTurnUnitBuildParams = Readonly<{
     metadataByMessageId?: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>>;
     isGroupExpanded: (toolMessageIds: readonly string[]) => boolean;
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
+    toolCalls?: TranscriptToolCalls;
+    shownToolStepsTurnIds?: ReadonlySet<string>;
+    hasPendingToolApproval?: (messageId: string) => boolean;
     /** Producer-observed suppressed notifications only; absent/unknown facts keep ordinary rows. */
     quietWorkflowTurnIds?: ReadonlySet<string>;
     /** Plan steps of `by_plan_step` turns; without it a step's rows render as ordinary rows. */
     planSteps?: TranscriptPlanStepUnitBuild | null;
 }>;
+
+function keepPendingApprovalsOutsideToolGroups(
+    contents: readonly TranscriptTurnContent[],
+    hasPendingToolApproval: (messageId: string) => boolean,
+): TranscriptTurnContent[] {
+    const projected: TranscriptTurnContent[] = [];
+    for (const content of contents) {
+        if (content.kind === 'message') {
+            projected.push(content);
+            continue;
+        }
+        let runStart = 0;
+        for (let index = 0; index < content.toolMessageIds.length; index += 1) {
+            const messageId = content.toolMessageIds[index]!;
+            if (!hasPendingToolApproval(messageId)) continue;
+            if (index > runStart) {
+                projected.push({
+                    ...content,
+                    id: runStart === 0 ? content.id : `${content.id}#after:${content.toolMessageIds[runStart - 1]}`,
+                    toolMessageIds: content.toolMessageIds.slice(runStart, index),
+                });
+            }
+            projected.push({ kind: 'message', messageId, stepId: content.stepId });
+            runStart = index + 1;
+        }
+        if (runStart === 0) projected.push(content);
+        else if (runStart < content.toolMessageIds.length) {
+            projected.push({
+                ...content,
+                id: `${content.id}#after:${content.toolMessageIds[runStart - 1]}`,
+                toolMessageIds: content.toolMessageIds.slice(runStart),
+            });
+        }
+    }
+    return projected;
+}
 
 function collectContentMessageIds(contents: readonly TranscriptTurnContent[]): Readonly<{ members: string[]; tools: string[] }> {
     const members: string[] = [];
@@ -410,25 +453,39 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
 
     const items: TranscriptTurnUnitSourceItem[] = [];
     for (const item of params.items) {
-        if (item.kind === 'turn' && item.linearItems && !params.quietWorkflowTurnIds?.has(item.id)) items.push(...item.linearItems);
+        if (item.kind === 'turn' && item.linearItems && params.toolCalls !== 'hidden' && !params.quietWorkflowTurnIds?.has(item.id)) items.push(...item.linearItems);
         else items.push(item);
     }
     for (const item of items) {
         if (item.kind === 'turn') {
+            const contents = params.hasPendingToolApproval
+                ? keepPendingApprovalsOutsideToolGroups(item.turn.content, params.hasPendingToolApproval)
+                : item.turn.content;
+            const hideSteps = params.toolCalls === 'hidden' && !params.shownToolStepsTurnIds?.has(item.id);
+            const toolStepsTurnId = hideSteps && contents.some((content) => content.kind === 'tool_calls')
+                ? item.id : undefined;
+            const disclosureMessageId = toolStepsTurnId === undefined ? undefined
+                : item.turn.userMessageId ?? contents.find((content) => content.kind === 'message'
+                    && params.getMessageById(content.messageId)?.kind === 'agent-text')?.messageId;
             if (params.quietWorkflowTurnIds?.has(item.id)) {
-                output.push(item);
+                output.push(toolStepsTurnId || contents !== item.turn.content ? {
+                    ...item,
+                    turn: { ...item.turn, content: hideSteps ? contents.filter((content) => content.kind !== 'tool_calls') : contents },
+                    toolStepsMessageId: disclosureMessageId,
+                } : item);
                 continue;
             }
-            const contents = item.turn.content;
             const hasPlanStepsInTurn = params.planSteps != null
                 && contents.some((content) => content.stepId !== undefined && params.planSteps!.steps.byId.has(content.stepId));
 
             if (!hasPlanStepsInTurn) {
-                let expandedKey = '';
-                for (let index = 0; index < contents.length; index += 1) {
-                    const content = contents[index]!;
-                    if (content.kind === 'tool_calls') {
-                        expandedKey += params.isGroupExpanded(content.toolMessageIds) ? '1' : '0';
+                let expandedKey = hideSteps ? 'hidden' : '';
+                if (!hideSteps) {
+                    for (let index = 0; index < contents.length; index += 1) {
+                        const content = contents[index]!;
+                        if (content.kind === 'tool_calls') {
+                            expandedKey += params.isGroupExpanded(content.toolMessageIds) ? '1' : '0';
+                        }
                     }
                 }
                 const cached = cachedTurnUnitsByTurn.get(item.turn);
@@ -436,6 +493,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     cached
                     && cached.collapsedPreviewCount === collapsedPreviewCount
                     && cached.metadataByMessageId === params.metadataByMessageId
+                    && cached.hasPendingToolApproval === params.hasPendingToolApproval
                     && cached.expandedKey === expandedKey
                     && params.getMessageById(cached.anchorMessageId) === cached.anchorMessageRef
                 ) {
@@ -471,6 +529,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                         messageId: item.turn.userMessageId,
                         getMessageById: getTurnMessage,
                         metadataByMessageId: params.metadataByMessageId,
+                        toolStepsTurnId,
                     }));
                 }
                 let groupIdx = 0;
@@ -481,8 +540,9 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                             messageId: content.messageId,
                             getMessageById: getTurnMessage,
                             metadataByMessageId: params.metadataByMessageId,
+                            toolStepsTurnId: disclosureMessageId === content.messageId ? toolStepsTurnId : undefined,
                         }));
-                    } else {
+                    } else if (!hideSteps) {
                         const groupExpanded = expandedKey[groupIdx] === '1';
                         groupIdx += 1;
                         appendToolGroupUnits({
@@ -501,6 +561,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     cachedTurnUnitsByTurn.set(item.turn, {
                         collapsedPreviewCount,
                         metadataByMessageId: params.metadataByMessageId,
+                        hasPendingToolApproval: params.hasPendingToolApproval,
                         expandedKey,
                         anchorMessageId,
                         anchorMessageRef,
@@ -518,6 +579,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     messageId: item.turn.userMessageId,
                     getMessageById: params.getMessageById,
                     metadataByMessageId: params.metadataByMessageId,
+                    toolStepsTurnId,
                 }));
             }
             const appendContent = (content: TranscriptTurnContent) => {
@@ -526,9 +588,11 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                         messageId: content.messageId,
                         getMessageById: params.getMessageById,
                         metadataByMessageId: params.metadataByMessageId,
+                        toolStepsTurnId: disclosureMessageId === content.messageId ? toolStepsTurnId : undefined,
                     }));
                     return;
                 }
+                if (hideSteps) return;
                 appendToolGroupUnits({
                     output,
                     groupId: content.id,
@@ -570,6 +634,14 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
         }
 
         if (item.kind === 'tool-calls-group') {
+            if (params.toolCalls === 'hidden') {
+                if (params.hasPendingToolApproval) {
+                    for (const messageId of item.toolMessageIds) {
+                        if (params.hasPendingToolApproval(messageId)) output.push(buildMessageItem({ ...params, messageId }));
+                    }
+                }
+                continue;
+            }
             const groupItemMetadata: ForkMessageMetadata | null =
                 item.originSessionId != null && item.isReadOnlyContext != null
                     ? { originSessionId: item.originSessionId, isReadOnlyContext: item.isReadOnlyContext }

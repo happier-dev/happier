@@ -125,11 +125,11 @@ describe('readSessionStateFieldFromMetadata', () => {
     const metadata = { work: { voicePreference, memoryEnabled: false, futureWork: { retained: true },
       viewPreferences: { showToolCalls: false, futureView: 'retained' } } };
     expect(readSessionStateFieldFromMetadata(metadata, 'intent.voicePreference')).toEqual(voicePreference);
-    expect(readSessionStateFieldFromMetadata(metadata, 'view.transcriptToolCalls')).toBe(false);
+    expect(readSessionStateFieldFromMetadata(metadata, 'view.transcriptToolCalls')).toBe('grouped');
     const enabled = writeSessionStateFieldToMetadata(
-      writeSessionStateFieldToMetadata(metadata, 'intent.memoryEnabled', true), 'view.transcriptToolCalls', true);
+      writeSessionStateFieldToMetadata(metadata, 'intent.memoryEnabled', true), 'view.transcriptToolCalls', 'hidden');
     expect(readSessionStateFieldFromMetadata(enabled, 'intent.memoryEnabled')).toBe(true);
-    expect(readSessionStateFieldFromMetadata(enabled, 'view.transcriptToolCalls')).toBe(true);
+    expect(readSessionStateFieldFromMetadata(enabled, 'view.transcriptToolCalls')).toBe('hidden');
     expect(clearSessionStateFieldFromMetadata(
       clearSessionStateFieldFromMetadata(enabled, 'view.transcriptToolCalls'), 'intent.voicePreference'))
       .toEqual({ work: { memoryEnabled: true, futureWork: { retained: true }, viewPreferences: { futureView: 'retained' } } });

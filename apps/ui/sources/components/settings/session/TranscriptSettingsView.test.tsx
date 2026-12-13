@@ -8,7 +8,7 @@ import { createUseSettingMutableMockFromReader } from '@/dev/testkit/mocks/stora
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const setTranscriptMessageTimestampDisplayMode = vi.fn();
-const setTranscriptShowToolCalls = vi.fn();
+const setTranscriptToolCalls = vi.fn();
 const setSessionThinkingDisplayMode = vi.fn();
 const setSessionThinkingInlinePresentation = vi.fn();
 
@@ -19,8 +19,8 @@ installSessionSettingsCommonModuleMocks({
             importOriginal,
             overrides: {
                 useSettingMutable: createUseSettingMutableMockFromReader((name) => {
-                    if (name === 'transcriptShowToolCalls') {
-                        return [undefined, setTranscriptShowToolCalls];
+                    if (name === 'transcriptToolCalls') {
+                        return ['shown', setTranscriptToolCalls];
                     }
                     if (name === 'transcriptGroupingMode') {
                         return ['turns', vi.fn()];
@@ -67,20 +67,17 @@ vi.mock('@expo/vector-icons', () => ({
 
 // Prepare the real component after the shared mock options are installed, outside behavior deadlines.
 const { TranscriptSettingsView } = await import('./TranscriptSettingsView');
+const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { Item } = await import('@/components/ui/lists/Item');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 
 describe('TranscriptSettingsView', () => {
-    it('renders the Account Show tool calls default as on until chosen and writes the explicit choice', async () => {
+    it('renders the Account selection and writes an explicit Hidden choice', async () => {
         const screen = await renderSettingsView(React.createElement(TranscriptSettingsView));
-
-        const row = screen.findAllByType(Item).find(node => node.props.testID === 'settings-session-transcript-show-tool-calls');
-        expect(row).toBeTruthy();
-        expect(row?.props?.title).toBe('settingsSession.transcript.showToolCallsTitle');
-        expect(row?.props?.rightElement?.props?.value).toBe(true);
-
-        row?.props?.rightElement?.props?.onValueChange(false);
-        expect(setTranscriptShowToolCalls).toHaveBeenLastCalledWith(false);
+        const row = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'settings-session-transcript-show-tool-calls');
+        expect(row?.props.value).toBe('shown');
+        row?.props.onChange('hidden');
+        expect(setTranscriptToolCalls).toHaveBeenLastCalledWith('hidden');
     });
 
     it('defaults the tool calls collapsed preview dropdown to three when the setting is unavailable', async () => {

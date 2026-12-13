@@ -72,7 +72,7 @@ export const ACCOUNT_SETTING_DECLARATIONS_V1 = {
   memoryUseInNewSessions: canonicalDeclaration('prompts.context.memoryUseInNewSessions'),
   memoryUseInNewBots: canonicalDeclaration('prompts.context.memoryUseInNewBots'),
   memoryUpkeepInNewBots: canonicalDeclaration('prompts.context.memoryUpkeepInNewBots'),
-  transcriptShowToolCalls: canonicalDeclaration('transcript.showToolCalls'),
+  transcriptToolCalls: canonicalDeclaration('transcript.showToolCalls'),
   askBeforeLoadingExternalGifs: canonicalDeclaration('transcript.askBeforeLoadingExternalGifs'),
   agentHtmlNetworkPolicy: canonicalDeclaration('transcript.agentHtmlNetworkPolicy'),
 } as const;

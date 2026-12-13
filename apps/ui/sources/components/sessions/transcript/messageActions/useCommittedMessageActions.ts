@@ -36,8 +36,9 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 
 const executeSpeechAction = createFrontDoorUiActionExecutor();
+export const ShowTurnStepsContext = React.createContext<(() => void) | null>(null);
 
-export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud' | 'react';
+export type CommittedMessageActionId = 'copy' | 'fork' | 'rollback' | 'select' | 'pin' | 'savePrompt' | 'plugins' | 'makeRepeatable' | 'secondOpinion' | 'discuss' | 'saveDecision' | 'readAloud' | 'react' | 'showSteps';
 /**
  * Where an action shows on a revealed row: the few a person reaches for on most answers stay visible
  * (owner 05: copy, select, undo, and Read aloud while it can speak; a pin while the message is pinned);
@@ -164,7 +165,12 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
         }
     };
     // Row order, leading to trailing; Read aloud leads so its arrival when speech turns ready shifts nothing after it.
+    const showTurnSteps = React.useContext(ShowTurnStepsContext);
     const actions: readonly CommittedMessageAction[] = [
+        ...(showTurnSteps ? [{
+            id: 'showSteps', placement: 'overflow', available: true, icon: 'list-bullets',
+            title: t('session.toolCallActions.showSteps'), onPress: showTurnSteps,
+        } as const] : []),
         { id: 'readAloud', available: readAloudEligible, disabled: readAloudReadiness?.status !== 'ready',
             // Speech the voice owner has not found ready waits under ⋯ with its reason (owner 05), never a dead glyph in the row.
             placement: readAloudReadiness?.status === 'ready' ? 'row' : 'overflow',

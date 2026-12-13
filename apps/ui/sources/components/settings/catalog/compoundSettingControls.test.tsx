@@ -131,7 +131,7 @@ describe('compound Settings controls through declared Action ingress', () => {
     });
     it('admits the mounted thinking choice under Off, Ask and Allowed and keeps tool preferences', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ sessionThinkingDisplayMode: 'tool',
-            sessionThinkingInlinePresentation: 'summary', transcriptShowToolCalls: false,
+            sessionThinkingInlinePresentation: 'summary', transcriptToolCalls: 'grouped',
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
         try {
@@ -154,7 +154,7 @@ describe('compound Settings controls through declared Action ingress', () => {
             })); });
             await act(async () => { choose('hidden'); });
             await vi.waitFor(() => expect(account.persistedSettings.sessionThinkingDisplayMode).toBe('hidden'));
-            expect(account.persistedSettings.transcriptShowToolCalls).toBe(false);
+            expect(account.persistedSettings.transcriptToolCalls).toBe('grouped');
             expect(account.persistedSettings.sessionThinkingInlinePresentation).toBe('full');
             expect(account.artifacts.list()).toHaveLength(1);
         } finally { standardCleanup(); await account.dispose(); }

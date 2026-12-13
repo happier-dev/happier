@@ -35,8 +35,7 @@ import {
     SESSION_ACTION_TALK_ID,
     SESSION_ACTION_MAKE_BOT_ID,
     SESSION_ACTION_MAKE_REGULAR_ID,
-    SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
-    SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
     SESSION_ACTION_STOP_ID,
     SESSION_ACTION_UNARCHIVE_ID,
@@ -45,6 +44,7 @@ import {
     resolveManualReadStateFromSessionActionId,
 } from '@/components/sessions/actions/sessionActionIds';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
+import { readSessionToolCallsMenuChoice } from '@/components/sessions/actions/sessionToolCallsMenuState';
 import { forgetRailPinOrigin, measureWindowRect, noteRailPinOrigin } from '@/components/sessions/bots/railPinFlight';
 import type { SessionActionExecutionOperations, SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import type { SessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
@@ -524,6 +524,12 @@ export function useSessionRowActionMenu(params: Readonly<{
             });
             return;
         }
+        const toolCallsChoice = readSessionToolCallsMenuChoice(itemId);
+        if (toolCallsChoice && target.canWriteOwnerMetadata) {
+            await executeSessionAction({ actionId: SESSION_ACTION_TOOL_CALLS_MENU_ID, target,
+                input: { toolCalls: toolCallsChoice.toolCalls } }).catch(showActionError);
+            return;
+        }
         switch (itemId) {
             case SESSION_ACTION_RENAME_ID:
                 await handleRenameSession();
@@ -547,8 +553,6 @@ export function useSessionRowActionMenu(params: Readonly<{
             case SESSION_ACTION_RAIL_UNPIN_ID:
             case SESSION_ACTION_MAKE_BOT_ID:
             case SESSION_ACTION_MAKE_REGULAR_ID:
-            case SESSION_ACTION_TOOL_CALLS_TOGGLE_ID:
-            case SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID:
             case SESSION_ACTION_COORDINATOR_MAKE_ID:
             case SESSION_ACTION_COORDINATOR_EDIT_ID:
             case SESSION_ACTION_COORDINATOR_ANSWERS_ID:

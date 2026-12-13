@@ -21,7 +21,6 @@ import * as React from 'react';
 import { SessionAvatar } from '@/components/sessions/bots/face/SessionAvatar';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolveSessionToolCallsMenuState } from './sessionToolCallsMenuState';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -59,8 +58,7 @@ import {
     SESSION_ACTION_RAIL_UNPIN_ID,
     SESSION_ACTION_WORK_OPEN_ID,
     SESSION_ACTION_TALK_ID,
-    SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
-    SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
     SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_ARCHIVE_ID,
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
@@ -455,16 +453,10 @@ export async function executeSessionAction(params: Readonly<{
             }
             return;
         }
-        case SESSION_ACTION_TOOL_CALLS_TOGGLE_ID:
-        case SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID: {
-            // A surface without its own reading flips what the transcript shows now (same precedence owner).
-            const showToolCalls = params.actionId === SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID
-                ? null
-                : params.input?.showToolCalls ?? !resolveSessionToolCallsMenuState({
-                    target: params.target,
-                    accountShowToolCalls: getStorage().getState().settings.transcriptShowToolCalls,
-                }).showToolCalls;
-            const result = await sessionDisplayActions.setToolCalls(params.target.sessionId, showToolCalls,
+        case SESSION_ACTION_TOOL_CALLS_MENU_ID: {
+            const toolCalls = params.input?.toolCalls;
+            if (toolCalls === undefined) return;
+            const result = await sessionDisplayActions.setToolCalls(params.target.sessionId, toolCalls,
                 { serverId: params.target.serverId });
             if (!result.ok) throw new HappyError(result.error, false);
             return;

@@ -12,7 +12,7 @@ describe('declared settings Actions', () => {
   // same per-Action default Ask and user waiver as every other Settings write.
   it.each([
     { input: { anchor: 'transcript.agentHtmlNetworkPolicy', value: 'allowed' } },
-    { input: { anchor: 'transcript.showToolCalls', value: false } },
+    { input: { anchor: 'transcript.showToolCalls', value: 'hidden' } },
   ])('asks agents by default and runs a waived write for $input.anchor', async ({ input }) => {
     const writes: unknown[] = [];
     // The answering Settings host is the process boundary; Action admission and policy stay real.

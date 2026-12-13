@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate, runRowTrailingGapStyle } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
 import { resolveTranscriptRhythmLayout } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
+import { ShowTurnStepsContext } from '@/components/sessions/transcript/messageActions/useCommittedMessageActions';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
@@ -37,6 +38,7 @@ type TranscriptItemOriginLookup = (messageId: string) => {
 const TurnMessageRow = React.memo(function TurnMessageRow(props: {
     sessionId: string;
     messageId: string;
+    showToolSteps?: () => void;
     metadata: Metadata | null;
     hideProvenanceAttribution?: boolean;
     forcePermissionPromptsInTranscript?: boolean;
@@ -131,7 +133,9 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
             <View testID={`transcript-message-${message.id}`}>
                 <TranscriptEnterWrapper id={message.id} createdAt={message.createdAt}>
                     <TranscriptOriginSourceProvider originSessionId={effectiveSessionId} readOnly={origin?.isReadOnlyContext === true} visualContext={origin?.visualContext}>
-                        {messageView}
+                        {props.showToolSteps
+                            ? <ShowTurnStepsContext.Provider value={props.showToolSteps}>{messageView}</ShowTurnStepsContext.Provider>
+                            : messageView}
                     </TranscriptOriginSourceProvider>
                 </TranscriptEnterWrapper>
             </View>
@@ -145,6 +149,7 @@ function resolveActiveThinkingMessageIdForTurnMessage(messageId: string, activeT
 
 type TurnViewProps = Readonly<{
     turn: TranscriptTurn;
+    toolStepsDisclosure?: { messageId: string; show: () => void };
     metadata: Metadata | null;
     sessionId: string;
     serverId?: string | null;
@@ -208,6 +213,7 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                 <TurnMessageRow
                     sessionId={props.sessionId}
                     messageId={props.turn.userMessageId}
+                    showToolSteps={props.toolStepsDisclosure?.messageId === props.turn.userMessageId ? props.toolStepsDisclosure?.show : undefined}
                     hideProvenanceAttribution={props.hideUserProvenanceAttribution}
                     metadata={props.metadata}
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
@@ -237,6 +243,7 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                             key={c.messageId}
                             sessionId={props.sessionId}
                             messageId={c.messageId}
+                            showToolSteps={props.toolStepsDisclosure?.messageId === c.messageId ? props.toolStepsDisclosure?.show : undefined}
                             metadata={props.metadata}
                             forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                             activeThinkingMessageId={resolveActiveThinkingMessageIdForTurnMessage(c.messageId, props.activeThinkingMessageId)}

@@ -2998,6 +2998,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1',
     '@happier-dev/protocol/sessions/metadata/systemSessionV1',
     '@happier-dev/protocol/sessions/metadata/terminalMetadata',
+    '@happier-dev/protocol/sessions/metadata/transcriptToolCalls',
     '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode',
     '@happier-dev/protocol/sessions/metadata/windowsTerminalWindowName',
     '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1',

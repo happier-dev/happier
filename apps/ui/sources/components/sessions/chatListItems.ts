@@ -33,6 +33,7 @@ export type ChatListItem =
         kind: 'message';
         id: string;
         messageId: string;
+        toolStepsTurnId?: string;
         thinkingGroupMessageIds?: readonly string[];
         /** Sidechain rows read their content from one list snapshot instead of the session message store. */
         thinkingGroupMessageBodies?: readonly string[];

@@ -10009,6 +10009,11 @@ const enSessionHandoff = {
 const enSession = {
   clearStatus: 'Clear status',
   toolCallActions: {
+    title: "Tool calls",
+    shown: "Shown",
+    grouped: "Grouped",
+    hidden: "Hidden",
+    showSteps: "Show steps",
     show: 'Show tool calls',
     useDefault: 'Use default',
   },
@@ -16534,7 +16539,7 @@ const enSettingsSession = {
       turnsTitle: 'Turns',
       turnsSubtitle: 'Group messages into user/assistant turns.',
     },
-    showToolCallsTitle: 'Show tool calls',
+    showToolCallsTitle: "Tool calls",
     agentHtmlNetworkPolicy: 'Network for agent HTML',
     agentHtmlNetworkAllowed: 'Allowed',
     agentHtmlNetworkAsk: 'Ask',

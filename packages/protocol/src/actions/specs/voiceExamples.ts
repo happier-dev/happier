@@ -173,7 +173,7 @@ export const ACTION_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<ActionId, strin
   "session.voice.preference.set": "{\"sessionId\":\"session-1\",\"serverId\":\"home\",\"expectedMetadataRevision\":0,\"preference\":{\"providerContributionId\":\"example.voice/speech\",\"settingFieldPath\":\"voice\",\"value\":\"example\"}}",
   "session.context.update": "{\"sessionId\":\"session-1\",\"serverId\":\"home\",\"expectedMetadataRevision\":0,\"intent\":{\"kind\":\"set\",\"entry\":{\"id\":\"example\",\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"}}}}",
   "session.instructions.set": "{\"sessionId\":\"session-1\",\"serverId\":\"home\",\"expectedMetadataRevision\":0,\"ref\":{\"kind\":\"doc\",\"artifactId\":\"example\"}}",
-  "session.view.toolCalls.set": "{\"sessionId\":\"session-1\",\"showToolCalls\":false}",
+  "session.view.toolCalls.set": "{\"sessionId\":\"session-1\",\"toolCalls\":\"grouped\"}",
   "prompt_doc.get": "{\"artifactId\":\"example\"}",
   "prompt_doc.create": "{\"title\":\"example\",\"markdown\":\"example\"}",
   "prompt_doc.favorite.set": "{\"artifactId\":\"example\",\"favorite\":false}",

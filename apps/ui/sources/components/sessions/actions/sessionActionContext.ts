@@ -118,7 +118,7 @@ export function createSessionActionTarget(params: Readonly<{
             && contentAvailability === 'ready'
             && session.access?.capabilities.renameSession === true
             && Boolean(authoredStatus?.statusReason || authoredStatus?.statusProgress),
-        toolCallsOverride: viewPreferences?.showToolCalls ?? null,
+        toolCallsOverride: viewPreferences?.toolCalls ?? null,
         canResume,
         canStopAndDelete: serverId !== null
             && session.access?.capabilities.deleteSession === true

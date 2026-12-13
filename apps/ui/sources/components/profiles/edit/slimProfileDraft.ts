@@ -14,6 +14,7 @@ export type SlimProfileEditableDraft = Readonly<{
     preferredAgentTargetKey?: LaunchProfileV2['preferredAgentTargetKey'];
     preferredModelSelection?: LaunchProfileV2['preferredModelSelection'];
     codingPromptBehaviorOverrides?: LaunchProfileV2['codingPromptBehaviorOverrides'];
+    toolCalls?: LaunchProfileV2['toolCalls'];
     /**
      * Where a Session authored from this profile should run, and how it should
      * obtain its checkout. Both are PREFERENCES the profile owner already
@@ -62,6 +63,7 @@ export function buildSlimProfileSave(
             ? { preferredModelSelection: draft.preferredModelSelection }
             : { preferredModelSelection: undefined }),
         codingPromptBehaviorOverrides: draft.codingPromptBehaviorOverrides,
+        toolCalls: draft.toolCalls,
         placement: draft.placement,
         checkout: draft.checkout,
         ...(draft.skillSeeds === undefined ? {} : { skillSeeds: draft.skillSeeds }),

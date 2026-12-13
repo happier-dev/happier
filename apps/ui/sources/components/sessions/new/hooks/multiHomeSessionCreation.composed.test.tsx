@@ -3618,7 +3618,7 @@ describe('multi-Home Session creation composition', () => {
         if (reopenRepository) resetSessionDraftRepositoryForTests();
         routeBoundary.params = {};
         const metadata = { path: '/edited/project', host: 'home-b-machine', machineId: 'machine-b', flavor: 'codex',
-            work: { memoryEnabled: false, viewPreferences: { showToolCalls: true } } };
+            work: { memoryEnabled: false, viewPreferences: { toolCalls: 'shown' } } };
         const admitted = createSessionOwnerMetadataV1({ metadata });
         if (!admitted.ok) throw new Error('Expected admitted created Session metadata');
         const sessionId = `created-origin-send-${edit}-${launchHome}-${birth}-${retireSource}`;
@@ -3757,7 +3757,7 @@ describe('multi-Home Session creation composition', () => {
             });
             if (!birth) expect(spawn?.input).not.toHaveProperty('authoringOrigin');
             expect(record.ownerMetadata).toMatchObject({ t: 'plain', v: { work: {
-                memoryEnabled: false, viewPreferences: { showToolCalls: true }, authoringOriginV1: origin,
+                memoryEnabled: false, viewPreferences: { toolCalls: 'shown' }, authoringOriginV1: origin,
             } } });
             if (birth) expect(originWrites).toHaveLength(0);
             else expect(writes.some(({ patch }) => patch.mode === 'owner' && patch.ownerMetadata.t === 'plain'

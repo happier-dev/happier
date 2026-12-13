@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ShowTurnStepsContext } from '../messageActions/useCommittedMessageActions';
 import { Platform } from 'react-native';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
@@ -107,6 +108,7 @@ export type TranscriptItemRendererDeps = Readonly<{
     resolveToolCallMessagesForIds: (toolMessageIds: readonly string[]) => ToolCallMessage[];
     setThinkingExpanded: (messageId: string, expanded: boolean) => void;
     setToolCallsGroupExpanded: (request: ToolCallsGroupExpansionRequest) => void;
+    showToolSteps?: (turnId: string) => void;
     /** A person's open or close of a plan step (`useTranscriptExpansionState`). */
     setPlanStepExpanded?: (stepId: string, expanded: boolean) => void;
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
@@ -150,6 +152,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        showToolSteps,
         setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
     } = deps;
@@ -607,6 +610,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     const liveMessagesById = new Map(messages.map((message) => [message.id, message]));
                     const getLiveMessageById = (id: string) => liveMessagesById.get(id) ?? getMessageById(id);
                     const turnView = <TurnViewWithSessionCommon turn={item.turn} sessionId={sessionId} metadata={metadata}
+                        toolStepsDisclosure={item.toolStepsMessageId && showToolSteps
+                            ? { messageId: item.toolStepsMessageId, show: () => showToolSteps(item.id) }
+                            : undefined}
                         hideUserProvenanceAttribution
                         serverId={sessionServerId} activeThinkingMessageId={activeThinkingMessageId}
                         getMessageById={getLiveMessageById} getMessageRevisionById={getMessageRevisionById}
@@ -786,12 +792,14 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         if (item.kind === 'message') {
             const rowActiveThinkingMessageId = resolveTranscriptItemActiveThinkingMessageId(item, activeThinkingMessageId);
+            const toolStepsTurnId = item.toolStepsTurnId;
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper
                     id={item.id}
                     createdAt={item.createdAt}
                     paintedIds={resolveTranscriptRowPaintedIdentities(item, getMessageById)}
                 >
+                    <ShowTurnStepsContext.Provider value={toolStepsTurnId && showToolSteps ? () => showToolSteps(toolStepsTurnId) : null}>
                     <ChatListMessageRow
                         sessionId={sessionId}
                         messageId={item.messageId}
@@ -818,6 +826,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         toolChromeCommon={toolChromeCommon}
                         toolRouteCommon={toolRouteCommon}
                     />
+                    </ShowTurnStepsContext.Provider>
                 </TranscriptEnterWrapper>
             ));
         }
@@ -861,6 +870,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         resolveToolCallMessagesForIds,
         setThinkingExpanded,
         setToolCallsGroupExpanded,
+        showToolSteps,
         setPlanStepExpanded,
         toolRouteCommon,
         wrapTranscriptItemForAnchor,

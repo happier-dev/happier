@@ -7,8 +7,7 @@ import {
     SESSION_ACTION_RAIL_UNPIN_ID,
     SESSION_ACTION_WORK_OPEN_ID,
     SESSION_ACTION_TALK_ID,
-    SESSION_ACTION_TOOL_CALLS_TOGGLE_ID,
-    SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID,
+    SESSION_ACTION_TOOL_CALLS_MENU_ID,
     SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_ARCHIVE_ID,
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
@@ -128,7 +127,7 @@ export function listVisibleSessionActionIds(params: Readonly<{
         ids.push(SESSION_ACTION_SET_APPEARANCE_COLOR_ID);
     }
     if (surface !== 'selectionActionBar' && target.canWriteOwnerMetadata) {
-        ids.push(SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID);
+        ids.push(SESSION_ACTION_TOOL_CALLS_MENU_ID);
     }
     if ((surface === 'rowMenu' || surface === 'nativeContextMenu') && target.canClearStatus) {
         ids.push(SESSION_ACTION_CLEAR_STATUS_ID);

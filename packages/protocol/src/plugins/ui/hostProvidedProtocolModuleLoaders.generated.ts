@@ -2999,6 +2999,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1': () => require('@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1'),
     '@happier-dev/protocol/sessions/metadata/systemSessionV1': () => require('@happier-dev/protocol/sessions/metadata/systemSessionV1'),
     '@happier-dev/protocol/sessions/metadata/terminalMetadata': () => require('@happier-dev/protocol/sessions/metadata/terminalMetadata'),
+    '@happier-dev/protocol/sessions/metadata/transcriptToolCalls': () => require('@happier-dev/protocol/sessions/metadata/transcriptToolCalls'),
     '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode': () => require('@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode'),
     '@happier-dev/protocol/sessions/metadata/windowsTerminalWindowName': () => require('@happier-dev/protocol/sessions/metadata/windowsTerminalWindowName'),
     '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1': () => require('@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1'),

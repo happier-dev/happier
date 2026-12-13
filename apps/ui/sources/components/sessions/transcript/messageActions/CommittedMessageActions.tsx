@@ -30,7 +30,7 @@ import { isTranscriptRowBodyTap, openTranscriptRowTouchActions, toggleTranscript
 import { ReadAloudReadinessSubscription } from './ReadAloudReadinessSubscription';
 import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactionsStrip';
 import { buildMessageRouteId, parseStableSessionMessageRouteId } from '@happier-dev/session-core/messages';
-import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
+import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, isTranscriptMessageCursorActionId, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
 type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction'> & Readonly<{
     showActions: boolean;
@@ -163,7 +163,7 @@ export function CommittedMessageActions(props: Props) {
     React.useEffect(() => {
         if (!cursorFocused) return;
         return registerTranscriptMessageCursorActions(props.message.id, {
-            list: () => cursorActionsRef.current.flatMap((action): TranscriptMessageCursorAction[] => action.id === 'plugins' || action.id === 'react' || action.disabled
+            list: () => cursorActionsRef.current.flatMap((action): TranscriptMessageCursorAction[] => !isTranscriptMessageCursorActionId(action.id) || action.disabled
                 ? [] : [{ id: action.id, commandId: TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id], title: action.title,
                     run: () => { void action.onPress(); } }]),
         });
@@ -219,7 +219,7 @@ export function CommittedMessageActions(props: Props) {
                 onDisabledPress={action.disabledRecovery?.onPress}
                 invertedActionsLayout={props.invertTimestampAndActions}
                 onPress={action.onPress} onFocusChange={focusChange}
-                shortcutCommandId={action.id === 'plugins' ? undefined : TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id]} />;
+                shortcutCommandId={isTranscriptMessageCursorActionId(action.id) ? TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id] : undefined} />;
         })}
         <PluginMessageActionsView actions={pluginActions} invertedActionsLayout={props.invertTimestampAndActions}
             hostOverflowItems={overflowItems} onSelectHostOverflow={perform} overflowAnchorRef={overflowAnchorRef} />

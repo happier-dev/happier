@@ -4,7 +4,7 @@ import { t } from '@/text';
 
 import {
     SESSION_ACTION_ARCHIVE_ID, SESSION_ACTION_MAKE_BOT_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_RESUME_ID,
-    SESSION_ACTION_TALK_ID, SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID, SESSION_ACTION_WORK_OPEN_ID,
+    SESSION_ACTION_TALK_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID, SESSION_ACTION_WORK_OPEN_ID,
 } from './sessionActionIds';
 import { getSessionActionMetadata } from './sessionActionMetadata';
 import { composeSessionHeaderMenu, resolveSessionHeaderMenuCategoryTitles } from './sessionHeaderMenuGroups';
@@ -66,7 +66,7 @@ describe('session header menu groups', () => {
             expect(getSessionActionMetadata(id)?.group).toBe('behavior');
         }
         // Whether the transcript shows tool calls is how it reads: it leads the menu with the density (#996).
-        for (const id of [SESSION_ACTION_TOOL_CALLS_TOGGLE_ID, SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID]) {
+        for (const id of [SESSION_ACTION_TOOL_CALLS_MENU_ID]) {
             expect(getSessionActionMetadata(id)?.group).toBe('display');
         }
         expect(getSessionActionMetadata(SESSION_ACTION_TALK_ID)?.group).toBe('session');

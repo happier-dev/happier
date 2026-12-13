@@ -1118,15 +1118,18 @@ continues to use the API server's complete HTTP request-body bound.
 Demotion retains the face for a later promotion. See [Actions](actions.md#session-bot-marker-development)
 for the mutation and Account-default contracts.
 
-In that development source, transcript visibility resolves an explicit Session
-`showToolCalls` choice first, then the Bot-hidden default, then the Account
-`transcriptShowToolCalls` preference (default true). Setting the Session choice to
-null clears its override. These are human view preferences, not Agent runtime
-instructions. Hidden tool calls use the existing collapsed group without previews;
-permissions, pending questions and failures remain visible. Main and Chain app
-transcripts share the existing live work-state/freshness subscription and compact
-status/elapsed presentation. A show-to-hide transition clears local expansion
-through the existing viewport-preparation seam; revealing a group is local only.
+In development, transcript visibility uses the Session's explicit `toolCalls`
+choice, the Bot's Hidden default, or the Account's `transcriptToolCalls` preference,
+in that order. The Account defaults to Shown. Passing null to
+`session.view.toolCalls.set` clears the Session choice. Retained booleans read as
+Shown for true and Grouped for false.
+
+Grouped shows collapsed tool rows. Hidden omits ordinary tool rows while keeping
+approval, question and credential requests, turn-blocking failures, and produced
+artifacts visible. **Show steps** in a turn's menu reveals that turn's grouped
+steps on the current client. An explicit Preset or Bot template choice is stored
+on the new Session at birth. Later Session choices take precedence, including
+after a reopen.
 
 Session transcript mode stays per Session, but the layout-1 owner envelope is
 Account-scoped and must transition with Account mode. Approved amendment `.7` adds a
