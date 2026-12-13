@@ -12,6 +12,7 @@ import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 
@@ -274,10 +275,27 @@ describe("Home Billing People route", () => {
 
             refreshed.length = 0;
             providerAvailable = true;
-            const recovered = await resyncQueue(owner.id);
+            const secondRecovery = await db.account.create({ data: {
+                publicKey: "billing-queue-second-recovery", plan: "plus", planSource: "polar", encryptionMode: "plain",
+            } });
+            let auditWrites = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model === "HomeAdministrationEvent" && (action === "createOne" || action === "createMany")) auditWrites++;
+            } });
+            const recovered = await resyncQueue(owner.id).finally(stop);
             expect(recovered.statusCode, recovered.body).toBe(200);
-            expect(recovered.json()).toMatchObject({ attempted: 1, failed: 0, recoveryNeeded: 0 });
-            expect(new Set(refreshed)).toEqual(new Set([recovery.id]));
+            expect(recovered.json()).toMatchObject({ attempted: 2, failed: 0, recoveryNeeded: 0 });
+            expect(new Set(refreshed)).toEqual(new Set([recovery.id, secondRecovery.id]));
+            const audited = await db.homeAdministrationEvent.findMany({
+                where: { actorAccountId: owner.id, action: "billing.resync" },
+                select: { targetKind: true, targetId: true },
+            });
+            expect(audited).toEqual(expect.arrayContaining([
+                { targetKind: "account", targetId: recovery.id },
+                { targetKind: "account", targetId: secondRecovery.id },
+            ]));
+            expect(audited).toHaveLength(2);
+            expect(auditWrites).toBe(1);
             const after = await app.inject({ method: 'POST', url: '/v1/home/billing/queue/list',
                 headers: { authorization: `Bearer ${await token(owner.id)}` }, payload: { issue: 'provider_recovery' },
             });

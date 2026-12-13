@@ -20,6 +20,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { registerHomeEconomicsRoutes } from './homeEconomicsRoutes';
 import { refreshPriorDayVoiceCosts } from './operatorCosts';
@@ -121,6 +122,16 @@ describe('owner Economics period read on SQLite', () => {
                 revenue: [{ accountId: account.id, currency: 'usd', netCents: 100 }],
                 costs: [{ accountId: account.id, voiceCents: 150, storageCents: 75, totalCents: 225 }],
             });
+            let rollupWrites = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
+                if ((model === 'AccountDailyCostRollup' && action !== 'findMany')
+                    || (action === 'executeRaw' && /^\s*UPDATE\s+"AccountDailyCostRollup"/i.test(rawSql ?? ''))) {
+                    rollupWrites++;
+                }
+            } });
+            await refreshPriorDayVoiceCosts(env, day).finally(stop);
+            expect(await read('overview')).toEqual({ ...cold, costs: { ...cold.costs, measuredMask: storageMask | measuredVoice } });
+            expect(rollupWrites).toBe(0);
         } finally {
             try { await app.close(); }
             finally { await db.operatorCostRateVersion.delete({ where: { version: rate.version } }); }

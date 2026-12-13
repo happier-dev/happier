@@ -153,7 +153,7 @@ async function materializeAccountCosts(
         storageFetch ? readAttachedBackupVaultPrefixesInTx(db) : new Map<string, string>(),
         db.accountDailyCostRollup.findMany({ where: { dayKey }, select: {
             accountId: true, voiceCents: true, storageCents: true, totalCents: true, measuredMask: true,
-            artifactBytes: true, vaultBytes: true,
+            artifactBytes: true, vaultBytes: true, voiceConversationCount: true,
         } }),
     ]);
     const existingByAccount = new Map(existing.map(row => [row.accountId, row]));
@@ -305,6 +305,15 @@ async function materializeAccountCosts(
             accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
             artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask,
         };
+        if (previous
+            && previous.voiceCents === row.voiceCents
+            && previous.voiceConversationCount === row.voiceConversationCount
+            && previous.storageCents === row.storageCents
+            && previous.totalCents === row.totalCents
+            && previous.measuredMask === row.measuredMask
+            && (!storageFetch || (previous.artifactBytes === row.artifactBytes && previous.vaultBytes === row.vaultBytes))) {
+            continue;
+        }
         if (vaultMeasured) {
             // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
             const written = await inTx(async tx => {
