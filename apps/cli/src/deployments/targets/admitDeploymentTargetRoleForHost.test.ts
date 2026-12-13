@@ -89,7 +89,7 @@ describe('deployment role host admission', () => {
         const { serverId, environmentId, targetLinkId, expectedRevision, expectedTargetLinkRevision } = fixture.input;
         const requester = requesterRole === 'manager' ? fixture.host.credentialOwnerAccountId : 'project-reader';
         const production = { providerIdentity: { ...fixture.input.providerIdentity, providerEnvironment: 'production' },
-            providerEnvironment: { kind: 'production' as const } };
+            providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } } };
         Object.assign(fixture.state.environment.targetLinks[0]!.content!, production);
         Object.assign(fixture.state.receipt.content.platform!, production);
         const request = { ...fixture.request, input: { ...fixture.input, ...production } };
