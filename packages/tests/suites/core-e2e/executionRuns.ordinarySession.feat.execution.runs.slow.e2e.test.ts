@@ -292,8 +292,8 @@ it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session r
     expect(await viewer.submitSessionMessage(sessionId, 'Open the release journal.')).toMatchObject({ type: 'success' });
     await waitForFakeClaudeUserText(native.logPath, prompt => prompt.includes('Open the release journal.'));
     const readState = () => viewer.readSessionAgentState(sessionId);
-    const answers = async () => (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'permission_mcp_answer');
-    let requestId: string | undefined;
+    const relayHandoffs = async () => (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'permission_mcp_answer');
+    let matchingRequestIds: string[] = [];
     let permissionObservation: unknown;
     await waitFor(async () => {
       const state = readState();
@@ -301,23 +301,22 @@ it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session r
       permissionObservation = { stateKeys: Object.keys(state ?? {}), requests: requests.map(([, request]) =>
         isRecord(request) ? { listedTool: request.tool === wireTool,
           approval: ResolvedMcpToolIdentityV1Schema.safeParse(request.mcpTool).data?.decision.approval } : null) };
-      requestId = requests.find(([, request]) => isRecord(request) && request.tool === wireTool
-        && ResolvedMcpToolIdentityV1Schema.safeParse(request.mcpTool).data?.decision.approval === 'ask')?.[0];
-      return requestId !== undefined;
+      matchingRequestIds = requests.filter(([, request]) => isRecord(request) && request.tool === wireTool
+        && ResolvedMcpToolIdentityV1Schema.safeParse(request.mcpTool).data?.decision.approval === 'ask').map(([id]) => id);
+      return matchingRequestIds.length > 0;
     }, { context: 'the listed MCP tool stays pending at Ask', timeoutMs: 60_000, intervalMs: 1_000 }).catch(async cause => {
       const control = (await readFakeClaudeLogEvents(native.logPath)).filter(event =>
         event.type === 'sdk_stdout' && event.messageType === 'control_request').length;
       throw new Error(`Listed Ask was not published. Native control requests=${control}, state=${JSON.stringify(permissionObservation)}`, { cause });
     });
-    if (!requestId) throw new Error('The MCP tool did not publish a permission occurrence');
-    const answeredRequestId = requestId;
-    // The provider may enter the managed relay. Only the exact human answer can release its tool effect.
+    expect(matchingRequestIds).toHaveLength(1);
+    const [answeredRequestId] = matchingRequestIds;
+    if (!answeredRequestId) throw new Error('The MCP tool did not publish a permission occurrence');
+    // The provider can hand off to the managed relay while its actual tool effect awaits the person.
     expect(journalReads).toBe(0);
     expect(await viewer.executePresented('session.permission.respond', {
       sessionId, requestId: answeredRequestId, decision: 'allow',
     })).toMatchObject({ ok: true, result: { ok: true } });
-    await waitFor(async () => (await answers()).length === 1, { context: 'the native tool receives the person answer' });
-    expect(await answers()).toEqual([expect.objectContaining({ behavior: 'allow' })]);
     const readCompletedRequest = () => {
       const completedRequests = readState()?.completedRequests;
       const request = isRecord(completedRequests) ? completedRequests[answeredRequestId] : undefined;
@@ -330,6 +329,7 @@ it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session r
       const current = await fetchSessionV2(project!.server.baseUrl, account.auth.token, sessionId);
       return current.latestTurnId !== before.latestTurnId && current.latestTurnStatus === 'completed';
     }, { context: 'the answered tool turn completes in the ordinary Session', intervalMs: 1_000 });
+    expect(await relayHandoffs()).toEqual([expect.objectContaining({ behavior: 'allow' })]);
     expect(journalReads).toBe(1);
   } finally {
     try { await person?.close(); }
