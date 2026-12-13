@@ -205,6 +205,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     const config = readSupporterDiscordConfig(env);
     if (!config) return;
     const discord = createSupporterDiscordClient(config);
+    app.addHook("onClose", async () => { await discord.close(); });
     const authorize = (supporterDiscord: z.infer<typeof supporterDiscordRecordBindingSchema> | null) =>
         createExternalAuthorizeUrl({ flow: "connect", purpose: "supporter_discord", providerId: "discord", provider: discord, env, supporterDiscord });
     const resultUrl = (result: "supporter" | "contributor" | "none") => `https://happier.dev/supporters?linked=${result}`;

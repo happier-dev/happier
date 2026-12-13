@@ -126,7 +126,14 @@ describe("Discord Linked Roles on SQLite", () => {
             const reverifyWrites = mockProviders(reverifyUrl);
             expect((await app.inject(callbackUrl(reverifyUrl))).headers.location).toBe("https://happier.dev/supporters?linked=contributor");
             expect(reverifyWrites).toEqual([{ platform_name: "Happier", platform_username: "contributor", metadata: { supporter: "0", contributor: "1" } }]);
+
+            const discordRequests = http.mock.calls.filter(([url]) => url.origin === "https://discord.com");
+            expect(discordRequests).toHaveLength(12);
+            expect(new Set(discordRequests.map(([, init]) => init.dispatcher)).size).toBe(1);
+            expect(discordRequests[0]?.[1].dispatcher.destroyed).toBe(false);
         }, realAuth);
+        const firstDiscordRequest = http.mock.calls.find(([url]) => url.origin === "https://discord.com");
+        expect(firstDiscordRequest?.[1].dispatcher.destroyed).toBe(true);
     });
 
     it("refuses tampered, unrelated and replayed state and cannot redeem a foreign PKCE code", async () => {

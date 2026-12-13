@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 
-import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
+import { createOutboundFetch, type OutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 
 const discordApi = "https://discord.com/api/v10";
@@ -58,6 +58,7 @@ export function describeSupporterDiscordFailure(error: unknown): string {
 /** One consent attempt borrows the user's Discord access token for identity and its role write. */
 export function createSupporterDiscordClient(config: DiscordConfig) {
     const scope = "identify connections role_connections.write";
+    let outbound: OutboundIdentityFetch | undefined;
     const resolveAuthorizeUrl = async ({ state, codeChallenge }: { state: string; codeChallenge?: string }) => {
         const url = new URL("https://discord.com/oauth2/authorize");
         url.search = new URLSearchParams({
@@ -68,18 +69,15 @@ export function createSupporterDiscordClient(config: DiscordConfig) {
     };
 
     async function fetch(step: string, path: string, init: RequestInit) {
-        const outbound = createOutboundFetch({ policy: vendorIdentityEndpointNetworkPolicy(false) });
-        try {
-            const response = await outbound.fetch(`${discordApi}${path}`, init);
-            if (!response.ok) throw await describeDiscordRefusal(step, response);
-            return response;
-        } finally {
-            await outbound.close();
-        }
+        outbound ??= createOutboundFetch({ policy: vendorIdentityEndpointNetworkPolicy(false) });
+        const response = await outbound.fetch(`${discordApi}${path}`, init);
+        if (!response.ok) throw await describeDiscordRefusal(step, response);
+        return response;
     }
 
     const bearer = (accessToken: string) => ({ authorization: `Bearer ${accessToken}` });
     return {
+        close: async () => { await outbound?.close(); },
         resolveScope: () => scope,
         resolveAuthorizeUrl,
         async exchangeCode(code: string, pkceCodeVerifier: string) {
