@@ -412,13 +412,14 @@ export function createPluginSurfaceHostApi(
     const enrichUnavailable = (result: PluginUiJsonValueV1, request: PluginUiHostApiRequestEnvelopeV1,
         options?: PluginSurfaceHostApiRequestOptions): PluginUiJsonValueV1 | Promise<PluginUiJsonValueV1> => {
         const error = readPluginSurfaceHostApiErrorPayload(result);
-        if (error?.code !== 'unavailable') return result;
+        if (!error) return result;
+        const flagged = result !== null && typeof result === 'object'
+            && pluginSurfaceHostApiErrorPayloads.get(result)?.connectionPendingEligible === true;
+        if (error.code !== 'unavailable' && !flagged) return result;
         // An entered Action may report the same diagnostic as a cold daemon
         // gate. Only the dispatcher's exact pre-invocation signal permits
         // replay here; nested continuations wait below their entered caller.
-        const eligible = request.method !== 'executeAction'
-            || (result !== null && typeof result === 'object'
-                && pluginSurfaceHostApiErrorPayloads.get(result)?.connectionPendingEligible === true);
+        const eligible = request.method !== 'executeAction' || flagged;
         const pending = eligible ? waitForConnectionSettlement(error, request, options) : null;
         // Only the controller's positive, pre-invocation readiness refusal can
         // enter this wait. Domain results and settled outages stay terminal.

@@ -216,6 +216,7 @@ async function createMountedSurface(
     daemon: FakeDaemon,
     resourceContext?: PluginResourceContextV1,
     resourceCapability = { readable: true, dynamic: true },
+    machine: { isDaemonInteractionEnabled?: () => boolean; isDaemonConnectionPending?: () => boolean } = {},
 ) {
     const facts = {
         pluginId: surfaceContext.pluginId,
@@ -233,6 +234,7 @@ async function createMountedSurface(
         accountLifetime: CURRENT_ACCOUNT_LIFETIME,
         interactionEnabled: true,
         daemonInteractionEnabled: true,
+        ...machine,
         ...(resourceContext === undefined ? {} : { resourceContext }),
     };
     const controller = createBoundPluginSurfaceController({
@@ -342,6 +344,48 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             await subscription.dispose();
             expect(daemon.opens).toHaveLength(1);
             expect(daemon.nextSignals).toHaveLength(1);
+        } finally { mounted.unsubscribe(); mounted.adapter.dispose(); mounted.controller.dispose(); }
+    });
+    it('holds a watch pressed while the daemon reconnects and opens it when the connection settles', async () => {
+        const daemon = createFakeDaemon();
+        daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'authority' } });
+        let daemonUp = true;
+        let reconnecting = false;
+        const mounted = await createMountedSurface(daemon, undefined, { readable: false, dynamic: false }, {
+            isDaemonInteractionEnabled: () => daemonUp, isDaemonConnectionPending: () => reconnecting,
+        });
+        const resource = { readAuthority: { consumer: { pluginId: 'acme.preview', localId: 'read-ci' }, purpose: 'github', input: {} } };
+        try {
+            await (await mounted.adapter.api.watchResource(resource, () => undefined)).dispose();
+            expect(daemon.opens).toHaveLength(1);
+            // The daemon restarted: the mount cannot reach it yet, but its connection is still settling.
+            daemonUp = false;
+            reconnecting = true;
+            let outcome: 'pending' | 'opened' | 'refused' = 'pending';
+            const retry = mounted.adapter.api.watchResource(resource, () => undefined)
+                .then(() => { outcome = 'opened'; }, () => { outcome = 'refused'; });
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(outcome).toBe('pending');
+            expect(daemon.opens).toHaveLength(1);
+            daemonUp = true;
+            reconnecting = false;
+            mounted.controller.hostApi.notifyConnectionSettled?.();
+            await retry;
+            expect(outcome).toBe('opened');
+            expect(daemon.opens).toHaveLength(2);
+        } finally { mounted.unsubscribe(); mounted.adapter.dispose(); mounted.controller.dispose(); }
+    });
+    it('refuses a watch with the typed transport code once the daemon connection settles unreachable', async () => {
+        const daemon = createFakeDaemon();
+        const mounted = await createMountedSurface(daemon, undefined, { readable: false, dynamic: false }, {
+            isDaemonInteractionEnabled: () => false, isDaemonConnectionPending: () => false,
+        });
+        const resource = { readAuthority: { consumer: { pluginId: 'acme.preview', localId: 'read-ci' }, purpose: 'github', input: {} } };
+        try {
+            await expect(mounted.adapter.api.watchResource(resource, () => undefined)).rejects.toMatchObject({
+                diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'plugin_resource_transport_unavailable' })]),
+            });
+            expect(daemon.opens).toHaveLength(0);
         } finally { mounted.unsubscribe(); mounted.adapter.dispose(); mounted.controller.dispose(); }
     });
     it('hydrates and withdraws a contextual Machine watch without retiring an admitted Account watch', async () => {

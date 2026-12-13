@@ -347,10 +347,15 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 // One issued watch retains its owner across awaits. A binding
                 // update can retire it, never redirect it.
                 const admittedOwner = owner;
-                if (!admittedOwner
-                    || (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
-                        || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false)))) {
+                if (!admittedOwner) {
                     return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable', ['plugin_resource_transport_unavailable']);
+                }
+                if (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
+                    || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false))) {
+                    // A watch pressed while the Machine connection is still settling waits for it, like a read; the
+                    // settled refusal keeps its typed code.
+                    return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable',
+                        ['plugin_resource_transport_unavailable'], undefined, { connectionPendingEligible: true });
                 }
                 const subscriptionId = parsed.data.subscriptionId;
                 const opened = await admittedOwner.open({
