@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
-import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { deriveEd25519KeyPair, signEd25519Message } from "@happier-dev/protocol/crypto/ed25519";
+import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     createFirstAccountPqEnrollmentFromRecoverySecretV1,
+    createAccountPqEnrollmentSigningInput,
+    createAccountPqPossessionSigningInput,
 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { AccountScopedResealCompletionResponseSchema } from "@happier-dev/protocol/account/encryptionMode";
 import { auth } from "@/app/auth/auth";
@@ -21,6 +25,55 @@ beforeAll(async () => {
     harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "pq-enrollment-admission-", initAuth: true,
         env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" } });
+}, 120_000);
+
+it("rejects Restricted-Machine-bound enrollment without the incumbent signing key and preserves the Account PQ key", async () => {
+    // Owner provisioning retains no recovery or incumbent signing secret in the Machine fixture.
+    const account = await db.account.create({ data: {
+        ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+    } });
+    const token = await auth.createToken(account.id, undefined, {
+        signIn: "new", kind: "terminal", authority: "account_automation",
+    });
+    const principal = await auth.verifyToken(token);
+    if (!principal?.signIn) throw new Error("Expected recorded sign-in");
+    await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId: account.id, signInId: principal.signIn.id,
+        accessClass: "restricted", metadata: "{}",
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+    } });
+    const unrelatedSecret = randomBytes(32);
+    const unrelated = deriveEd25519KeyPair(unrelatedSecret);
+    const candidate = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: await getOrCreateServerIdentityId(), accountId: account.id,
+        recoverySecret: unrelatedSecret, randomBytes,
+    });
+    await withAuthenticatedTestApp(accountRoutes, async app => {
+        const headers = { authorization: `Bearer ${token}` };
+        const prepared = await app.inject({ method: "PATCH", url: "/v1/account/encryption", headers,
+            payload: { operation: "prepare_pq_enrollment" } });
+        expect(prepared.statusCode, prepared.body).toBe(200);
+        const ready = AccountPqEnrollmentMutationResponseV1Schema.parse(prepared.json());
+        if (ready.status !== "ready") throw new Error("Expected PQ enrollment preparation");
+        const { status, ...facts } = ready;
+        const binding = { ...candidate.binding, ...facts };
+        const response = await app.inject({ method: "PATCH", url: "/v1/account/encryption", headers,
+            payload: {
+                operation: "enroll_pq", mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk,
+                incumbentSignature: encodeBase64(signEd25519Message(
+                    createAccountPqEnrollmentSigningInput(binding), unrelated.secretKey,
+                ), "base64url"),
+                // Possession is valid for this Account's prepared binding; only incumbent authority is absent.
+                possessionSignature: encodeBase64(await signAccountMlDsa65(
+                    createAccountPqPossessionSigningInput(binding), deriveAccountSigningSeedV2(unrelatedSecret), randomBytes,
+                ), "base64url"),
+            } });
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: {
+            pqSigningPublicKey: true,
+        } })).toEqual({ pqSigningPublicKey: account.pqSigningPublicKey });
+    }, { authentication: "real" });
 }, 120_000);
 afterAll(async () => { await harness.close(); });
 
