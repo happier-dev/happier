@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -31,6 +32,46 @@ import { resolveEffectiveSessionAccessWhere } from "@/app/session/access/session
 
 const DEFAULT_REVIEW_COMMENT_PRINCIPAL_PROOF_MAX_AGE_MS = 5 * 60_000;
 const DEFAULT_REVIEW_COMMENT_PRINCIPAL_PROOF_CLOCK_SKEW_MS = 60_000;
+
+const reviewCommentPrincipalCacheScopeByRequest = new WeakMap<object, string>();
+
+function buildReviewCommentPrincipalCacheScopeKey(
+    request: Readonly<{
+        authTokenKind?: string;
+        authAuthority?: string;
+        apiTokenPrincipal?: Readonly<{ principalId?: string; credentialId?: string }>;
+    }>,
+    principal: ReviewCommentPrincipal,
+): string {
+    return stringifyReviewCommentPrincipalCanonicalJsonV1({
+        v: 1,
+        accountId: principal.accountId,
+        authTokenKind: request.authTokenKind ?? null,
+        authAuthority: request.authAuthority ?? null,
+        apiTokenPrincipalId: request.apiTokenPrincipal?.principalId ?? null,
+        apiTokenCredentialId: request.apiTokenPrincipal?.credentialId ?? null,
+        actor: principal.actor,
+        storageMode: principal.storageMode ?? null,
+        reviewAccess: principal.reviewAccess
+            ? {
+                reviewId: principal.reviewAccess.reviewId,
+                ownerAccountId: principal.reviewAccess.ownerAccountId,
+                level: principal.reviewAccess.level,
+                encryptionMode: principal.reviewAccess.encryptionMode ?? null,
+            }
+            : null,
+        workflowOriginSessionId: principal.workflowOriginSessionId ?? null,
+        workflowScope: principal.workflowScope ?? null,
+        ledSubtreeSessionIds: principal.ledSubtreeSessionIds
+            ? [...principal.ledSubtreeSessionIds].sort()
+            : null,
+    });
+}
+
+const reviewCommentGetEntityTagOnSend = createScopedHttpEntityTagOnSend({
+    varyHeaders: ["Authorization", REVIEW_COMMENT_PRINCIPAL_HEADER_V1],
+    resolveScopeKey: (request) => reviewCommentPrincipalCacheScopeByRequest.get(request),
+});
 
 export type ReviewCommentRoutePrincipalResolver = (
     request: Parameters<typeof readSessionAccessAuthenticationFromRequest>[0] & Readonly<{
@@ -558,13 +599,14 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
 
     app.get("/v1/reviews/comments", {
         preHandler: app.authenticate,
+        onSend: reviewCommentGetEntityTagOnSend,
     }, async (request, reply) => {
         try {
             const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"));
             const decoded = parseReviewCommentRouteQuery(request.query ?? {}) as Record<string, unknown>;
             const { stored, ...query } = decoded;
             const list = stored === "true" || stored === true ? operations.listStored : operations.list;
-            return await list({
+            const result = await list({
                 ...principal,
                 input: parseReviewCommentRouteInput(
                     ReviewCommentListRequestV1Schema,
@@ -572,6 +614,11 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
                     "review_comment_invalid_filter",
                 ),
             });
+            reviewCommentPrincipalCacheScopeByRequest.set(
+                request,
+                buildReviewCommentPrincipalCacheScopeKey(request, principal),
+            );
+            return result;
         } catch (error) {
             return sendOperationError(reply, error);
         }
@@ -579,6 +626,7 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
 
     app.get("/v1/reviews/comments/:commentId", {
         preHandler: app.authenticate,
+        onSend: reviewCommentGetEntityTagOnSend,
     }, async (request, reply) => {
         try {
             const params = request.params as { commentId: string };
@@ -589,7 +637,7 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
             ));
             const { stored, ...query } = request.query as Record<string, unknown> ?? {};
             const get = stored === "true" || stored === true ? operations.getStored : operations.get;
-            return await get({
+            const result = await get({
                 ...principal,
                 input: parseReviewCommentRouteInput(
                     ReviewCommentGetRequestV1Schema,
@@ -600,6 +648,11 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
                     "review_comment_invalid_request",
                 ),
             });
+            reviewCommentPrincipalCacheScopeByRequest.set(
+                request,
+                buildReviewCommentPrincipalCacheScopeKey(request, principal),
+            );
+            return result;
         } catch (error) {
             return sendOperationError(reply, error);
         }

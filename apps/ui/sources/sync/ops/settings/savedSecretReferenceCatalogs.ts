@@ -16,7 +16,8 @@ import { readAcpCatalogRowInContext, prepareAcpCatalogMutationInContext } from '
 import { readProviderCatalogRowInContext, prepareProviderCatalogMutationInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readConnectedAccountCatalogRowInContext, prepareConnectedAccountCatalogMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { captureSavedSecretReferenceRevisionsInContext, type SavedSecretReferenceRevisionProof } from '@/sync/api/account/apiSavedSecretCatalog';
-import { readNotificationChannelCatalogRowInContext } from '@/sync/api/account/apiNotificationChannelCatalog';
+import { invalidateNotificationChannelCatalogConditionalCache, readNotificationChannelCatalogRowInContext } from '@/sync/api/account/apiNotificationChannelCatalog';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { applyAcknowledgedMcpServerCatalog } from '@/sync/store/settings/mcpServerCatalogSnapshot';
@@ -119,6 +120,7 @@ export function publishAcknowledgedSavedSecretReferenceCatalogsInContext(context
                 engine => engine.invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope, 'purposes', context.assertAccountCurrent));
         }
         if (input.mutation.notificationChannelMutation) {
+            invalidateNotificationChannelCatalogConditionalCache({ serverId: scope.serverId, accountId: scope.accountId });
             const acknowledged = input.receipt.notificationChannelRevision !== undefined && input.catalogs.notificationChannels;
             if (acknowledged)
                 applyAcknowledgedNotificationChannelCatalog(scope, input.catalogs.notificationChannels.channels, input.receipt.notificationChannelRevision, true);
@@ -172,8 +174,15 @@ export async function captureSavedSecretNotificationChannelsInContext(context: P
     try {
         context.assertCurrent();
         const row = await readNotificationChannelCatalogRowInContext({
-            request: (path, init) => context.request(path, init, { retry: 'none' }),
+            request: lendHttpConditionalTransportScope(
+                (path, init) => context.request(path, init, { retry: 'none' }),
+                context.request,
+            ),
             isCurrent: context.accountLifetime.isCurrent,
+            accountId: context.accountId,
+            serverId: context.serverId,
+            credentials: context.credentials,
+            endpointUrl: context.endpointUrl,
         });
         if (row.status === 'absent') return { catalog: undefined, census: { revision: 'absent', resourceRefs: [] } };
         if (row.status === 'deleted') return { catalog: null, census: { revision: row.revision, resourceRefs: [] } };

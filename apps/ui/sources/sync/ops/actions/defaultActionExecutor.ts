@@ -1629,6 +1629,10 @@ function deferActionPort<T>(create: () => T): () => T {
   const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
     request: accountContext.request,
     readTransport: accountContext.readTransport,
+    accountId: accountContext.accountId,
+    serverId: accountContext.serverId,
+    credentials: accountContext.credentials,
+    principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
     resolveReviewResourceContext: async (reviewId, signal) => {
       if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
         const artifact = await opened.read(signal);
