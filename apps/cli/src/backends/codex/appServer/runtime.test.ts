@@ -2087,6 +2087,44 @@ describe('createCodexAppServerRuntime', () => {
         });
     });
 
+    it.each([
+        { entry: 'fresh', resumeId: undefined, threadId: 'thread-started' },
+        { entry: 'resumed', resumeId: 'existing-native-thread', threadId: 'existing-native-thread' },
+    ])('waits for metadata publication before returning a $entry native attachment', async ({ resumeId, threadId }) => {
+        const { root } = await createRuntimeFixture('happier-codex-native-attachment-publication-');
+        const metadata = createRuntimeMetadata(root);
+        const session = createApiSessionClientFixture({ metadata });
+        const writeStarted = createDeferred();
+        const releaseWrite = createDeferred();
+        let persistedThreadId: string | null = null;
+        vi.spyOn(session, 'updateMetadata').mockImplementation(async (updater) => {
+            if (updater(metadata).codexSessionId !== threadId) return;
+            writeStarted.resolve();
+            await releaseWrite.promise;
+            persistedThreadId = threadId;
+        });
+        const runtime = createCodexAppServerRuntime({ directory: root, session, onThinkingChange: vi.fn() });
+        await runtime.startOrLoad({ resumeId, importHistory: false });
+        if (resumeId) await writeStarted.promise;
+        const attach = runtime.prepareThreadForCliAttach().then((attachedThreadId) => ({
+            attachedThreadId,
+            persistedThreadId,
+        }));
+        try {
+            await writeStarted.promise;
+            const pending = Symbol('pending write');
+            const beforeWrite = await Promise.race([
+                attach,
+                new Promise<symbol>((resolve) => setImmediate(() => resolve(pending))),
+            ]);
+            expect(beforeWrite).toBe(pending);
+        } finally {
+            releaseWrite.resolve();
+            await attach;
+        }
+        await expect(attach).resolves.toEqual({ attachedThreadId: threadId, persistedThreadId: threadId });
+    });
+
     it('does not rename resumed threads when preparing native attachment', async () => {
         const { root, requestLogPath } = await createRuntimeFixture('happier-codex-resumed-native-attachment-');
         const metadata = createRuntimeMetadata(root);

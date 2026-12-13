@@ -159,6 +159,12 @@ function buildDirectSessionMetadata(
   };
 }
 
+type CodexSessionIdPublication = {
+  value: string | null;
+  fingerprint?: string | null;
+  inFlight?: Promise<void>;
+};
+
 type UpdateCodexSessionIdMetadataParams = {
   getCodexThreadId: () => string | null;
   backendMode?: CodexBackendMode | null;
@@ -169,7 +175,7 @@ type UpdateCodexSessionIdMetadataParams = {
   updateHappySessionMetadata: (updater: (metadata: Metadata) => Metadata) => Promise<void> | void;
   getMetadataSnapshot?: () => Metadata | null;
   operation?: 'create' | 'resume';
-  lastPublished: { value: string | null; fingerprint?: string | null };
+  lastPublished: CodexSessionIdPublication;
 };
 
 function buildUpdatedCodexSessionMetadata(
@@ -253,7 +259,9 @@ async function updateCodexSessionIdMetadata(params: UpdateCodexSessionIdMetadata
     source: directSource,
   });
 
-  if (params.lastPublished.value === next && (params.lastPublished.fingerprint ?? null) === publishFingerprint) return;
+  if (params.lastPublished.value === next && (params.lastPublished.fingerprint ?? null) === publishFingerprint) {
+    return params.lastPublished.inFlight;
+  }
   if (params.operation === 'resume' && params.getMetadataSnapshot) {
     let metadataSnapshot: Metadata | null = null;
     try {
@@ -264,6 +272,7 @@ async function updateCodexSessionIdMetadata(params: UpdateCodexSessionIdMetadata
     if (metadataSnapshot && isPersistedCodexPublicationEquivalent(metadataSnapshot, next, params)) {
       params.lastPublished.value = next;
       params.lastPublished.fingerprint = publishFingerprint;
+      delete params.lastPublished.inFlight;
       return;
     }
   }
@@ -272,17 +281,21 @@ async function updateCodexSessionIdMetadata(params: UpdateCodexSessionIdMetadata
   params.lastPublished.value = next;
   params.lastPublished.fingerprint = publishFingerprint;
 
+  const publication = (async () => {
+    await params.updateHappySessionMetadata(metadata => buildUpdatedCodexSessionMetadata(metadata, next, params));
+  })();
+  params.lastPublished.inFlight = publication;
   try {
-    await params.updateHappySessionMetadata((metadata) => {
-      return buildUpdatedCodexSessionMetadata(metadata, next, params);
-    });
+    await publication;
   } catch (error) {
     // Revert optimistic publish so future calls can retry.
-    if (params.lastPublished.value === next) {
+    if (params.lastPublished.inFlight === publication) {
       params.lastPublished.value = prev;
       params.lastPublished.fingerprint = prevFingerprint;
     }
     throw error;
+  } finally {
+    if (params.lastPublished.inFlight === publication) delete params.lastPublished.inFlight;
   }
 }
 
@@ -302,7 +315,7 @@ export async function publishCodexSessionIdMetadata(params: {
   codexHome?: string | null;
   activeServerDir?: string | null;
   processEnv?: NodeJS.ProcessEnv;
-  lastPublished: { value: string | null; fingerprint?: string | null };
+  lastPublished: CodexSessionIdPublication;
 }): Promise<void> {
   await updateCodexSessionIdMetadata({
     getCodexThreadId: params.getCodexThreadId,
