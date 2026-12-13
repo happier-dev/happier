@@ -1158,7 +1158,6 @@ jobs:
       - publish_ui_native
       - publish_ui_apk
       - publish_ui_mobile
-      - publish_ui_desktop
     if: ${{ needs.trusted_decisions.result == 'success' && (always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && inputs.dry_run != true && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || (needs.promote_cli_binaries.result == 'skipped' && (needs.plan.outputs.publish_cli_binaries_needed != 'true' || needs.plan.outputs.resume_cli_rolling_complete == 'true'))) && (needs.promote_hstack_binaries.result == 'success' || (needs.promote_hstack_binaries.result == 'skipped' && (needs.plan.outputs.publish_stack != 'true' || needs.plan.outputs.resume_stack_rolling_complete == 'true'))) && (needs.promote_server_runtime.result == 'success' || (needs.promote_server_runtime.result == 'skipped' && (needs.plan.outputs.publish_server_runtime_needed != 'true' || needs.plan.outputs.resume_server_rolling_complete == 'true'))) && (needs.promote_runner_binaries.result == 'success' || (needs.promote_runner_binaries.result == 'skipped' && (needs.plan.outputs.publish_runner_binaries_needed != 'true' || needs.plan.outputs.resume_runner_rolling_complete == 'true'))) && (needs.promote_ui_web.result == 'success' || (needs.promote_ui_web.result == 'skipped' && (needs.plan.outputs.publish_ui_web_needed != 'true' || needs.plan.outputs.resume_ui_web_rolling_complete == 'true'))) && (needs.deploy_ui.result == 'success' || needs.deploy_ui.result == 'skipped') && (needs.deploy_server.result == 'success' || needs.deploy_server.result == 'skipped') && (needs.deploy_website.result == 'success' || needs.deploy_website.result == 'skipped') && (needs.deploy_docs.result == 'success' || needs.deploy_docs.result == 'skipped') && (needs.publish_docker.result == 'success' || needs.publish_docker.result == 'skipped') && (needs.publish_npm.result == 'success' || needs.publish_npm.result == 'skipped') && (needs.trusted_decisions.outputs.deploy_ui_requested != 'true' || needs.deploy_ui.result == 'success' || needs.plan.outputs.deploy_ui_resume_complete == 'true')) }}
     runs-on: ubuntu-24.04
     steps:
@@ -1508,7 +1507,7 @@ jobs:
           UI_DESKTOP_RESUME_COMPLETE: ${{ needs.plan.outputs.resume_ui_desktop_complete }}
           DESKTOP_ORIGIN_RUN_ID: ${{ needs.plan.outputs.resume_ui_desktop_complete == 'true' && (needs.plan.outputs.resume_desktop_origin_run_id || inputs.resume_run_id) || github.run_id }}
           MOBILE_RESULT: ${{ needs.publish_ui_mobile.result }}
-          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result == 'success' && 'pending' || needs.publish_ui_desktop.result }}
+          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.outputs.dispatch_result == 'success' && 'pending' || needs.publish_ui_desktop.outputs.dispatch_result || needs.publish_ui_desktop.result }}
         run: |
           set -euo pipefail
           node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/project-release-status.mjs" \
@@ -1591,8 +1590,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: write
+    outputs:
+      dispatch_result: ${{ steps.dispatch.outcome }}
     steps:
       - name: Dispatch the exact-source desktop build
+        id: dispatch
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
