@@ -180,6 +180,32 @@ describe('Studio component library', () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
+  it('saves a layer from the sandboxed Studio without native form submission', async () => {
+    const work = createPricingWork();
+    const savedBlock = vi.fn(async () => ({
+      artifactId: 'new-library',
+      block: { id: 'hero', revision: 1, title: 'Hero' },
+    }));
+    const { host } = await mount(work, async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) {
+        expect(value).toMatchObject({ title: 'Hero', createSystem: { title: 'Personal library' } });
+        return savedBlock();
+      }
+      throw new Error(id);
+    }, { readProjectLibrary: async () => undefined });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
+    // The hosted sandbox blocks the browser's native submit before React receives it.
+    dialog.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
+    const save = button(dialog, 'Save to library');
+    expect(save?.disabled).toBe(false);
+    await act(async () => save!.click());
+    expect(savedBlock).toHaveBeenCalledOnce();
+  });
+
   it('inserts a categorized Library block in the Work through the block writer', async () => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');

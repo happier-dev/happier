@@ -9,6 +9,7 @@ import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import { designParameterDefaultValue, projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DesignForm } from '../DesignForm.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
@@ -351,13 +352,7 @@ export function DesignSaveToLibrary({
     ? `Adds ${name || 'this block'} to ${destination.title}. People and agents who can open it can reuse it.`
     : 'Choose the Design system this block joins.';
   return sheet(
-    <form
-      className="dce-libsave"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
+    <DesignForm className="dce-libsave" onSubmit={submit}>
       <div className="dce-libsave-head">
         <h2 id={`${ids}-title`}>Save to library</h2>
         <p>{reach}</p>
@@ -506,7 +501,7 @@ export function DesignSaveToLibrary({
           {saving ? <i className="dce-spin" /> : null}Save to library
         </button>
       </div>
-    </form>,
+    </DesignForm>,
   );
 }
 
