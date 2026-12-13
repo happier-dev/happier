@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
+import { projectSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
 // Third-party rendering is outside this listing contract; its streaming renderer is unused here.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
@@ -10,6 +12,8 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionOrganizationProjection } from '@/sync/domains/session/organization/projection';
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { buildLegacySessionOrganizationImportPlan } from '@/sync/domains/session/organization/legacyImportPlan';
+import { resolveSessionListTreeLevel } from '@/components/sessions/shell/sessionListTreeLevel';
 
 
 const viewState = vi.hoisted(() => ({
@@ -93,12 +97,16 @@ function makeSessionRow(id: string, partial?: Partial<SessionListRenderableSessi
     };
 }
 
-function makeSourceIndex(): SessionListIndexItem[] {
+function makeSourceIndex(
+    sessionIds: readonly string[] = ['b', 'a'],
+    section: 'active' | 'inactive' = 'inactive',
+): SessionListIndexItem[] {
     const groupKey = 'server:s1:day:2026-02-17';
     return [
         { type: 'header', headerKind: 'date', title: 'Today', serverId: 's1', groupKey },
-        { type: 'session', sessionId: 'b', serverId: 's1', section: 'inactive', groupKey, groupKind: 'date' },
-        { type: 'session', sessionId: 'a', serverId: 's1', section: 'inactive', groupKey, groupKind: 'date' },
+        ...sessionIds.map((sessionId): SessionListIndexItem => ({
+            type: 'session', sessionId, serverId: 's1', section, groupKey, groupKind: 'date',
+        })),
     ];
 }
 
@@ -108,12 +116,7 @@ function organizationProjection(serverId: string, params: Readonly<{
     folders?: ReadonlyArray<Readonly<{
         id: string;
         name: string;
-        workspace: Readonly<{
-            t: 'workspaceScope';
-            serverId: string;
-            machineId: string;
-            rootPath: string;
-        }>;
+        workspace?: SessionFolderWorkspaceRefV1;
         parentId?: string | null;
         sortKey?: string | null;
     }>>;
@@ -227,7 +230,8 @@ vi.mock('expo-router', () => ({
     usePathname: () => viewState.pathname,
 }));
 
-vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
+vi.mock('@/sync/domains/session/sessionSurfaceVisibility', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/session/sessionSurfaceVisibility')>(),
     useFocusedSessionId: () => viewState.focusedSessionId,
     useFocusedSessionAddress: () => viewState.focusedSessionId
         ? { serverId: viewState.selection.activeServerId, sessionId: viewState.focusedSessionId }
@@ -420,9 +424,82 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         expect(hook.getCurrent()?.visibleSessionListIndex).toEqual([
             expect.objectContaining({ type: 'header', headerKind: 'pinned' }),
             expect.objectContaining({ type: 'session', sessionId: 'pinned', pinned: true }),
+            expect.objectContaining({ type: 'header', headerKind: 'project' }),
             expect.objectContaining({ type: 'header', headerKind: 'folder', folderId: 'folder-a' }),
             expect.objectContaining({ type: 'session', sessionId: 'in-folder', folderId: 'folder-a' }),
         ]);
+    });
+
+    describe('released folder settings on the Sessions list', () => {
+        async function openImportedFolders() {
+            const projectGroupKey = 'server:s1:active:project:hash-a';
+            const workspace = { t: 'workspaceScope', serverId: 's1', machineId: 'm1', rootPath: '/repo' } as const;
+            const legacyFolders = [
+                { id: 'release', name: 'Release', parentId: null },
+                { id: 'hotfixes', name: 'Hotfixes', parentId: 'release' },
+            ].map(folder => ({ ...folder, workspace, createdAt: 1, updatedAt: 2 }));
+            const { request } = buildLegacySessionOrganizationImportPlan({ serverId: 's1', rawSettings: {
+                sessionFoldersV1: { v: 1, folders: legacyFolders },
+            } });
+            expect(request.folders.map(folder => [folder.folderId, folder.parentFolderId])).toEqual([
+                ['release', null], ['hotfixes', 'release'],
+            ]);
+            setSessionOrganizationProjection({
+                folders: request.folders.map(folder => {
+                    if (!folder.folderId) throw new Error('Expected an imported Folder id');
+                    const section = projectSessionSectionV1({ ...folder, folderId: folder.folderId,
+                        displayState: { status: 'available', value: null } });
+                    if (section.displayState.status !== 'available') throw new Error('Expected an imported plain Folder');
+                    return {
+                        id: section.sectionId,
+                        parentId: section.parentId,
+                        sortKey: section.sortKey,
+                        name: section.displayState.value.name,
+                        workspace: section.project ?? undefined,
+                    };
+                }),
+                folderAssignmentsBySessionId: { filed: 'hotfixes' },
+            });
+            viewState.layout = 'projects';
+            viewState.sessionFolderViewMode = 'tree';
+            viewState.source = [
+                { type: 'header', headerKind: 'project', title: 'Repository', serverId: 's1', groupKey: projectGroupKey,
+                    workspaceKey: 'wl_hash_a', workspaceScopeHint: workspace },
+                ...['filed', 'unfiled'].map(sessionId => ({ type: 'session' as const, sessionId, serverId: 's1',
+                    section: 'active' as const, groupKey: projectGroupKey, groupKind: 'project' as const })),
+            ];
+            viewState.rowsByServerId = { s1: {
+                filed: makeSessionRow('filed', { active: true }),
+                unfiled: makeSessionRow('unfiled', { active: true }),
+            } };
+            const hook = await renderHook(() => useVisibleSessionListViewState('all'));
+            try {
+                await flushHookEffects();
+                return hook.getCurrent().visibleSessionListIndex ?? [];
+            } finally {
+                await hook.unmount();
+            }
+        }
+
+        it('loads the legacy folder names and the assigned Session', async () => {
+            const items = await openImportedFolders();
+            expect(items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ headerKind: 'folder', folderId: 'release', title: 'Release' }),
+                expect.objectContaining({ headerKind: 'folder', folderId: 'hotfixes', title: 'Hotfixes' }),
+                expect.objectContaining({ type: 'session', sessionId: 'filed', folderId: 'hotfixes' }),
+            ]));
+        });
+
+        it('shows the upgraded branch under its Project at successive levels', async () => {
+            const items = await openImportedFolders();
+            const branch = items.flatMap(item => {
+                if (item.type === 'header' && item.headerKind === 'project') return [['project', resolveSessionListTreeLevel(item)]];
+                if (item.type === 'header' && item.headerKind === 'folder') return [[item.folderId, resolveSessionListTreeLevel(item)]];
+                if (item.type === 'session' && item.folderId) return [[item.sessionId, resolveSessionListTreeLevel(item)]];
+                return [];
+            });
+            expect(branch).toEqual([['project', 0], ['release', 1], ['hotfixes', 2], ['filed', 3]]);
+        });
     });
 
     it('uses each selected Home organization projection and restores its scoped state after removal and re-add', async () => {
@@ -687,11 +764,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
 
     it('promotes a fresh pending-permission row through the index row-state resolver', async () => {
         viewState.placement = 'top';
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'normal', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-            { type: 'session', sessionId: 'approval-session', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['normal', 'approval-session'], 'active');
         viewState.rowsByServerId = {
             s1: {
                 normal: makeSessionRow('normal', { active: true, presence: 'online', updatedAt: 100 }),
@@ -727,10 +800,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
     it('does not reconstruct permission attention from an open approval artifact', async () => {
         viewState.placement = 'top';
         viewState.openApprovalSessionReferences = [{ kind: 'legacy_unscoped', sessionId: 'approval-session' }];
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'approval-session', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['approval-session'], 'active');
         viewState.rowsByServerId = {
             s1: {
                 'approval-session': makeSessionRow('approval-session', {
@@ -834,11 +904,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         vi.setSystemTime(now);
         viewState.placement = 'top';
         viewState.pathname = '/session/other';
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'stale-working', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-            { type: 'session', sessionId: 'other', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['stale-working', 'other'], 'active');
         viewState.rowsByServerId = {
             s1: {
                 'stale-working': makeSessionRow('stale-working', {
@@ -921,11 +987,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         vi.setSystemTime(now);
         viewState.placement = 'top';
         viewState.pathname = '/session/other';
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'stale-working', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-            { type: 'session', sessionId: 'other', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['stale-working', 'other'], 'active');
         viewState.rowsByServerId = {
             s1: {
                 'stale-working': makeSessionRow('stale-working', {
@@ -1030,11 +1092,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
 
     it('demotes pending-permission attention rows after the permission closes', async () => {
         viewState.placement = 'top';
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'normal', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-            { type: 'session', sessionId: 'approval-session', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['approval-session', 'normal'], 'active');
         viewState.rowsByServerId = {
             s1: {
                 normal: makeSessionRow('normal', { active: true, presence: 'online', updatedAt: 100 }),
@@ -1510,12 +1568,6 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         setSessionOrganizationProjection({
             folders: [{
                 id: 'folder-a',
-                workspace: {
-                    t: 'workspaceScope',
-                    serverId: 's1',
-                    machineId: 'm1',
-                    rootPath: '/repo',
-                },
                 parentId: null,
                 name: 'Planning',
             }],
@@ -1605,12 +1657,6 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         setSessionOrganizationProjection({
             folders: [{
                 id: 'folder-a',
-                workspace: {
-                    t: 'workspaceScope',
-                    serverId: 's1',
-                    machineId: 'm1',
-                    rootPath: '/repo',
-                },
                 parentId: null,
                 name: 'Planning',
             }],
@@ -1700,7 +1746,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
 
         expect(disabledHook.getCurrent()?.visibleSessionListIndex).toEqual([
             expect.objectContaining({ type: 'header', headerKind: 'project' }),
-            expect.objectContaining({ type: 'session', sessionId: 'in-folder', groupKind: 'project' }),
+            expect.objectContaining({ type: 'session', sessionId: 'in-folder', folderId: null }),
         ]);
         expect(disabledHook.getCurrent()).not.toHaveProperty('folderFocus');
 
@@ -1732,6 +1778,8 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
             .map((item) => item.sessionId)).toEqual(['in-folder']);
 
         viewState.layout = 'recent_activity';
+        viewState.source = makeSourceIndex(['in-folder'], 'active').map(item =>
+            item.type === 'session' ? { ...item, storageKind: 'direct' } : item);
         const recentHook = await renderHook(() => useVisibleSessionListViewState('direct'));
         await flushHookEffects();
 
@@ -1791,10 +1839,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         vi.useFakeTimers();
         vi.setSystemTime(now);
         viewState.placement = 'top';
-        viewState.source = [
-            { type: 'header', headerKind: 'active', title: 'Active', serverId: 's1', groupKey: 'server:s1:active' },
-            { type: 'session', sessionId: 'thinking-only', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' },
-        ];
+        viewState.source = makeSourceIndex(['thinking-only'], 'active');
         // Legacy-thinking working signal only: not a working-retention
         // candidate (latestTurnStatus is not in_progress), so once the
         // freshness window expires the session must LEAVE the working group —
