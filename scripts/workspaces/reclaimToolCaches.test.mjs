@@ -50,6 +50,8 @@ test('host maintenance expires only unused compile files and abandoned controlle
     return path;
   };
   const roots = [join(stacks, 'repo-dev', 'cli', 'cache', 'node-compile-cache', 'v24'),
+    // Identity homes keep their own default compile cache (nodeCompileCache.ts).
+    join(stacks, 'repo-dev', 'cli-identities', 'qa-a', 'cache', 'node-compile-cache', 'v24'),
     join(cli, 'cache', 'node-compile-cache', 'v24'), join(cache, `qa-node-compile-cache-${process.getuid()}`, 'v24'),
     join(temp, `tsx-${process.getuid()}`)];
   const expired = [], retained = [];
@@ -61,6 +63,15 @@ test('host maintenance expires only unused compile files and abandoned controlle
   await symlink(held, join(proc, '42', 'fd', '3'));
   retained.push(held);
   const unrelated = await file(join(cli, 'servers'), 'history');
+  const identityCredential = await file(join(stacks, 'repo-dev', 'cli-identities', 'qa-a'), 'access.key');
+  // QA beds' regenerable identity tools follow the identity retention owner.
+  const qaTools = await file(join(stacks, 'agent-qa-bed', 'cli-identities', 'retired', 'tools', 'browser-chromium'), 'payload');
+  const qaHistory = await file(join(stacks, 'agent-qa-bed', 'cli-identities', 'retired', 'sessions'), 'history');
+  for (const path of ['tools/browser-chromium/payload', 'sessions/history', 'tools/browser-chromium', 'tools', 'sessions', '']) {
+    // Identity retention keeps homes used in the last 72 hours.
+    const retired = new Date(Date.now() - 73 * 3600000);
+    await utimes(join(stacks, 'agent-qa-bed', 'cli-identities', 'retired', path), retired, retired);
+  }
   const foreignCache = await file(join(temp, `tsx-${process.getuid() + 1}`), 'old');
   const linked = await file(join(root, 'linked-data'), 'old');
   await symlink(join(root, 'linked-data'), join(roots[0], 'symlink'));
@@ -90,10 +101,12 @@ test('host maintenance expires only unused compile files and abandoned controlle
   const dry = await reclaimToolCachesMain(args);
   assert.equal(dry.compileCaches.candidateFiles, expired.length);
   assert.equal(dry.compileCaches.removedFiles, 0);
-  for (const path of [...expired, abandoned, compiler]) assert.equal(await present(path), true);
+  for (const path of [...expired, abandoned, compiler, qaTools]) assert.equal(await present(path), true);
   const applied = await reclaimToolCachesMain([...args, '--apply']);
   assert.equal(applied.compileCaches.removedFiles, expired.length);
   for (const path of [...expired, abandoned, compiler]) assert.equal(await present(path), false, path);
-  for (const path of [...retained, unrelated, unrelatedTemp, linked, foreignCache, live, join(temp, 'happier-commit-tree')]) assert.equal(await present(path), true, path);
+  assert.deepEqual(applied.qaIdentityPayloads.removed, [join(stacks, 'agent-qa-bed', 'cli-identities', 'retired', 'tools')]);
+  assert.equal(await present(qaTools), false);
+  for (const path of [...retained, unrelated, identityCredential, qaHistory, unrelatedTemp, linked, foreignCache, live, join(temp, 'happier-commit-tree')]) assert.equal(await present(path), true, path);
   assert.equal((await reclaimToolCachesMain([...args, '--apply'])).compileCaches.removedFiles, 0);
 });

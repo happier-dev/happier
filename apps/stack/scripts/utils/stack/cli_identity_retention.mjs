@@ -5,9 +5,10 @@ import { parseCliIdentityOrThrow } from './cli_identities.mjs';
 import { isPidAlive } from './runtime_state.mjs';
 import { resolveStackDaemonStatePaths } from '../auth/credentials_paths.mjs';
 
-// QA fixture policy: 72h old, explicitly unkept, and no recently written child.
-// KEEP_IDENTITIES is a stack-local UTF-8 list: one identity per line, # comments.
-// Its absence prevents a sweep from guessing which fixture homes are disposable.
+// QA fixture policy: 72h old, not kept, and no recently written child. Only the
+// regenerable `tools/` payload is removed; credentials and histories stay.
+// KEEP_IDENTITIES is an optional stack-local UTF-8 list: one identity per line,
+// # comments. Without it, desired, live-daemon and recent identities stay pinned.
 const RETENTION_MS = 72 * 60 * 60 * 1000;
 const readOptional = path => readFile(path, 'utf8').catch(error => {
   if (error.code !== 'ENOENT') throw error;
@@ -41,8 +42,7 @@ export async function reclaimQaIdentityPayloads({ stackDir, apply = false, now =
   // may designate other QA targets; that does not admit them for reclamation.
   if (!basename(stackDir).startsWith('agent-qa-')) return { ...result, skipped: 'outside-qa-scope' };
   const manifest = await readOptional(join(stackDir, 'KEEP_IDENTITIES'));
-  if (manifest === null) return { ...result, skipped: 'missing-keep-list' };
-  const kept = new Set(manifest.split(/\r?\n/u).map(line => line.split('#')[0].trim()).filter(Boolean).map(parseCliIdentityOrThrow));
+  const kept = new Set((manifest ?? '').split(/\r?\n/u).map(line => line.split('#')[0].trim()).filter(Boolean).map(parseCliIdentityOrThrow));
   const runtimeText = await readOptional(join(stackDir, 'stack.runtime.json'));
   const runtime = runtimeText === null ? {} : JSON.parse(runtimeText);
   for (const id of Object.keys(runtime?.daemon?.desiredStateByIdentity ?? {})) kept.add(id);

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { reclaimQaIdentityPayloads } from './cli_identity_retention.mjs';
 
-test('QA retention requires explicit keep inventory, keeps live/recent identities and never removes history', async t => {
+test('QA retention honors an optional keep inventory, keeps live/recent identities and never removes history', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-identity-retention-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   assert.equal((await reclaimQaIdentityPayloads({ stackDir: join(root, 'main'), apply: true })).skipped, 'outside-qa-scope');
@@ -37,9 +37,11 @@ test('QA retention requires explicit keep inventory, keeps live/recent identitie
   }
   await utimes(join(homes.live, 'servers'), old, old);
   await utimes(homes.live, old, old);
-  assert.equal((await reclaimQaIdentityPayloads({ stackDir, apply: true })).skipped, 'missing-keep-list');
-  await writeFile(join(stackDir, 'KEEP_IDENTITIES'), '# one identity per line\nkept\n');
   await writeFile(join(stackDir, 'stack.runtime.json'), JSON.stringify({ daemon: { desiredStateByIdentity: { desired: 'running' } } }));
+  // Without a keep list, live, desired and recent identities still pin their tools.
+  assert.deepEqual((await reclaimQaIdentityPayloads({ stackDir })).candidates.sort(),
+    [join(homes.kept, 'tools'), join(homes.retired, 'tools')].sort());
+  await writeFile(join(stackDir, 'KEEP_IDENTITIES'), '# one identity per line\nkept\n');
   const dry = await reclaimQaIdentityPayloads({ stackDir });
   assert.deepEqual(dry.candidates, [join(homes.retired, 'tools')]);
   const result = await reclaimQaIdentityPayloads({ stackDir, apply: true });

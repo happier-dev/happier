@@ -26,7 +26,12 @@ async function reclaimCompileCaches({ cacheRoot, stacksRoot, cliHome, tempRoot, 
   if (cliHome) roots.push(join(cliHome, 'cache', 'node-compile-cache'));
   if (tempRoot) roots.push(join(tempRoot, `tsx-${uid}`));
   for (const entry of stacksRoot ? await entries(stacksRoot) : []) {
-    if (entry.isDirectory()) roots.push(join(stacksRoot, entry.name, 'cli', 'cache', 'node-compile-cache'));
+    if (!entry.isDirectory()) continue;
+    roots.push(join(stacksRoot, entry.name, 'cli', 'cache', 'node-compile-cache'));
+    // Each CLI identity home keeps its own default compile cache.
+    for (const identity of await entries(join(stacksRoot, entry.name, 'cli-identities'))) {
+      if (identity.isDirectory()) roots.push(join(stacksRoot, entry.name, 'cli-identities', identity.name, 'cache', 'node-compile-cache'));
+    }
   }
   for (const entry of await entries(cacheRoot)) {
     if (entry.isDirectory() && /^qa-node-compile-cache-\d+$/u.test(entry.name)) roots.push(join(cacheRoot, entry.name));
@@ -84,8 +89,8 @@ export async function reclaimToolCachesMain(argv) {
   // are included only when requested, preserving isolated/operator sweeps.
   const scope = (name, fallback) => option(name) ? resolve(option(name)) : option('cache-root') ? undefined : resolve(fallback);
   const tempRoot = scope('temp-root', tmpdir());
-  result.compileCaches = await reclaimCompileCaches({ cacheRoot, apply, tempRoot,
-    stacksRoot: scope('stacks-root', resolveStacksStorageRoot()),
+  const stacksRoot = scope('stacks-root', resolveStacksStorageRoot());
+  result.compileCaches = await reclaimCompileCaches({ cacheRoot, apply, tempRoot, stacksRoot,
     cliHome: scope('cli-home', resolveCliHomeDir()) });
   if (process.platform === 'linux' && tempRoot) {
     const candidateNames = (await entries(tempRoot)).filter(entry => entry.isDirectory()
@@ -93,6 +98,21 @@ export async function reclaimToolCachesMain(argv) {
     result.historicalTemp = reapHistoricalTempRoots(tempRoot, '/proc', { dryRun: !apply, candidateNames });
   }
   if (option('qa-stack-dir')) result.qaIdentityPayloads = await reclaimQaIdentityPayloads({ stackDir: resolve(option('qa-stack-dir')), apply });
+  else if (stacksRoot) {
+    // Host maintenance covers every QA bed's identity tool payloads.
+    result.qaIdentityPayloads = { candidates: [], removed: [], unavailable: [] };
+    for (const entry of await entries(stacksRoot)) {
+      if (!entry.isDirectory() || !entry.name.startsWith('agent-qa-')) continue;
+      try {
+        const sweep = await reclaimQaIdentityPayloads({ stackDir: join(stacksRoot, entry.name), apply });
+        result.qaIdentityPayloads.candidates.push(...sweep.candidates);
+        result.qaIdentityPayloads.removed.push(...sweep.removed);
+      } catch (error) {
+        // One unreadable bed retains its payloads and is reported, not fatal to the others.
+        result.qaIdentityPayloads.unavailable.push({ stack: entry.name, reason: error.code ?? error.message });
+      }
+    }
+  }
   return result;
 }
 
