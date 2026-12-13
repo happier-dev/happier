@@ -239,7 +239,9 @@ it('P4-F6-known-good-stats', async () => {
     if (!allowed.ok) throw new Error(`F6 Agent Cancel policy setup refused (${allowed.errorCode})`);
     const agent = await startDatabaseWorkbenchAgent(fixture, testDir);
     try {
-      expect(await agent.execute(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: fixture.scope }))
+      expect(await agent.execute(DATABASE_TARGETS_LIST_ACTION_ID_V1, {
+        scope: { kind: 'catalog', projectKey: fixture.scope.projectKey },
+      }))
         .toMatchObject({ ok: true, result: { targets: expect.arrayContaining([expect.objectContaining({ target: targets.selected })]) } });
       const statsInput = DatabaseStatsOperationInputV1Schema.parse({
         operation: 'stats.read', target: targets.selected, request,
