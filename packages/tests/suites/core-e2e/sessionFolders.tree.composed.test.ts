@@ -4,6 +4,7 @@ import {
   SessionSectionResultV1Schema,
   SessionSectionSetResultV1Schema,
   SessionSectionsArchiveResultV1Schema,
+  SessionSectionsDeleteResultV1Schema,
   SessionSectionsListResultV1Schema,
 } from '@happier-dev/protocol/actions/sessionFolders';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -91,7 +92,7 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(organizationWrites()).toEqual([]);
   });
 
-  it('archives every filed Session exactly once across the selected subtree', async () => {
+  it('archives the selected subtree and moves its contents up when deleting a nested folder', async () => {
     const root = await createFolder(person, 'Archive requests');
     const nested = await createFolder(person, 'Completed work', root.folderId);
     const unaffected = await createFolder(person, 'Active work');
@@ -123,6 +124,30 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     }
     expect(await fetchSessionV2(fixture.server.baseUrl, account.auth.token, outsideSession.sessionId))
       .toMatchObject({ archivedAt: null });
+
+    const retained = await createFolder(person, 'Retained history', nested.folderId);
+    fixture.takeRequestObservations();
+    expect(SessionSectionsDeleteResultV1Schema.parse(await invoke(person, 'session.folders.delete', {
+      folderId: nested.folderId,
+    }))).toEqual({ folderId: nested.folderId, removed: true, affectedAssignmentCount: 1 });
+    expect(organizationWrites()).toEqual([expect.objectContaining({
+      method: 'DELETE', path: `/v2/session-organization/folders/${encodeURIComponent(nested.folderId)}`,
+    })]);
+    const afterDelete = await list(person);
+    expect(afterDelete).toContainEqual(expect.objectContaining({
+      folderId: retained.folderId, parentId: root.folderId, displayState: retained.displayState,
+    }));
+    expect(afterDelete.find(({ folderId }) => folderId === nested.folderId)).toBeUndefined();
+    const reopened = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+      headers: { authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(reopened.status).toBe(200);
+    expect(SessionOrganizationSnapshotResponseSchema.parse(await reopened.json()).snapshot.folderAssignments)
+      .toEqual(expect.arrayContaining([
+        { sessionId: nestedSession.sessionId, folderId: root.folderId },
+        { sessionId: outsideSession.sessionId, folderId: unaffected.folderId },
+      ]));
+    expect(organizationWrites()).toEqual([]);
   });
 
   it('opens the actual Folder parent chain from a native Agent without writing', async () => {
