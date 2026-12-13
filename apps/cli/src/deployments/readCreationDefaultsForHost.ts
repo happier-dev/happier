@@ -12,6 +12,7 @@ import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourc
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import type { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readHomeStorageRefusal } from './deploymentFailure';
 
 const refuse = (failure: string | ActionExecuteFailure): never => {
     const code = typeof failure === 'string' ? failure : failure.errorCode;
@@ -108,6 +109,8 @@ export async function readDeploymentCreationDefaultInputsForHost(
         const response = await axios.request<unknown>({ method: 'GET', url: `${host.serverHttpBaseUrl}${path}`,
             headers: await host.headers(request.context, request.actionId ?? 'deployments.templates.instantiate', { method: 'GET', path }),
             signal: request.context.signal, validateStatus: () => true });
+        const storageRefusal = readHomeStorageRefusal(response);
+        if (storageRefusal) return refuse(storageRefusal);
         const parsed = ProjectDeploymentDefaultsOutputV1Schema.safeParse(response.data);
         if (!parsed.success) return refuse('project_defaults_unavailable');
         if (!parsed.data.ok) return refuse({ ok: false, errorCode: parsed.data.error, error: parsed.data.error,

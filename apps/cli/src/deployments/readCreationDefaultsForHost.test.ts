@@ -13,7 +13,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readDeploymentCreationDefaultInputsForHost } from './readCreationDefaultsForHost';
 import * as creationPreparation from './readCreationDefaultsForHost';
-import { projectDeploymentFailure } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -203,6 +203,27 @@ describe('deployment creation defaults at the captured Account and exact Project
             errorCode: 'deployment_unavailable',
             failureCause: { phase: 'deployment.project_defaults.read', httpStatus: 403 },
         });
+    });
+
+    it('preserves the Home transaction refusal from first configuration before opening defaults content', async () => {
+        const { host, request } = await fixture('e2ee');
+        const transport = vi.mocked(axios.request);
+        const respond = transport.getMockImplementation()!;
+        transport.mockImplementation(async config => {
+            if (new URL(config.url!).pathname === '/v1/projects/source/deployment-defaults') {
+                return { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } };
+            }
+            return respond(config);
+        });
+        const failure = await creationPreparation.prepareDeploymentCreationDefaultsForHost({
+            projectSourceId: request.projectSourceId, actionId: 'deployments.environments.update', context: request.context,
+            target: { kind: 'ownServer', machines: ['runtime'] },
+        }, host).catch(error => error);
+        expect(projectDeploymentException(failure, { phase: 'deployment.alerts.configure' })).toMatchObject({
+            errorCode: 'database_transaction_timeout', effectAttempted: false,
+            failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
+        });
+        expect(axios.get).not.toHaveBeenCalled();
     });
 
     it('fails retired or wrong-scope Account custody closed without falling back to ambient settings', async () => {
