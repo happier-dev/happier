@@ -13701,7 +13701,9 @@ export async function startDaemonSessionControlRuntime(
             }
             if (demand.kind === 'selected_mcp') {
               const signal = context.signal;
-              if (!signal || !trackedSession.hostedSession) return unavailable;
+              // Requester custody above belongs to the tracked Session, whether
+              // its runner is a separate process or joins the shared host.
+              if (!signal) return unavailable;
               const { prepareAdmittedSessionMcp } = await import('../agentRuntime/prepareAdmittedSessionMcp');
               const { publishLocalSessionCapabilityNotice } = await import('@/session/transport/rpc/localSessionRpcChannel');
               const isRuntimeCurrent = () => !isRuntimePublicationQuiescing()
