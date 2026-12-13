@@ -1,6 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -120,6 +120,12 @@ test('plugin UI inputs follow consumed workspace files instead of dependency pac
   assert.equal(await readBuildInputIdentity({ sourceDir: fixture.root, files }), initial);
   await writeFile(fixture.path('packages/shared/src/ui.ts'), 'export const value = false;');
   assert.notEqual(await readBuildInputIdentity({ sourceDir: fixture.root, files }), initial);
+  const recordOptions = { repoDir: fixture.root, files };
+  const beforeSeal = await readSourcePluginUiBuildInputRecord(recordOptions);
+  const sharedUi = fixture.path('packages/shared/src/ui.ts');
+  await chmod(sharedUi, 0o444);
+  assert.equal((await readSourcePluginUiBuildInputRecord(recordOptions)).identity, beforeSeal.identity,
+    'sealing an unchanged authored source tree preserves Plugin UI graph identity');
 });
 
 test('plugin UI compiler identity follows the artifact compiler without inventory-only dependencies', async t => {

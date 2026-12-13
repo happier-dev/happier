@@ -11,8 +11,7 @@ import { createBundledPluginPublicationFailure } from '../../../scripts/workspac
 import { readWorkspacePackages, SOURCE_CONDITION } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions, SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { readSourcePluginUiBuildInputs, readSourcePluginUiBuildInputRecord, readSourcePluginUiInstalledIdentity,
-  readSourcePluginUiInstalledImports } from '../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
-import { readBuildInputIdentity } from '../../../scripts/workspaces/buildInputConvergence.mjs';
+  readSourcePluginUiInstalledImports, readSourcePluginUiInputIdentity } from '../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../../stack/scripts/utils/fs/json.mjs';
 
@@ -32,7 +31,7 @@ export async function readSourcePluginUiCompilerIdentity({ compilerRepo = fileUR
   // compiler code here and attest each bundle's decisions below.
   const compilerCodeFiles = compilerFiles.filter(path =>
     path !== 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts');
-  const compilerIdentity = await readBuildInputIdentity({ sourceDir: compilerRepo, files: compilerCodeFiles });
+  const compilerIdentity = await readSourcePluginUiInputIdentity({ sourceDir: compilerRepo, files: compilerCodeFiles });
   // Read the installed manifest, not require's module cache: long-lived
   // preparation processes outlive a dependency refresh.
   const esbuildVersion = JSON.parse(await readFile(createRequire(join(compilerRepo, 'packages/plugin-sdk/package.json'))
@@ -156,7 +155,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       const sourceInputs = await readSourcePluginUiBuildInputRecord({ repoDir: repoRoot, files, installedImports,
         packages, packageInputs, inputOptions: conditions });
       const options = [artifactInputs, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
-      const inputFingerprint = await readBuildInputIdentity({ sourceDir: repoRoot, files, options });
+      const inputFingerprint = await readSourcePluginUiInputIdentity({ sourceDir: repoRoot, files, options });
       const cacheRoot = inputCacheDir && join(inputCacheDir, directory, inputFingerprint);
       if (cacheRoot) candidates.unshift(cacheRoot);
       let retainedProtocolExternals;
@@ -222,7 +221,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages,
       packageInputs: publicationPackageInputs, resolveSourceImport: buildOptions.resolveSourceImport,
       retainedInputs: input.sourceInputs, inputOptions: conditions });
-    const reusable = await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) === input.inputFingerprint;
+    const reusable = await readSourcePluginUiInputIdentity({ sourceDir: repoRoot, files, options: input.options }) === input.inputFingerprint;
     const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
     const manifestDigest = await attestBuildInputRecordManifest(pluginManifests[directory]);
     const buildRecord = { version: 2, packageName: `@happier-dev/plugins-${directory}`,

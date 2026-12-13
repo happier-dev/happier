@@ -44,8 +44,10 @@ export async function withBuildInputDependencies({ sourceDir, env = process.env,
 
 /** Identity of an admitted input view, distinct from any emitted-code digest.
  * `directoryEntries` adds each directory's member names, for observers whose
- * inputs include directory membership (additions/removals that change resolution). */
-export async function readBuildInputIdentity({ sourceDir, files, options = [], directoryEntries = false }) {
+ * inputs include directory membership (additions/removals that change resolution).
+ * `ignoreFileWritePermissions` excludes a regular file's write bits when the
+ * consumer can receive the same authored inputs before or after sealing. */
+export async function readBuildInputIdentity({ sourceDir, files, options = [], directoryEntries = false, ignoreFileWritePermissions = false }) {
   const hash = createHash('sha256').update(JSON.stringify(options));
   const sortedPaths = [...new Set(files)].sort();
   const observed = await Promise.all(sortedPaths.map(async (path) => {
@@ -64,7 +66,8 @@ export async function readBuildInputIdentity({ sourceDir, files, options = [], d
       });
       payload = JSON.stringify(entries?.sort() ?? null);
     }
-    return { path, mode: info ? String(info.mode) : null, payload };
+    const mode = info?.isFile() && ignoreFileWritePermissions ? info.mode & ~0o222n : info?.mode;
+    return { path, mode: mode === undefined ? null : String(mode), payload };
   }));
   for (const { path, mode, payload } of observed) {
     hash.update(JSON.stringify([path, mode]));

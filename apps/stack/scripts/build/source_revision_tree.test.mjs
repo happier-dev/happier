@@ -228,8 +228,19 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   await writeFile(join(repoDir, changedPath), 'export function activate() { return "changed voice source"; }');
   const changed = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: 'HEAD', overlay: [changedPath],
     outputDir: fixture.path('changed-descriptors') });
-  const { daemon: overlaid } = await prepareSourceTreeRuntimeComponents({ repoDir, env, stackBaseDir: fixture.path('stacks/qa'),
-    descriptorPath: changed.descriptorPath, components: [{ component: 'daemon' }], logger: { error() {} } });
+  diagnostics = '';
+  const overlayCapture = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    diagnostics += String(chunk);
+    return stderr(chunk, ...args);
+  });
+  let overlaid;
+  try {
+    ({ daemon: overlaid } = await prepare('daemon', changed));
+  } finally {
+    overlayCapture.mock.restore();
+  }
+  assert.match(diagnostics, new RegExp(`phase=plugin-ui-input-reuse visited=${uiGraphs} compiled=1 reused=${uiGraphs - 2} failed=1`, 'u'),
+    'an overlay on a sealed base recompiles only its changed executable graph');
   assert.notEqual(await readFile(manifestAt(dirname(dirname(overlaid.cliDir))), 'utf8'), before,
     'a changed executable gets its own newly compiled graph');
   assert.equal(await readFile(manifestAt(tree), 'utf8'), before, 'an overlay never changes an earlier daemon graph');

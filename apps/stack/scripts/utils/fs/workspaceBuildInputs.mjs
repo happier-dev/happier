@@ -177,6 +177,11 @@ export function readSourcePluginUiInstalledIdentity({ repoDir, installedImports 
   });
 }
 
+/** Use the same key before sealing the revision base and from its hardlink clones. */
+export function readSourcePluginUiInputIdentity(input) {
+  return readBuildInputIdentity({ ...input, ignoreFileWritePermissions: true });
+}
+
 /** Retain the compiler's consumed graph in its existing publication record.
  * Membership matters too: adding panel.ts can supersede panel/index.ts without
  * editing an old input. Enumerate only consumed owners, once per preparation. */
@@ -203,7 +208,7 @@ export async function readSourcePluginUiBuildInputRecord({ repoDir, files, insta
   }
   const workspaceMembership = [...packages].map(([name, { root }]) => [name, relative(repoDir, root).split(sep).join('/')])
     .sort(([left], [right]) => left.localeCompare(right));
-  return { files, ...(installedImports ? { installedImports } : {}), identity: await readBuildInputIdentity({ sourceDir: repoDir, files,
+  return { files, ...(installedImports ? { installedImports } : {}), identity: await readSourcePluginUiInputIdentity({ sourceDir: repoDir, files,
     options: [inputOptions, workspaceMembership, membership, ...(installedImports ? [installedImports] : [])] }) };
 }
 
