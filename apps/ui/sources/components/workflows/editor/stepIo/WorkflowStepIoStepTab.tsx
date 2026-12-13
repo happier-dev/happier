@@ -6,7 +6,6 @@ import {
   findWorkflowBlock,
   updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -34,7 +33,7 @@ import type { WorkflowInspectorProps } from '../WorkflowInspector';
 import { WorkflowStepWhoChips } from '../WorkflowBlockOptions';
 import { withoutWorkflowStepEngine } from '../WorkflowStepInspector';
 import { WorkflowStepEngineChip } from '../WorkflowStepCardChips';
-import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
+import { formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 import { WorkflowStepPrompt } from '../WorkflowStepEditor';
 import { workflowEditorStyles } from '../workflowEditorStyles';
 import type { WorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
@@ -116,14 +115,7 @@ function StepTabBody(
     ? workflowIssuesForBlock(props.readValidation(draft), step.id, draft)
     : [];
   const referenceStates = resolveWorkflowPromptReferenceStates(step, issues);
-  const projection = projectWorkflowResultFields(step.result);
-  const fieldCount =
-    projection.kind === 'fields' ? projection.fields.length : 0;
-  const replies = step.decisionMode !== undefined
-    ? t('workflows.page.inspector.returnsDecision')
-    : fieldCount > 0
-      ? t('workflows.run.stepIo.repliesAsJson', { count: fieldCount })
-      : t('workflows.run.stepIo.repliesAsText');
+  const replies = formatWorkflowStepReplySummary(step);
   const readCurrentDraft = React.useCallback(
     () => draftStore.get(),
     [draftStore],

@@ -440,6 +440,14 @@ export function formatWorkflowResultSummary(result: WorkflowResultContract | und
     return t('workflows.page.inspector.returnsDecision');
 }
 
+export function formatWorkflowStepReplySummary(step: Pick<WorkflowStep, 'decisionMode' | 'result'>): string {
+    const projection = projectWorkflowResultFields(step.result);
+    if (step.decisionMode !== undefined || projection.kind === 'decision') return t('workflows.page.inspector.returnsDecision');
+    if (projection.kind === 'fields') return t('workflows.run.stepIo.repliesAsJson', { count: projection.fields.length });
+    if (projection.kind === 'advanced') return t('workflows.page.inspector.returnsStructured');
+    return t('workflows.run.stepIo.repliesAsText');
+}
+
 /**
  * The editor's field select (a binding's source, input, step or field; an input's type): the
  * canonical `DropdownMenu` drawn as a field box, so a choice set never becomes a row of text tabs

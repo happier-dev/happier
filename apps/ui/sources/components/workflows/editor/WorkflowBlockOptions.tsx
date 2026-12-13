@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -58,7 +59,7 @@ import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, Work
 import { formatWorkflowGroupSentence, WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowLoopSentence, WorkflowLoopOptions } from './WorkflowLoopEditor';
-import { formatWorkflowResultSummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
+import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
     WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE,
     WorkflowFieldReset,
@@ -841,6 +842,16 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     </View>
                 </BareSectionContent>
             </ItemGroup>
+            {settingsTab && props.onShowResult !== undefined ? (
+                <ItemGroup>
+                    <BareSectionContent>
+                        <StepOptionRow trackKey="reply" label={t('workflows.page.inspector.resultTitle')}>
+                            <TextLinkButton label={formatWorkflowStepReplySummary(step)} tone="quiet"
+                                onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
+                        </StepOptionRow>
+                    </BareSectionContent>
+                </ItemGroup>
+            ) : null}
         </>
     );
 }

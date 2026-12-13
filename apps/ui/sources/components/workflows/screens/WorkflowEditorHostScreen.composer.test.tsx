@@ -1265,6 +1265,39 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('opens the same Result from the Agent Step and its editable Settings', async () => {
+        viewport.width = 390;
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({
+            defaults: savedAgentDefinition().defaults,
+            blocks: [{
+                kind: 'step', id: 'prompt',
+                document: { text: 'Name this report', references: [], attachments: [] },
+                input: [],
+                result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+                    properties: { reportTitle: { type: 'string' } } } },
+            }],
+        }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        await screen.pressByTestIdAsync('workflow-editor-step-prompt-summary-prompt');
+        await screen.pressByTestIdAsync('workflow-editor-step-prompt-customize');
+        const tabs = 'workflow-editor-step-io-tabs';
+        const result = 'workflow-editor-step-io-output-result-field-reportTitle';
+        await screen.pressByTestIdAsync(`${tabs}:step`);
+        const stepReply = screen.findHostByTestId('workflow-editor-step-io-step-replies')?.props.accessibilityLabel;
+        expect(stepReply).toBe('workflows.run.stepIo.repliesAsJson');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-step-replies');
+        expect(screen.findByTestId(result)).not.toBeNull();
+
+        await screen.pressByTestIdAsync(`${tabs}:settings`);
+        expect(screen.findByTestId(result)).toBeNull();
+        const settingsReply = screen.findHostByTestId('workflow-editor-inspector-replies');
+        expect(settingsReply?.props.accessibilityLabel).toBe(stepReply);
+        await screen.pressByTestIdAsync('workflow-editor-inspector-replies');
+        expect(screen.findByTestId(result)).not.toBeNull();
+        expect(definitionWrites()).toHaveLength(0);
+    });
+
     it('carries the Test Run footer onto an editable agent step (REVIEW-2 R6)', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000002';
         await seedSavedDefinition(definitionId);
