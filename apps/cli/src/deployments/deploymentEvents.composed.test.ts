@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
@@ -28,6 +29,7 @@ import {
 } from './pendingDeploy';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { buildDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 
 const materialization = { pluginId: 'happier.machine.services', machineId: 'observer', materializationId: 'installed' };
 const setupInput = { v: 1 as const, serverId: 'home', environmentId: 'env' };
@@ -179,11 +181,13 @@ describe('deployment receipt Events through canonical admission', () => {
         const environmentId = header.environmentId;
         const deploymentId = header.id;
         const key = { serverId, environmentId, deploymentId };
+        const admittedPluginCaller = { kind: 'plugin' as const, pluginId: materialization.pluginId };
         let currentState: 'running' | 'succeeded' = 'running';
         let vendorCalls = 0;
         let releaseVendor!: () => void;
         const vendorGate = new Promise<void>(resolve => { releaseVendor = resolve; });
         const releaseRetained = retainPlatformDeploymentObservationForHost([key], {
+            observerPluginId: materialization.pluginId,
             context: { signal: controller.signal },
             readReceipt: async () => ({
                 ok: true as const,
@@ -215,10 +219,10 @@ describe('deployment receipt Events through canonical admission', () => {
             // The Action wait does not poll the vendor target on its own.
             await new Promise(resolve => setTimeout(resolve, 25));
             expect(vendorCalls).toBe(0);
-            expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(true);
+            expect(hasRetainedPlatformDeploymentObservationForInput(key, admittedPluginCaller)).toBe(true);
 
             // Two overlapping observations for the same receipt coalesce to one vendor call.
-            const retained = readRetainedPlatformDeploymentObservationForHost(key);
+            const retained = readRetainedPlatformDeploymentObservationForHost(key, admittedPluginCaller);
             expect(retained).not.toBeNull();
             const firstWake = retained!.observeReceipt(controller.signal);
             const secondWake = retained!.observeReceipt(controller.signal);
@@ -236,8 +240,8 @@ describe('deployment receipt Events through canonical admission', () => {
             releaseRetained();
             controller.abort();
         }
-        expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(false);
-        expect(readRetainedPlatformDeploymentObservationForHost(key)).toBeNull();
+        expect(hasRetainedPlatformDeploymentObservationForInput(key, admittedPluginCaller)).toBe(false);
+        expect(readRetainedPlatformDeploymentObservationForHost(key, admittedPluginCaller)).toBeNull();
     });
 
     it('settles an active enrolled receipt after requester withdrawal through the retained observation owner with one observation per wake', async () => {
@@ -260,7 +264,9 @@ describe('deployment receipt Events through canonical admission', () => {
         let vendorCalls = 0;
         let currentState: 'running' | 'succeeded' = 'running';
         const key = { serverId, environmentId: pending.environmentId, deploymentId: pending.id };
+        const admittedPluginCaller = { kind: 'plugin' as const, pluginId: materialization.pluginId };
         const releaseRetained = retainPlatformDeploymentObservationForHost([key], {
+            observerPluginId: materialization.pluginId,
             context: { signal: controller.signal },
             readReceipt: async () => ({
                 ok: true as const,
@@ -289,12 +295,12 @@ describe('deployment receipt Events through canonical admission', () => {
         const baseExecute = f.execute.getMockImplementation()!;
         f.execute.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'deployments.receipts.get' && requesterWithdrawn && input.deploymentId === pending.id) {
-                const retained = readRetainedPlatformDeploymentObservationForHost(key);
+                const retained = readRetainedPlatformDeploymentObservationForHost(key, admittedPluginCaller);
                 if (retained && currentState === 'running') return await retained.readReceipt(controller.signal);
                 return { ok: false, error: 'deployment_unavailable' };
             }
             if (id === 'deployments.receipts.observe') {
-                const retained = readRetainedPlatformDeploymentObservationForHost(key);
+                const retained = readRetainedPlatformDeploymentObservationForHost(key, admittedPluginCaller);
                 if (!retained) return { ok: false, error: 'deployment_unavailable' };
                 const outcome = await retained.observeReceipt(controller.signal);
                 return outcome.ok ? outcome.result : outcome;
@@ -331,7 +337,94 @@ describe('deployment receipt Events through canonical admission', () => {
             await waitFailure;
         }
         // Once released, aborted/retired context is no longer retained.
-        expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(false);
+        expect(hasRetainedPlatformDeploymentObservationForInput(key, admittedPluginCaller)).toBe(false);
+    });
+
+    it('refuses a different local plugin with the same receipt key on retained observe and get paths', async () => {
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'queued', revision: 1, settledAtMs: undefined });
+        const key = { serverId: 'home', environmentId: header.environmentId, deploymentId: header.id };
+        const admittedPluginCaller = { kind: 'plugin' as const, pluginId: materialization.pluginId };
+        const otherPluginCaller = { kind: 'plugin' as const, pluginId: 'other.local.plugin' };
+        const readReceipt = vi.fn(async () => ({ ok: true as const, deployment: header, cancellable: true }));
+        const observeReceipt = vi.fn(async () => ({
+            ok: true as const,
+            result: { ok: true as const, environmentId: header.environmentId, revision: 1, deploymentId: header.id, deploymentRevision: 1, state: 'running' as const },
+        }));
+        const releaseRetained = retainPlatformDeploymentObservationForHost([key], {
+            observerPluginId: materialization.pluginId,
+            context: { signal: controller.signal },
+            readReceipt,
+            observeReceipt,
+        });
+        const axiosSpy = vi.spyOn(axios, 'request').mockResolvedValue({
+            status: 200,
+            data: { ok: false, error: 'deployment_unavailable' },
+        });
+        const acquire = vi.fn(async () => { throw new Error('Unexpected native effect'); });
+        const deps = createDaemonDeploymentActionDeps({
+            credentials: { token: 'fixture', encryption: null },
+            serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: 'controller',
+            resolveRequesterIdentity: async () => { throw new Error('Unexpected requester identity lookup'); },
+            runtime: { acquire, acquireCandidate: acquire },
+        });
+        try {
+            // A different local plugin with the same key must NOT match the retained observation.
+            expect(hasRetainedPlatformDeploymentObservationForInput(key, otherPluginCaller)).toBe(false);
+            expect(readRetainedPlatformDeploymentObservationForHost(key, otherPluginCaller)).toBeNull();
+
+            const otherObserve = await deps.prepareHostReviewedChildren({
+                actionId: 'deployments.receipts.observe',
+                input: key,
+                context: { surface: 'plugin', actionCaller: otherPluginCaller, signal: controller.signal },
+            });
+            expect(observeReceipt).not.toHaveBeenCalled();
+            expect(otherObserve).toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
+
+            const otherGet = await deps.deploymentAction('deployments.receipts.get', key, {
+                surface: 'plugin',
+                actionCaller: otherPluginCaller,
+                signal: controller.signal,
+            });
+            expect(readReceipt).not.toHaveBeenCalled();
+            expect(otherGet).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+
+            // The admitted observer plugin DOES match on all three seams.
+            expect(hasRetainedPlatformDeploymentObservationForInput(key, admittedPluginCaller)).toBe(true);
+            expect(readRetainedPlatformDeploymentObservationForHost(key, admittedPluginCaller)).not.toBeNull();
+
+            const admittedObserve = await deps.prepareHostReviewedChildren({
+                actionId: 'deployments.receipts.observe',
+                input: key,
+                context: { surface: 'plugin', actionCaller: admittedPluginCaller, signal: controller.signal },
+            });
+            expect(admittedObserve).not.toBeNull();
+            expect(admittedObserve && 'executeAdmittedAction' in admittedObserve).toBe(true);
+            if (admittedObserve && 'executeAdmittedAction' in admittedObserve && admittedObserve.executeAdmittedAction) {
+                const outcome = await admittedObserve.executeAdmittedAction({
+                    actionId: 'deployments.receipts.observe',
+                    input: key,
+                    context: { surface: 'plugin', actionCaller: admittedPluginCaller, signal: controller.signal },
+                    execute: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+                });
+                expect(outcome).toMatchObject({ ok: true, result: { deploymentId: header.id, state: 'running' } });
+            }
+            expect(observeReceipt).toHaveBeenCalledTimes(1);
+
+            const admittedGet = await deps.deploymentAction('deployments.receipts.get', key, {
+                surface: 'plugin',
+                actionCaller: admittedPluginCaller,
+                signal: controller.signal,
+            });
+            expect(readReceipt).toHaveBeenCalledTimes(1);
+            expect(admittedGet).toMatchObject({ ok: true, deployment: { id: header.id } });
+        } finally {
+            axiosSpy.mockRestore();
+            releaseRetained();
+            controller.abort();
+        }
     });
 
     it('publishes recovered unknown and a later failed observation at their committed times for After Deploy', async () => {

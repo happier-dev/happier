@@ -212,6 +212,7 @@ export type PlatformDeploymentReceiptKey = Readonly<{
 }>;
 
 export type RetainedPlatformDeploymentObservation = Readonly<{
+    observerPluginId: string;
     context: ActionExecutorContext;
     readReceipt(signal?: AbortSignal): Promise<unknown>;
     observeReceipt(signal?: AbortSignal): Promise<ActionExecuteResult>;
@@ -250,13 +251,18 @@ export function retainPlatformDeploymentObservationForHost(
 
 export function readRetainedPlatformDeploymentObservationForHost(
     key: PlatformDeploymentReceiptKey,
+    actionCaller: ActionExecutorContext['actionCaller'],
 ): RetainedPlatformDeploymentObservation | null {
+    if (actionCaller?.kind !== 'plugin') return null;
     const entry = retainedPlatformDeploymentObservations.get(platformReceiptObservationKey(key));
-    if (!entry || entry.context.signal?.aborted) return null;
+    if (!entry || entry.context.signal?.aborted || entry.observerPluginId !== actionCaller.pluginId) return null;
     return entry;
 }
 
-export function hasRetainedPlatformDeploymentObservationForInput(input: unknown): boolean {
+export function hasRetainedPlatformDeploymentObservationForInput(
+    input: unknown,
+    actionCaller: ActionExecutorContext['actionCaller'],
+): boolean {
     if (!input || typeof input !== 'object') return false;
     const candidate = input as Record<string, unknown>;
     if (typeof candidate.serverId !== 'string' || typeof candidate.environmentId !== 'string'
@@ -265,7 +271,7 @@ export function hasRetainedPlatformDeploymentObservationForInput(input: unknown)
         serverId: candidate.serverId,
         environmentId: candidate.environmentId,
         deploymentId: candidate.deploymentId,
-    }) !== null;
+    }, actionCaller) !== null;
 }
 
 /** Serialize concurrent observations for one receipt before the vendor call. */

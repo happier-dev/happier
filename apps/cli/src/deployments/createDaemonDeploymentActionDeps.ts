@@ -1,4 +1,5 @@
 import { readDeploymentDefinitionSourceKindV1, readDeploymentTargetSourceCheckV1 } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createEnvironmentTelemetrySetForHost } from './telemetry/setForHost';
 import { executeOwnServerDatabaseOperationForHost } from './targets/ownServer/databaseConnection';
 import { ApiClient } from '@/api/api';
@@ -1294,6 +1295,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId },
                 ...(serverId === host.serverId ? [] : [{ serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId }]),
             ], {
+                observerPluginId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId,
                 context,
                 readReceipt: async callerSignal => {
                     const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
@@ -2239,7 +2241,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!input.success) return failure('invalid_parameters');
                 if (request.context.surface === 'plugin' && request.context.actionCaller?.kind === 'plugin'
                     && !request.context.externalActionExecutionAuthorization) {
-                    const retained = readRetainedPlatformDeploymentObservationForHost(input.data);
+                    const retained = readRetainedPlatformDeploymentObservationForHost(input.data, request.context.actionCaller);
                     if (retained) {
                         return { children: [], executeAdmittedAction: ({ context }) => retained.observeReceipt(context.signal) };
                     }
@@ -2368,7 +2370,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         && (result.error === 'deployment_unavailable' || result.errorCode === 'deployment_unavailable')) {
                         const retained = readRetainedPlatformDeploymentObservationForHost({
                             serverId: address.serverId, environmentId: address.environmentId, deploymentId: address.deploymentId,
-                        });
+                        }, context.actionCaller);
                         if (retained) result = await retained.readReceipt(context.signal);
                     }
                     if ('ok' in result && !result.ok && 'errorCode' in result) return result;

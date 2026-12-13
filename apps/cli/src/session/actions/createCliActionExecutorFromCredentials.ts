@@ -1469,7 +1469,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
         && !context.externalActionExecutionAuthorization && params.machineId
         && (params.pluginActionExecutionOwner !== 'current_process'
-          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input))
+          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
         && !isPluginActionExecutionDispatchId(actionId)
         && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
         const invocation = readExternalActionRequesterInvocation(context);
