@@ -293,7 +293,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   // The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links).
   const problem = error ?? (estimateFailed ? t('planInterval.effectUnavailable') : null);
   const failure = problem ? (
-    <Text variant="body" style={styles.error} testID="plan-upgrade-error">
+    <Text variant="body" style={styles.error} testID="plan-upgrade-error" accessibilityRole="alert" accessibilityLiveRegion="polite">
       {problem}
     </Text>
   ) : null;

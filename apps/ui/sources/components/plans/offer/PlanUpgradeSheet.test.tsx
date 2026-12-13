@@ -99,6 +99,29 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
     });
 
+    it('announces when Plus fills after the applicant opens the checkout sheet', async () => {
+        const columns = ladder(null);
+        const current = columns.find((column) => column.current)!;
+        const target = columns.find((column) => column.id === 'plus')!;
+        const onClose = vi.fn();
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => (
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target}
+                    billedBy="Polar" onConfirm={async () => 'plan_capacity_reached'} />
+            )}</ModalChromeHost>,
+        );
+
+        await screen.pressByTestIdAsync('plan-upgrade-confirm');
+
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain(t('planSurface.planFullRefusal'));
+        expect(screen.findHostByTestId('plan-upgrade-error')?.props).toMatchObject({
+            accessibilityRole: 'alert',
+            accessibilityLiveRegion: 'polite',
+        });
+        await screen.unmount();
+    });
+
     it('shows the signed-in billing estimate in its own currency', async () => {
         const columns = ladder('plus');
         const billing = { loadSwitchEstimate: async () => ({ amountMinor: 321, currency: 'eur' }) };
