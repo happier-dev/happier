@@ -1,6 +1,7 @@
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { describe, expect, it } from 'vitest';
 
 import { readFileEventually, writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
@@ -24,18 +25,10 @@ import { bindNativeAgentLaunchPreparationFixture, createNativeAgentLaunchPrepara
 const AUGGIE_BACKEND_ID = 'auggie';
 const AUGGIE_PLUGIN_ID = 'happier.agent.auggie';
 
-function resolveGeneratedAuggieFixture(systemToolExecutablePath: string) {
+function resolveGeneratedAuggieFixture() {
   const builtInContributions = resolveBuiltInContributions();
   const agentContribution = builtInContributions.agents.find((entry) => entry.id === AUGGIE_BACKEND_ID);
-  const contributes = createResolvedContributionRegistry({
-    ...builtInContributions,
-    activationTargets: builtInContributions.activationTargets?.map(target => target.pluginId === AUGGIE_PLUGIN_ID
-      ? { ...target, manifest: { ...target.manifest, contributes: { ...target.manifest.contributes,
-        systemTools: target.manifest.contributes.systemTools?.map(tool => ({ ...tool, executableNames: [systemToolExecutablePath] })),
-      } } } : target),
-    systemTools: builtInContributions.systemTools?.map(tool => tool.pluginId === AUGGIE_PLUGIN_ID
-      ? { ...tool, definition: { ...tool.definition, executableNames: [systemToolExecutablePath] } } : tool),
-  });
+  const contributes = createResolvedContributionRegistry(builtInContributions);
   const backend = resolveEngineRuntimeContribution(contributes, AUGGIE_BACKEND_ID);
   const systemTools = builtInContributions.systemTools?.filter((entry) => entry.pluginId === AUGGIE_PLUGIN_ID) ?? [];
   const activationTargets = builtInContributions.activationTargets?.filter((target) => target.pluginId === AUGGIE_PLUGIN_ID) ?? [];
@@ -125,11 +118,15 @@ describe('engineRegistry (auggie runtimeCore)', () => {
           });
       chmodSync(systemToolExecutablePath, 0o755);
 
-      const envScope = createEnvKeyScope(['DROP_ME']);
-      envScope.patch({ DROP_ME: 'ambient-value-must-be-unset' });
+      const executableOverride = resolveAgentCliOverrideEnvKey(AUGGIE_BACKEND_ID);
+      const envScope = createEnvKeyScope(['DROP_ME', executableOverride]);
+      envScope.patch({
+        DROP_ME: 'ambient-value-must-be-unset',
+        [executableOverride]: systemToolExecutablePath,
+      });
       let admittedRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
       try {
-        const fixture = resolveGeneratedAuggieFixture(systemToolExecutablePath);
+        const fixture = resolveGeneratedAuggieFixture();
         admittedRuntime = await createAdmittedPluginRuntimeFixture({
           happyHomeDir: join(directory, 'home'),
           runtimeOptions: {
@@ -143,7 +140,7 @@ describe('engineRegistry (auggie runtimeCore)', () => {
           expect.objectContaining({
             id: 'auggie-cli',
             title: 'Auggie CLI',
-            executableNames: [systemToolExecutablePath],
+            executableNames: ['auggie'],
           }),
         ]);
         if (!systemToolDefinitions) throw new Error('Expected activated Auggie system-tool definition');
