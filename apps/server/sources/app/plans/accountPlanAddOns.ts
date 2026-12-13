@@ -106,7 +106,7 @@ export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchem
 
 const backupVaultCacheNamespace = 'billing.polar-backup-vault.v';
 const backupVaultCachePrefix = `${backupVaultCacheNamespace}1:`;
-const backupVaultCacheKey = (accountId: string) => `${backupVaultCachePrefix}${accountId}`;
+export const backupVaultCacheKey = (accountId: string) => `${backupVaultCachePrefix}${accountId}`;
 
 export async function hasVerifiedBackupVaultInTx(tx: Tx, accountId: string): Promise<boolean> {
     return await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { key: true } }) !== null;
@@ -145,8 +145,14 @@ export async function readAccountBackupVaultInTx(
 ): Promise<AccountBackupVaultReadback | null> {
     if (!config) return null;
     const stored = await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { value: true } });
-    if (!stored) return null;
-    const parsed = VerifiedBackupVaultSchema.safeParse(JSON.parse(stored.value));
+    return projectStoredAccountBackupVault(stored?.value, config);
+}
+
+export function projectStoredAccountBackupVault(
+    value: string | undefined, config: BackupVaultConfig,
+): AccountBackupVaultReadback | null {
+    if (value === undefined) return null;
+    const parsed = VerifiedBackupVaultSchema.safeParse(JSON.parse(value));
     if (!parsed.success) return null;
     const tier = resolveBackupVaultTierByProductId(config, parsed.data.productId);
     if (tier && tier.id !== parsed.data.tierId) return null;
@@ -157,14 +163,15 @@ export async function writeVerifiedAccountBackupVaultInTx(
     tx: Tx,
     accountId: string,
     vault: AccountBackupVaultReadback | null,
+    previousValue?: string,
 ): Promise<boolean> {
     const key = backupVaultCacheKey(accountId);
     if (!vault) {
         return (await tx.simpleCache.deleteMany({ where: { key } })).count > 0;
     }
     const value = JSON.stringify(VerifiedBackupVaultSchema.parse(vault));
-    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-    if (previous?.value === value) return false;
+    const previous = previousValue ?? (await tx.simpleCache.findUnique({ where: { key }, select: { value: true } }))?.value;
+    if (previous === value) return false;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
     return true;
 }

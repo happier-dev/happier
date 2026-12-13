@@ -9,6 +9,7 @@ import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerBackupVaultRoutes } from './routes';
 import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
@@ -577,8 +578,28 @@ describe('Backup Vault B2 admission', () => {
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
             expect(write.statusCode).toBe(403);
         } finally { await app.close(); }
-        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        const verifiedKey = `billing.polar-backup-vault.v1:${accountId}`;
+        const attachedKey = `backup-vault.b2-attached.v1:${accountId}`;
+        const lapseKey = `backup-vault.lapsed-at.v1:${accountId}`;
+        const before = await db.simpleCache.findUniqueOrThrow({ where: { key: lapseKey } });
+        let lifecycleReads = 0;
+        let absentDeletes = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model !== 'SimpleCache') return;
+            const query = JSON.stringify(args);
+            if (action.startsWith('find') && [verifiedKey, attachedKey, lapseKey].some(key => query.includes(`"${key}"`))) {
+                lifecycleReads++;
+            }
+            if (action === 'deleteMany' && query.includes(`"${verifiedKey}"`)) absentDeletes++;
+        } });
+        try {
+            await reconcileBillingForRef(accountId, { env: process.env, polar });
+        } finally {
+            stop();
+        }
         expect(keys.size).toBe(1);
+        await expect(db.simpleCache.findUnique({ where: { key: lapseKey } })).resolves.toEqual(before);
+        expect({ lifecycleReads, absentDeletes }).toEqual({ lifecycleReads: 1, absentDeletes: 0 });
         const now = new Date();
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(now.getTime() - 30 * 86_400_000).toISOString() } });

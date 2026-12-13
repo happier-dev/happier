@@ -70,8 +70,11 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     });
     if (oldest?.id !== request.id) return { ok: false, reason: "waiting_for_prior_request" };
 
-    const team = await db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT });
-    if (!team || isTeamBillingEnded(team) || await readPendingTeamBillingCancellation(db, input.teamId)) {
+    const [team, pendingCancellation] = await Promise.all([
+        db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT }),
+        readPendingTeamBillingCancellation(db, input.teamId),
+    ]);
+    if (!team || isTeamBillingEnded(team) || pendingCancellation) {
         return { ok: false, reason: "billing_unavailable" };
     }
     const offer = readHostedTeamOffer(input.env);

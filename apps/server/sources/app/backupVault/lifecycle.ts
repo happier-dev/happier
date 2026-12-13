@@ -4,10 +4,11 @@ import { db } from '@/storage/db';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
-import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
-import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
+import { createPolarClient, readPolarConfig, type PolarClient, type PolarSubscription } from '@/app/billing/polarClient';
+import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
 import { markAccountChangedForPlanInTx } from '@/app/plans/accountPlanState';
-import { hasVerifiedBackupVaultInTx, readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
+import { backupVaultCacheKey, hasVerifiedBackupVaultInTx, projectStoredAccountBackupVault, readAccountBackupVaultInTx,
+    writeVerifiedAccountBackupVaultInTx, type AccountBackupVaultReadback } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
@@ -98,8 +99,14 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
     lastVerified?: BackupVaultLapsePurchase): Promise<boolean> {
     const attached = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } });
     if (!attached) return false;
+    const alreadyLapsed = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { key: true } });
+    await recordBackupVaultLapseInTx(tx, accountId, now, alreadyLapsed !== null, lastVerified);
+    return true;
+}
+
+async function recordBackupVaultLapseInTx(tx: Tx, accountId: string, now: Date, alreadyLapsed: boolean,
+    lastVerified?: BackupVaultLapsePurchase): Promise<void> {
     const key = lapseKey(accountId);
-    const alreadyLapsed = await tx.simpleCache.findUnique({ where: { key }, select: { key: true } });
     await tx.simpleCache.upsert({ where: { key }, create: { key, value: now.toISOString() }, update: {} });
     if (lastVerified) {
         const purchaseKey = lapsePurchaseKey(accountId);
@@ -111,7 +118,6 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
         void deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt: now.toISOString() }], now, env: process.env })
             .catch(() => warn({ module: 'backup-vault', reason: 'lapse_notice_delivery_failed' }, 'Vault notice delivery pending'));
     });
-    return true;
 }
 
 export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Promise<void> {
@@ -135,9 +141,51 @@ export async function isBackupVaultInReadGraceInTx(tx: Tx, accountId: string, no
 
 export async function readExpiredBackupVaultLapseInTx(tx: Tx, accountId: string, now: Date): Promise<string | null> {
     const lapse = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } });
-    if (!lapse) return null;
-    const lapsedAt = new Date(lapse.value).getTime();
-    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS ? lapse.value : null;
+    return expiredBackupVaultLapse(lapse?.value, now);
+}
+
+function expiredBackupVaultLapse(value: string | undefined, now: Date): string | null {
+    if (value === undefined) return null;
+    const lapsedAt = new Date(value).getTime();
+    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS ? value : null;
+}
+
+export async function reconcileVerifiedBackupVaultInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    config: BackupVaultConfig;
+    verified: AccountBackupVaultReadback | null;
+    subscriptions: readonly PolarSubscription[];
+    now: Date;
+}>): Promise<{ changed: boolean; attachedAndLapsed: boolean; expiredLapse: string | null }> {
+    const { accountId, config, verified, subscriptions, now } = input;
+    if (verified) {
+        const changed = await writeVerifiedAccountBackupVaultInTx(tx, accountId, verified);
+        await clearBackupVaultLapseInTx(tx, accountId);
+        return { changed, attachedAndLapsed: false, expiredLapse: null };
+    }
+
+    const readbackKey = backupVaultCacheKey(accountId);
+    const attachedKey = markerKey(accountId);
+    const lapsedKey = lapseKey(accountId);
+    const rows = await tx.simpleCache.findMany({
+        where: { key: { in: [readbackKey, attachedKey, lapsedKey] } },
+        select: { key: true, value: true },
+    });
+    const byKey = new Map(rows.map(({ key, value }) => [key, value]));
+    const stored = byKey.get(readbackKey);
+    const previous = projectStoredAccountBackupVault(stored, config);
+    if (previous && subscriptions.some(subscription => isMonthlySubscription(subscription)
+        && isPossibleActiveBackupVaultSubscription(subscription, config, previous))) {
+        const changed = await writeVerifiedAccountBackupVaultInTx(tx, accountId, previous, stored);
+        await clearBackupVaultLapseInTx(tx, accountId);
+        return { changed, attachedAndLapsed: false, expiredLapse: null };
+    }
+
+    const changed = stored !== undefined && await writeVerifiedAccountBackupVaultInTx(tx, accountId, null);
+    const attachedAndLapsed = byKey.has(attachedKey);
+    const lapsed = byKey.get(lapsedKey);
+    if (attachedAndLapsed) await recordBackupVaultLapseInTx(tx, accountId, now, lapsed !== undefined, previous ?? undefined);
+    return { changed, attachedAndLapsed, expiredLapse: expiredBackupVaultLapse(lapsed, now) };
 }
 
 /** Durable cleanup custody before an external key can be minted. */

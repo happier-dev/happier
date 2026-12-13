@@ -14,6 +14,7 @@ import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient } from "./polarClient";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
@@ -324,22 +325,37 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
             }),
         };
+        let pendingBillingReads = 0;
+        let overlappingBillingReads = 0;
+        let providerStarted = false;
+        const stop = observeSqliteRequests({ before: async ({ model, action }) => {
+            if (providerStarted || !((model === 'Team' && action === 'findUnique')
+                || (model === 'TeamBillingCancellation' && action === 'findFirst'))) return;
+            pendingBillingReads++;
+            await new Promise<void>(resolve => setImmediate(resolve));
+            overlappingBillingReads = Math.max(overlappingBillingReads, pendingBillingReads);
+            pendingBillingReads--;
+        } });
         const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
-            listSubscriptionsForTeam: async () => [{
-                id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
-                recurring_interval: "month",
-                current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
-                product: { metadata: { happier_kind: "team" } },
-            }],
+            listSubscriptionsForTeam: async () => {
+                providerStarted = true;
+                return [{
+                    id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
+                    recurring_interval: "month",
+                    current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                    product: { metadata: { happier_kind: "team" } },
+                }];
+            },
             changeTeamSubscriptionUnits: async (_id, units) => {
                 await expect(inTx((tx) => removeTeamMemberForActorInTx(tx, memberInput)))
                     .resolves.toMatchObject({ ok: true, value: { status: "removed" } });
                 return { units };
             },
-        } });
+        } }).finally(stop);
         expect(result).toEqual({ ok: false, reason: "admission_unavailable" });
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "cancelled" });
         expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: guest.id } })).toBe(0);
+        expect(overlappingBillingReads).toBe(2);
     });
 
     it.each(["retry", "decline"] as const)("reconciles an unacknowledged Team seat purchase on %s", async (decision) => {

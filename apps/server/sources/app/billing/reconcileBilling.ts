@@ -4,7 +4,7 @@ import type { SupporterKindV1 } from "@happier-dev/protocol";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 import {
-    lockAlwaysOnCapacityInTx, readAccountBackupVaultInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
+    lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountPlanAddOnsInTx,
     type AccountBackupVaultReadback,
 } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
@@ -14,8 +14,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
-import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, markBackupVaultLapsedInTx,
-    readExpiredBackupVaultLapseInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
+import { eraseExpiredBackupVaultForAccount, reconcileVerifiedBackupVaultInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
@@ -23,7 +22,7 @@ import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { findAccountPolarCheckoutOrder, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
+import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -520,21 +519,14 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         checkoutReceipt = { status: "settled" };
                     }
                 }
-                const previousVault = backupVault === null && backupVaultConfig
-                    ? await readAccountBackupVaultInTx(tx, account.id, backupVaultConfig) : null;
-                const verifiedVaultStillLive = previousVault && backupVaultConfig && subscriptions.some(subscription =>
-                    isMonthlySubscription(subscription)
-                    && isPossibleActiveBackupVaultSubscription(subscription, backupVaultConfig, previousVault));
-                const effectiveBackupVault = verifiedVaultStillLive ? previousVault : backupVault;
-                const backupVaultChanged = effectiveBackupVault !== undefined
-                    && await writeVerifiedAccountBackupVaultInTx(tx, account.id, effectiveBackupVault);
-                if (effectiveBackupVault === null && await markBackupVaultLapsedInTx(tx, account.id, now, previousVault ?? undefined)) {
-                    lapsedBackupVaultAccountIds.push(account.id);
-                }
-                if (effectiveBackupVault) await clearBackupVaultLapseInTx(tx, account.id);
-                if (effectiveBackupVault === null) {
-                    const lapsedAt = await readExpiredBackupVaultLapseInTx(tx, account.id, now);
-                    if (lapsedAt) canceledBackupVaultLapses.set(account.id, { lapsedAt, orders });
+                let backupVaultChanged = false;
+                if (backupVault !== undefined && backupVaultConfig) {
+                    const custody = await reconcileVerifiedBackupVaultInTx(tx, {
+                        accountId: account.id, config: backupVaultConfig, verified: backupVault, subscriptions, now,
+                    });
+                    backupVaultChanged = custody.changed;
+                    if (custody.attachedAndLapsed) lapsedBackupVaultAccountIds.push(account.id);
+                    if (custody.expiredLapse) canceledBackupVaultLapses.set(account.id, { lapsedAt: custody.expiredLapse, orders });
                 }
                 const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
                 const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
