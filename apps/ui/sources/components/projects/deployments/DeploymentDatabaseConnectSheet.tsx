@@ -11,6 +11,7 @@ import {
   type DeploymentReadControllerV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -57,6 +58,26 @@ const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HAPPIER_NETWORK = 'happierNetwork';
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
 const readPrivateNetworks = (machine: Machine | null): unknown => machine?.daemonState?.reachability?.privateNetworks;
+type ConnectElevationRequirement = 'mode_none' | 'not_preauthorized' | null;
+/** Consume the Machine-access owner's saved policy and pushed observation without a second authority check or RPC. */
+const readSourceMachineElevationRequirement = (machine: Machine | null): ConnectElevationRequirement => {
+  if (!machine) return null;
+  const policy = readMachineAdminAccessV1(machine.metadata);
+  if (policy.status !== 'ready') return null;
+  if (policy.policy.mode === 'none') return 'mode_none';
+  if (policy.policy.mode === 'preauthorized') {
+    const observation = machine.daemonState?.adminAccess;
+    if (
+      observation
+      && observation.daemonUid !== 0
+      && observation.daemonIdentity !== 'root'
+      && (observation.passwordlessSudoToRoot === 'denied' || observation.passwordlessSudoToRoot === 'unavailable')
+    ) {
+      return 'not_preauthorized';
+    }
+  }
+  return null;
+};
 const networkReachId = (network: MachinePrivateNetworkObservationV1): string => `network:${network.networkIdentity}`;
 
 type Detail = DeploymentEnvironmentReadDetailV1;
@@ -121,6 +142,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const machineMissing = sharing.kind === 'unavailable' && sharing.reason === 'machineMissing';
 
   const rawNetworks = useServerScopedMachine(serverId, sourceMachineId, readPrivateNetworks);
+  const sourceElevationRequirement = useServerScopedMachine(serverId, sourceMachineId, readSourceMachineElevationRequirement);
   const networks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
     const parsed = MachinePrivateNetworkObservationV1Schema.safeParse(value);
     return parsed.success && parsed.data.state === 'ready' && parsed.data.networkIdentity && parsed.data.addresses.length > 0
@@ -402,6 +424,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
+  const needsPrivateFirewallElevation = sourceMachineId !== null && deploysData && Boolean(
+    privateSharePatch?.ownServer?.serviceExports?.some((entry) => entry.exposure === 'privateNetwork'),
+  );
   const reviewLeadKey = !deploysConsumer ? 'projects.deployments.databaseConnectReviewLeadSaveAddress'
     : deploysData ? 'projects.deployments.databaseConnectReviewLeadBoth'
       : 'projects.deployments.databaseConnectReviewLeadAppOnly';
@@ -465,6 +490,26 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
               {t(reviewLeadKey, { app: destinationName })}
             </Text>
             <WorkflowStartRefusal refusal={workflow.refusal} testID="project-deployments.connect.refused" />
+            {needsPrivateFirewallElevation && sourceElevationRequirement !== null ? (
+              <SurfaceStateCard
+                testID="project-deployments.connect.review.elevationRequired"
+                size="line"
+                kind="warning"
+                title={t(
+                  sourceElevationRequirement === 'mode_none'
+                    ? 'projects.deployments.review.domainSetup.administratorOff'
+                    : 'projects.deployments.review.domainSetup.passwordlessUnavailable',
+                  { machine: sourceMachine ?? t('machine.thisMachineInSentence') },
+                )}
+                reason={sourceElevationRequirement === 'mode_none'
+                  ? t('machineDetailPage.security.admin.noneDescription')
+                  : undefined}
+                action={{
+                  label: t('machineDetailPage.security.admin.access'),
+                  onPress: onOpenMachineAdminAccess,
+                }}
+              />
+            ) : null}
             <ItemGroup
               testID="project-deployments.connect.reviewCard"
               title={t('projects.deployments.review.updateWhatTitle')}

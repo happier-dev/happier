@@ -2558,17 +2558,191 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('keeps repository-defined unshared Connect in-sheet without redirecting while Private network row still leads to Settings', async () => {
-    const view = await renderDatabase();
+  it('authors repository-defined unshared Connect in-sheet through the shared Workflow while Private network row still leads to Settings', async () => {
+    const view = await renderDatabase({ connectWorkflow: true });
     try {
       expect(await view.settle(`${page}.connection.private.share`)).not.toBeNull();
       await view.screen.pressByTestIdAsync(`${page}.connection.private.share`);
       expect(view.navigate).toHaveBeenNthCalledWith(1, { tab: 'settings', section: 'sharing' });
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.sharingUnavailable')).toBeNull();
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.repositoryUpdate')).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain('compose.yaml (main)');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
+        inputs?: { connect?: Record<string, unknown> };
+      };
+      expect(started.inputs?.connect).toMatchObject({
+        repositoryUpdate: {
+          ref: 'main',
+          composePath: 'compose.yaml',
+          service: 'postgres',
+          containerPort: 5432,
+          hostAddress: '127.0.0.1',
+        },
+        dataUpdate: {
+          environmentId: view.environmentId,
+          patch: { ownServer: { serviceExports: [expect.objectContaining({ service: 'postgres', exposure: 'loopback', transport: { kind: 'iroh' } })] } },
+        },
+        bindings: {
+          environmentId: 'environment-web',
+          expectedRevision: 4,
+          set: expect.arrayContaining([
+            expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'postgres', via: 'auto' } }),
+          ]),
+        },
+        dataDeploy: { environmentId: view.environmentId },
+      });
+      expect((started.inputs?.connect?.dataUpdate as { patch?: Record<string, unknown> })?.patch?.definition).toBeUndefined();
+      expect(started.inputs?.connect?.machineSetupApply).toBeUndefined();
       expect(view.navigate).toHaveBeenCalledTimes(1);
     } finally { await view.dispose(); }
+  });
+
+  it('plans and passes machineSetupApply in the shared Connect Workflow when joining a private network with absent base firewall', async () => {
+    const view = await renderDatabase({ connectWorkflow: true, connectPrivateNetworkBaseSetup: true });
+    try {
+      expect(await view.settle(`${page}.connect`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(await view.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.repositoryUpdate')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.machineSetup')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
+        inputs?: { connect?: Record<string, unknown> };
+      };
+      expect(started.inputs?.connect).toMatchObject({
+        repositoryUpdate: {
+          ref: 'main',
+          composePath: 'compose.yaml',
+          service: 'postgres',
+          containerPort: 5432,
+          hostAddress: '100.81.1.12',
+          hostPort: 5432,
+        },
+        machineSetupApply: {
+          targets: [expect.objectContaining({ desiredRevision: 2 })],
+        },
+      });
+    } finally { await view.dispose(); }
+  });
+
+  it('surfaces the producer Machine elevation requirement at Connect review from the Machine-access owner before Apply, and omits it when elevation is ready or unneeded', async () => {
+    const baseObservation = {
+      version: 1 as const,
+      observedAt: 1,
+      daemonUid: 1001,
+      daemonUsername: 'happier',
+      daemonIdentity: 'nonRoot' as const,
+      rootEquivalentGroups: [],
+      managedDropIn: 'absent' as const,
+      tailscaledOperator: { authorization: 'unknown' as const },
+    };
+
+    // 1. Producer Machine reports adminAccess.mode === 'none' for a cross-machine private export -> notice shown before Apply, Confirm stays enabled (activate remains enforcement).
+    const modeNoneView = await renderDatabase({
+      connectWorkflow: true,
+      storedDefinition: true,
+      connectPrivateNetwork: {
+        adminAccess: { version: 1, mode: 'none' },
+        firewallTable: 'present',
+      },
+    });
+    try {
+      expect(await modeNoneView.settle(`${page}.connect`)).not.toBeNull();
+      await modeNoneView.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await modeNoneView.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await modeNoneView.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(await modeNoneView.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
+      await modeNoneView.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
+      await waitForHomeGovernance(() => expect(modeNoneView.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await modeNoneView.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await modeNoneView.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      const notice = modeNoneView.screen.findByTestId('project-deployments.connect.review.elevationRequired');
+      expect(notice).not.toBeNull();
+      expect(modeNoneView.screen.getTextContent()).toMatch(/Administrator access is off for/i);
+      expect(modeNoneView.screen.findByTestId('project-deployments.connect.confirm')?.props.disabled).toBe(false);
+    } finally { await modeNoneView.dispose(); }
+
+    // 2. Producer Machine reports preauthorized policy but sudo denied -> notice shown before Apply.
+    const notPreauthorizedView = await renderDatabase({
+      connectWorkflow: true,
+      storedDefinition: true,
+      connectPrivateNetwork: {
+        adminAccess: { version: 1, mode: 'preauthorized' },
+        adminObservation: { ...baseObservation, passwordlessSudoToRoot: 'denied' },
+        firewallTable: 'present',
+      },
+    });
+    try {
+      expect(await notPreauthorizedView.settle(`${page}.connect`)).not.toBeNull();
+      await notPreauthorizedView.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await notPreauthorizedView.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await notPreauthorizedView.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(await notPreauthorizedView.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
+      await notPreauthorizedView.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
+      await waitForHomeGovernance(() => expect(notPreauthorizedView.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await notPreauthorizedView.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await notPreauthorizedView.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(notPreauthorizedView.screen.findByTestId('project-deployments.connect.review.elevationRequired')).not.toBeNull();
+      expect(notPreauthorizedView.screen.getTextContent()).toMatch(/couldn’t provide it without a password/i);
+    } finally { await notPreauthorizedView.dispose(); }
+
+    // 3. Producer Machine has elevation available (preauthorized + passwordless sudo allowed) -> no elevation warning shown.
+    const readyView = await renderDatabase({
+      connectWorkflow: true,
+      storedDefinition: true,
+      connectPrivateNetwork: {
+        adminAccess: { version: 1, mode: 'preauthorized' },
+        adminObservation: { ...baseObservation, passwordlessSudoToRoot: 'allowed' },
+        firewallTable: 'present',
+      },
+    });
+    try {
+      expect(await readyView.settle(`${page}.connect`)).not.toBeNull();
+      await readyView.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await readyView.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await readyView.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(await readyView.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
+      await readyView.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
+      await waitForHomeGovernance(() => expect(readyView.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await readyView.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await readyView.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(readyView.screen.findByTestId('project-deployments.connect.review.elevationRequired')).toBeNull();
+    } finally { await readyView.dispose(); }
+
+    // 4. Connect needing no private firewall export (Happier network loopback export) -> no elevation warning even when mode === 'none'.
+    const noFirewallView = await renderDatabase({
+      connectWorkflow: true,
+      storedDefinition: true,
+      connectPrivateNetwork: {
+        adminAccess: { version: 1, mode: 'none' },
+        firewallTable: 'present',
+      },
+    });
+    try {
+      expect(await noFirewallView.settle(`${page}.connect`)).not.toBeNull();
+      await noFirewallView.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await noFirewallView.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await noFirewallView.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(noFirewallView.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await noFirewallView.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await noFirewallView.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(noFirewallView.screen.findByTestId('project-deployments.connect.review.elevationRequired')).toBeNull();
+    } finally { await noFirewallView.dispose(); }
   });
 
   it('leads Connect for an unlinked database to the same Environment’s Machine settings', async () => {
