@@ -14,6 +14,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decod
   launchProfileArtifactSharingAdapterV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol';
 import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
 import { ArtifactBlobWriteV1Schema, type ArtifactBlobReadResponseV1 } from '@happier-dev/protocol';
 import { decryptWithDataKeyResult, decryptWithDataKey, encryptWithDataKey } from '@/api/encryption';
@@ -54,7 +55,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { configuration } from '@/configuration';
@@ -377,6 +378,30 @@ describe('createAccountArtifactStore', () => {
     await expect(store.revisions.restore({ artifactId: created.artifactId, bodyVersion: 1,
       expectedRevision: { headerVersion: 4, bodyVersion: 4 } })).resolves.toMatchObject({ ok: true });
     expect((await store.read(created.artifactId))?.provenance).toEqual({ savedBy: editor, skillCreator: creator, restoredFromBodyVersion: 1 });
+  });
+
+  it('reads the owner seal currentness once while creating e2ee content with private provenance', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const secret = randomBytes(32);
+    const credentials = { token, encryption: { type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
+      contentRoot: deriveAccountContentRootV2(secret) } };
+    const serverIdentityId = 'srv_artifact_create';
+    const currentness = await createAccountSealCurrentnessFixture(credentials, serverIdentityId);
+    const currentnessRequests: string[] = [];
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      currentnessRequests.push(`${target.pathname}${target.search}`);
+      if (target.pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      throw new Error(`Unexpected Artifact GET: ${target.pathname}`);
+    });
+    mockPost.mockImplementation(async (url: string, input: Record<string, unknown>) => ({ status: 200, data: {
+      id: input.id, headerVersion: 1, bodyVersion: 1,
+    } }));
+    const store = createAccountArtifactStore({ credentials, serverIdentityId, getAccountEncryptionMode: async () => 'e2ee' });
+
+    await expect(store.create({ artifactId: 'created-artifact', header: { title: 'Private' }, body: 'contents',
+      savedBy: { kind: 'person', accountId: 'owner' } })).resolves.toMatchObject({ artifactId: 'created-artifact' });
+    expect(currentnessRequests).toEqual(['/v1/account/encryption/currentness?recipient=seal']);
   });
   it.each(['plain', 'e2ee'] as const)('preserves a health notice and recovery choices across conversion from %s', async fromMode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;

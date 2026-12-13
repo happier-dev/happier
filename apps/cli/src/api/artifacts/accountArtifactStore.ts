@@ -787,7 +787,7 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     return parsed.data.provenance;
   };
-  const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>, stored: StoredArtifact | undefined, contentCodec: Codec): Promise<Readonly<{
+  const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient> }>, stored: StoredArtifact | undefined, contentCodec: Codec): Promise<Readonly<{
     wire: Readonly<{ provenance?: string; provenanceDataEncryptionKey?: string; expectedOwnerContentPublicKeyFingerprint?: string }>;
     decoded?: ArtifactRevisionProvenanceV1;
     prepareRecipients?: () => Promise<void>;
@@ -803,7 +803,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const codec = existing ?? (initializeGrantedRecipient
       ? codecForArtifactDataKey(getRandomBytes(32), '')
       : await createCodec({ credentials: contentCredentials, mode: contentCodec.mode, purpose: 'artifact-provenance',
-        readAccountRecipient: () => readOwnerSealRecipient(input.signal, input.authorizationHeaders) }));
+        readAccountRecipient: input.readOwnerSealRecipient ?? (() => readOwnerSealRecipient(input.signal, input.authorizationHeaders)) }));
     const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId: input.artifactId, bodyVersion: input.bodyVersion,
       provenance });
     let ownerEnvelope = codec.dataEncryptionKey;
@@ -1812,9 +1812,11 @@ export function createAccountArtifactStore(params: Readonly<{
       if (input.memoryDecisionSource && typeof input.body !== 'string')
         throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
       const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+      let createOwnerSealRecipient: ReturnType<typeof readOwnerSealRecipient> | undefined;
+      const readCreateOwnerSealRecipient = () => createOwnerSealRecipient ??= readOwnerSealRecipient(input.signal, input.authorizationHeaders);
       const codec = await createCodec({ credentials: contentCredentials, mode,
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
-        readAccountRecipient: () => readOwnerSealRecipient(input.signal, input.authorizationHeaders) });
+        readAccountRecipient: readCreateOwnerSealRecipient });
       let artifactId: string;
       let idScope = input.idScope;
       if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {
@@ -1848,7 +1850,8 @@ export function createAccountArtifactStore(params: Readonly<{
         ? deriveArtifactStoredKindV1(nextHeader)
         : await writeKind(nextHeader);
       const body = codec.encode({ body: content.body });
-      const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders }, undefined, codec)).wire;
+      const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,
+        readOwnerSealRecipient: readCreateOwnerSealRecipient }, undefined, codec)).wire;
       // Host-owned admission is rechecked after preparation's last await and
       // immediately before the first HTTP write. It is never a persisted field.
       if (input.beforeWrite) await input.beforeWrite();
