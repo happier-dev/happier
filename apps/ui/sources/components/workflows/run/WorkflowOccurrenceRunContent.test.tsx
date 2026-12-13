@@ -35,6 +35,8 @@ const routerReplaceSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
 const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 const harness = createHomeGovernanceHarness();
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
 const RUN_HOME_IDENTITY = 'srv_run_detail';
@@ -411,7 +413,7 @@ describe('canonical Run page occurrence target', () => {
         { name: 'interval digest', series: { kind: 'digest' }, resume: 'interval' },
         { name: 'one-shot digest with rejected enable', series: { kind: 'digest' }, resume: 'once', rejectEnable: true },
     ] as const)(
-        'preserves the reviewed series and schedule for $name', async scenario => {
+        'renews $name through the strict schedule contract while preserving the reviewed series', async scenario => {
         const { resume, series } = scenario;
         const rejectEnable = 'rejectEnable' in scenario;
         const { Platform } = await import('react-native');
@@ -524,7 +526,8 @@ describe('canonical Run page occurrence target', () => {
                     newHostedDataViewAutomationDraft(artifactId), { accountLifetime, signal: new AbortController().signal }, true);
                 void reenabled.catch(() => {});
             } else {
-                await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+                // Renewal waits for the terms dialog that the next steps accept.
+                act(() => screen.pressByTestId('hosted-data-view-result-renew'));
             }
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
             expect(signedRequests).toEqual([]);
@@ -544,7 +547,8 @@ describe('canonical Run page occurrence target', () => {
             expect(reconciliations).toContainEqual(expect.objectContaining({ enabled: true,
                 cloudDataView: { dataViewId: hostedDataViewId, revision: 1 },
                 triggers: [expect.objectContaining({ triggerId, ...(paused ? { enabled: true } : {}),
-                    trigger: expect.objectContaining({ advanceRevision: true }) })],
+                    trigger: { kind: 'schedule', schedule: incumbent.triggers[0]?.schedule,
+                        overlapPolicy: incumbent.triggers[0]?.overlapPolicy, advanceRevision: true } })],
             }));
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
             const armedRevision = signed.request.operation === 'dataView.arm' ? signed.request.triggerRevision : null;
@@ -618,15 +622,16 @@ describe('canonical Run page occurrence target', () => {
         const { Platform } = await import('react-native');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        const { bindHostedDataViewBrokerSource, disarmHostedDataViewBrokerForArtifact, retainHostedDataViewBrokerEnrollment,
+        const { bindHostedDataViewBrokerSource, disarmHostedDataViewBrokerForArtifact,
             writeHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
         const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const { openAnalyticsViewArtifact, encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
-        const { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerDataViewEnrollmentPackageV1Schema,
-            SignedPrivateBrokerDataViewArmV1Schema, createPrivateBrokerDataViewArmSigningInputV1 } =
+        const { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, PrivateBrokerDataViewEnrollmentPackageV1Schema,
+            SignedPrivateBrokerDataViewArmV1Schema, createPrivateBrokerDataViewArmSigningInputV1,
+            SignedPrivateBrokerDataViewCancelV1Schema, createPrivateBrokerDataViewCancelSigningInputV1 } =
             await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -651,6 +656,7 @@ describe('canonical Run page occurrence target', () => {
         const view = openAnalyticsViewArtifact({ ...definition, artifactId: 'view-activation', ownerAccountId: accountId,
             access: 'owner', publicAudience: 'none', revision: { headerVersion: 1, bodyVersion: 2 } });
         const signedBodies: unknown[] = [];
+        const cancelledBodies: unknown[] = [];
         await connection?.dispose();
         connection = null;
         try {
@@ -665,6 +671,10 @@ describe('canonical Run page occurrence target', () => {
                 ? createPlainAccountEncryptionCurrentnessFixture() : createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
                 signedBodies.push(input);
+                return { body: { ok: true } };
+            } });
+            harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1}`, { select: input => {
+                cancelledBodies.push(input);
                 return { body: { ok: true } };
             } });
             connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: homeId,
@@ -688,11 +698,18 @@ describe('canonical Run page occurrence target', () => {
             const changed = { ...signed.request, triggerRevision: signed.request.triggerRevision + 1 };
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(changed), signature, signingKey))
                 .resolves.toBe(false);
-            retainHostedDataViewBrokerEnrollment(accountLifetime, view.artifactId, trigger, enrollment);
+            const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationListFixture } =
+                await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+            const stored = createWorkflowAutomationDetailFixture({
+                id: trigger.automationId, revision: trigger.triggerRevision, triggerId: trigger.triggerId });
+            harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+                body: selectWorkflowAutomationListFixture([{ ...stored, hostedDataViewArtifactId: view.artifactId,
+                    triggers: stored.triggers.map(row => ({ ...row, revision: trigger.triggerRevision })) }], input),
+            }) });
             await disarmHostedDataViewBrokerForArtifact(view.artifactId, { accountLifetime });
-            const withdrawal = SignedPrivateBrokerDataViewArmV1Schema.parse(signedBodies[1]);
-            expect(withdrawal.request).toMatchObject({ operation: 'dataView.disarm', ...trigger, homeId, accountId });
-            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(withdrawal.request),
+            const withdrawal = SignedPrivateBrokerDataViewCancelV1Schema.parse(cancelledBodies[0]);
+            expect(withdrawal.request).toMatchObject({ ...trigger, homeId, accountId });
+            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewCancelSigningInputV1(withdrawal.request),
                 decodeBase64(withdrawal.signature, 'base64url'), signingKey)).resolves.toBe(true);
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);

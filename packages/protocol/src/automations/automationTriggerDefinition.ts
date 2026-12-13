@@ -62,7 +62,6 @@ export function resolveDefaultAutomationOverlapPolicyV1(triggerKind: string): Au
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
   schedule: AutomationScheduleSchema,
-  defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   /** Request a new admitted revision when a schedule's approved effect changes at the same time. */
   advanceRevision: z.optional(z.literal(true)),
