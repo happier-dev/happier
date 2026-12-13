@@ -112,7 +112,11 @@ export interface WorkflowRunAccess {
 }
 const runAccessFactsSelect = {
     accountId: true, sourceArtifactId: true, visibleTeamId: true,
-    workflowCustodyState: true, account: { select: { encryptionMode: true } },
+    workflowCustodyState: true,
+} as const;
+const runAccessFactsWithAccountModeSelect = {
+    ...runAccessFactsSelect,
+    account: { select: { encryptionMode: true } },
 } as const;
 /** Consent is structural server data, never an audience choice supplied by a caller. */
 export const workflowRunConsentSourceSelect = {
@@ -125,9 +129,12 @@ export function readWorkflowRunConsentFor(row: Readonly<{
 }>): WorkflowRunConsentForV1 | null {
     return readAutomationDefinitionConsentFor(row.automation?.triggers ?? []);
 }
-const runFactsSelect = { ...runAccessFactsSelect, workflowAcceptedSnapshotEnvelope: true } as const;
+const runCensusFactsSelect = { ...runAccessFactsSelect, workflowAcceptedSnapshotEnvelope: true } as const;
 async function readRunFactsInTx(tx: Tx, runId: string) {
-    return tx.automationRun.findUnique({ where: { id: runId }, select: runFactsSelect });
+    return tx.automationRun.findUnique({ where: { id: runId }, select: runAccessFactsSelect });
+}
+async function readRunFactsWithAccountModeInTx(tx: Tx, runId: string) {
+    return tx.automationRun.findUnique({ where: { id: runId }, select: runAccessFactsWithAccountModeSelect });
 }
 type RunFacts = NonNullable<Awaited<ReturnType<typeof readRunFactsInTx>>>;
 type RunAudienceFacts = Pick<RunFacts, 'accountId' | 'workflowCustodyState' | 'sourceArtifactId' | 'visibleTeamId'>;
@@ -968,7 +975,7 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     actorAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }): Promise<WorkflowRunRecipientCensusResponseV1> {
     const row = await tx.automationRun.findUnique({ where: { id: input.runId },
-        select: { ...runFactsSelect, ...workflowRunConsentSourceSelect } });
+        select: { ...runCensusFactsSelect, ...workflowRunConsentSourceSelect } });
     if (row && row.workflowAcceptedSnapshotEnvelope !== null) return readWorkflowRunKeyProjectionInTx(tx, input);
     if (row && row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("run_not_found");
     const sourceArtifactId = input.sourceArtifactId ?? null;
@@ -1124,7 +1131,7 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<void> {
     validateEnvelopeInputs(input.recipientKeyEnvelopes);
-    const row = await readRunFactsInTx(tx, input.runId);
+    const row = await readRunFactsWithAccountModeInTx(tx, input.runId);
     if (!row || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
     const owner = await tx.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: row.accountId } } });
     const sourceMode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);

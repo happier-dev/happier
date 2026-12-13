@@ -1742,10 +1742,16 @@ export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId:
         const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params), select: { revision: true, originDeliveryAckRevision: true, updatedAt: true } });
         if (!row) throw new WorkflowRunServiceError("run_not_found");
         if (row.originDeliveryAckRevision === null || params.revision > row.revision) throw new WorkflowRunServiceError("invalid_input");
-        await tx.automationRun.updateMany({
+        if (params.revision <= row.originDeliveryAckRevision) {
+            return { acknowledgedRevision: row.originDeliveryAckRevision };
+        }
+        const updated = await tx.automationRun.updateMany({
             where: { ...workflowRunIdentityWhere(params), revision: { gte: params.revision }, originDeliveryAckRevision: { lt: params.revision } },
             data: { originDeliveryAckRevision: params.revision, updatedAt: row.updatedAt },
         });
+        if (updated.count === 1) {
+            return { acknowledgedRevision: params.revision };
+        }
         return { acknowledgedRevision: (await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: { originDeliveryAckRevision: true } })).originDeliveryAckRevision! };
     }, { transactionClass: "workflow-ack-run-origin-delivery" });
 }
