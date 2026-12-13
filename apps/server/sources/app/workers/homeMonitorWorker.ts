@@ -23,6 +23,52 @@ import { subscribeHomeMonitorWake } from './homeMonitorWake';
 const activeHomeMonitorWhere = { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
     automation: { enabled: true, deletedAt: null } };
 
+function homeMonitorWaveObservations(claims: readonly Readonly<{
+    trigger: { automation: { accountId: string } };
+    state: StoredHomeMonitor;
+}>[]) {
+    const heartbeatTargets: { id: string; accountId: string }[] = [];
+    const machineTargets: ReturnType<typeof homeMonitorPresenceMachineWhere>[] = [];
+    for (const { trigger: { automation: { accountId } }, state } of claims) {
+        if (state.pending) continue;
+        const { definition } = state;
+        if (definition.kind === 'heartbeat') {
+            heartbeatTargets.push({ id: definition.target.webhookEndpointId, accountId });
+        } else if (definition.kind === 'daemon_offline') {
+            machineTargets.push(homeMonitorPresenceMachineWhere(accountId, definition.target.machineId));
+        }
+    }
+
+    async function readHeartbeats() {
+        const rows = await db.pluginWebhookEndpoint.findMany({
+            where: { enabled: true, revokedAt: null, releasedAt: null, OR: heartbeatTargets },
+            select: { id: true, accountId: true, lastAcceptedAt: true },
+        });
+        return new Map(rows.map(row => [row.id, row]));
+    }
+
+    async function readMachines() {
+        const rows = await db.machine.findMany({
+            where: { OR: machineTargets },
+            select: { id: true, accountId: true, active: true, lastActiveAt: true },
+        });
+        return new Map(rows.map(row => [row.id, row]));
+    }
+
+    let heartbeats: ReturnType<typeof readHeartbeats> | undefined;
+    let machines: ReturnType<typeof readMachines> | undefined;
+    return {
+        async heartbeat(accountId: string, id: string) {
+            const row = (await (heartbeats ??= readHeartbeats())).get(id);
+            return row?.accountId === accountId ? row.lastAcceptedAt : undefined;
+        },
+        async machine(accountId: string, id: string) {
+            const row = (await (machines ??= readMachines())).get(id);
+            return row?.accountId === accountId ? row : null;
+        },
+    };
+}
+
 /** One indexed deadline owner, with no standing timer on an empty queue. */
 export function startHomeMonitorWorker(options: Readonly<{
     redisEnabled?: boolean;
@@ -101,6 +147,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         checkedAt: number,
         waveEnv: NodeJS.ProcessEnv,
         selfHostedUnlimited: boolean,
+        observations: ReturnType<typeof homeMonitorWaveObservations>,
     ): Promise<{ parked: boolean }> {
         const accountId = trigger.automation.accountId;
         const bundled = BUNDLED_HOME_MONITOR_SUBJECT_KINDS.some(kind => kind === trigger.subjectKind);
@@ -151,16 +198,10 @@ export function startHomeMonitorWorker(options: Readonly<{
         let machinePresence: Parameters<typeof probeHomeMonitor>[1]['machinePresence'];
         let threshold = Math.max(2, definition.consecutiveFailuresBeforeAlerting);
         if (definition.kind === 'heartbeat') {
-            const receipt = await db.pluginWebhookEndpoint.findFirst({
-                where: { id: definition.target.webhookEndpointId, accountId, enabled: true, revokedAt: null, releasedAt: null },
-                select: { lastAcceptedAt: true },
-            });
-            lastAcceptedAt = receipt?.lastAcceptedAt;
+            lastAcceptedAt = await observations.heartbeat(accountId, definition.target.webhookEndpointId);
             threshold = definition.consecutiveFailuresBeforeAlerting;
         } else if (definition.kind === 'daemon_offline') {
-            machinePresence = await db.machine.findFirst({
-                where: homeMonitorPresenceMachineWhere(accountId, definition.target.machineId), select: { active: true, lastActiveAt: true },
-            });
+            machinePresence = await observations.machine(accountId, definition.target.machineId);
         }
         const { probeHomeMonitor } = await import('./homeMonitorProbe');
         const outcome = await probeHomeMonitor(definition, {
@@ -290,11 +331,14 @@ export function startHomeMonitorWorker(options: Readonly<{
                 }
             }
 
+            const observations = homeMonitorWaveObservations(validClaims);
             const startClaimedJob = (entry: ValidClaim): void => {
                 if (controller.signal.aborted || running.size >= concurrency) return;
                 const claimed = { ...entry.identity, scheduledAt: entry.nextDeadline };
                 let parked = false;
-                const job = runClaimedTrigger(entry.trigger, entry.state, claimed, entry.due, waveCheckedAt, waveEnv!, selfHostedUnlimited).then(
+                const job = runClaimedTrigger(
+                    entry.trigger, entry.state, claimed, entry.due, waveCheckedAt, waveEnv!, selfHostedUnlimited, observations,
+                ).then(
                     (outcome) => { parked = outcome.parked; },
                     (error: unknown) => {
                         if (!controller.signal.aborted) reportFailure(error, entry.trigger.id);
