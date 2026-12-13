@@ -10654,12 +10654,6 @@ settingsSession: {
     restartNow: "今すぐ再起動",
   },
 
-  connectButton: {
-    authenticate: "ターミナルを認証",
-    authenticateWithUrlPaste: "URLペーストでターミナルを認証",
-    pasteAuthUrl: "ターミナルから認証URLを貼り付け",
-  },
-
   updates: {
     title: "アップデート",
     thisAppTitle: "Happier",

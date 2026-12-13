@@ -10425,12 +10425,6 @@ settingsSession: {
     restartNow: "Reiniciar ahora",
   },
 
-  connectButton: {
-    authenticate: "Autenticar terminal",
-    authenticateWithUrlPaste: "Autenticar terminal con pegado de URL",
-    pasteAuthUrl: "Pega la URL de autenticación de tu terminal",
-  },
-
   updates: {
     title: "Actualizaciones",
     thisAppTitle: "Happier",

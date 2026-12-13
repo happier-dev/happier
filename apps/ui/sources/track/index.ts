@@ -25,10 +25,6 @@ export function trackAccountRestored() {
 /**
  * Core user interactions
  */
-export function trackConnectAttempt() {
-    tracking?.capture('connect_attempt');
-}
-
 export function trackMessageSent() {
     tracking?.capture('message_sent');
 }

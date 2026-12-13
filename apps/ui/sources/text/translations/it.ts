@@ -10750,12 +10750,6 @@ settingsSession: {
     restartNow: "Riavvia ora",
   },
 
-  connectButton: {
-    authenticate: "Autentica terminale",
-    authenticateWithUrlPaste: "Autentica terminale incollando URL",
-    pasteAuthUrl: "Incolla l'URL di autenticazione dal terminale",
-  },
-
   updates: {
     title: "Aggiornamenti",
     thisAppTitle: "Happier",
