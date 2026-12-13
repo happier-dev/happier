@@ -356,7 +356,7 @@ describe('exact deployment source through the public port', () => {
             const head = git(source.sourcePath, ['rev-parse', 'HEAD']);
             expect(await resolveWorkspaceCommitRef({ sourcePath: source.sourcePath, ref: 'selected-release', registry })).toBe(source.commitSha);
             await expect(resolveWorkspaceCommitRef({ sourcePath: source.sourcePath, ref: 'does-not-exist', registry }))
-                .rejects.toMatchObject({ code: 'git_selection_unavailable' });
+                .rejects.toMatchObject({ code: 'not_found' });
             expect(git(source.sourcePath, ['rev-parse', 'HEAD'])).toBe(head);
         });
     });
@@ -763,5 +763,88 @@ describe('exact deployment source through the public port', () => {
             expect(await readdir(outside)).toEqual(['sentinel']);
             expect(await readFile(join(outside, 'sentinel'), 'utf8')).toBe('preserve');
         });
+    });
+
+    it('preserves typed refusals and returned materialization handles when export disposal fails (AUDIT-DEPLOY-1212)', async () => {
+        const { logger } = await import('@/ui/logger');
+        const { exportWorkspaceCommit } = await import('@/scm/workspace/workspaceCommitExport');
+        const { createScmBackendRegistry } = await import('@/scm/registry');
+        const warnSpy = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        try {
+            await withCommittedSource(async source => {
+                // 1. Acquired-source refusal preserved even when folderExport.dispose rejects.
+                const failingFolderExport = {
+                    workspaceExportArtifacts: { manifest: { v: 1 as const, entries: [], fingerprint: 'fp' } },
+                    blobProvider: {
+                        readBlob: async () => new Uint8Array(),
+                        dispose: async () => { throw new Error('blob_dispose_boom'); },
+                    },
+                    dispose: async () => { throw new Error('folder_dispose_boom'); },
+                };
+                const abortPort = createDeploymentSourceMaterializationPort({
+                    registry: createDeploymentGitRegistry(),
+                    async admit() {
+                        return {
+                            ...source,
+                            pullRequestHead: { number: 0 },
+                            folderExport: failingFolderExport as never,
+                        };
+                    },
+                });
+                await expect(abortPort.materialize(request)).rejects.toMatchObject({ errorCode: 'deployment_source_unavailable' });
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dispose'), expect.anything());
+
+                // 2. Returned materialization handle preserved even when blobProvider.dispose and exported.dispose reject.
+                warnSpy.mockClear();
+                const exportArtifacts = await (await import('@/scm/workspace/workspaceExportArtifacts')).buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({
+                    entries: [{ relativePath: 'compose.yaml', kind: 'file', sourcePath: join(source.sourcePath, 'compose.yaml') }],
+                });
+                const okPort = createDeploymentSourceMaterializationPort({
+                    registry: createDeploymentGitRegistry(),
+                    async admit() {
+                        return {
+                            ...source,
+                            folderExport: {
+                                workspaceExportArtifacts: exportArtifacts.workspaceExportArtifacts,
+                                blobProvider: {
+                                    ...exportArtifacts.blobProvider,
+                                    dispose: async () => { throw new Error('blob_dispose_boom'); },
+                                },
+                                dispose: async () => { throw new Error('export_dispose_boom'); },
+                            } as never,
+                        };
+                    },
+                });
+                const handle = await okPort.materialize(request);
+                expect(handle.rootPath).toContain(source.deploymentId);
+                expect(warnSpy).toHaveBeenCalledTimes(2);
+                await handle.abort();
+
+                // 3. workspaceCommitExport preserves approval_stale even when exported.dispose rejects.
+                warnSpy.mockClear();
+                const registry = createScmBackendRegistry([{
+                    id: 'git',
+                    selection: { modeSelectionPriority: 100, preferenceAllowed: true },
+                    detectRepo: async () => ({ isRepo: true, rootPath: source.sourcePath, mode: '.git' }),
+                    getCapabilities: () => ({}),
+                    workspaceIntegration: {
+                        exportCommit: async () => ({
+                            commitSha: 'b'.repeat(40),
+                            entries: [],
+                            dispose: async () => { throw new Error('scm_export_dispose_boom'); },
+                        }),
+                    },
+                } as never]);
+                await expect(exportWorkspaceCommit({
+                    sourcePath: source.sourcePath,
+                    commitSha: 'a'.repeat(40),
+                    artifactDirectory: source.artifactDirectory,
+                    registry,
+                })).rejects.toMatchObject({ code: 'approval_stale' });
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dispose'), expect.anything());
+            });
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

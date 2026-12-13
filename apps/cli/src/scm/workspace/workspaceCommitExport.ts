@@ -3,6 +3,7 @@ import type { ScmBackendRegistry } from '../registry';
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import { resolveScmSelectionOutcome } from '../resolveScmSelection';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from './workspaceExportArtifacts';
+import { logger } from '@/ui/logger';
 
 /** Missing or unreadable source is not an unsupported backend capability. */
 async function requireWorkspaceCommitSelection(sourcePath: string, registry: ScmBackendRegistry) {
@@ -80,11 +81,20 @@ export async function exportWorkspaceCommit(input: Readonly<{
             // never silently rename or omit a committed file at that boundary.
             const paths = new Set(artifacts.workspaceExportArtifacts.manifest.entries.filter(entry => entry.kind !== 'directory').map(entry => entry.relativePath));
             if (!exported.entries.every(entry => paths.delete(entry.relativePath)) || paths.size !== 0) {
-                await artifacts.blobProvider.dispose?.();
+                try { await artifacts.blobProvider.dispose?.(); }
+                catch (cleanupError) {
+                    logger.warnLocalFile('[workspaceCommitExport] Failed to dispose commit export blob provider', { cleanupError });
+                }
                 throw Object.assign(new Error('Commit paths cannot be materialized exactly'), { code: 'unsupported' });
             }
             return { ...artifacts, commitSha: exported.commitSha,
                 ...(exported.commitSubject === undefined ? {} : { commitSubject: exported.commitSubject }), dispose: exported.dispose };
-        } catch (error) { await exported.dispose(); throw error; }
+        } catch (error) {
+            try { await exported.dispose(); }
+            catch (cleanupError) {
+                logger.warnLocalFile('[workspaceCommitExport] Failed to dispose SCM commit export after failure', { cleanupError });
+            }
+            throw error;
+        }
     });
 }

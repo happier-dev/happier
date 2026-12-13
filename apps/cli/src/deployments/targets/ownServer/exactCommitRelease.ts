@@ -17,6 +17,7 @@ import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFro
 import { admitStoredComposeDefinition, type StoredComposeDefinition } from '@/workspaces/projectSetup/nativeComposeSource';
 import { hashWorkspaceFile } from '@/scm/workspace/workspaceExportPackaging/hashWorkspaceFile';
 import { rethrowDeploymentSourceAcquisitionFailure } from '@/deployments/deploymentFailure';
+import { logger } from '@/ui/logger';
 import { resolveDeploymentSourcePathForHost } from './paths';
 import { createDeploymentSourceOperationLogCustody, type DeploymentSourceProgress } from './sourceOperationLog';
 export { resolveDeploymentSourcePathForHost } from './paths';
@@ -272,7 +273,10 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         : await runAdmittedScm(() => exportWorkspaceCommit({ sourcePath: admitted.sourcePath, commitSha: admitted.commitSha,
                             artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
                 } catch (error) {
-                    await admitted.folderExport?.dispose();
+                    try { await admitted.folderExport?.dispose(); }
+                    catch (cleanupError) {
+                        logger.warnLocalFile('[exactCommitRelease] Failed to dispose acquired folder export after source refusal', { cleanupError });
+                    }
                     throw error;
                 }
                 try {
@@ -332,7 +336,10 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     });
                     try { await assertCurrent(); }
                     catch (error) {
-                        await result.custody.abort();
+                        try { await result.custody.abort(); }
+                        catch (cleanupError) {
+                            logger.warnLocalFile('[exactCommitRelease] Failed to abort release custody after currentness refusal', { cleanupError });
+                        }
                         throw error;
                     }
                     custody = result.custody;
@@ -359,7 +366,16 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         ...('commitSubject' in exported && typeof exported.commitSubject === 'string' ? { commitSubject: exported.commitSubject } : {}),
                         ...(admitted.operationLog ? { operationLog: admitted.operationLog } : {}) });
                     return source;
-                } finally { try { await exported.blobProvider.dispose?.(); } finally { await exported.dispose(); } }
+                } finally {
+                    try { await exported.blobProvider.dispose?.(); }
+                    catch (cleanupError) {
+                        logger.warnLocalFile('[exactCommitRelease] Failed to dispose release blob provider', { cleanupError });
+                    }
+                    try { await exported.dispose(); }
+                    catch (cleanupError) {
+                        logger.warnLocalFile('[exactCommitRelease] Failed to dispose release export', { cleanupError });
+                    }
+                }
             })();
             return await operation;
         },
