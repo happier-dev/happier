@@ -220,8 +220,10 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       title: pending ? t('planSurface.checkoutPendingTitle') : title,
       subtitle: pending ? t('planSurface.checkoutPendingLead', { plan: planShortName(target.name) })
         : lead,
+      // The body scrolls: on a phone the plan facts, the choice rows and the legal links outgrow the sheet.
       testID: 'plan-upgrade-sheet',
       scrollHost: 'bounded',
+      bodyScroll: 'auto',
       phonePresentation: 'sheet',
       dimensions: { size: 'md' },
       footer: (
@@ -468,6 +470,7 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
       }),
       testID: 'plan-reset-sheet',
       scrollHost: 'bounded',
+      bodyScroll: 'auto',
       phonePresentation: 'sheet',
       dimensions: { size: 'md' },
       footer: (
@@ -533,6 +536,7 @@ export function showPlanUpgradeSheet(
       header: 'question',
       phonePresentation: 'sheet',
       scrollHost: 'bounded',
+      bodyScroll: 'auto',
       dimensions: { size: 'md' },
     },
     props: params,
