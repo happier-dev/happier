@@ -14,7 +14,7 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { Text } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { ProviderAccountSubscriptionMonthlyPriceV1Schema } from '@happier-dev/protocol/connect/accountSubscription';
+import { ProviderAccountSubscriptionMonthlyPriceV1Schema, type ProviderAccountSubscriptionMonthlyPriceV1 } from '@happier-dev/protocol/connect/accountSubscription';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -169,7 +169,8 @@ export function useUsagePlanAction(expectedServerId?: string): Readonly<{
 
 /** The entered price is personal metadata. Its Action owns Account-mode sealing and persistence. */
 export function UsageSubscriptionPriceEditor(props: Readonly<{
-  account: OwnedPlanAccount; serverId: string; testID: string; onSettled(): void;
+  account: OwnedPlanAccount; serverId: string; testID: string; onSettled?(): void;
+  enteredMonthlyPrice?: ProviderAccountSubscriptionMonthlyPriceV1 | null;
 }>) {
   const viewer = useActiveServerAccountScope();
   const scopeKey = JSON.stringify([props.serverId, viewer?.accountId ?? null, props.account.key]);
@@ -179,7 +180,7 @@ export function UsageSubscriptionPriceEditor(props: Readonly<{
 }
 
 function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscriptionPriceEditor>) {
-  const entered = props.account.subscription?.enteredMonthlyPrice;
+  const entered = props.enteredMonthlyPrice === undefined ? props.account.subscription?.enteredMonthlyPrice : props.enteredMonthlyPrice;
   const [amount, setAmount] = React.useState(entered ? String(entered.amount) : '');
   const [currency, setCurrency] = React.useState(entered?.currency ?? '');
   useCurrentUiContextLocalCommands([
@@ -214,11 +215,11 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
           disabled={!available || !price.success} loading={state === 'pending'} action={async () => {
             if (!price.success || !available) return;
             return run(CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1, { account: props.account.source.ref,
-              price: { amount: price.data.amount, currency: price.data.currency } }, props.onSettled);
+              price: { amount: price.data.amount, currency: price.data.currency } }, () => props.onSettled?.());
           }} />
         {entered ? <RoundButton size="small" display="secondary" testID={`${props.testID}.clear`} title={t('usage.board.plans.monthlyPriceClear')}
           disabled={!available} action={() => run(CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1,
-            { account: props.account.source.ref, price: null }, () => { setAmount(''); setCurrency(''); props.onSettled(); })} /> : null}
+            { account: props.account.source.ref, price: null }, () => { setAmount(''); setCurrency(''); props.onSettled?.(); })} /> : null}
       </View>
     </View>
     <Text style={priceStyles.note}>{t('usage.board.plans.monthlyPriceNote')}</Text>

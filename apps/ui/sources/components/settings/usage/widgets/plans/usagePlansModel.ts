@@ -20,6 +20,7 @@ import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQ
 import { readConnectedServiceQuotaExhaustion } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
 import { isConnectedServiceQuotaMeterPercentRankable } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
+import { isUsageCoverageFailure } from '@/sync/api/account/usageReadFailure';
 
 type QuotaRead = ConnectedServiceQuotaGetResultV1;
 type Snapshot = NonNullable<QuotaRead['current']>;
@@ -422,6 +423,21 @@ export function isUsagePlanAccountFirstReading(account: UsagePlanAccount): boole
 
 export function isUsagePlanAccountDrawn(account: UsagePlanAccount): boolean {
   return account.observedAtMs !== null || (account.shared === true && account.windows.length > 0);
+}
+
+export type UsagePlanFitRow =
+  | Readonly<{ kind: 'quota'; account: UsagePlanAccount }>
+  | Readonly<{ kind: 'price'; account: UsagePlanAccount & { source: Extract<QuotaRead['source'], { bindingKind: 'account' }> } }>;
+
+/** An accepted personal read can identify the price target before its first quota observation. */
+export function projectUsagePlanFitRows(accounts: readonly UsagePlanAccount[]): readonly UsagePlanFitRow[] {
+  return accounts.flatMap<UsagePlanFitRow>(account => {
+    if (isUsagePlanAccountDrawn(account)) return [{ kind: 'quota', account }];
+    const read = account.read;
+    if (read?.source.bindingKind !== 'account' || isUsagePlanAccountFirstReading(account)
+      || isUsageCoverageFailure(account.state) || (read.current !== null && read.current.state !== 'not_loaded')) return [];
+    return [{ kind: 'price', account: { ...account, source: read.source } }];
+  });
 }
 
 /** Project the freshness of the measured windows after the quota owner's expiry decision. */

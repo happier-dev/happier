@@ -290,6 +290,82 @@ describe('Usage settings UI Action admission', () => {
             expect(revision).toBe(3);
         } finally { captured.dispose(); await screen.unmount(); }
     });
+    it('sets and clears a monthly price in Plan fit before the owned account has a quota reading', async () => {
+        const { UsagePlanFitWidget } = await import('./widgets/UsagePlanFitWidget');
+        const { projectProviderAccountUsageQuotaReadV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageHistory');
+        const { resolveUsagePageAggregation } = await import('@happier-dev/protocol/usage/resolveUsagePageAggregation');
+        const { bundledUsageModelPriceCatalog } = await import('@happier-dev/protocol/usage/usageModelPriceCatalog');
+        const { resetConnectedMetadataCatalogEngineForTests } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        const { resetConnectedMetadataCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedMetadataCatalogSnapshot');
+        resetConnectedMetadataCatalogEngineForTests();
+        resetConnectedMetadataCatalogSnapshotsForTests();
+        const ref = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'personal' };
+        const other = { ...ref, accountId: 'other' };
+        const source = { ref, bindingKind: 'account' as const };
+        const profile = AccountProfileSchema.parse({ id: 'usage-account', connectedAccountsV4: [ref, other].map(account => ({ ref: account,
+            status: 'connected', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+            revisionSemantics: 'legacy_unfenced', credentialRevision: null })) });
+        storage.setState({ profile });
+        harness.answer(serverId, '/v1/account/profile', { body: profile });
+        let record = ConnectedPresentationRecordV1Schema.parse({ v: 1, entries: [
+            { v: 1, subject: { kind: 'account', account: other }, label: '',
+                subscriptionMonthlyPrice: { amount: 91, currency: 'USD', enteredAtMs: 1 } },
+            { v: 1, subject: { kind: 'account', account: ref }, label: '',
+                subscriptionMonthlyPrice: { amount: 17, currency: 'CAD', enteredAtMs: 1 } },
+        ] });
+        const otherEntry = record.entries[0];
+        let revision = 1;
+        harness.answer(serverId, 'GET /v1/account/entity-rows/connected-metadata/presentation', {
+            select: () => ({ body: { status: 'present', revision, content: { t: 'plain', v: record } } }),
+        });
+        harness.answer(serverId, 'GET /v1/account/entity-rows/connected-metadata/acknowledgements', {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } },
+        });
+        harness.answer(serverId, 'POST /v1/account/entity-rows/connected-metadata/presentation', { select: input => {
+            const body = ConnectedPresentationRowMutationV1Schema.parse(input);
+            expect(body.expectedRevision).toBe(revision);
+            if (body.content?.t !== 'plain') throw new Error('Expected keyless personal metadata');
+            record = body.content.v;
+            return { body: { status: 'updated', revision: ++revision, cursor: revision } };
+        } });
+        const nowMs = Date.now();
+        const query = normalizeUsageQuery({});
+        const read = projectProviderAccountUsageQuotaReadV1({ input: { source }, current: null, nowMs });
+        const slice = resolveUsagePageAggregation({ queries: [query], nowMs, quota: { status: 'available', value: [read] } },
+            bundledUsageModelPriceCatalog).results[0]!;
+        const identity = { query, authority: { serverId, accountId: profile.id } };
+        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null, freshness: 'fresh',
+            refreshing: false, updatingPreviousPeriod: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsagePlanFitWidget id="usage_plan_fit" testID="fit" serverId={serverId} {...{ query, slice, model }} />);
+        const details = 'fit.plan.personal.details-header';
+        const editor = 'fit.plan.personal.priceEditor';
+        try {
+            expect(screen.findByTestId(details)).toBeTruthy();
+            await screen.pressByTestIdAsync(details);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${editor}-header`)).toBeTruthy());
+            await screen.pressByTestIdAsync(`${editor}-header`);
+            const field = (name: string) => screen.findAllByType(FieldTextInput).find(input => input.props.testID === `${editor}.${name}`)!;
+            expect(field('amount').props.value).toBe('17');
+            expect(field('currency').props.value).toBe('CAD');
+            await act(async () => { field('amount').props.onChangeText('24.50'); field('currency').props.onChangeText('EUR'); });
+            await screen.pressByTestIdAsync(`${editor}.save`);
+            await waitForHomeGovernance(() => expect(record.entries).toEqual(expect.arrayContaining([otherEntry,
+                expect.objectContaining({ subject: { kind: 'account', account: ref },
+                    subscriptionMonthlyPrice: expect.objectContaining({ amount: 24.5, currency: 'EUR' }) }),
+            ])));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${editor}.clear`)).toBeTruthy());
+            expect(screen.findByTestId('fit.plan.personal.enteredPrice')).toBeTruthy();
+            await screen.pressByTestIdAsync(`${editor}-header`);
+            await screen.pressByTestIdAsync(`${editor}-header`);
+            expect(field('amount').props.value).toBe('24.5');
+            expect(field('currency').props.value).toBe('EUR');
+            expect(screen.findByTestId('fit.plan.personal.value')).toBeNull();
+            await screen.pressByTestIdAsync(`${editor}.clear`);
+            await waitForHomeGovernance(() => expect(record.entries).toEqual([otherEntry]));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${editor}.clear`)).toBeNull());
+            expect(screen.findByTestId('fit.plan.personal.enteredPrice')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
     it.each([
         ['save', false], ['clear', false], ['save', true], ['clear', true],
     ] as const)('subscription price %s persists through the mounted front door (explicit Ask: %s)', async (operation, requireApproval) => {

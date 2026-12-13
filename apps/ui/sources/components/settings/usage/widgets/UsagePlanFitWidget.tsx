@@ -14,11 +14,15 @@ import { Typography } from '@/constants/Typography';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
+import { readConnectedSubscriptionMonthlyPriceV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { isConnectedPresentationCatalogUsableV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsageBodyReading, UsagePageDependencyNoticeContext, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
 import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
-import { isUsagePlanAccountFirstReading, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
+import { isUsagePlanAccountFirstReading, projectUsagePlanFitRows, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit, type UsagePlanFitRow } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
 import {
@@ -30,7 +34,6 @@ import {
   planPaceReasonText,
   UsagePlanIdentity,
   UsagePlanAccountStates,
-  isUsagePlanAccountDrawn,
   UsagePlanSectionHead,
   UsagePlansNothingRead,
   usePlanText,
@@ -94,9 +97,9 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
         onRetry={props.model.refresh} testID={`${props.testID}.state`} pendingInHeadline />
     </View>;
   }
-  // Never-read accounts are one quiet line, not rows (R1), and a first read in flight is said by the state line under
-  // the rows; a missing price shared by every row is said once (R9).
-  const drawn = projection.accounts.filter(isUsagePlanAccountDrawn);
+  // Quota comparisons use the observed plans; an accepted empty account can still have a monthly price.
+  const drawn = projection.readAccounts;
+  const rows = projectUsagePlanFitRows(projection.accounts);
   const noPriceOnce = usagePlanFitHasOnlyPriceDisclosure(drawn, props.slice.planInsights);
   // Rows with no ended window yet say so once under the list, not on every row (sweep 1110 item 19).
   const noneEndedOnce = drawn.filter((account) => account.read?.current
@@ -114,7 +117,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   const caveats = [noneEndedOnce ? t('usage.board.plans.fitNoneEndedOnce') : null,
     planFitGaps.attribution && !attributionInDetails ? t('usage.board.plans.attributionNote') : null,
     planFitGaps.history ? t('usage.board.plans.moreDetailLater') : null].filter((line): line is string => line !== null);
-  const planRows = <PlanFitRows accounts={drawn} nameOf={nameOf} nowMs={nowMs} target={target} compact={tile}
+  const planRows = <PlanFitRows rows={rows} nameOf={nameOf} nowMs={nowMs} target={target} compact={tile}
     serverId={props.serverId} onSettled={props.model.refresh} planInsights={props.slice.planInsights}
     noPriceSaidOnce={noPriceOnce} sharedFitReason={sharedFitReason} testID={`${props.testID}.plan`} />;
   // The recorded week and the pace target do not depend on plan prices or ended windows: every state keeps them.
@@ -151,7 +154,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   }
   return (
     <View style={styles.body} testID={`${props.testID}.planFit`}>
-      {drawn.length > 0 ? planRows : null}
+      {rows.length > 0 ? planRows : null}
       {/* The list's caveats are one quiet line: the first, with the rest one press away, never a run-on line plus
           a sentence (USAGE-ACCEPT #7). */}
       {caveats.length > 0 ? (
@@ -161,9 +164,9 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
       {recordedWeek}
       {pooledValueDetails}
       <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
-        onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={drawn.length === 0}
+        onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={rows.length === 0}
         showStandaloneUnreadCount
-        promise={drawn.length === 0 && caveats.length > 0 ? undefined : t('usage.board.plans.planFitNoneConnected')} />
+        promise={rows.length === 0 && caveats.length > 0 ? undefined : t('usage.board.plans.planFitNoneConnected')} />
       {paceTargetLink}
     </View>
   );
@@ -202,8 +205,8 @@ function isPlanRenewalKnown(account: UsagePlanAccount): boolean {
   return subscription?.status === 'subscribed' && subscription.currentPeriodEndAtMs !== undefined && subscription.renewal !== 'unknown';
 }
 
-function PlanFitRows({ accounts, nameOf, planInsights, testID, ...rowProps }: Readonly<{
-  accounts: readonly UsagePlanAccount[];
+function PlanFitRows({ rows, nameOf, planInsights, testID, ...rowProps }: Readonly<{
+  rows: readonly UsagePlanFitRow[];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
   planInsights?: UsagePlanInsights;
   testID: string;
@@ -217,12 +220,49 @@ function PlanFitRows({ accounts, nameOf, planInsights, testID, ...rowProps }: Re
 }>) {
   return (
     <View style={styles.rows} accessibilityRole="list">
-      {accounts.map((account) => (
-        <PlanRow key={account.key} {...rowProps} account={account} name={nameOf(account)}
-          insights={readUsagePlanFitAccountInsight(account, planInsights)} testID={`${testID}.${account.accountId}`} />
-      ))}
+      {rows.map(({ kind, account }) => kind === 'price' ? (
+        <PlanPriceOnlyRow key={account.key} account={account} name={nameOf(account)}
+          serverId={rowProps.serverId} testID={`${testID}.${account.accountId}`} />
+      ) : <PlanRow key={account.key} {...rowProps} account={account} name={nameOf(account)}
+        insights={readUsagePlanFitAccountInsight(account, planInsights)} testID={`${testID}.${account.accountId}`} />)}
     </View>
   );
+}
+
+function PlanPriceOnlyRow(props: Readonly<{
+  account: Extract<UsagePlanFitRow, { kind: 'price' }>['account'];
+  name: UsagePlanAccountName;
+  serverId: string;
+  testID: string;
+}>) {
+  const text = usePlanText();
+  return <View style={styles.row} testID={props.testID}>
+    <UsagePlanDisclosure title={`${props.name.title}, ${t('common.details')}`} testID={`${props.testID}.details`}
+      label={<><UsagePlanIdentity name={props.name} compact />
+        <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.monthlyPrice')}</Text></>}>
+      <PlanPriceOnlyDetails account={props.account} serverId={props.serverId} testID={props.testID} />
+    </UsagePlanDisclosure>
+  </View>;
+}
+
+function PlanPriceOnlyDetails({ account, serverId, testID }: Pick<React.ComponentProps<typeof PlanPriceOnlyRow>, 'account' | 'serverId' | 'testID'>) {
+  const text = usePlanText();
+  const viewer = useActiveServerAccountScope();
+  const scope = viewer?.serverId === serverId ? viewer : null;
+  // The Plans account-identity read already acquires presentation metadata for the owning Profile.
+  const entered = useConnectedMetadataCatalog(scope, catalog => {
+    const { presentation } = catalog;
+    if (presentation.status === 'loading' && scope) return undefined;
+    return isConnectedPresentationCatalogUsableV1(presentation)
+      ? readConnectedSubscriptionMonthlyPriceV1(presentation, account.source.ref) ?? null : null;
+  }, { enabled: false });
+  if (entered === undefined) return <UsageBodyReading testID={`${testID}.priceReading`} />;
+  return <View style={styles.details}>
+    {entered ? <Text style={text.detail} testID={`${testID}.enteredPrice`}>
+      {t('usage.board.plans.planEntered', { amount: formatUsageCost(entered.amount, entered.currency) })}
+    </Text> : null}
+    <UsageSubscriptionPriceEditor account={account} serverId={serverId} testID={`${testID}.priceEditor`} enteredMonthlyPrice={entered} />
+  </View>;
 }
 
 function PlanRow(
