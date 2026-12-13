@@ -1,8 +1,10 @@
+import { act, Profiler } from 'react';
 import { expect, it } from 'vitest';
 import { UsageMeterSurface } from '../../../fixtures/external-authoring/src/usageMeterSurface.js';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '../../environment/index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContextFixture } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 
 it('lets a public author render percent, unknown, zero and uncapped units with reset/accessibility facts', () => {
   const mount = mountThroughReactNativeWeb(<HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}><UsageMeterSurface /></HappierUiEnvironmentProvider>);
@@ -40,6 +42,50 @@ it('attaches a width layout observer only for the responsive wide meter', async 
     expect(layout('default-meter')).toBeUndefined();
     expect(layout('card-meter')).toBeUndefined();
     expect(layout('wide-meter')).toBeTypeOf('function');
+  } finally { mount.unmount(); }
+});
+
+it('commits meter layout only when its responsive arrangement changes', async () => {
+  const { UsageMeterRow, UsageMeterGrid, USAGE_METER_GRID_ONE_COLUMN_BELOW_PX } = await import('./UsageMeterRow.js');
+  const { HAPPIER_PAGE_METRICS } = await import('../layout/pageMetrics.js');
+  const theme = createSurfaceContextFixture().theme;
+  const commits = { row: 0, grid: 0 };
+  const mount = mountThroughReactNativeWeb(<>
+    <Profiler id="row" onRender={() => { commits.row++; }}>
+      <UsageMeterRow theme={theme} testID="responsive-meter" size="wide" label="Weekly"
+        remainingPct={42} value="42% left" valueKnown resetText="in 2h" wideResetText="Today in 2h"
+        accessibilityLabel="Weekly, 42% left" />
+    </Profiler>
+    <Profiler id="grid" onRender={() => { commits.grid++; }}>
+      <UsageMeterGrid theme={theme} testID="responsive-meter-grid">
+        <span>Weekly</span><span>Daily</span>
+      </UsageMeterGrid>
+    </Profiler>
+  </>);
+  const target = (id: string) => mount.container.querySelector(`[data-testid="${id}"]`) as HTMLElement & {
+    __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void;
+  };
+  const publish = (view: ReturnType<typeof target>, width: number) => act(() =>
+    view.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width, height: 100 } } }));
+  try {
+    const row = target('responsive-meter'), grid = target('responsive-meter-grid');
+    const rowBoundary = HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
+    const gridBoundary = USAGE_METER_GRID_ONE_COLUMN_BELOW_PX;
+    const initial = { ...commits };
+    for (const offset of [2, 1, 0]) {
+      publish(row, rowBoundary + offset);
+      publish(grid, gridBoundary + offset);
+    }
+    expect.soft(commits).toEqual(initial);
+    const wide = { ...commits };
+    expect(row.textContent).toContain('Today in 2h');
+    expect(grid.children).toHaveLength(1);
+    publish(row, rowBoundary - 1);
+    publish(grid, gridBoundary - 1);
+    expect(commits).toEqual({ row: wide.row + 1, grid: wide.grid + 1 });
+    expect(row.textContent).not.toContain('Today');
+    expect(row.textContent).toContain('in 2h');
+    expect(grid.children).toHaveLength(2);
   } finally { mount.unmount(); }
 });
 

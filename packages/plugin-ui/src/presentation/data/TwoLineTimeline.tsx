@@ -43,9 +43,7 @@ export type TwoLineTimelineListProps = Readonly<{
 export const TwoLineTimelineList = React.memo(function TwoLineTimelineList(
   props: TwoLineTimelineListProps,
 ) {
-  const [width, setWidth] = React.useState<number | null>(null);
-  const narrow =
-    width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
+  const [narrow, setNarrow] = React.useState(false);
   const layout = React.useMemo(() => ({ narrow }), [narrow]);
   const rows = React.Children.toArray(props.children);
   return (
@@ -54,7 +52,7 @@ export const TwoLineTimelineList = React.memo(function TwoLineTimelineList(
         testID={props.testID}
         onLayout={(event) => {
           const next = event.nativeEvent.layout.width;
-          if (Number.isFinite(next) && next > 0) setWidth(next);
+          if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx);
         }}
       >
         {rows.map((row, index) => (

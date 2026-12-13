@@ -98,12 +98,12 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     const remaining = props.remainingPct;
     const barTone = props.tone === 'success' ? 'neutral' : props.tone ?? 'neutral';
     const fillColor = barTone === 'neutral' ? props.neutralFillColor ?? theme.colors.secondaryText : theme.colors[barTone];
-    const [width, setWidth] = React.useState<number | null>(null);
+    const [narrow, setNarrow] = React.useState(false);
     const nameColumn = React.useContext(UsageMeterNameColumnContext);
     const rowId = React.useId();
     const reportName = nameColumn?.report;
     React.useEffect(() => () => reportName?.(rowId, null), [reportName, rowId]);
-    const size = props.size === 'wide' && width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx ? 'default' : props.size ?? 'default';
+    const size = props.size === 'wide' && narrow ? 'default' : props.size ?? 'default';
     const amountMode = props.amount === true;
     const valueKnown = props.valueKnown;
     const value = props.value;
@@ -204,7 +204,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     return (
         <View testID={props.testID} style={styles.row} onLayout={props.size === 'wide' ? (event) => {
             const next = event.nativeEvent.layout.width;
-            if (Number.isFinite(next) && next > 0) setWidth(next);
+            if (Number.isFinite(next) && next > 0) setNarrow(next < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx);
         } : undefined} accessible accessibilityLabel={accessibilityLabel}>
             {/* The name holds its column (its stack's widest name) and grows past it rather than truncating while the
                 bar has room; the name itself is measured at its own width so the stack can find the widest. */}
@@ -283,8 +283,8 @@ export type UsageMeterGridProps = Readonly<{
 export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMeterGridProps) {
     const { theme } = props;
     const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
-    const [width, setWidth] = React.useState<number | null>(null);
-    const columns = width !== null && width < USAGE_METER_GRID_ONE_COLUMN_BELOW_PX ? 1 : props.columns ?? 3;
+    const [narrow, setNarrow] = React.useState(false);
+    const columns = narrow ? 1 : props.columns ?? 3;
     const cells = React.Children.toArray(props.children);
     const rows: React.ReactNode[][] = [];
     for (let index = 0; index < cells.length; index += columns) rows.push(cells.slice(index, index + columns));
@@ -292,7 +292,7 @@ export const UsageMeterGrid = React.memo(function UsageMeterGrid(props: UsageMet
     return (
         <View testID={props.testID} onLayout={(event) => {
             const next = event.nativeEvent.layout.width;
-            if (Number.isFinite(next) && next > 0) setWidth(next);
+            if (Number.isFinite(next) && next > 0) setNarrow(next < USAGE_METER_GRID_ONE_COLUMN_BELOW_PX);
         }}>
             {rows.map((row, rowIndex) => (
                 <View key={rowIndex} style={[gridStyles.row, rowIndex > 0 ? { borderTopWidth: 1, borderTopColor: rule } : null]}>
