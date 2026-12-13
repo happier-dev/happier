@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import {
     buildWidgetSurfaceArtifactHeaderV1,
     buildWidgetSurfaceArtifactIdV1,
+    WidgetDefinitionV1Schema,
     type WidgetAreaLayoutV1,
+    type WidgetDefinitionRefV1,
     type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 
@@ -16,6 +21,7 @@ import {
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -31,6 +37,7 @@ const {
 } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { useMemoryDocument } = await import('@/components/memory/useMemoryDocument');
 const { useArtifactAudience } = await import('@/components/artifacts/useArtifactAudience');
+const { useWidgetDefinitionOthersCanWrite } = await import('@/components/widgets/surface/useWidgetDefinitionOthersCanWrite');
 const { useProjectDashboardDocument } = await import('@/components/widgets/area/useProjectDashboardDocument');
 
 const ACCOUNT_ID = 'artifact-dedup-owner';
@@ -197,6 +204,88 @@ describe('focused-Home artifact wake deduplication across direct artifact hooks'
             });
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it.each([
+        { change: 'grant', initiallyHasEditor: false, writtenByOthers: false, expected: true },
+        { change: 'revoke', initiallyHasEditor: true, writtenByOthers: false, expected: false },
+        { change: 'revoke after an editor wrote', initiallyHasEditor: true, writtenByOthers: true, expected: true },
+        { change: 'a revoke while the grant read is pending', initiallyHasEditor: false, writtenByOthers: false, expected: false, superseded: true },
+    ])('updates both open widget copies after $change without re-entering loading', async ({ initiallyHasEditor, writtenByOthers, expected, superseded }) => {
+        const serverId = await setupHome('Widget Home', 'https://widget-grant-wake.example');
+        const definition = WidgetDefinitionV1Schema.parse({
+            v: 1, id: 'widget-grant-wake', name: 'Shared widget',
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+            inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+            provenance: { source: { kind: 'authored' } },
+            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Shared widget</main>'),
+                requestedCapabilities: { network: 'open', hostMethods: ['context'], actions: [] } },
+        });
+        const artifactId = definition.id;
+        const header = buildWidgetDefinitionArtifactHeaderV1(definition);
+        const reference: WidgetDefinitionRefV1 = { kind: 'artifact', artifactId };
+        storePlainArtifact(serverId, artifactId, definition.name, header, definition);
+        // Model the already-open definition published by useArtifactBody.
+        storage.getState().updateArtifact({
+            id: artifactId, title: definition.name, header: { ...header, title: definition.name }, rawHeader: header, body: JSON.stringify(definition),
+            isDecrypted: true, ownerAccountId: ACCOUNT_ID, access: 'owner', publicAudience: 'none', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        });
+
+        const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
+        const roster = (hasEditor: boolean) => ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId, ownerAccountId: ACCOUNT_ID, access: 'owner', writtenByOthers,
+            grants: hasEditor ? [{ principal: { kind: 'team', teamId: 'studio' }, accessLevel: 'edit',
+                createdByAccountId: ACCOUNT_ID, createdAt: 1, display: { name: 'Studio' } }] : [],
+        });
+        harness.answer(serverId, `GET ${grantsPath}`, { body: roster(initiallyHasEditor) });
+        const observed: [Array<boolean | undefined>, Array<boolean | undefined>] = [[], []];
+        function WidgetCopy({ index }: { index: 0 | 1 }) {
+            observed[index].push(useWidgetDefinitionOthersCanWrite(reference, definition));
+            return null;
+        }
+        const screen = await renderScreen(<><WidgetCopy index={0} /><WidgetCopy index={1} /></>);
+        const current = () => observed.map(values => values.at(-1));
+        let releaseRoster!: () => void;
+        const heldRoster = new Promise<void>(resolve => { releaseRoster = resolve; });
+        try {
+            const initial = [initiallyHasEditor, initiallyHasEditor];
+            await waitForHomeGovernance(() => expect(current()).toEqual(initial));
+            const settledAt = observed.map(values => values.length);
+            expect(harness.requestsFor(grantsPath)).toHaveLength(1);
+            await act(async () => {
+                publishHomeAccountChange(serverId, ['unrelated-artifact'], { feedPageConsumed: true, changeKinds: ['artifact'] });
+            });
+            await flushHookEffects();
+            expect(harness.requestsFor(grantsPath)).toHaveLength(1);
+
+            await act(async () => {
+                harness.answer(serverId, `GET ${grantsPath}`, { select: async () => {
+                    await heldRoster;
+                    return { body: roster(!initiallyHasEditor) };
+                } });
+                publishHomeAccountChange(serverId, [artifactId], { feedPageConsumed: true, changeKinds: ['artifact'] });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(grantsPath), 'reads after the matching wake').toHaveLength(2));
+            expect(current()).toEqual(initial);
+            if (superseded) {
+                await act(async () => {
+                    harness.answer(serverId, `GET ${grantsPath}`, { body: roster(false) });
+                    publishHomeAccountChange(serverId, [artifactId], { feedPageConsumed: true, changeKinds: ['artifact'] });
+                });
+                await waitForHomeGovernance(() => expect(harness.requestsFor(grantsPath), 'reads after the newer wake').toHaveLength(3));
+            }
+            await act(async () => { releaseRoster(); });
+            await flushHookEffects();
+            await waitForHomeGovernance(() => expect(current()).toEqual([expected, expected]));
+            expect(harness.requestsFor(grantsPath)).toHaveLength(superseded ? 3 : 2);
+            const updates = observed.flatMap((values, index) => values.slice(settledAt[index]));
+            expect(updates).not.toContain(undefined);
+            if (superseded) expect(updates).not.toContain(true);
+        } finally {
+            releaseRoster();
+            await screen.unmount();
         }
     });
 

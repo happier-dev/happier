@@ -6,18 +6,23 @@ import type {
 } from '@happier-dev/protocol/widgets';
 
 import { useArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
+import { useArtifactAudienceWake } from '@/components/artifacts/useArtifactAudience';
 import {
   useActiveServerAccountScope,
   useArtifact,
 } from '@/sync/domains/state/storage';
+import type { HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 
-/** Copies of one saved definition on a surface share a single roster read per exact revision. */
-const inFlight = new Map<string, Promise<boolean>>();
+/** Copies of one saved definition share the pending roster read for its revision and wake. */
+const inFlight = new Map<string, Readonly<{
+  wake: HomeAccountChangeEvent | null;
+  read: Promise<boolean>;
+}>>();
 
 /**
  * Whether someone besides its owner can change a saved HTML definition, from the canonical Artifact sharing reader.
- * A grant changes no revision, but an editor's write does, so each revision is read once. Undefined until that read
- * settles; a read that cannot prove who can write counts as writable by others.
+ * Read each revision before mounting. A grant-only wake refreshes the same revision without going back to loading.
+ * A read that cannot prove who can write counts as writable by others.
  */
 export function useWidgetDefinitionOthersCanWrite(
   reference: WidgetDefinitionRefV1,
@@ -41,6 +46,7 @@ export function useWidgetDefinitionOthersCanWrite(
           artifact.bodyVersion,
         ].join('\u0000')
       : null;
+  const wake = useArtifactAudienceWake(scope?.serverId ?? null, key ? artifactId : null);
   const row = React.useRef(artifact);
   row.current = artifact;
   const [settled, setSettled] = React.useState<Readonly<{
@@ -51,9 +57,10 @@ export function useWidgetDefinitionOthersCanWrite(
     const current = row.current;
     if (!key || !client || !current) return;
     let live = true;
-    let read = inFlight.get(key);
-    if (!read) {
-      read = readArtifactAudienceFactsV1({
+    let pending = inFlight.get(key);
+    // Copies receive the same event. A later wake must read past an earlier pending snapshot.
+    if (!pending || (wake && pending.wake !== wake)) {
+      const read = readArtifactAudienceFactsV1({
         current: {
           artifactId,
           header: current.rawHeader ?? {},
@@ -72,16 +79,17 @@ export function useWidgetDefinitionOthersCanWrite(
           () => true,
         )
         .finally(() => {
-          inFlight.delete(key);
+          if (inFlight.get(key)?.read === read) inFlight.delete(key);
         });
-      inFlight.set(key, read);
+      pending = { wake, read };
+      inFlight.set(key, pending);
     }
-    void read.then((othersCanWrite) => {
+    void pending.read.then((othersCanWrite) => {
       if (live) setSettled({ key, othersCanWrite });
     });
     return () => {
       live = false;
     };
-  }, [artifactId, client, key]);
+  }, [artifactId, client, key, wake]);
   return settled?.key === key ? settled.othersCanWrite : undefined;
 }

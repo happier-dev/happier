@@ -8,7 +8,31 @@ import {
 } from '@/sync/domains/artifacts/artifactAudience';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import {
+  subscribeHomeAccountChange,
+  type HomeAccountChangeEvent,
+} from '@/sync/runtime/orchestration/homeAccountChange';
+
+/** Grant changes have no Artifact revision. Audience readers wake on the addressed Home change. */
+export function useArtifactAudienceWake(homeId: string | null, artifactId: string | null): HomeAccountChangeEvent | null {
+  const [wake, setWake] = React.useState<Readonly<{
+    homeId: string;
+    artifactId: string;
+    event: HomeAccountChangeEvent;
+  }> | null>(null);
+  React.useEffect(() => {
+    if (!homeId || !artifactId) return;
+    return subscribeHomeAccountChange(
+      (event) => {
+        if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
+        if (event.entityIds && !event.entityIds.includes(artifactId)) return;
+        setWake({ homeId, artifactId, event });
+      },
+      { serverIds: [homeId], includeCatchUpPending: 'recovery' },
+    );
+  }, [homeId, artifactId]);
+  return wake?.homeId === homeId && wake.artifactId === artifactId ? wake.event : null;
+}
 
 /**
  * Who an Artifact is shared with, for its page header: its own grant roster through the one audience projection Docs
@@ -27,7 +51,7 @@ export function useArtifactAudience(
   const client = useArtifactActionsClient(scope);
   const artifactId = current?.artifactId ?? null;
   const audienceKey = scope && artifactId ? JSON.stringify([scope.serverId, scope.accountId, artifactId]) : null;
-  const [wake, setWake] = React.useState(0);
+  const wake = useArtifactAudienceWake(homeId, artifactId);
   const [audience, setAudience] = React.useState<Readonly<{
     key: string;
     value: ArtifactAudience | null;
@@ -42,18 +66,6 @@ export function useArtifactAudience(
         current.ownerAccountId ?? null,
       ])
     : null;
-  React.useEffect(() => {
-    if (!homeId || !artifactId) return;
-    return subscribeHomeAccountChange(
-      (event) => {
-        if (event.changeKinds && !event.changeKinds.includes('artifact'))
-          return;
-        if (event.entityIds && !event.entityIds.includes(artifactId)) return;
-        setWake((value) => value + 1);
-      },
-      { serverIds: [homeId], includeCatchUpPending: 'recovery' },
-    );
-  }, [homeId, artifactId]);
   React.useEffect(() => {
     const resource = currentRef.current;
     if (!client || !resource || !artifactId || !audienceKey) return;

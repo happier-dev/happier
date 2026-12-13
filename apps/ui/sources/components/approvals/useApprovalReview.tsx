@@ -18,7 +18,7 @@ import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { useTargetActionApprovalPresentation } from './useTargetActionApprovalPresentation';
-import { useApprovalArtifact } from './useApprovalArtifact';
+import { useApprovalArtifact, type ApprovalArtifactAccessGrantsSeed } from './useApprovalArtifact';
 import {
   storage,
   useServerScopedMachine,
@@ -106,6 +106,7 @@ const resolveComputerPicker = () => openComputerTargetPickerForSession;
 export type ApprovalReviewInput = Readonly<{
   artifactId: string;
   serverId?: string;
+  initialAccessGrants?: ApprovalArtifactAccessGrantsSeed;
   completionHref?: Href;
   completionFocusFrom?: string;
   completionFocusTo?: string;
@@ -143,6 +144,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     artifact,
     serverId: artifactServerId,
     accessGrants,
+    accessGrantsSeed,
     canAllow,
     automaticCheckSkips,
     automaticChecksExecutionAccountName,
@@ -153,6 +155,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     refresh: refreshArtifact,
   } = useApprovalArtifact({
     artifactId: props.artifactId, serverId: requestedServerId, includeAccountActorRoster: !props.confidentialTray,
+    initialAccessGrants: props.initialAccessGrants,
   });
   const error = loadError
     ? homeUnavailable
@@ -941,6 +944,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     request: parsed.request,
     /** Automatic-check progress and Run references belong to this existing request. */
     automaticChecks,
+    accessGrantsSeed,
     /** Viewer-local consent permission from the existing exact-Home reader. */
     canAllow,
     /** Shared-check recovery facts from the held Artifact, preserving unknown producer notices. */

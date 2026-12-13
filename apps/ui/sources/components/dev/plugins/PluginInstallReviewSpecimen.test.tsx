@@ -146,8 +146,12 @@ it('reviews one Machine’s pending check consent and returns it to the mixed bu
     expect(ApprovalRequestV2Schema.parse(JSON.parse(account.home.artifacts(serverId).readPlainBody('bulk-consent-unevaluated')!)).decision)
         .toBeUndefined();
     expect(screen.findByTestId('settings.plugins.installOnMachines.review.checked')).not.toBeNull();
+    const rosterReads = () => account.home.requestsFor('/v1/artifacts/bulk-consent-checked/access/grants')
+        .filter(request => request.method === 'GET' && request.serverId === serverId).length;
+    expect(rosterReads()).toBe(1);
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.review.checked');
     await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:consent')).not.toBeNull());
+    expect(rosterReads(), 'the held Machine row and its open review share one roster GET').toBe(1);
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.allow');
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.skip');
     await screen.pressByTestIdAsync('approvals.reject');

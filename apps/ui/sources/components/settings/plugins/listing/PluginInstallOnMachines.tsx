@@ -600,6 +600,7 @@ function MachineApprovalReview(
     reviewModalId.current = showApprovalReview({
       artifactId: row.artifactId,
       serverId: row.serverId,
+      initialAccessGrants: ready?.accessGrantsSeed,
       onDismissed: () => { reviewModalId.current = null; },
     });
   };

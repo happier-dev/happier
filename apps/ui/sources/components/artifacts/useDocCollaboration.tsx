@@ -30,7 +30,7 @@ import { rememberDocReturn } from './docThreadReturn';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { planDocSuggestionPaint } from './docSuggestionPaint';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useArtifactAudienceWake } from './useArtifactAudience';
 import { ArtifactNewPassageThread, type DocNewPassageComment } from './ArtifactNewPassageThread';
 import { ArtifactPassageThreadCardPlaceholder } from './ArtifactPassageThreadCard';
 
@@ -159,17 +159,7 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
   const ownerAccountId = prose?.ownerAccountId;
   const access = prose?.access;
   const publicAudience = prose?.publicAudience;
-  // A grant changes no document revision; the Account wake naming this Doc is what says its audience moved.
-  const [audienceWake, setAudienceWake] = React.useState(0);
-  const homeId = scope?.serverId ?? null;
-  React.useEffect(() => {
-    if (!homeId || !audienceArtifactId) return;
-    return subscribeHomeAccountChange(event => {
-      if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
-      if (event.entityIds && !event.entityIds.includes(audienceArtifactId)) return;
-      setAudienceWake(value => value + 1);
-    }, { serverIds: [homeId] });
-  }, [audienceArtifactId, homeId]);
+  const audienceWake = useArtifactAudienceWake(scope?.serverId ?? null, audienceArtifactId);
   React.useEffect(() => {
     if (!client || !audienceArtifactId) return;
     let current = true;
