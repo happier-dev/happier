@@ -421,6 +421,11 @@ export function isHappierPageRowAccessoryStacked(input: Readonly<{
   accessoryWidthPx: number | null;
   menuRow?: boolean;
   body?: boolean;
+  /**
+   * The room beside the label column that the row spends on its own chrome (its two insets and a leading mark
+   * with its gap). Without it only the label-to-control gap is counted.
+   */
+  chromePx?: number;
 }>): boolean {
   const { rowWidthPx, accessoryWidthPx } = input;
   const measured = rowWidthPx !== null && accessoryWidthPx !== null;
@@ -428,7 +433,7 @@ export function isHappierPageRowAccessoryStacked(input: Readonly<{
   if (input.kind === 'operation') {
     if (input.body === true && isHappierPageRowNarrow(rowWidthPx)) return true;
     return overflows || (measured
-      && rowWidthPx - accessoryWidthPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx < HAPPIER_PAGE_METRICS.sectionTextMinWidthPx);
+      && rowWidthPx - accessoryWidthPx - (input.chromePx ?? HAPPIER_PAGE_METRICS.rowLeadingGapPx) < HAPPIER_PAGE_METRICS.sectionTextMinWidthPx);
   }
   return overflows || (isHappierPageRowNarrow(rowWidthPx) && input.menuRow !== true);
 }

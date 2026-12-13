@@ -561,6 +561,28 @@ describe('plugin page anatomy through the shared page owners', () => {
     mount.unmount();
   });
 
+  it('counts a row\'s leading mark and insets when it keeps the label its column beside a short operation', () => {
+    const mount = mountPage(
+      <ItemGroup title="Members">
+        <Item testID="plain-row" title="Ada" accessory={<View testID="plain-control" />} accessoryOutsidePressable />
+        <Item testID="marked-row" title="Grace" icon={<View testID="marked-mark" />} accessory={<View testID="marked-control" />} accessoryOutsidePressable />
+      </ItemGroup>,
+    );
+    const handler = (node: Element) => (node as unknown as { __reactLayoutHandler?: (event: HappierLayoutChangeEvent) => void }).__reactLayoutHandler;
+    const layout = (node: Element, width: number) => act(() => handler(node)!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 52 } } }));
+    const row = (testID: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+    const control = (testID: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!.parentElement!;
+    // A button of the same width on a phone sheet's row (358): without a mark the label keeps its column beside it.
+    layout(row('plain-row'), 358);
+    layout(control('plain-control'), 100 + HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx);
+    expect(control('plain-control').style.alignSelf).not.toBe('stretch');
+    // The mark and the insets take room the label's column needs, so the button drops beneath the label.
+    layout(row('marked-row'), 358);
+    layout(control('marked-control'), 100 + HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx);
+    expect(control('marked-control').style.alignSelf).toBe('stretch');
+    mount.unmount();
+  });
+
   it('moves a short page operation beneath a row body on a narrow row, so the body takes the row', () => {
     const mount = mountPage(
       <ItemGroup title="invoices">

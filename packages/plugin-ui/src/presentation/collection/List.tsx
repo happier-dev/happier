@@ -844,6 +844,7 @@ export function HappierListItem({
       rowWidthPx: pageRowWidthPx,
       accessoryWidthPx: pageAccessoryWidthPx,
       body: children != null && children !== false && (Boolean(title) || Boolean(subtitle)),
+      chromePx: 2 * pageSection.rowInsetPx + pageTextInset,
     }))
     || (pageSection === null && measuresPageRow && fieldMaxWidthPx === null && isHappierPageRowNarrow(pageRowWidthPx));
   // Only the inline position reports the control's natural width; a stacked control spans the row.
