@@ -146,6 +146,20 @@ describe('ArtifactsBrowser single-pass classification contract', () => {
     expect(counters.resolveOrgCalls).toBe(N);
   });
 
+  it('re-classifies only the artifact that changed when one listed artifact is written', async () => {
+    const N = 12;
+    let artifacts = makeArtifacts(N);
+    const element = () => <InjectedAuthProvider credentials={null}><AppPaneProvider>
+      <ArtifactsBrowser artifacts={artifacts} folders={FOLDERS} loaded loadFailed={false} onRetry={() => {}} usage={null} />
+    </AppPaneProvider></InjectedAuthProvider>;
+    const screen = await renderScreen(element());
+    try {
+      expect(counters.resolveOrgCalls).toBe(N);
+      artifacts = artifacts.map((row, index) => index === 0 ? { ...row, body: 'Opened body' } : row);
+      await screen.update(element());
+      expect(counters.resolveOrgCalls).toBe(N + 1);
+    } finally { await screen.unmount(); }
+  });
   it('projectAccountStorageItems projects each item without calling projectArtifactBrowserRows per item', () => {
     const artifacts = makeArtifacts(8);
     const byId = new Map(artifacts.map((a) => [a.id, a]));

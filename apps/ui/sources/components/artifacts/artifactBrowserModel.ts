@@ -410,7 +410,25 @@ export type ClassifiedArtifactBrowserBaseline<T extends ArtifactBrowserArtifact 
 }>;
 
 /** Classify and resolve personal folder organization for a single artifact without building collection-wide Maps or sorting. */
+const NO_FOLDERS: object = {};
+// The store keeps an unchanged artifact's object, so one listed write re-projects only that artifact
+// and every other row keeps its identity for the Collection cells.
+const projectedRows = new WeakMap<object, WeakMap<ArtifactBrowserArtifact, ArtifactBrowserRow<ArtifactBrowserArtifact> | null>>();
+
 export function projectArtifactBrowserRow<T extends ArtifactBrowserArtifact>(
+    artifact: T,
+    folders?: PromptFoldersV1 | null,
+): ArtifactBrowserRow<T> | null {
+    const scope = folders ?? NO_FOLDERS;
+    let rows = projectedRows.get(scope);
+    if (rows === undefined) projectedRows.set(scope, rows = new WeakMap());
+    if (rows.has(artifact)) return rows.get(artifact) as ArtifactBrowserRow<T> | null;
+    const row = projectUncachedArtifactBrowserRow(artifact, folders);
+    rows.set(artifact, row);
+    return row;
+}
+
+function projectUncachedArtifactBrowserRow<T extends ArtifactBrowserArtifact>(
     artifact: T,
     folders?: PromptFoldersV1 | null,
 ): ArtifactBrowserRow<T> | null {
