@@ -265,6 +265,16 @@ describe('HappierWidgetFrame', () => {
     expect(row.textContent).toContain('Days with usage');
   });
 
+  it('keeps a fitting source on the title line when baseline alignment sets it a pixel lower (cold 390, USAGE-DESIGN-ACCEPT-335-1213)', () => {
+    // Usage Work cold at 390: "what it bought" laid out beside "Project ledger" at x 101, y 1 (its smaller line
+    // sits lower on the shared baseline), then moved under the header, while a page resized from desktop kept it inline.
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const fit = mount({ sourcePlacement: 'fit', source: 'what it bought' });
+    act(() => (byId(fit.container, 'frame') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 200 } } }));
+    act(() => (byId(fit.container, 'frame.sourceSlot') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 101, y: 1, width: 85, height: 18 } } }));
+    expect(byId(fit.container, 'frame.titleBlock')!.textContent).toContain('what it bought');
+  });
+
   it('moves a fitting source that would wrap beside the controls under the whole header, on its full width (cut 81 P3)', () => {
     // Recap at 390: "private · Days with usage" wrapped into a narrow column beside Play recap and Share card.
     const fit = mount({ sourcePlacement: 'fit', source: 'private · Days with usage' });

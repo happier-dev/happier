@@ -447,8 +447,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
   const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
   const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
+  // Wrapped, the caption starts below the title's line. Beside the title, the shared baseline sets it a pixel or two lower.
   const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
-    if (event.nativeEvent.layout.y > 0 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
+    const { y, height } = event.nativeEvent.layout;
+    if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
   };
   const sourceWrappedBelow = (below && !item && !row) || fitBelow;
   // Stacked under the title, the source never competes for the title's width.
