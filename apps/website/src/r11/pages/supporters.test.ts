@@ -6,7 +6,7 @@ function element() {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function renderWall(response: Response, search = '') {
+async function renderWall(response: Response, search = '', pathname = '/supporters') {
     vi.resetModules();
     const nodes = new Map<string, ReturnType<typeof element>>();
     const select = (selector: string) => {
@@ -23,13 +23,13 @@ async function renderWall(response: Response, search = '') {
     };
     vi.stubGlobal('document', { querySelector: select, querySelectorAll: () => [], documentElement: { dataset: { theme: 'dark' }, classList: { contains: () => false } } });
     vi.stubGlobal('window', { location: { search } });
-    vi.stubGlobal('location', { pathname: '/supporters' });
+    vi.stubGlobal('location', { pathname });
     vi.stubGlobal('innerWidth', 1000);
     vi.stubGlobal('addEventListener', () => {});
     vi.stubGlobal('fetch', vi.fn(async () => response));
     await import('./supporters.js');
     await vi.waitFor(() => expect(select('[data-wall]')?.innerHTML).toBeTruthy());
-    return { wall: select('[data-wall]'), rows: nodes.get('[data-rows]'), tools: select('[data-wall-tools]') };
+    return { wall: select('[data-wall]'), rows: nodes.get('[data-rows]'), tools: select('[data-wall-tools]'), hero: select('[data-hero-copy]') };
 }
 
 it('lists names from the published wall even when the address contains an old sample option', async () => {
@@ -45,4 +45,23 @@ it('leaves the list unavailable when the public wall cannot be fetched', async (
     expect(wall?.innerHTML).toContain('unavailable');
     expect(rows).toBeUndefined();
     expect(tools?.innerHTML).toBe('');
+});
+
+it('shows only named supporters’ HTTPS links in the wall and on a scanned pass', async () => {
+    const { rows, hero } = await renderWall(Response.json({
+        schemaVersion: 1,
+        total: 3,
+        entries: [
+            { number: 42, name: 'Linked Supporter', link: 'https://example.com/supporter?a=1&b=2' },
+            { number: 43, name: 'Plain Supporter', link: 'http://example.com/insecure' },
+            { number: 44, link: 'https://example.com/anonymous' },
+        ],
+    }), '', '/s/42');
+
+    const linkedName = /href="https:\/\/example\.com\/supporter\?a=1&amp;b=2"[^>]*>Linked Supporter<\/a>/;
+    expect(hero?.innerHTML).toMatch(linkedName);
+    expect(rows?.innerHTML).toMatch(linkedName);
+    expect(rows?.innerHTML).toContain('Plain Supporter');
+    expect(rows?.innerHTML).not.toContain('example.com/insecure');
+    expect(rows?.innerHTML).not.toContain('example.com/anonymous');
 });

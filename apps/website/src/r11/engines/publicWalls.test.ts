@@ -43,12 +43,12 @@ const WALL = {
 };
 
 describe('supporters.json', () => {
-  it('reads named and anonymous entries, ignoring every link, in number order', () => {
+  it('reads named and anonymous entries and drops invalid links', () => {
     const wall = parseSupporters(WALL);
     expect(wall).toEqual({
       total: 50,
       entries: [
-        { number: 1, name: 'Mara K.', since: 2026 },
+        { number: 1, name: 'Mara K.', since: 2026, link: 'https://example.com/mara' },
         { number: 2, name: 'jonas.dev', since: 2026 },
         { number: 3, name: null, since: 2026 },
         { number: 7, name: null, since: 2026 },
