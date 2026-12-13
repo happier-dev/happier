@@ -306,7 +306,7 @@ describe('KeepOrLetGoSheet', () => {
         expect(screen.getTextContent()).not.toContain('Direct');
     });
 
-    it('offers to keep the cloud copy when the Home withdraws the source Machine', async () => {
+    it.each(['session', 'list row'] as const)('offers to keep the cloud copy for a %s when the Home withdraws its source Machine', async (view) => {
         const ids = sessionIds(1);
         const machine = createMachineFixture({
             id: 'leaving-source-machine', active: false, updatedAt: NOW, activeAt: NOW - DAY_MS,
@@ -315,13 +315,22 @@ describe('KeepOrLetGoSheet', () => {
             flavor: 'claude', claudeSessionId: 'native-leaving-id', host: 'studio-mac', machineId: machine.id,
         }));
         const scope = { sourceServerId: getActiveServerSnapshot().serverId, sourceAccountId: 'account-a' };
+        if (view === 'list row') {
+            const full = storage.getState().sessions[ids[0]!]!;
+            storage.getState().mergeSessionListRowsForServerScope(scope.sourceServerId, [buildSessionListRenderableFromSession(full)]);
+            storage.setState((state) => {
+                const sessions = { ...state.sessions };
+                delete sessions[ids[0]!];
+                return { sessions };
+            });
+        }
         storage.getState().applyMachines([machine], false, scope);
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
 
-        expect(screen.getTextContent()).toContain('If the Agent log is still on');
+        expect(screen.getTextContent().includes('If the Agent log is still on')).toBe(view === 'session');
         expect(screen.getTextContent()).not.toContain('no local copy');
-        const readsBeforeRevocation = leavingReads();
+        const readsBeforeRevocation = requests.length;
 
         await act(async () => {
             storage.getState().applyMachines([{
@@ -331,7 +340,7 @@ describe('KeepOrLetGoSheet', () => {
 
         expect(screen.getTextContent()).toContain('no local copy: pin to keep');
         expect(screen.getTextContent()).not.toContain('If the Agent log is still on');
-        expect(leavingReads()).toBe(readsBeforeRevocation);
+        expect(requests).toHaveLength(readsBeforeRevocation);
         expect(serverWrites()).toEqual([]);
     });
 

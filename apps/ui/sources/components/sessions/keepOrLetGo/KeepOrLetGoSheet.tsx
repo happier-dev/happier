@@ -265,18 +265,18 @@ type LeavingMachine = ReturnType<typeof resolveServerScopedMachine>;
 /**
  * Where the Agent's own copy of a leaving session stays. A full session answers from its metadata,
  * through the same link the app uses to read it back from the machine (current plugin links and
- * 0.2 sessions alike); a list row carries only whether it has such a link. A row without one does
- * not prove there is no copy, so it says only what is certain: the session stays in the list.
+ * 0.2 sessions alike). A compact row may omit that link. Home can still confirm the source Machine
+ * was withdrawn. Otherwise a compact row without a link only says the session stays in the list.
  */
 function resolveLeavingLocalCopy(full: LeavingFull, row: LeavingRow | undefined, machine: LeavingMachine | undefined): LeavingLocalCopy {
     const metadata = full?.metadata ?? row?.metadata;
     if (!metadata) return { kind: 'unknown' };
     const link = full?.metadata ? deriveLinkFromHostedMetadata(full.metadata) : row?.metadata?.externalSessionV1;
-    if (!link) return { kind: full?.metadata ? 'none' : 'unknown' };
-    if (machine?.id === link.machineId && isMachineRevoked(machine) && !isMachineReplaced(machine)) {
+    const machineId = metadata.machineId?.trim();
+    if (machine && machine.id === (link?.machineId ?? machineId) && isMachineRevoked(machine) && !isMachineReplaced(machine)) {
         return { kind: 'none' };
     }
-    const machineId = metadata.machineId?.trim();
+    if (!link) return { kind: full?.metadata ? 'none' : 'unknown' };
     if (!machineId) return { kind: 'machine', machine: null };
     return {
         kind: 'machine',

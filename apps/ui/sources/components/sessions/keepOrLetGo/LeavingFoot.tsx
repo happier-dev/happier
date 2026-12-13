@@ -119,7 +119,6 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
     const view = useLeavingSessionsView();
     const activeServer = useActiveServerSnapshot();
     const serverId = activeServer.serverId;
-    // The dismissal owner reads what its writer stores (device-local, scoped to this Home), with the legacy setting under it.
     const dismissal = useLeavingFootDismissal(serverId);
     const features = useServerFeaturesRuntimeSnapshot();
     const policy = features.status === 'ready' ? features.features.capabilities.server.retention : undefined;
