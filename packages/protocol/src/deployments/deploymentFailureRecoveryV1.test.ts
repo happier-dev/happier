@@ -547,3 +547,14 @@ it('explains maintenance window deferral for outside_window diagnostics instead 
     });
     expect(fromUnavailable?.remedy).not.toBe(genericMachine.remedy);
 });
+
+it('explains Team resource access removal for resource_forbidden instead of falling back to the generic Deploy remedy', () => {
+    const generic = projectDeploymentFailureRecoveryV1({});
+    const projected = projectDeploymentFailureRecoveryV1({}, 'resource_forbidden');
+    const recovery = readDeploymentRefusalRecoveryV1('resource_forbidden', projected);
+    expect(projected.remedy).not.toBe(generic.remedy);
+    expect(recovery).toMatchObject({
+        remedy: expect.stringMatching(/access.*removed|denied/i),
+        nextAction: { kind: 'navigate', destination: 'permissions', label: 'View permissions' },
+    });
+});
