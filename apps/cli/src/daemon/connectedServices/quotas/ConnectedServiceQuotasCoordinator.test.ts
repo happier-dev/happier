@@ -13700,6 +13700,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       profileId: 'backup',
       force: false,
       reason: 'near_expiry',
+      expectedCredentialRevision: 'csr_backup0000000000000001',
     });
     expect(observedTokens).toEqual(['access-fresh']);
   });
@@ -14170,7 +14171,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
       record: null,
       reauthRequired: true,
-      healthPersisted: false,
     }));
 
     const coordinator = new ConnectedServiceQuotasCoordinator({
@@ -14198,12 +14198,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
       expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
       expect(fetcher.fetch).not.toHaveBeenCalled();
-      expect(updateHealth).toHaveBeenCalledWith(expect.objectContaining({
-        serviceId: 'claude-subscription',
-        profileId: 'backup',
-        expectedCredentialRevision: 'csr_backup0000000000000001',
-        health: expect.objectContaining({ status: 'needs_reauth', reconnectRequired: true }),
-      }));
+      expect(updateHealth).not.toHaveBeenCalled();
       expect(persisted).toHaveLength(1);
       expect(persisted[0]!.metadata).toMatchObject({
         status: 'error',
@@ -14216,109 +14211,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } finally {
       accountUsagePersistence.dispose();
     }
-  });
-
-  it('backs off transient near-expiry refresh failures across ticks unless forced', async () => {
-    let now = 1_700_000_000_000;
-    const credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    } satisfies Credentials;
-    const nearExpiryRecord = buildConnectedServiceCredentialRecord({
-      now: now - 3_600_000,
-      serviceId: 'claude-subscription',
-      profileId: 'backup',
-      kind: 'oauth',
-      expiresAt: now + 60_000,
-      oauth: {
-        accessToken: 'access-valid',
-        refreshToken: 'refresh-transient',
-        idToken: null,
-        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
-        tokenType: 'Bearer',
-        providerAccountId: 'acct-backup',
-        providerEmail: 'backup@example.com',
-        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
-      },
-    });
-    let forcePending = false;
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => forcePending
-        ? {
-            content: {
-              t: 'plain' as const,
-              v: {
-                v: 1,
-                serviceId: 'claude-subscription',
-                profileId: 'backup',
-                fetchedAt: now - 10_000,
-                staleAfterMs: 300_000,
-                planLabel: 'Max',
-                accountLabel: 'backup@example.com',
-                activeAccountId: 'acct-backup',
-                providerOrganizationId: 'org-backup',
-                meters: [],
-              },
-            },
-            metadata: {
-              fetchedAt: now - 10_000,
-              staleAfterMs: 300_000,
-              status: 'ok' as const,
-              refreshRequestedAt: now - 500,
-            },
-          }
-        : null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        revisionSemantics: 'revisioned' as const,
-        credentialRevision: 'csr_backup0000000000000001',
-        content: { t: 'plain' as const, v: nearExpiryRecord },
-      })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'claude-subscription',
-      fetch: vi.fn(async () => null),
-    };
-    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
-      record: null,
-      reauthRequired: false,
-    }));
-
-    const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials,
-      quotaFetchers: [fetcher],
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      credentialRefreshWindowMs: 10 * 60_000,
-      failureBackoffMinMs: 30_000,
-      failureBackoffMaxMs: 120_000,
-      failureBackoffJitterPct: 0,
-      refreshConnectedServiceCredentialForQuota,
-    });
-    coordinator.registerSpawnTarget({
-      pid: 123,
-      connectedServicesBindingsRaw: {
-        v: 1,
-        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
-      },
-    });
-
-    await coordinator.tickOnce();
-    expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
-
-    // Next tick 5s later (still inside 30s backoff): must NOT re-call near_expiry refresh
-    now += 5_000;
-    await coordinator.tickOnce();
-    expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
-
-    // Forced manual refresh bypasses near_expiry backoff immediately
-    forcePending = true;
-    await coordinator.tickOnce();
-    expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(2);
   });
 
   it('does not publish needs_reauth fallback against a newer replacement revision when near-expiry refresh reports an older reauthCredentialRevision', async () => {
@@ -14365,7 +14257,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
       record: null,
       reauthRequired: true,
-      healthPersisted: false,
       reauthCredentialRevision: 'csr_supersededaaaaaaaa0001',
     }));
 
@@ -14456,7 +14347,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
       record: null,
       reauthRequired: true,
-      healthPersisted: false,
       reauthCredentialRevision: 'csr_revbbbbbbbbbbbbbbb0002',
     }));
 
@@ -14480,10 +14370,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     await coordinator.tickOnce();
 
     expect(fetcher.fetch).not.toHaveBeenCalled();
-    expect(updateHealth).toHaveBeenCalledWith(expect.objectContaining({
-      expectedCredentialRevision: 'csr_revbbbbbbbbbbbbbbb0002',
-      health: expect.objectContaining({ status: 'needs_reauth', reconnectRequired: true }),
-    }));
+    expect(updateHealth).not.toHaveBeenCalled();
   });
 
   it('rereads canonical credential rather than substituting a superseded in-flight success record', async () => {
@@ -14765,7 +14652,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(fetcher.fetch).not.toHaveBeenCalled();
   });
 
-  it('recovers and settles a pending manual refreshRequestedAt on the next tick after a verification GET failure and needs_reauth status', async () => {
+  it.each([
+    { scenario: 'recovers from a failed credential verification', replaceCredential: false, failFirstWrite: false },
+    { scenario: 'fetches with a replacement credential despite the old health status', replaceCredential: true, failFirstWrite: false },
+    { scenario: 'retries a failed direct quota outcome write', replaceCredential: false, failFirstWrite: true },
+  ])('$scenario while settling a manual quota refresh', async ({ replaceCredential, failFirstWrite }) => {
     const now = 1_700_000_000_000;
     const credentials = {
       token: 'happy-token',
@@ -14789,8 +14680,35 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       },
     });
 
+    const replacementRecord = buildConnectedServiceCredentialRecord({
+      ...expiredARecord,
+      kind: 'oauth',
+      now,
+      expiresAt: now + 3_600_000,
+      oauth: {
+        ...expiredARecord.oauth!,
+        accessToken: 'replacement-healthy',
+        refreshToken: 'replacement-valid',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const quotaSnapshot: ConnectedServiceQuotaSnapshotV1 = {
+      v: 1,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      fetchedAt: now,
+      staleAfterMs: 300_000,
+      planLabel: 'Max',
+      accountLabel: 'backup@example.com',
+      activeAccountId: 'acct-backup',
+      providerOrganizationId: 'org-backup',
+      meters: [],
+    };
     const persisted: ProviderUsageRegisterPlainArgs[] = [];
+    let quotaWriteAttempts = 0;
     const registerProviderAccountUsageSnapshotPlain = vi.fn(async (args: ProviderUsageRegisterPlainArgs) => {
+      quotaWriteAttempts += 1;
+      if (failFirstWrite && quotaWriteAttempts === 1) throw new Error('transient quota write failure');
       persisted.push(args);
     });
     let tickPhase = 1;
@@ -14808,18 +14726,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => ({
         content: {
           t: 'plain' as const,
-          v: {
-            v: 1,
-            serviceId: 'claude-subscription',
-            profileId: 'backup',
-            fetchedAt: now - 10_000,
-            staleAfterMs: 300_000,
-            planLabel: 'Max',
-            accountLabel: 'backup@example.com',
-            activeAccountId: 'acct-backup',
-            providerOrganizationId: 'org-backup',
-            meters: [],
-          },
+          v: { ...quotaSnapshot, fetchedAt: now - 10_000 },
         },
         metadata: {
           fetchedAt: now - 10_000,
@@ -14831,14 +14738,15 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
       getConnectedServiceCredentialPlain: vi.fn(async () => {
         plainReadCount += 1;
-        // Fail ONLY the verification read on tick 1; succeed on tick 2 recovery
+        // The verification read fails after refresh reports A needs reconnection.
         if (tickPhase === 1 && plainReadCount === 2) {
           throw new Error('transient plain read failure');
         }
+        const isReplacement = replaceCredential && tickPhase === 2;
         return {
           revisionSemantics: 'revisioned' as const,
-          credentialRevision: 'csr_verifyaaaaaaaaaaaa0001',
-          content: { t: 'plain' as const, v: expiredARecord },
+          credentialRevision: isReplacement ? 'csr_verifybbbbbbbbbbbb0002' : 'csr_verifyaaaaaaaaaaaa0001',
+          content: { t: 'plain' as const, v: isReplacement ? replacementRecord : expiredARecord },
         };
       }),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
@@ -14846,14 +14754,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } as unknown as QuotaApi;
 
     const accountUsageStore = createProviderAccountUsageStore();
-    const accountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
+    const accountUsagePersistence = failFirstWrite ? undefined : createProviderAccountUsagePersistenceScheduler({
       api: { getAccountEncryptionMode, registerProviderAccountUsageSnapshotPlain },
       now: () => now,
       fingerprintKey: new Uint8Array(32).fill(1),
     });
     const fetcher: ConnectedServiceQuotaFetcher = {
       serviceId: 'claude-subscription',
-      fetch: vi.fn(async () => null),
+      fetch: vi.fn(async () => quotaSnapshot),
     };
     const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
       record: null,
@@ -14882,16 +14790,30 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     try {
       await coordinator.tickOnce();
-      await accountUsagePersistence.flush(1_000);
+      await accountUsagePersistence?.flush(1_000);
       expect(fetcher.fetch).not.toHaveBeenCalled();
       expect(persisted).toHaveLength(0);
 
-      // Tick 2: server now lists backup as needs_reauth, verification read succeeds -> settles pending manual request without calling refresh or quota API
+      // The listing still describes A, even if it has been replaced in storage.
       tickPhase = 2;
       await coordinator.tickOnce();
-      await accountUsagePersistence.flush(1_000);
-      expect(fetcher.fetch).not.toHaveBeenCalled();
+      await accountUsagePersistence?.flush(1_000);
+      if (failFirstWrite) {
+        expect(quotaWriteAttempts).toBe(1);
+        expect(persisted).toHaveLength(0);
+        await coordinator.tickOnce();
+        expect(quotaWriteAttempts).toBe(2);
+      }
       expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
+      if (replaceCredential) {
+        expect(fetcher.fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          record: expect.objectContaining({ oauth: expect.objectContaining({ accessToken: 'replacement-healthy' }) }),
+        }));
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!.metadata).toMatchObject({ status: 'ok' });
+        return;
+      }
+      expect(fetcher.fetch).not.toHaveBeenCalled();
       expect(persisted).toHaveLength(1);
       expect(persisted[0]!.metadata).toMatchObject({ status: 'error' });
       expect(persisted[0]!.content.v).toMatchObject({
@@ -14899,7 +14821,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         diagnostics: [expect.objectContaining({ kind: 'provider_http', code: 'auth_failure', status: 401 })],
       });
     } finally {
-      accountUsagePersistence.dispose();
+      accountUsagePersistence?.dispose();
     }
   });
 

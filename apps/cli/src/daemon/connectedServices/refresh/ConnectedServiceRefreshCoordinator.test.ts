@@ -7019,7 +7019,7 @@ afterEach(() => {
     });
   });
 
-  it('scopes scheduledRetryBackoffByKey to credentialRevision and reports unpersisted local health blocks cleanly', async () => {
+  it('scopes scheduledRetryBackoffByKey to credentialRevision and retries terminal health settlement without another exchange', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-retry-rev-base-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-retry-rev-server-'));
     const credentials: Credentials = {
@@ -7052,6 +7052,12 @@ afterEach(() => {
       expiresAt: now + 60_000,
       credentialRevision: currentRevision,
     };
+    const updateConnectedServiceCredentialHealth = vi.fn()
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ error: 'transient_server_error' })
+      .mockResolvedValue({ success: true });
+    const onCredentialHealth = vi.fn();
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       getConnectedServiceCredentialPlain: vi.fn(async () => ({
@@ -7070,12 +7076,12 @@ afterEach(() => {
         currentRevision = `${currentRevision}_ok`;
         return { success: true, credentialRevision: currentRevision };
       }),
-      updateConnectedServiceCredentialHealth: vi.fn(async () => ({ error: 'transient_server_error' })),
+      updateConnectedServiceCredentialHealth,
       listConnectedServiceAuthGroups: vi.fn(async () => []),
     } as unknown as ApiClient;
 
     let failMode: 'transient' | 'invalid_grant' | 'ok' = 'transient';
-    vi.stubGlobal('fetch', vi.fn(async () => {
+    const providerFetch = vi.fn(async () => {
       if (failMode === 'transient') {
         return new Response(JSON.stringify({ error: 'server_error' }), { status: 500, headers: { 'content-type': 'application/json' } });
       }
@@ -7088,7 +7094,8 @@ afterEach(() => {
         expires_in: 28800,
         token_type: 'Bearer',
       }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }) as unknown as typeof fetch);
+    });
+    vi.stubGlobal('fetch', providerFetch);
 
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
@@ -7101,6 +7108,7 @@ afterEach(() => {
       refreshLeaseMs: 30_000,
       now: () => now,
       projectedPoolProfilesProvider: () => [projectedProfile],
+      onCredentialHealthNotification: onCredentialHealth,
     });
 
     // Tick 1: transient 500 on Revision A arms retry backoff for csr_retry_revision_aaaaaa0001
@@ -7111,6 +7119,21 @@ afterEach(() => {
     now += 5_000;
     await coordinator.tickOnce();
     expect((api as any).getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(readsBeforeSameRevTick);
+
+    const automaticQuotaRefresh = {
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      force: false,
+      reason: 'near_expiry',
+      expectedCredentialRevision: currentRevision,
+    } as const;
+    await coordinator.refreshConnectedServiceCredentialForQuota(automaticQuotaRefresh);
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+
+    await coordinator.refreshConnectedServiceCredentialForQuota({ ...automaticQuotaRefresh, bypassRetryBackoff: true });
+    expect(providerFetch).toHaveBeenCalledTimes(2);
+    onCredentialHealth.mockClear();
+    updateConnectedServiceCredentialHealth.mockClear();
 
     // Revision B arrives on projectedPoolProfilesProvider without calling boundary handler -> must NOT inherit Revision A backoff
     currentRevision = 'csr_retrybbbbbbbbbbbbb0002';
@@ -7138,20 +7161,32 @@ afterEach(() => {
       credentialRevision: currentRevision,
     };
     failMode = 'invalid_grant';
-    // Fails with invalid_grant while updateConnectedServiceCredentialHealth failed -> arms local reprobe with healthPersisted: false
     await expect(coordinator.tickOnce()).rejects.toThrow();
 
-    // Subsequent quota probe blocked locally within 10s must still report healthPersisted: false and reauthCredentialRevision: csr_retry_revision_bbbbbb0002
-    now += 5_000;
+    now += 60_000;
+    await coordinator.tickOnce();
+    expect(providerFetch).toHaveBeenCalledTimes(3);
+    expect(updateConnectedServiceCredentialHealth).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedCredentialRevision: currentRevision,
+      health: expect.objectContaining({
+        status: 'needs_reauth',
+        providerHttpStatus: 400,
+        providerErrorCode: 'invalid_grant',
+        lastRefreshFailureAt: now - 60_000,
+      }),
+    }));
+    expect(onCredentialHealth.mock.calls.filter(([event]) => event.healthStatus === 'reconnect_required')).toHaveLength(1);
+
     const blockedOutcome = await coordinator.refreshConnectedServiceCredentialForQuota({
       serviceId: 'claude-subscription',
       profileId: 'backup',
       force: false,
       reason: 'near_expiry',
     });
-    expect(blockedOutcome).toEqual({ record: null, reauthRequired: true });
-    expect(blockedOutcome.healthPersisted).toBe(false);
-    expect(blockedOutcome.reauthCredentialRevision).toBe('csr_retrybbbbbbbbbbbbb0002');
+    expect(blockedOutcome.reauthRequired).toBe(true);
+    expect(blockedOutcome.reauthCredentialRevision).toBe(currentRevision);
+    expect(providerFetch).toHaveBeenCalledTimes(3);
+    expect(onCredentialHealth.mock.calls.filter(([event]) => event.healthStatus === 'reconnect_required')).toHaveLength(1);
   });
 
   it('exposes the committed storage credential to quota consumers even when runtime target materialization fails non-terminally', async () => {

@@ -365,14 +365,10 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly sameAccountFanoutMinIntervalMs: number;
   private readonly runtimeRegistry: ConnectedServiceRuntimeRegistry;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
-  private readonly nearExpiryRefreshRetryAtByKey = new Map<string, Readonly<{
-    credentialRevision: string | null;
-    consecutiveFailures: number;
-    nextAllowedAt: number;
-  }>>();
   private readonly pendingManualUsageSettlementBindings = new Map<string, Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
+    reauthCredentialRevision: string | null;
   }>>();
   /** Enabled pool members per pool-consent service, re-read on the discovery cadence. */
   private readonly poolMemberProfileIdsByServiceId = new Map<ConnectedServiceId, ReadonlySet<string>>();
@@ -2813,7 +2809,10 @@ export class ConnectedServiceQuotasCoordinator {
     error: unknown;
     now: number;
     signal?: AbortSignal;
-  }>): Promise<ConnectedServiceCredentialHealthV1['status'] | null> {
+  }>): Promise<Readonly<{
+    status: ConnectedServiceCredentialHealthV1['status'];
+    reauthCredentialRevision?: string | null;
+  }> | null> {
     if (!isQuotaAuthFailure(input.error)) return null;
     const updateHealth = this.api.updateConnectedServiceCredentialHealth;
     if (typeof updateHealth !== 'function') return null;
@@ -2859,22 +2858,20 @@ export class ConnectedServiceQuotasCoordinator {
         }
       }
       if (probe?.reauthRequired === true) {
-        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
         // The refresh coordinator (canonical owner of refresh-failure health) proved this
         // credential needs reconnection — permanent provider auth failure (e.g. 401
-        // refresh_token_invalidated) or an existing needs_reauth latch — and already persisted
-        // that health with the provider error code. Do NOT overwrite the latch with a retryable
+        // refresh_token_invalidated) or an existing needs_reauth latch — and owns persistence
+        // of the provider error code. Do NOT overwrite the latch with a retryable
         // status: that clobber kept dead accounts in the proactive probe rotation forever
         // (codex4 quota_bridge retry storm, 2026-07-09).
-        return 'needs_reauth';
+        return { status: 'needs_reauth', reauthCredentialRevision: probe.reauthCredentialRevision };
       }
       if (probe?.record) {
-        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
         // The refresh owner already persisted connected health for the newly
         // committed revision. The quota failure belongs to the predecessor
         // credential and must not overwrite that successful refresh result.
         this.failureStateByBindingKey.delete(bindingKey);
-        return 'connected';
+        return { status: 'connected' };
       }
       const providerStatus = isRecord(input.error) ? input.error.status : undefined;
       const inconclusiveRefreshProbeCount = (existingFailureState?.inconclusiveRefreshProbeCount ?? 0) + 1;
@@ -2895,7 +2892,7 @@ export class ConnectedServiceQuotasCoordinator {
             : {}),
           health: reconnectHealth,
         });
-        return reconnectHealth.status;
+        return { status: reconnectHealth.status, reauthCredentialRevision: input.expectedCredentialRevision };
       }
       this.failureStateByBindingKey.set(bindingKey, {
         ...(existingFailureState ?? { consecutiveFailures: 0, nextAllowedAt: input.now }),
@@ -2910,7 +2907,7 @@ export class ConnectedServiceQuotasCoordinator {
         : {}),
       health,
     });
-    return health.status;
+    return { status: health.status };
   }
 
   private async maybeRequestActiveGroupSwitchForSnapshot(input: Readonly<{
@@ -3464,66 +3461,6 @@ export class ConnectedServiceQuotasCoordinator {
     }));
   }
 
-  private armNearExpiryRefreshBackoff(
-    bindingKey: string,
-    credentialRevision: string | null,
-    now: number,
-  ): void {
-    const previous = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
-    const consecutiveFailures = (
-      previous && previous.credentialRevision === credentialRevision
-        ? previous.consecutiveFailures
-        : 0
-    ) + 1;
-    const minMs = Math.max(0, this.failureBackoffMinMs);
-    const maxMs = Math.max(minMs, this.failureBackoffMaxMs);
-    const delayMs = Math.min(maxMs, minMs * Math.pow(2, Math.min(6, consecutiveFailures - 1)));
-    this.nearExpiryRefreshRetryAtByKey.set(bindingKey, {
-      credentialRevision,
-      consecutiveFailures,
-      nextAllowedAt: now + delayMs,
-    });
-  }
-
-  private async persistReauthHealthFallbackIfNeeded(input: Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credential: ResolvedQuotaCredential;
-    now: number;
-  }>): Promise<void> {
-    if (!input.credential.reauthRequired || input.credential.reauthHealthPersisted !== false) return;
-    if (
-      input.credential.reauthCredentialRevision
-      && input.credential.credentialRevision
-      && input.credential.reauthCredentialRevision !== input.credential.credentialRevision
-    ) {
-      return;
-    }
-    const updateHealth = this.api.updateConnectedServiceCredentialHealth;
-    if (typeof updateHealth !== 'function') return;
-    const expectedCredentialRevision = input.credential.reauthCredentialRevision ?? input.credential.credentialRevision;
-    await updateHealth.call(this.api, {
-      serviceId: input.serviceId,
-      profileId: input.profileId,
-      ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}),
-      health: {
-        v: 1,
-        status: 'needs_reauth',
-        reconnectRequired: true,
-        lastRefreshAttemptAt: input.now,
-        lastRefreshFailureAt: input.now,
-        lastRefreshFailureKind: 'provider_401',
-        providerHttpStatus: 401,
-        providerErrorCode: 'invalid_grant',
-      },
-    }).catch(() => {
-      logger.infoFile('[ConnectedServices] Quota credential health persistence unavailable', {
-        serviceId: input.serviceId,
-        profileId: input.profileId,
-      });
-    });
-  }
-
   private async recordQuotaFailureOutcome(input: Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
@@ -3603,18 +3540,13 @@ export class ConnectedServiceQuotasCoordinator {
     bypassNearExpiryRefreshBackoff?: boolean;
     skipCredentialRefresh?: boolean;
   }>): Promise<ResolvedExistingQuotaSnapshot> {
-    const admit = async (resolved: ResolvedExistingQuotaSnapshot): Promise<ResolvedExistingQuotaSnapshot> => {
-      if (this.shouldForceQuotaRefresh(resolved.existing, resolved.preopenedSnapshot)) {
-        this.pendingManualUsageSettlementBindings.set(this.makeBindingKey(input), {
-          serviceId: input.serviceId,
-          profileId: input.profileId,
-        });
-      }
+    const admit = async (source: ResolvedExistingQuotaSnapshot): Promise<ResolvedExistingQuotaSnapshot> => {
+      const manualRefreshRequested = this.shouldForceQuotaRefresh(source.existing, source.preopenedSnapshot);
+      const resolved = { ...source, manualRefreshRequested };
       if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return resolved;
       const credential = await this.readCredentialForQuota({
         ...input,
-        bypassNearExpiryRefreshBackoff: input.bypassNearExpiryRefreshBackoff === true
-          || this.shouldForceQuotaRefresh(resolved.existing, resolved.preopenedSnapshot),
+        bypassNearExpiryRefreshBackoff: input.bypassNearExpiryRefreshBackoff === true || manualRefreshRequested,
       });
       const snapshot = this.openExistingQuotaSnapshot({ ...resolved, serviceId: input.serviceId, profileId: input.profileId });
       const identityRecord = credential.record ?? (credential.reauthRequired ? credential.reauthFallbackRecord ?? null : null);
@@ -3698,7 +3630,6 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<ResolvedQuotaCredential> {
     let credential = await this.readCurrentCredentialForQuota(input);
     const currentRecord = credential.record;
-    const bindingKey = this.makeBindingKey({ serviceId: input.serviceId, profileId: input.profileId });
     if (input.skipCredentialRefresh) {
       return credential;
     }
@@ -3715,15 +3646,15 @@ export class ConnectedServiceQuotasCoordinator {
     ): Promise<Readonly<{ credential: ResolvedQuotaCredential; terminalReauth: boolean }>> => {
       const fallbackRecord = credential.record ?? currentRecord;
       if (refreshed?.reauthRequired) {
-        if (mode === 'near_expiry') {
-          this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-        }
         if (refreshed.reauthCredentialRevision) {
           const canonical = await readCanonicalOrUnavailable();
-          if (input.signal?.aborted || !canonical || !canonical.record) {
-            return { terminalReauth: true, credential: { ...credential, record: null } };
+          if (input.signal?.aborted || !canonical?.record || !canonical.credentialRevision) {
+            return {
+              terminalReauth: true,
+              credential: { ...credential, record: null, reauthCredentialRevision: refreshed.reauthCredentialRevision },
+            };
           }
-          if (canonical.credentialRevision && canonical.credentialRevision !== refreshed.reauthCredentialRevision) {
+          if (canonical.credentialRevision !== refreshed.reauthCredentialRevision) {
             return { terminalReauth: false, credential: canonical };
           }
           return {
@@ -3733,7 +3664,6 @@ export class ConnectedServiceQuotasCoordinator {
               record: null,
               credentialRevision: refreshed.credentialRevision ?? canonical.credentialRevision,
               reauthRequired: true,
-              reauthHealthPersisted: refreshed.healthPersisted,
               reauthCredentialRevision: refreshed.reauthCredentialRevision,
               reauthFallbackRecord: canonical.record ?? fallbackRecord,
             },
@@ -3746,16 +3676,12 @@ export class ConnectedServiceQuotasCoordinator {
             record: null,
             credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
             reauthRequired: true,
-            reauthHealthPersisted: refreshed.healthPersisted,
             reauthCredentialRevision: credential.credentialRevision,
             reauthFallbackRecord: fallbackRecord,
           },
         };
       }
       if (refreshed?.record) {
-        if (mode === 'near_expiry') {
-          this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-        }
         if (
           refreshed.credentialRevision
           && credential.credentialRevision
@@ -3778,9 +3704,6 @@ export class ConnectedServiceQuotasCoordinator {
           },
         };
       }
-      if (mode === 'near_expiry') {
-        this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
-      }
       return { terminalReauth: false, credential };
     };
     if (
@@ -3790,46 +3713,34 @@ export class ConnectedServiceQuotasCoordinator {
       && currentRecord.expiresAt - this.now() <= this.credentialRefreshWindowMs
       && this.refreshConnectedServiceCredentialForQuota
     ) {
-      const retryEntry = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
-      if (retryEntry && retryEntry.credentialRevision !== credential.credentialRevision) {
-        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-      }
-      const activeRetry = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
-      const backoffActive = Boolean(
-        activeRetry
-        && activeRetry.credentialRevision === credential.credentialRevision
-        && this.now() < activeRetry.nextAllowedAt
-        && !input.bypassNearExpiryRefreshBackoff,
-      );
-      if (!backoffActive) {
-        try {
-          const refreshed = await awaitWithAbortSignal(
-            this.refreshConnectedServiceCredentialForQuota({
-              serviceId: input.serviceId,
-              profileId: input.profileId,
-              force: false,
-              reason: 'near_expiry',
-            }),
-            input.signal,
-          );
-          if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
-            return { ...credential, record: null };
-          }
-          const reconciled = await reconcileRefreshOutcome(refreshed, 'near_expiry');
-          credential = reconciled.credential;
-          if (reconciled.terminalReauth) {
-            return credential;
-          }
-        } catch {
-          if (input.signal?.aborted) {
-            return { ...credential, record: null };
-          }
-          this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
-          logger.infoFile('[ConnectedServices] Near-expiry quota credential refresh unavailable', {
+      try {
+        const refreshed = await awaitWithAbortSignal(
+          this.refreshConnectedServiceCredentialForQuota({
             serviceId: input.serviceId,
             profileId: input.profileId,
-          });
+            force: false,
+            reason: 'near_expiry',
+            ...(credential.credentialRevision ? { expectedCredentialRevision: credential.credentialRevision } : {}),
+            ...(input.bypassNearExpiryRefreshBackoff ? { bypassRetryBackoff: true } : {}),
+          }),
+          input.signal,
+        );
+        if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
+          return { ...credential, record: null };
         }
+        const reconciled = await reconcileRefreshOutcome(refreshed, 'near_expiry');
+        credential = reconciled.credential;
+        if (reconciled.terminalReauth) {
+          return credential;
+        }
+      } catch {
+        if (input.signal?.aborted) {
+          return { ...credential, record: null };
+        }
+        logger.infoFile('[ConnectedServices] Near-expiry quota credential refresh unavailable', {
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+        });
       }
     }
     if (input.signal?.aborted) {
@@ -4040,7 +3951,7 @@ export class ConnectedServiceQuotasCoordinator {
       preopenedSnapshot: observed?.preopenedSnapshot,
       now: this.now(),
       fetcher: input.fetcher,
-      forcedRefresh: this.shouldForceQuotaRefresh(observed?.existing ?? null, observed?.preopenedSnapshot),
+      forcedRefresh: observed?.manualRefreshRequested === true,
     })) {
       return null;
     }
@@ -4972,58 +4883,49 @@ export class ConnectedServiceQuotasCoordinator {
             bypassNearExpiryRefreshBackoff: scheduledRefreshes.length > 0,
             skipCredentialRefresh: profileMarkedNeedsReauth,
           });
-          completeScheduledRefresh = scheduledRefreshes.length > 0
-            ? () => this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes) : undefined;
-          const forcedRefresh = this.shouldForceQuotaRefresh(existing.existing, existing.preopenedSnapshot)
-            || scheduledRefreshes.length > 0;
+          const pendingSettlement = this.pendingManualUsageSettlementBindings.get(bindingKey);
+          const forcedRefresh = existing.manualRefreshRequested === true || scheduledRefreshes.length > 0;
           recordsRefreshOutcome = forcedRefresh;
           failureStorageMode = existing.storageMode;
+          let resolvedCredential = existing.credential;
           if (profileMarkedNeedsReauth) {
             if (!forcedRefresh) {
               this.pendingManualUsageSettlementBindings.delete(bindingKey);
               continue;
             }
-            const verified = await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId }).catch(() => null);
-            if (!verified || !verified.record) {
+            const verified = resolvedCredential
+              ?? await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId }).catch(() => null);
+            if (!verified?.record || !verified.credentialRevision || !pendingSettlement?.reauthCredentialRevision) {
               continue;
             }
-            staleSnapshotForFallback = this.openExistingQuotaSnapshot({
-              storageMode: existing.storageMode,
-              serviceId,
-              profileId,
-              existing: existing.existing,
-              preopenedSnapshot: existing.preopenedSnapshot,
-            });
-            staleSnapshotVerifiedCredentialFingerprint = existing.verifiedCredentialFingerprint;
-            await this.recordQuotaFailureOutcome({
-              serviceId,
-              profileId,
-              bindingKey,
-              storageMode: verified.storageMode,
-              failureCredential: verified.record,
-              recordsRefreshOutcome: true,
-              staleSnapshotForFallback,
-              staleSnapshotVerifiedCredentialFingerprint: existing.verifiedCredentialFingerprint,
-              code: 'auth_failure',
-              status: 401,
-              completeScheduledRefresh,
-            });
-            this.pendingManualUsageSettlementBindings.delete(bindingKey);
-            continue;
+            // Profile health can be older than credential storage. Only the exact failed
+            // revision may settle an auth error. A replacement gets its own quota attempt.
+            resolvedCredential = verified.credentialRevision === pendingSettlement.reauthCredentialRevision
+              ? {
+                ...verified,
+                record: null,
+                reauthRequired: true,
+                reauthCredentialRevision: verified.credentialRevision,
+                reauthFallbackRecord: verified.record,
+              }
+              : verified;
           }
+          const rememberPendingSettlement = (credential: ResolvedQuotaCredential | undefined) => {
+            if (!forcedRefresh) return;
+            this.pendingManualUsageSettlementBindings.set(bindingKey, {
+              serviceId,
+              profileId,
+              reauthCredentialRevision: credential?.reauthCredentialRevision
+                ?? (credential?.record ? null : pendingSettlement?.reauthCredentialRevision ?? null),
+            });
+          };
+          rememberPendingSettlement(resolvedCredential);
           if (forcedRefresh) {
-            this.pendingManualUsageSettlementBindings.set(bindingKey, { serviceId, profileId });
+            completeScheduledRefresh = () => {
+              this.pendingManualUsageSettlementBindings.delete(bindingKey);
+              this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes);
+            };
           }
-          if (existing.credential?.reauthRequired) {
-            await this.persistReauthHealthFallbackIfNeeded({
-              serviceId,
-              profileId,
-              credential: existing.credential,
-              now,
-            });
-            profileHealthByProfileId.set(profileId, 'needs_reauth');
-          }
-
           const failureState = this.failureStateByBindingKey.get(bindingKey);
           const quotaFresh = fetcher && (this.isExistingQuotaSnapshotFresh({ existing: existing.existing, preopenedSnapshot: existing.preopenedSnapshot, now, fetcher, forcedRefresh })
             || this.isLocalQuotaObservationFresh({ serviceId, profileId, now, fetcher, forcedRefresh }));
@@ -5092,23 +4994,17 @@ export class ConnectedServiceQuotasCoordinator {
             continue;
           }
 
-          const credential = existing.credential ?? await this.readCredentialForQuota({
+          const credential = resolvedCredential ?? await this.readCredentialForQuota({
             accountMode,
             serviceId,
             profileId,
             bypassNearExpiryRefreshBackoff: forcedRefresh,
           });
+          rememberPendingSettlement(credential);
           expectedCredentialRevision = credential.credentialRevision;
           const record = credential.record;
           if (!record) {
             if (credential.reauthRequired) {
-              await this.persistReauthHealthFallbackIfNeeded({
-                serviceId,
-                profileId,
-                credential,
-                now,
-              });
-              profileHealthByProfileId.set(profileId, 'needs_reauth');
               if (quotaDue) {
                 if ((this.failureStateByBindingKey.get(bindingKey)?.nextAllowedAt ?? 0) <= this.now()) {
                   this.applyFailureBackoff({
@@ -5132,7 +5028,6 @@ export class ConnectedServiceQuotasCoordinator {
                   status: 401,
                   completeScheduledRefresh,
                 });
-                this.pendingManualUsageSettlementBindings.delete(bindingKey);
               }
             }
             continue;
@@ -5197,14 +5092,13 @@ export class ConnectedServiceQuotasCoordinator {
           pendingSoftSwitchTargets.push(...directGroupTargets);
           void recordedAccountUsage;
           this.failureStateByBindingKey.delete(bindingKey);
-          this.pendingManualUsageSettlementBindings.delete(bindingKey);
         } catch (error) {
           const bindingKey = this.makeBindingKey({ serviceId, profileId });
           const credentialExpired = failureCredential?.kind === 'oauth'
             && typeof failureCredential.expiresAt === 'number'
             && Number.isFinite(failureCredential.expiresAt)
             && failureCredential.expiresAt <= this.now();
-          const credentialHealthStatus = await this.persistCredentialHealthForQuotaFailure({
+          const credentialHealth = await this.persistCredentialHealthForQuotaFailure({
             serviceId,
             profileId,
             expectedCredentialRevision,
@@ -5215,8 +5109,16 @@ export class ConnectedServiceQuotasCoordinator {
             logger.infoFile('[ConnectedServices] Quota credential health persistence unavailable', { serviceId, profileId });
             return null;
           });
-          if (credentialHealthStatus === 'needs_reauth') {
-            profileHealthByProfileId.set(profileId, 'needs_reauth');
+          if (credentialHealth?.status === 'needs_reauth') {
+            if (recordsRefreshOutcome && credentialHealth.reauthCredentialRevision) {
+              this.pendingManualUsageSettlementBindings.set(bindingKey, {
+                serviceId, profileId, reauthCredentialRevision: credentialHealth.reauthCredentialRevision,
+              });
+            }
+          }
+          if (credentialHealth?.status === 'connected'
+            || (credentialHealth?.reauthCredentialRevision && credentialHealth.reauthCredentialRevision !== expectedCredentialRevision)) {
+            continue;
           }
           if ((this.failureStateByBindingKey.get(bindingKey)?.nextAllowedAt ?? 0) <= this.now()) {
             this.applyFailureBackoff({

@@ -232,7 +232,6 @@ export type ResolvedQuotaCredential = Readonly<{
   record: ConnectedServiceCredentialRecordV1 | null;
   credentialRevision: ConnectedServiceCredentialRevisionV1 | null;
   reauthRequired?: boolean;
-  reauthHealthPersisted?: boolean;
   reauthCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   reauthFallbackRecord?: ConnectedServiceCredentialRecordV1 | null;
 }>;
@@ -240,6 +239,7 @@ export type ResolvedExistingQuotaSnapshot = Readonly<{
   storageMode: ResolvedQuotaStorageMode;
   existing: ExistingQuotaSnapshotResponse;
   credential?: ResolvedQuotaCredential;
+  manualRefreshRequested?: boolean;
   preopenedSnapshot?: ConnectedServiceQuotaSnapshotV1;
   verifiedCredentialFingerprint?: string | null;
 }>;
@@ -603,6 +603,7 @@ export type RefreshConnectedServiceCredentialForQuota = (input: Readonly<{
   profileId: string;
   force: boolean;
   reason: CredentialRefreshReason;
+  bypassRetryBackoff?: boolean;
   expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1;
 }>) => Promise<ConnectedServiceQuotaCredentialRefreshOutcome | null>;
 
