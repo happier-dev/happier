@@ -30,7 +30,8 @@ import {
 } from '../../src/testkit/connectedServicesRecovery';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { fetchAllMessages } from '../../src/testkit/sessions';
+import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { waitForDaemonMachineIds } from '../../src/testkit/providers/scenarios/runtimeHelpers';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -237,8 +238,11 @@ it('starts selected-auth work once and delivers approved Project output to the o
 // Process owners bound their lifecycle waits; resource admission may remain queued.
 }, 0);
 
-it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session request is answered (PC-CORE-S1 U1, Core F1)', async () => {
-  const testDir = run.testDir('ordinary-session-mcp-ask');
+it.each([
+  { scenario: 'keeps an eligible managed MCP tool at Ask until the ordinary Session request is answered (PC-CORE-S1 U1, Core F1)', changesPolicy: false },
+  { scenario: 'applies a managed MCP policy change to the next tool admission', changesPolicy: true },
+])('$scenario', async ({ changesPolicy }) => {
+  const testDir = run.testDir(changesPolicy ? 'ordinary-session-mcp-policy-change' : 'ordinary-session-mcp-ask');
   const serverName = 'release_journal';
   const pluginId = 'release-journal';
   const toolName = `ext.${pluginId}.read_journal`;
@@ -293,6 +297,10 @@ it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session r
     await waitForFakeClaudeUserText(native.logPath, prompt => prompt.includes('Open the release journal.'));
     const readState = () => viewer.readSessionAgentState(sessionId);
     const relayHandoffs = async () => (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'permission_mcp_answer');
+    const relayProgress = async () => (await readFakeClaudeLogEvents(native.logPath)).flatMap(event =>
+      event.type === 'managed_mcp_relay' && typeof event.phase === 'string'
+        ? [{ phase: event.phase }]
+        : []);
     let matchingRequestIds: string[] = [];
     let permissionObservation: unknown;
     await waitFor(async () => {
@@ -314,23 +322,55 @@ it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session r
     if (!answeredRequestId) throw new Error('The MCP tool did not publish a permission occurrence');
     // The provider can hand off to the managed relay while its actual tool effect awaits the person.
     expect(journalReads).toBe(0);
+    if (changesPolicy) {
+      const changed = await viewer.executeConfirmed('mcp.servers.tools.set', { serverId: resourceId,
+        tools: { [toolName]: 'off' } });
+      if (!changed.ok) throw new Error(`MCP tool policy mutation refused (${changed.errorCode})`);
+    }
     expect(await viewer.executePresented('session.permission.respond', {
       sessionId, requestId: answeredRequestId, decision: 'allow',
     })).toMatchObject({ ok: true, result: { ok: true } });
-    const readCompletedRequest = () => {
-      const completedRequests = readState()?.completedRequests;
-      const request = isRecord(completedRequests) ? completedRequests[answeredRequestId] : undefined;
+    const readPersistedSession = () => readDecryptedSessionMetadataV2({
+      baseUrl: project!.server.baseUrl,
+      token: account.auth.token,
+      sessionId,
+      accountEncryptionMode: 'e2ee',
+      credentials: account.credentials,
+      includeAgentState: true,
+    });
+    const readCompletedRequest = async () => {
+      const completedRequests = (await readPersistedSession()).agentState;
+      const state = isRecord(completedRequests) ? completedRequests : null;
+      const completed = state?.completedRequests;
+      const request = isRecord(completed) ? completed[answeredRequestId] : undefined;
       return isRecord(request) ? request : undefined;
     };
-    await waitFor(() => readCompletedRequest()?.status === 'approved',
-      { context: 'the originating permission occurrence records the answer', intervalMs: 1_000 });
-    expect(readCompletedRequest()?.decision).not.toBe('approved_for_session');
+    await waitFor(async () => (await readCompletedRequest())?.status === 'approved',
+      { context: 'the persisted originating permission occurrence records the answer', intervalMs: 1_000 });
+    expect((await readCompletedRequest())?.decision).not.toBe('approved_for_session');
     await waitFor(async () => {
-      const current = await fetchSessionV2(project!.server.baseUrl, account.auth.token, sessionId);
-      return current.latestTurnId !== before.latestTurnId && current.latestTurnStatus === 'completed';
-    }, { context: 'the answered tool turn completes in the ordinary Session', intervalMs: 1_000 });
+      const snapshot = await readPersistedSession();
+      return snapshot.sessionBefore.latestTurnId !== before.latestTurnId
+        && snapshot.sessionBefore.latestTurnStatus === 'completed';
+    }, { context: 'the answered tool turn completes in the persisted ordinary Session', intervalMs: 1_000 }).catch(async cause => {
+      throw new Error(`The answered Ask did not complete; relay=${JSON.stringify(await relayProgress())}, upstreamCalls=${journalReads}`, { cause });
+    });
     expect(await relayHandoffs()).toEqual([expect.objectContaining({ behavior: 'allow' })]);
     expect(journalReads).toBe(1);
+    if (changesPolicy) {
+      const firstTurn = (await readPersistedSession()).sessionBefore.latestTurnId;
+      const next = 'Open the release journal. Check the next entry.';
+      expect(await viewer.submitSessionMessage(sessionId, next)).toMatchObject({ type: 'success' });
+      await waitForFakeClaudeUserText(native.logPath, prompt => prompt.includes(next));
+      await waitFor(async () => {
+        const state = readState();
+        expect(Object.values(isRecord(state?.requests) ? state.requests : {})).not.toContainEqual(
+          expect.objectContaining({ tool: wireTool }));
+        const { sessionBefore } = await readPersistedSession();
+        return sessionBefore.latestTurnId !== firstTurn && sessionBefore.latestTurnStatus === 'completed';
+      }, { context: 'the next tool attempt is refused by the updated policy and the turn completes', intervalMs: 1_000, failFast: true });
+      expect(journalReads).toBe(1);
+    }
   } finally {
     try { await person?.close(); }
     finally { try { await project?.stop(); } finally { await hosted.dispose(); } }

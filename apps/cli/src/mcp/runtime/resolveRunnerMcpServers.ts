@@ -11,7 +11,8 @@ import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sess
 import { createSessionMcpCustomToolsBridge, type SessionMcpCustomToolsBridge, type SessionCustomMcpServer } from './sessionMcpToolsBridge';
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { SESSION_MCP_ADMITTED_TURN_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
+import { SESSION_MCP_ADMITTED_TURN_META_KEY, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
+import { McpToolApprovalSettingsSchema } from './resolveMcpToolIdentity';
 import { createMcpPermissionChoices } from './mcpPermissionChoices';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, McpAppResourceReadInputV1Schema, McpAppToolCallInputV1Schema } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
@@ -226,6 +227,7 @@ type RunnerMcpServersParams = Readonly<{
   publishAdmittedCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<void>;
   /** Private daemon endpoint. The runner's relay already owns the approval. */
   authorizePreparedRelay?: Parameters<typeof createSessionMcpCustomToolsBridge>[0]['authorize'];
+  readPreparedApprovalSettings?: Parameters<typeof createSessionMcpCustomToolsBridge>[0]['readPreparedApprovalSettings'];
   /** Extension-delivered Happier tools already have their own bridge. */
   includeHappierMcpServer?: boolean;
   /** Admitted Agent identity/socket root supplied by the Machine launch owner. */
@@ -640,12 +642,20 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     isConfined: readConfinement,
     hasNoTools,
     appsEnabled,
-    authorize: params.authorizePreparedRelay ?? (async (input, signal) => {
+    readPreparedApprovalSettings: params.readPreparedApprovalSettings,
+    authorize: params.authorizePreparedRelay ?? (async (input, signal, client) => {
       if (!params.mcpPermissionHandler) return { ok: false, errorCode: 'approval_required', error: 'Tool approval is required.' };
       const witness = input.requesterAccountId === undefined ? scopedSession.getActiveTurnAdmissionWitness?.() : undefined;
-      if (admittedManagedMcp && !witness) return { ok: false, errorCode: 'permission_denied', error: 'No admitted tool turn.' };
-      if (admittedManagedMcp && !Object.hasOwn(admittedManagedMcp.mcpToolApprovalSettings, input.source)) {
-        return { ok: false, errorCode: 'permission_denied', error: 'The prepared MCP tool has no Account approval settings.' };
+      const preparedTurn = admittedManagedMcp && witness ? projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) : undefined;
+      let admittedApprovalSettings: ReturnType<typeof McpToolApprovalSettingsSchema.parse> | undefined;
+      if (admittedManagedMcp) {
+        if (!preparedTurn) return { ok: false, errorCode: 'permission_denied', error: 'No admitted tool turn.' };
+        const approval = await client.listTools({ _meta: { [SESSION_MCP_APPROVAL_SETTINGS_META_KEY]: preparedTurn } }, { signal });
+        const parsed = McpToolApprovalSettingsSchema.safeParse(approval._meta?.[SESSION_MCP_APPROVAL_SETTINGS_META_KEY]);
+        if (!parsed.success || !Object.hasOwn(parsed.data, input.source)) {
+          return { ok: false, errorCode: 'permission_denied', error: 'The prepared MCP tool has no current Account approval settings.' };
+        }
+        admittedApprovalSettings = parsed.data;
       }
       const mode = String(scopedSession.getPermissionMode?.() ?? 'default');
       const wireName = formatMcpToolWireNameV1(input.source, input.toolName);
@@ -659,7 +669,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
           callerPermissionMode: mode,
           mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool, readContext: () => ({
             mcpServerIdentities: customIdentities,
-            ...(admittedManagedMcp ? { admittedApprovalSettings: admittedManagedMcp.mcpToolApprovalSettings } : {}),
+            ...(admittedApprovalSettings ? { admittedApprovalSettings } : {}),
             catalog: (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null,
           }) },
         });
@@ -673,8 +683,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       }
       witness?.signal?.throwIfAborted();
       const approval = { ok: true as const,
-        ...(admittedManagedMcp && witness ? { projectRequestMetadata: (metadata: RequestMeta | undefined): RequestMeta => ({ ...metadata,
-          [SESSION_MCP_ADMITTED_TURN_META_KEY]: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness),
+        ...(preparedTurn ? { projectRequestMetadata: (metadata: RequestMeta | undefined): RequestMeta => ({ ...metadata,
+          [SESSION_MCP_ADMITTED_TURN_META_KEY]: preparedTurn,
         }) } : {}),
       };
       const binding = customIdentities[input.source]?.usage;

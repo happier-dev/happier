@@ -13,7 +13,7 @@ const approvalTool = z.strictObject({ name: z.string(), title: z.optional(z.stri
 const approvalSettings = z.strictObject({ policy: z.optional(asHostProtocolZod(McpServerToolPolicyV1Schema)),
   tools: z.array(approvalTool) });
 export const McpToolApprovalSettingsSchema = z.record(z.string().check(z.minLength(1)), approvalSettings);
-type McpToolApprovalSettings = z.infer<typeof McpToolApprovalSettingsSchema>;
+export type McpToolApprovalSettings = z.infer<typeof McpToolApprovalSettingsSchema>;
 
 export type McpToolPolicyContext = Readonly<{
   catalog: McpServerCatalogSnapshotV1 | null;
@@ -46,26 +46,6 @@ export function projectMcpToolApprovalSettings(snapshot: McpServerCatalogSnapsho
       tools: settings.tools.map(({ name, title, annotations }) => ({ name, title, annotations })) });
   }
   return Object.fromEntries(entries);
-}
-
-/** Refuse an effect when a live policy became stricter than its prepared approval inputs. */
-export function isPreparedMcpToolApprovalCurrent(input: Readonly<{
-  settings: McpToolApprovalSettings;
-  snapshot: McpServerCatalogSnapshotV1 | null;
-  identity: McpServerIdentity;
-  tool: McpToolIdentityV1;
-}>): boolean {
-  const { settings, snapshot, identity, tool } = input;
-  if (!Object.hasOwn(settings, tool.server)) return false;
-  const current = readCatalogApprovalSettings(snapshot, identity);
-  if (!current) return false;
-  const decide = (source: z.infer<typeof approvalSettings>) =>
-    resolveMcpToolDecisionV1({ policy: source.policy, toolName: tool.tool, permissionMode: 'default',
-      annotations: source.tools.find(candidate => candidate.name === tool.tool)?.annotations });
-  const before = decide(settings[tool.server]!);
-  const after = decide(current);
-  return after.exposed && (before.approval !== 'allow' || after.approval === 'allow')
-    && (before.effectClass !== 'read' || after.effectClass === 'read');
 }
 
 /** Native permission only delivers the call to this host-owned transport. */

@@ -6,10 +6,11 @@ import {
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
-import { isPreparedMcpToolApprovalCurrent, projectMcpToolApprovalSettings } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { projectMcpToolApprovalSettings } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
+import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { logger } from '@/ui/logger';
 
 import { readAdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
@@ -46,6 +47,10 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
   let publishedFacts: SelectedMcpFacts | undefined;
+  const isAdmittedTurn = async (rawWitness: unknown, signal: AbortSignal) => {
+    const witness = AgentRuntimeDaemonServiceTurnWitnessV1Schema.safeParse(rawWitness);
+    return witness.success && await input.authorizeTurn(witness.data, signal);
+  };
   const result = await resolveRunnerMcpServers({
     session: {
       sessionId, getServerBinding: () => serverBinding, getRuntimeLifetimeSignal: () => lifetime,
@@ -69,19 +74,20 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
         sessionCustodianAccountId: operationContext.machineAdmission?.custodianAccountId });
       return { kind: 'requester', identity, credentials: bootstrap.credentials, hostHomeServerIdentityId: homeServerIdentityId };
     },
+    async readPreparedApprovalSettings(source, witness, signal) {
+      const identities = publishedFacts?.mcpServerIdentities;
+      if (!identities || !Object.hasOwn(identities, source) || !await isAdmittedTurn(witness, signal)) return null;
+      const cached = operationContext.readSnapshot()?.mcpServerCatalog;
+      const revision = bootstrap.readLaunchCatalogRevisions?.().mcp;
+      const current = revision !== undefined && cached?.status === 'ready' && cached.revision === revision
+        ? cached : await createCliMcpServerStoreForOperation({ operationContext, serverId: serverBinding.serverId, signal })
+          .readCatalogForOperation();
+      return projectMcpToolApprovalSettings(current, { [source]: identities[source]! });
+    },
     async authorizePreparedRelay(request, signal) {
       const { [SESSION_MCP_ADMITTED_TURN_META_KEY]: rawWitness, ...metadata } = request.requestMetadata ?? {};
-      const witness = AgentRuntimeDaemonServiceTurnWitnessV1Schema.safeParse(rawWitness);
-      if (!witness.success || !await input.authorizeTurn(witness.data, signal)) {
+      if (!await isAdmittedTurn(rawWitness, signal)) {
         return { ok: false, errorCode: 'permission_denied', error: 'The prepared MCP relay has no current tool approval.' };
-      }
-      const identity = publishedFacts && Object.hasOwn(publishedFacts.mcpServerIdentities, request.source)
-        ? publishedFacts.mcpServerIdentities[request.source] : undefined;
-      if (!publishedFacts || !identity || !isPreparedMcpToolApprovalCurrent({
-        settings: publishedFacts.mcpToolApprovalSettings, snapshot: operationContext.readSnapshot()?.mcpServerCatalog ?? null,
-        identity, tool: request.selectedTool,
-      })) {
-        return { ok: false, errorCode: 'permission_denied', error: 'MCP tool approval settings changed. Restart the Session to reload them.' };
       }
       return { ok: true, projectRequestMetadata: () => metadata };
     },

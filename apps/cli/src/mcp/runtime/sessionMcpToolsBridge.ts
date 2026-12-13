@@ -21,9 +21,9 @@ import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, MCP_APP_RESOURCE_MIME_TYPE, MCP_APP
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isExposedCustomMcpTool, projectDiscoveredCustomMcpTools, type CustomMcpDiscoverySettings } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
-import { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
+import { readSessionMcpToolCallId, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY } from './sessionMcpLocalContext';
-import type { SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
+import type { McpToolApprovalSettings, SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
 
 export { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from './sessionMcpLocalContext';
@@ -87,6 +87,7 @@ type ResourceResultSchema = typeof ListResourcesResultSchema | typeof ReadResour
 
 export type ManagedSessionMcpToolsBridge = SessionMcpCustomToolsBridge & Readonly<{
   listNative: (source: string, signal?: AbortSignal) => Promise<ListToolsResult>;
+  readPreparedApprovalSettings?: (source: string, witness: unknown, signal: AbortSignal) => Promise<McpToolApprovalSettings | null>;
   callNative: (request: CustomCallInput, signal?: AbortSignal) => Promise<ManagedCallResult>;
   readNativeResources: <Result>(source: string, signal: AbortSignal, schema: ResourceResultSchema,
     request: (client: NativeResourceClient, signal: AbortSignal) => Promise<Result>,
@@ -97,7 +98,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   pool: ReturnType<typeof createSessionCustomMcpClientPool>;
   readServers: () => ReadonlyMap<string, SessionCustomMcpServer>;
   authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput }>,
-    signal: AbortSignal) => Promise<CustomCallAdmission>;
+    signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
+  readPreparedApprovalSettings?: ManagedSessionMcpToolsBridge['readPreparedApprovalSettings'];
   isConfined: () => boolean;
   hasNoTools?: () => boolean;
   appsEnabled?: boolean;
@@ -182,7 +184,9 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   async function callSelected(request: CustomCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
     active: AbortSignal, requesterAccountId?: string): Promise<ManagedCallResult> {
     const model = requesterAccountId === undefined;
-    if (model && !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) return permissionDenied;
+    if (model && !input.readPreparedApprovalSettings && !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) {
+      return permissionDenied;
+    }
     const connection = openConnection();
     let tool: SelectedTool | undefined;
     let entry: Awaited<Connection>;
@@ -197,7 +201,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     }
     const admission = await input.authorize({ ...request, source: server.source, requesterAccountId,
       selectedTool: { server: server.source, tool: tool.name, ...(model ? {} : { appVisibility: tool.visibility }) },
-    }, active);
+    }, active, entry.client);
     if (!admission.ok) return admission;
     active.throwIfAborted();
     try {
@@ -233,6 +237,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     return await callSelected(request, server, () => open(server), active);
   }
   return {
+    readPreparedApprovalSettings: input.readPreparedApprovalSettings,
     async list(signal) {
       const active = await input.pool.admit(signal);
       if (input.isConfined()) return { tools: [], warnings: [] };
@@ -411,8 +416,14 @@ export function createManagedMcpNativeRequestServer(input: Readonly<{
     invokeSelectedProfile(() => input.bridge.readNativeResources(input.source, extra.signal, ListResourceTemplatesResultSchema,
       (client, signal) => client.listResourceTemplates(request.params, { signal }),
       result => ({ ...result, resourceTemplates: result.resourceTemplates.filter(template => !isReservedAppResource(template.uriTemplate, template.mimeType)) }))));
-  server.server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) =>
-    await invokeSelectedProfile(() => input.bridge.listNative(input.source, extra.signal)));
+  server.server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
+    const witness = request.params?._meta?.[SESSION_MCP_APPROVAL_SETTINGS_META_KEY];
+    if (witness === undefined || !input.bridge.readPreparedApprovalSettings) {
+      return await invokeSelectedProfile(() => input.bridge.listNative(input.source, extra.signal));
+    }
+    const settings = await input.bridge.readPreparedApprovalSettings(input.source, witness, extra.signal);
+    return { tools: [], _meta: { [SESSION_MCP_APPROVAL_SETTINGS_META_KEY]: settings } };
+  });
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const outcome = await callManagedMcpFromTransport(input.source, request, extra, { ...input, call: input.bridge.callNative });
     return outcome.ok ? outcome.result : {
