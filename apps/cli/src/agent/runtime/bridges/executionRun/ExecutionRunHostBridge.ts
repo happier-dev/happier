@@ -1674,6 +1674,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const canUseInstalledAccount = usesSessionAccount && (scope === 'session_owned'
         || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
+    const sessionConfigurationMetadata = (() => {
+      if (scope !== 'session_owned') return undefined;
+      const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
+      const selectedTarget = opts.runnerAgentTarget ?? opts.backendTarget;
+      return metadata && selectedTarget
+        && areExecutionRunBackendTargetsEqual(resolveBackendTargetFromSessionMetadata(metadata), selectedTarget)
+        ? metadata
+        : undefined;
+    })();
     const runtime = createExecutionRunBridgeRuntime({
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
@@ -1730,6 +1739,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
       },
       ...(opts.modelSelection ? { modelSelection: opts.modelSelection } : {}),
+      ...(sessionConfigurationMetadata ? { sessionConfigurationMetadata } : {}),
       ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
       ...(opts.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }

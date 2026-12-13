@@ -906,6 +906,31 @@ export function buildLaunchEnvironment(
     });
 }
 
+/**
+ * A detached Run translates its own scope once, then both finite and retained
+ * native opens consume the same Session configuration projection.
+ */
+function resolveNativeExecutionRunConfiguration(
+    options: CreateCliExecutionRunBackendParams,
+): NonNullable<CreateCliExecutionRunBackendParams['configuration']> {
+    return options.configuration
+        ?? buildExecutionRunConfiguration({
+            backendTarget: options.backendTarget ?? { kind: 'backend', backendId: options.backendId },
+            runnerAgentTarget: options.runnerAgentTarget,
+            modelId: options.modelId,
+            modelSelection: options.modelSelection,
+            modelSelectionSource: options.modelSelectionSource,
+            sessionConfigOptionOverrides: options.sessionConfigOptionOverrides,
+            acpSessionModeId: options.start?.acpSessionModeId,
+            permissionMode: options.permissionMode,
+            allowedTools: options.start?.allowedTools,
+            unlistedTools: options.start?.unlistedTools,
+            workspaceWrites: options.workspaceWrites,
+            nativeSandbox: options.nativeSandbox,
+            updatedAtMs: 0,
+        }).configuration;
+}
+
 function createNativeAgentInvocationContext(params: Readonly<{
     lease: NativeAgentRuntimeLeaseIdentity;
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
@@ -1050,19 +1075,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     );
     const profile = resolveExecutionProfileReference(profileId, params.lease.pluginId);
     const launchEnvironment = buildLaunchEnvironment(params.options);
-    const configuration = params.options.configuration
-        ?? (params.options.workspaceWrites === undefined ? undefined : buildExecutionRunConfiguration({
-            backendTarget: params.options.backendTarget ?? { kind: 'backend', backendId: params.options.backendId },
-            runnerAgentTarget: params.options.runnerAgentTarget,
-            modelId: params.options.modelId,
-            modelSelection: params.options.modelSelection,
-            modelSelectionSource: params.options.modelSelectionSource,
-            sessionConfigOptionOverrides: params.options.sessionConfigOptionOverrides,
-            acpSessionModeId: params.options.start?.acpSessionModeId,
-            permissionMode: params.options.permissionMode,
-            workspaceWrites: params.options.workspaceWrites,
-            updatedAtMs: 0,
-        }).configuration);
+    const configuration = resolveNativeExecutionRunConfiguration(params.options);
     const boundedOpenInputs = Object.freeze({
         ...(params.options.runnerAgentTarget ? { runnerAgentTarget: params.options.runnerAgentTarget } : {}),
         ...(params.options.runnerConnectedAccountPurposes ? { runnerConnectedAccountPurposes: params.options.runnerConnectedAccountPurposes } : {}),
@@ -2273,6 +2286,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     const supportsResume = params.sessionCapabilities.open.includes('resume');
     const runId = readRequiredString(params.options.runId, 'a run id');
     const launchEnvironment = buildLaunchEnvironment(params.options);
+    const configuration = resolveNativeExecutionRunConfiguration(params.options);
     const sanitize = params.options.sanitizeProviderDiagnosticText ?? ((value: string) => value);
     async function cleanUpSession(effect: () => void | Promise<void>): Promise<void> {
         try {
@@ -2379,7 +2393,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 ...(params.options.modelSelection && 'providerConnectionId' in params.options.modelSelection
                     ? { modelSelection: params.options.modelSelection }
                     : {}),
-                ...(params.options.configuration ? { configuration: projectNativeAgentProviderBindingConfiguration(params.options.configuration, params.options.providerBinding) } : {}),
+                configuration: projectNativeAgentProviderBindingConfiguration(configuration, params.options.providerBinding),
                 ...(params.options.providerBinding ? { providerBinding: params.options.providerBinding } : {}),
             };
             const fork = params.options.start?.sideQuestionNativeFork;

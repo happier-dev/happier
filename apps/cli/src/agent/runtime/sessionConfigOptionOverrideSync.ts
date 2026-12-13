@@ -18,11 +18,12 @@ import {
   SESSION_CONFIG_OPTIONS_STATE_KEY,
   LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY,
 } from '@happier-dev/agents/session/controls/metadataKeys';
-import { clearAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { applySessionConfigOptionOverridesToMetadata, clearAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { logger } from '@/ui/logger';
 
 type ConfigOptionValueId = string | number | boolean | null;
 type ConfigOptionOverrideCandidate = { configId: string; valueId: ConfigOptionValueId; updatedAt: number };
+type ConfigurationModelSelection = SessionModelRef | Pick<ProviderBoundModelRef, 'modelId' | 'providerConnectionId'>;
 export type SessionConfigOptionRejection = Readonly<{
   candidate: ConfigOptionOverrideCandidate;
   outcome: RuntimeConfigUpdateOutcomeV1;
@@ -56,8 +57,9 @@ function collectConfigOptionIdsFromMetadata(metadata: Readonly<Record<string, un
 
 function resolveUnavailableModelOptionIds(
   metadata: Readonly<Record<string, unknown>> | null | undefined,
-  modelSelection?: Pick<ProviderBoundModelRef, 'modelId' | 'providerConnectionId'>,
+  modelSelection?: ConfigurationModelSelection | null,
   models?: AgentSessionModelsSnapshot,
+  providerModelOptions?: readonly Readonly<{ id: string }>[],
 ): ReadonlySet<string> {
   const unavailable = new Set<string>();
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
@@ -72,27 +74,39 @@ function resolveUnavailableModelOptionIds(
     canonical: metadata?.modelSelectionIntentV1, legacy: metadata?.modelOverrideV1,
   });
   const v2Intent = readSessionModelSelectionV2FromMetadata(metadata);
+  const hasResolvedModelSelection = modelSelection !== undefined;
   const providerBound = modelSelection
-    ? modelSelection.providerConnectionId !== null
+    ? 'source' in modelSelection
+      ? isSessionModelRefSourceBound(modelSelection)
+      : modelSelection.providerConnectionId !== null
+    : hasResolvedModelSelection
+      ? false
     : v2Intent ? v2Intent.ref.source !== 'native'
       : source.status === 'canonical' && source.intent.selection?.providerConnectionId != null;
   // Provider descriptors have their own exact option authority; a native row
   // with the same id cannot decide their controls (or a retained Provider row's).
-  if (providerBound || catalog?.activeSelectionV1?.selection.providerConnectionId != null) return unavailable;
-  const selectedModelId = modelSelection?.modelId ?? v2Intent?.ref.modelId
-    ?? (source.status === 'canonical' ? source.intent.selection?.modelId
-      : source.status === 'legacy' ? source.intent.modelId : undefined)
-    ?? models?.currentModelId ?? catalog?.currentModelId;
-  const selected = availableModels.find(model => model.id === selectedModelId
-    || model.extendedContextModelId === selectedModelId);
-  if (!selected) return unavailable;
+  // An absent descriptor is deliberately unknown: preserve every durable intent.
+  const providerOwnsOptions = providerModelOptions !== undefined
+    || providerBound
+    || (!hasResolvedModelSelection && catalog?.activeSelectionV1?.selection.providerConnectionId != null);
+  if (providerOwnsOptions && providerModelOptions === undefined) return unavailable;
+  const selectedModelId = modelSelection?.modelId ?? (hasResolvedModelSelection ? undefined
+    : v2Intent?.ref.modelId
+      ?? (source.status === 'canonical' ? source.intent.selection?.modelId
+        : source.status === 'legacy' ? source.intent.modelId : undefined)
+      ?? models?.currentModelId ?? catalog?.currentModelId);
+  const selected = providerModelOptions === undefined
+    ? availableModels.find(model => model.id === selectedModelId
+      || model.extendedContextModelId === selectedModelId)
+    : undefined;
+  if (providerModelOptions === undefined && !selected) return unavailable;
 
   // The catalog declares which controls are model-scoped. An absent control on
   // the selected model is inapplicable; an unknown catalog supplies no decision.
   for (const model of availableModels) {
     for (const option of model.modelOptions ?? []) unavailable.add(option.id);
   }
-  for (const option of selected.modelOptions ?? []) unavailable.delete(option.id);
+  for (const option of providerModelOptions ?? selected?.modelOptions ?? []) unavailable.delete(option.id);
   const sessionOptions = readMetadataAliasValue<Metadata['sessionConfigOptionsV1']>(metadata,
     SESSION_CONFIG_OPTIONS_STATE_KEY, LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY);
   if (agentId && typeof sessionOptions?.agentId === 'string' && areSameAgentRoutingIdentity(sessionOptions.agentId, agentId)) {
@@ -119,15 +133,98 @@ export function resolveSessionConfigOptionOverridesFromMetadataSnapshot(opts: Re
 }
 
 /** Runtime projection only: retained intent remains available when models change. */
+function resolveConfigOptionOverridesFromAdmittedRun(
+  configurationOptions: AcpConfigOptionOverridesV1 | undefined,
+): ConfigOptionOverrideCandidate[] {
+  const candidates: ConfigOptionOverrideCandidate[] = [];
+  for (const [configId, candidate] of Object.entries(configurationOptions?.overrides ?? {})) {
+    const valueId = normalizeValueId(candidate.value);
+    if (valueId !== undefined) candidates.push({ configId, valueId, updatedAt: candidate.updatedAt });
+  }
+  candidates.sort((a, b) => (a.updatedAt - b.updatedAt) || a.configId.localeCompare(b.configId));
+  return candidates;
+}
+
+function resolveApplicableSessionConfigOptionOverrides(
+  opts: Readonly<{
+    metadata: Readonly<Record<string, unknown>> | null | undefined;
+    modelSelection?: ConfigurationModelSelection | null;
+    models?: AgentSessionModelsSnapshot;
+    providerModelOptions?: readonly Readonly<{ id: string }>[],
+  }>,
+  candidates: readonly ConfigOptionOverrideCandidate[],
+): ConfigOptionOverrideCandidate[] {
+  if (candidates.length === 0) return [...candidates];
+  const unavailable = resolveUnavailableModelOptionIds(
+    opts.metadata,
+    opts.modelSelection,
+    opts.models,
+    opts.providerModelOptions,
+  );
+  return candidates.filter(candidate => !unavailable.has(candidate.configId));
+}
+
 export function resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot(opts: Readonly<{
   metadata: Readonly<Record<string, unknown>> | null | undefined;
-  modelSelection?: Pick<ProviderBoundModelRef, 'modelId' | 'providerConnectionId'>;
+  modelSelection?: ConfigurationModelSelection | null;
   models?: AgentSessionModelsSnapshot;
+  /** Exact admitted Provider descriptor options; absent remains intentionally unknown. */
+  providerModelOptions?: readonly Readonly<{ id: string }>[],
 }>): ConfigOptionOverrideCandidate[] {
   const candidates = resolveSessionConfigOptionOverridesFromMetadataSnapshot(opts);
-  if (candidates.length === 0) return candidates;
-  const unavailable = resolveUnavailableModelOptionIds(opts.metadata, opts.modelSelection, opts.models);
-  return candidates.filter(candidate => !unavailable.has(candidate.configId));
+  return resolveApplicableSessionConfigOptionOverrides(opts, candidates);
+}
+
+/**
+ * Canonical native-open projection for both a Session and an Agent-backed Run.
+ * The caller translates its own lifecycle scope into these already-admitted facts.
+ */
+export function projectAgentSessionConfigurationFromMetadataSnapshot(opts: Readonly<{
+  metadata?: Readonly<Record<string, unknown>> | null;
+  modelSelection?: ConfigurationModelSelection | null;
+  models?: AgentSessionModelsSnapshot;
+  /** Exact admitted Provider descriptor options; absent remains intentionally unknown. */
+  providerModelOptions?: readonly Readonly<{ id: string }>[],
+  /** Runs use only their admitted overrides; Session projection keeps metadata intent. */
+  includeMetadataConfigurationOptions?: boolean;
+  configurationOptions?: AcpConfigOptionOverridesV1;
+  mode: AgentSessionConfigurationSnapshot['mode'];
+  model: AgentSessionConfigurationSnapshot['model'];
+  permissionIntent: AgentSessionConfigurationSnapshot['permissionIntent'];
+  // Session metadata reaches the configuration schema as untrusted input.
+  allowedTools?: unknown;
+  unlistedTools?: unknown;
+  workspaceWrites?: AgentSessionConfigurationSnapshot['workspaceWrites'];
+  nativeSandbox?: unknown;
+}>): AgentSessionConfigurationSnapshot {
+  const includeMetadataConfigurationOptions = opts.includeMetadataConfigurationOptions !== false;
+  const metadata = includeMetadataConfigurationOptions
+    ? applySessionConfigOptionOverridesToMetadata(opts.metadata ?? {}, opts.configurationOptions ?? null)
+    : opts.metadata ?? {};
+  const candidates = includeMetadataConfigurationOptions
+    ? resolveSessionConfigOptionOverridesFromMetadataSnapshot({ metadata })
+    : resolveConfigOptionOverridesFromAdmittedRun(opts.configurationOptions);
+  const options = Object.fromEntries(
+    resolveApplicableSessionConfigOptionOverrides({
+      metadata,
+      ...(opts.modelSelection !== undefined ? { modelSelection: opts.modelSelection } : {}),
+      ...(opts.models ? { models: opts.models } : {}),
+      ...(opts.providerModelOptions !== undefined ? { providerModelOptions: opts.providerModelOptions } : {}),
+    }, candidates).map(({ configId, valueId, updatedAt }) => [
+      configId,
+      { value: valueId, updatedAtMs: updatedAt },
+    ]),
+  );
+  return AgentSessionConfigurationSnapshotV1Schema.parse({
+    ...(opts.allowedTools !== undefined ? { allowedTools: opts.allowedTools } : {}),
+    ...(opts.unlistedTools !== undefined ? { unlistedTools: opts.unlistedTools } : {}),
+    ...(opts.workspaceWrites !== undefined ? { workspaceWrites: opts.workspaceWrites } : {}),
+    ...(opts.nativeSandbox !== undefined ? { nativeSandbox: opts.nativeSandbox } : {}),
+    mode: opts.mode,
+    model: opts.model,
+    permissionIntent: opts.permissionIntent,
+    options,
+  });
 }
 
 function isSameConfigOptionOverrideValue(left: ConfigOptionValueId, right: ConfigOptionValueId): boolean {

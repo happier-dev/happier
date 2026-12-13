@@ -1369,6 +1369,13 @@ use the same operation discovery. Neither open nor recovery supplies a Happier
 Session identity for a detached Run, and recovery retains canonical credential
 preparation and exact native checkpoint admission.
 
+Native Session and Run openings project the admitted configuration through the
+same model applicability rules. Global controls stay in scope. Model-specific
+controls use the selected Agent and Provider connection's model facts. The
+projector leaves retained intent intact so a later open can apply it when the
+matching model is selected. Explicit Automatic retains its timestamp, and Run
+permission, workspace and tool ceilings remain in force.
+
 Detached input admission uses the Run's permission-policy owner for both public
 Actions and Agent input. Public input receives a fresh ceiling from the admitted
 Run mode. Agent input preserves its original causal ceiling while its private

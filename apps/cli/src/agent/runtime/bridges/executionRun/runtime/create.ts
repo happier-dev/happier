@@ -183,6 +183,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     modelSelectionSource?: CreateCliExecutionRunBackendParams['modelSelectionSource'];
     onEffectiveEngine?: (engine: Readonly<{ agentId: string; modelId?: string }>) => void;
     modelSelection?: PersonalSessionModelRef;
+    configuration?: CreateCliExecutionRunBackendParams['configuration'];
+    /** Matching attached Session metadata, retained only for this runtime construction. */
+    sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -268,7 +271,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             if (opts.modelSelection && !effectiveBackendTarget) {
                 throw new Error('Execution-run model selection requires an exact backend target');
             }
-            const boundedOpenInputs = effectiveBackendTarget
+            const buildBoundedOpenInputs = (providerModelOptions?: readonly Readonly<{ id: string }>[]) => effectiveBackendTarget
                 ? buildExecutionRunConfiguration({
                     backendTarget: effectiveBackendTarget,
                     runnerAgentTarget: opts.runnerAgentTarget,
@@ -277,6 +280,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(opts.modelSelection
                         ? { modelSelection: opts.modelSelection }
                         : {}),
+                    ...(opts.configuration ? { configuration: opts.configuration } : {}),
+                    ...(opts.sessionConfigurationMetadata ? { sessionMetadata: opts.sessionConfigurationMetadata } : {}),
+                    ...(providerModelOptions !== undefined ? { providerModelOptions } : {}),
                     ...(opts.sessionConfigOptionOverrides
                         ? {
                             sessionConfigOptionOverrides:
@@ -373,6 +379,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 }
                 return createBackgroundTaskRuntime(opts.runId, generate);
             }
+            const boundedOpenInputs = buildBoundedOpenInputs(
+                providerLaunch?.providerBinding?.model.modelOptions,
+            );
             if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
                 throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
             }
@@ -775,6 +784,9 @@ export function createExecutionRunRuntime(opts: Readonly<{
     modelSelectionSource?: CreateCliExecutionRunBackendParams['modelSelectionSource'];
     onEffectiveEngine?: (engine: Readonly<{ agentId: string; modelId?: string }>) => void;
     modelSelection?: PersonalSessionModelRef;
+    configuration?: CreateCliExecutionRunBackendParams['configuration'];
+    /** Matching attached Session metadata, retained only for this runtime construction. */
+    sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -865,6 +877,10 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.onEffectiveEngine ? { onEffectiveEngine: opts.onEffectiveEngine } : {}),
             ...(opts.modelSelection
                 ? { modelSelection: opts.modelSelection }
+                : {}),
+            ...(opts.configuration ? { configuration: opts.configuration } : {}),
+            ...(opts.sessionConfigurationMetadata
+                ? { sessionConfigurationMetadata: opts.sessionConfigurationMetadata }
                 : {}),
             ...(opts.teamCredentialModel
                 ? { teamCredentialModel: opts.teamCredentialModel }

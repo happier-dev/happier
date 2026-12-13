@@ -67,8 +67,8 @@ import {
 } from '@happier-dev/agents';
 import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
-import { applyAcpConfigOptionIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
 import type {
     HostTerminalLaunchRequest,
@@ -1225,21 +1225,25 @@ function buildNativeAgentSessionOpenInputs(
     const configurationModelSelection = modelSelection
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
-    let configurationMetadata = metadata;
-    for (const [configId, option] of Object.entries(input.runtimePreferences.configurationOptions?.overrides ?? {})) {
-        configurationMetadata = applyAcpConfigOptionIntentSessionMetadata(configurationMetadata, {
-            v: 1, configId, value: option.value, updatedAt: option.updatedAt,
-        });
-    }
-    const options = Object.fromEntries(
-        resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot({
-            metadata: configurationMetadata, modelSelection: configurationModelSelection,
-        })
-            .map(({ configId, valueId, updatedAt }) => [configId, { value: valueId, updatedAtMs: updatedAt }]),
-    );
+    const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
+    const providerBindingMetadata = readSessionProviderBindingMetadataV1(metadata);
+    const providerModelOptions = buildOptions.providerBinding?.model.modelOptions
+        ?? (providerConnectionId !== null
+            && providerBindingMetadata?.connectionId === providerConnectionId
+            && providerBindingMetadata.model?.id === configurationModelSelection?.modelId
+            ? providerBindingMetadata.model?.modelOptions
+            : undefined);
     const workspaceWrites = getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
-    const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+    const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
+        metadata,
+        ...(configurationModelSelection ? { modelSelection: configurationModelSelection } : {}),
+        ...(providerModelOptions !== undefined
+            ? { providerModelOptions }
+            : {}),
+        ...(input.runtimePreferences.configurationOptions
+            ? { configurationOptions: input.runtimePreferences.configurationOptions }
+            : {}),
         ...(controllerToolPolicy ?? {
             ...(metadata.allowedTools === undefined ? {} : { allowedTools: metadata.allowedTools }),
             ...(metadata.unlistedTools === undefined ? {} : { unlistedTools: metadata.unlistedTools }),
@@ -1261,7 +1265,6 @@ function buildNativeAgentSessionOpenInputs(
                 : metadataPermission?.intent ?? parsePermissionIntentAlias(hostPermissionMode),
             updatedAtMs: permission?.updatedAt ?? metadataPermission?.updatedAt ?? 0,
         },
-        options,
     });
     const { runtimeDescriptorV1 } = buildOptions;
     const connectedAccounts = buildOptions.sessionConnectedAccounts
@@ -1277,7 +1280,6 @@ function buildNativeAgentSessionOpenInputs(
             }),
         ))
         : undefined;
-    const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
     if (providerConnectionId === null) {
         if (providerBindingMaterialization !== undefined && !buildOptions.providerBinding) {
             throw new Error('Native model selection cannot include Provider binding materialization');
@@ -1310,7 +1312,6 @@ function buildNativeAgentSessionOpenInputs(
     if (!modelSelection) {
         throw new Error('Provider-bound native Agent session requires an exact model selection');
     }
-    const providerBindingMetadata = readSessionProviderBindingMetadataV1(metadata);
     if (
         !providerBindingMetadata?.model
         || providerBindingMetadata.connectionId !== providerConnectionId

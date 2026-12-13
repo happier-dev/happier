@@ -18,6 +18,7 @@ import type {
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 // One runtime, one lifetime: the signal must stay stable across calls so
 // subscribers do not accumulate against a fresh controller each read.
@@ -300,7 +301,9 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     // because the binding carries its own runtime credential transport.
     const providerBinding = AgentSessionProviderBindingV1Schema.parse({
       connectionId: 'pc_openai',
-      model: { id: 'provider-model', name: 'Provider Model' },
+      model: { id: 'provider-model', name: 'Provider Model', modelOptions: [{
+        id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'low',
+      }] },
       upstream: {
         protocol: 'openai-responses',
         normalizedUrl: 'https://api.openai.example/v1',
@@ -330,8 +333,12 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         },
         configuration: {
           model: { value: 'provider-model' },
-          permissionIntent: { value: 'default' },
-          options: { reasoning_effort: { value: 'high', updatedAtMs: 7 } },
+          permissionIntent: { value: 'read-only' },
+          workspaceWrites: 'deny', allowedTools: [], unlistedTools: 'deny',
+          options: {
+            reasoning_effort: { value: 'high', updatedAtMs: 7 },
+            global: { value: 'off', updatedAtMs: 9 },
+          },
         },
         providerBinding,
         isolation: {
@@ -361,6 +368,18 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       settingsSecretsReadKeys: [],
       scopeKey: 'account:owner',
     };
+    const sessionConfigurationMetadata = createTestMetadata({
+      flavor: 'codex',
+      sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 1, currentModelId: 'provider-model', availableModels: [
+        { id: 'provider-model', name: 'Native collision' },
+        { id: 'native-options', name: 'Native options', modelOptions: [
+          { id: 'reasoning_effort', name: 'Native effort', type: 'select', currentValue: 'low' },
+          { id: 'model-only', name: 'Native only', type: 'select', currentValue: 'low' },
+        ] },
+      ] },
+      sessionConfigOptionsV1: { v: 1, agentId: 'codex', updatedAt: 1,
+        configOptions: [{ id: 'global', name: 'Global', type: 'select', currentValue: 'off' }] },
+    });
     const runtime = createExecutionRunRuntime({
       cwd: '/repo',
       scope: 'detached',
@@ -375,15 +394,21 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       }),
       sessionConfigOptionOverrides: {
         v: 1,
-        updatedAt: 7,
-        overrides: { reasoning_effort: { value: 'high', updatedAt: 7 } },
+        updatedAt: 9,
+        overrides: {
+          reasoning_effort: { value: 'high', updatedAt: 7 },
+          'model-only': { value: 'high', updatedAt: 8 },
+          global: { value: 'off', updatedAt: 9 },
+        },
       },
-      permissionMode: 'default',
+      sessionConfigurationMetadata,
+      permissionMode: 'no_tools',
       connectedServices: null,
       machineId: 'machine-1',
       resolveAccountSettingsSnapshot: async () => ownerAccountSettingsSnapshot,
       resolveProvidersFeatureEnabled: () => true,
-      start: { intent: 'delegate', retentionPolicy: 'resumable' },
+      workspaceWrites: 'deny',
+      start: { intent: 'delegate', retentionPolicy: 'resumable', allowedTools: ['mcp__project__build'], unlistedTools: 'ask' },
     });
 
     await runtime.provisionRuntime({ initialPrompt: 'delegate' });

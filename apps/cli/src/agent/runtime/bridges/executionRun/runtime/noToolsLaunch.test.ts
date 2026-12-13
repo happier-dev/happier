@@ -29,15 +29,17 @@ describe('Execution Run tool availability at native launch', () => {
                 expect(args[args.indexOf('--tools') + 1]).toBe('');
                 expect(args).toContain('--strict-mcp-config');
                 expect(args).not.toContain('--mcp-config');
-                expect(overrides).toEqual(expect.arrayContaining(['features.shell_tool=false', 'features.view_image=false', 'web_search="disabled"']));
-                expect(overrides.some(value => value.startsWith('mcp_servers.'))).toBe(false);
+                expect(overrides.processConfig).toMatchObject({
+                    'features.shell_tool': false, 'features.view_image': false, web_search: 'disabled',
+                });
+                expect(overrides.mcpConfig).toEqual({});
             } else {
                 expect(configuration).toMatchObject({ allowedTools: ['Read', 'WebSearch', 'mcp__docs__*'], unlistedTools: 'ask' });
                 expect(args[args.indexOf('--tools') + 1]).toBe('default');
                 expect(args).not.toContain('--strict-mcp-config');
                 expect(args).toContain('--mcp-config');
-                expect(overrides).toContain('mcp_servers.happier__docs.command="docs-server"');
-                expect(overrides).not.toContain('features.shell_tool=false');
+                expect(overrides.mcpConfig).toMatchObject({ 'mcp_servers.happier__docs.command': 'docs-server' });
+                expect(overrides.processConfig['features.shell_tool']).toBeUndefined();
             }
         } finally { await operations.disposeProviderSession(); }
     });

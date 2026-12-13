@@ -1,4 +1,3 @@
-import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { isSessionModelRefSourceBound, PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { ConnectedServiceBindingsV2Schema, projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -7,11 +6,13 @@ import { resolveAgentStartBaselineSelectionV1 } from '@happier-dev/protocol/acti
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderBoundModelRef, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type {
     AgentSessionConfigurationSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
@@ -322,7 +323,23 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     const { modelSelection, modelId } = resolveExecutionRunModelInput({ ...input,
         backendTarget: input.runnerAgentTarget ?? input.backendTarget });
     const selectedModelId = modelId ?? null;
-    const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+    const configurationModelSelection = modelSelection ?? (modelId === undefined ? undefined : {
+        agentTargetKey: resolveBackendTargetKeyV2(input.runnerAgentTarget ?? input.backendTarget),
+        providerConnectionId: null,
+        modelId,
+    });
+    const sessionConfiguration = input.configuration ?? projectAgentSessionConfigurationFromMetadataSnapshot({
+        ...(input.sessionMetadata ? { metadata: input.sessionMetadata } : {}),
+        ...(configurationModelSelection
+            ? { modelSelection: configurationModelSelection }
+            : input.modelSelectionSource === 'explicit'
+                ? { modelSelection: null }
+            : {}),
+        ...(input.providerModelOptions !== undefined ? { providerModelOptions: input.providerModelOptions } : {}),
+        includeMetadataConfigurationOptions: false,
+        ...(input.sessionConfigOptionOverrides
+            ? { configurationOptions: input.sessionConfigOptionOverrides }
+            : {}),
         mode: {
             value: input.acpSessionModeId ?? null,
             updatedAtMs: input.acpSessionModeId === undefined ? 0 : input.updatedAtMs,
@@ -337,20 +354,44 @@ export function buildExecutionRunConfiguration(input: Readonly<{
             updatedAtMs: input.updatedAtMs,
         },
         ...(input.workspaceWrites !== undefined ? { workspaceWrites: input.workspaceWrites } : {}),
+    });
+    const noTools = input.permissionMode.trim() === 'no_tools';
+    const resolvedModelSelectionSource = input.modelSelectionSource ?? 'inherited';
+    const hasResolvedRunModel = modelSelection !== undefined || modelId !== undefined;
+    const configurationModel = hasResolvedRunModel
+        && (sessionConfiguration.model.value !== selectedModelId
+            || sessionConfiguration.model.selectionSource !== resolvedModelSelectionSource)
+        ? {
+            value: selectedModelId,
+            updatedAtMs: input.updatedAtMs,
+            selectionSource: resolvedModelSelectionSource,
+        }
+        : sessionConfiguration.model;
+    const resolvedPermissionIntent = permissionMode(input.permissionMode);
+    const configurationPermissionIntent = sessionConfiguration.permissionIntent.value === resolvedPermissionIntent
+        ? sessionConfiguration.permissionIntent
+        : {
+            value: resolvedPermissionIntent,
+            updatedAtMs: input.updatedAtMs,
+        };
+    const workspaceWrites = input.workspaceWrites === 'deny' || sessionConfiguration.workspaceWrites === 'deny'
+        ? 'deny'
+        : input.workspaceWrites ?? sessionConfiguration.workspaceWrites;
+    const unlistedTools = noTools
+        ? 'deny'
+        : input.unlistedTools === 'deny' || sessionConfiguration.unlistedTools === 'deny'
+            ? 'deny'
+            : input.unlistedTools ?? sessionConfiguration.unlistedTools;
+    const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+        ...sessionConfiguration,
         ...(input.nativeSandbox !== undefined ? { nativeSandbox: input.nativeSandbox } : {}),
-        ...(input.allowedTools !== undefined ? { allowedTools: input.allowedTools } : {}),
-        ...(input.unlistedTools !== undefined ? { unlistedTools: input.unlistedTools } : {}),
-        // Permission intent alone cannot distinguish no-tools from read-only.
-        // The existing exclusive allowlist carries that ceiling to every Agent.
-        ...(input.permissionMode.trim() === 'no_tools' ? { allowedTools: [], unlistedTools: 'deny' } : {}),
-        options: Object.fromEntries(
-            Object.entries(
-                input.sessionConfigOptionOverrides?.overrides ?? {},
-            ).map(([id, option]) => [
-                id,
-                { value: option.value, updatedAtMs: option.updatedAt },
-            ]),
-        ),
+        ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
+        ...(noTools || input.allowedTools !== undefined || sessionConfiguration.allowedTools !== undefined
+            ? { allowedTools: noTools ? [] : input.allowedTools ?? sessionConfiguration.allowedTools }
+            : {}),
+        ...(unlistedTools !== undefined ? { unlistedTools } : {}),
+        model: configurationModel,
+        permissionIntent: configurationPermissionIntent,
     });
     return Object.freeze({
         ...(modelSelection ? { modelSelection } : {}),

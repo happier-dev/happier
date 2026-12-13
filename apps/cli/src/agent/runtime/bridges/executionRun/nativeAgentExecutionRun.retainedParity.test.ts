@@ -3,8 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import type { AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
     createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
@@ -20,8 +24,258 @@ import { createVoiceSessionRuntimeThroughNativeFactory, createNativeSessionBound
 import { createDeferred } from '@/testkit/async/deferred';
 import type { ExecutionRunState } from './executionRunTypes';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
+import { buildExecutionRunConfiguration } from './runtime/openInputs';
 
 describe('native Session Run parity', () => {
+    it('uses the Session configuration projection for fresh and retained native opens', async () => {
+        const rawOverrides = {
+            v: 1 as const,
+            updatedAt: 23,
+            overrides: {
+                'model-only': { value: 'high', updatedAt: 17 },
+                global: { value: 'off', updatedAt: 23 },
+            },
+        };
+        const sessionMetadata = createTestMetadata({
+            flavor: 'claude',
+            sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 1, currentModelId: 'native-b', availableModels: [
+                { id: 'native-a', name: 'Native A', modelOptions: [{ id: 'model-only', name: 'Model-only', type: 'select', currentValue: 'low' }] },
+                { id: 'native-b', name: 'Native B' },
+            ] },
+            sessionConfigOptionsV1: { v: 1, agentId: 'claude', updatedAt: 1,
+                configOptions: [{ id: 'global', name: 'Global', type: 'select', currentValue: 'off' }] },
+            sessionConfigOptionOverridesV1: { v: 1, updatedAt: 3, overrides: {
+                'parent-only': { value: 'stale', updatedAt: 3 },
+            } },
+        });
+        const models = { models: [
+            { id: 'native-a', name: 'Native A', modelOptions: [{ id: 'model-only', name: 'Model-only', type: 'select', currentValue: 'low' }] },
+            { id: 'native-b', name: 'Native B' },
+        ] } as const;
+        const project = (input: Readonly<{
+            modelId: string | null;
+            selectionSource: 'explicit' | 'inherited';
+            providerConnectionId?: ReturnType<typeof ProviderConnectionIdSchema.parse>;
+            providerModelOptions?: readonly Readonly<{ id: string }>[],
+        }>): AgentSessionConfigurationSnapshot => projectAgentSessionConfigurationFromMetadataSnapshot({
+            metadata: sessionMetadata,
+            models,
+            configurationOptions: rawOverrides,
+            ...(input.providerConnectionId !== undefined ? { modelSelection: {
+                modelId: input.modelId ?? 'native-b', providerConnectionId: input.providerConnectionId,
+            } } : input.modelId === null ? {} : { modelSelection: { modelId: input.modelId, providerConnectionId: null } }),
+            ...(input.providerModelOptions !== undefined ? { providerModelOptions: input.providerModelOptions } : {}),
+            mode: { value: 'plan', updatedAtMs: 71 },
+            model: { value: input.modelId, updatedAtMs: input.modelId === null ? 0 : 73, selectionSource: input.selectionSource },
+            permissionIntent: { value: 'read-only', updatedAtMs: 79 },
+            workspaceWrites: 'deny',
+            allowedTools: ['mcp__project__*'],
+            unlistedTools: 'deny',
+        });
+        const canonical = project({ modelId: 'native-b', selectionSource: 'explicit' });
+        expect(canonical).toEqual({
+            mode: { value: 'plan', updatedAtMs: 71 },
+            model: { value: 'native-b', updatedAtMs: 73, selectionSource: 'explicit' },
+            permissionIntent: { value: 'read-only', updatedAtMs: 79 },
+            workspaceWrites: 'deny',
+            allowedTools: ['mcp__project__*'],
+            unlistedTools: 'deny',
+            options: { global: { value: 'off', updatedAtMs: 23 }, 'parent-only': { value: 'stale', updatedAtMs: 3 } },
+        });
+        const unknownModel = project({ modelId: 'unknown-native-model', selectionSource: 'explicit' });
+        const providerConnectionId = ProviderConnectionIdSchema.parse('provider-collision');
+        const providerQualifiedCollision = project({
+            modelId: 'native-b', selectionSource: 'explicit', providerConnectionId,
+            providerModelOptions: [{ id: 'model-only' }],
+        });
+        const providerWithoutDescriptor = project({
+            modelId: 'native-b', selectionSource: 'explicit', providerConnectionId,
+        });
+        const auto = project({ modelId: null, selectionSource: 'explicit' });
+        const omitted = project({ modelId: null, selectionSource: 'inherited' });
+        expect(unknownModel.options).toEqual({
+            'model-only': { value: 'high', updatedAtMs: 17 }, global: { value: 'off', updatedAtMs: 23 },
+            'parent-only': { value: 'stale', updatedAtMs: 3 },
+        });
+        expect(providerQualifiedCollision.options).toEqual({
+            'model-only': { value: 'high', updatedAtMs: 17 }, global: { value: 'off', updatedAtMs: 23 },
+            'parent-only': { value: 'stale', updatedAtMs: 3 },
+        });
+        // A same-id native catalog row cannot make an unbound Provider descriptor known.
+        expect(providerWithoutDescriptor.options).toEqual(providerQualifiedCollision.options);
+
+        const forwarded = buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelId: 'native-b',
+            modelSelectionSource: 'explicit',
+            configuration: canonical,
+            sessionConfigOptionOverrides: rawOverrides,
+            permissionMode: 'read_only',
+            workspaceWrites: 'deny',
+            allowedTools: ['mcp__project__*'],
+            unlistedTools: 'deny',
+            updatedAtMs: 999,
+        });
+        expect(forwarded.configuration).toEqual(canonical);
+        // Matching Session metadata supplies model applicability only. Its own
+        // parent intent cannot leak into an independently admitted Run.
+        const selectedNativeOpen = buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelId: 'native-a', modelSelectionSource: 'explicit', sessionMetadata,
+            sessionConfigOptionOverrides: rawOverrides, permissionMode: 'read_only', updatedAtMs: 999,
+        });
+        expect(selectedNativeOpen.configuration).toMatchObject({
+            model: { value: 'native-a', updatedAtMs: 999, selectionSource: 'explicit' },
+            options: {
+                'model-only': { value: 'high', updatedAtMs: 17 },
+                global: { value: 'off', updatedAtMs: 23 },
+            },
+        });
+        expect(selectedNativeOpen.configuration.options).toEqual({
+            'model-only': { value: 'high', updatedAtMs: 17 }, global: { value: 'off', updatedAtMs: 23 },
+        });
+        const automaticOpen = buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelSelectionSource: 'explicit', sessionMetadata, sessionConfigOptionOverrides: rawOverrides,
+            permissionMode: 'read_only', updatedAtMs: 999,
+        });
+        expect(automaticOpen.configuration).toMatchObject({
+            model: { value: null, updatedAtMs: 0, selectionSource: 'explicit' },
+            options: {
+                'model-only': { value: 'high', updatedAtMs: 17 },
+                global: { value: 'off', updatedAtMs: 23 },
+            },
+        });
+        expect(automaticOpen.configuration.options).toEqual({
+            'model-only': { value: 'high', updatedAtMs: 17 }, global: { value: 'off', updatedAtMs: 23 },
+        });
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelSelection: PersonalSessionModelRefSchema.parse({
+                source: 'connected_account',
+                purpose: { consumer: { pluginId: 'happier.provider.fixture', localId: 'inference' }, purpose: 'inference' },
+                endpointTemplateId: 'openai-responses', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'native-a',
+            }),
+            sessionMetadata, sessionConfigOptionOverrides: rawOverrides, permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration.options).toEqual({
+            'model-only': { value: 'high', updatedAtMs: 17 }, global: { value: 'off', updatedAtMs: 23 },
+        });
+        // The selected runner is authoritative for this detached open. A
+        // carried parent selection must not change which model is opened.
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'native-b',
+            modelSelectionSource: 'explicit', configuration: {
+                ...canonical, model: { value: 'stale-parent-model', updatedAtMs: 50, selectionSource: 'inherited' },
+            },
+            permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration.model).toEqual({ value: 'native-b', updatedAtMs: 999, selectionSource: 'explicit' });
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, configuration: unknownModel,
+            sessionConfigOptionOverrides: rawOverrides, permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration).toEqual(unknownModel);
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, configuration: providerQualifiedCollision,
+            sessionConfigOptionOverrides: rawOverrides, permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration).toEqual(providerQualifiedCollision);
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, configuration: auto,
+            permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration.model).toEqual(auto.model);
+        expect(buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, configuration: omitted,
+            permissionMode: 'read_only', updatedAtMs: 999,
+        }).configuration.model).toEqual(omitted.model);
+
+        const providerSessionResume = {
+            kind: 'provider_session.v1', providerSessionId: 'provider-session-with-config', source: 'cloud',
+        } as const;
+        const admittedConfiguration = {
+            ...canonical, permissionIntent: { value: 'yolo', updatedAtMs: 70 } as const, workspaceWrites: 'allow',
+            allowedTools: ['mcp__project__*', 'shell'], unlistedTools: 'ask', providerSessionResume,
+        } as const;
+        const narrowed = buildExecutionRunConfiguration({
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, configuration: admittedConfiguration,
+            permissionMode: 'no_tools', workspaceWrites: 'deny', allowedTools: ['mcp__project__build'],
+            unlistedTools: 'ask', updatedAtMs: 999,
+        });
+        expect(narrowed.configuration).toMatchObject({
+            mode: canonical.mode, model: canonical.model, options: canonical.options,
+            permissionIntent: { value: 'read-only', updatedAtMs: 999 }, workspaceWrites: 'deny',
+            allowedTools: [], unlistedTools: 'deny',
+        });
+
+        const boundary = createNativeSessionBoundary();
+        const createHost = (runId: string) => createNativeAgentSessionInteractionHostRuntime({
+            runtime: { sessions: { open: boundary.open } },
+            lease: { pluginId: 'acme.configuration', pluginVersion: '1.0.0', agentId: 'acme.configuration/default',
+                localAgentId: 'default', occurrenceId: runId, isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'detached', backendId: 'acme.configuration/default',
+                runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                modelId: 'native-b', permissionMode: 'read_only', workspaceWrites: 'deny',
+                configuration: narrowed.configuration, start: { intent: 'delegate' } },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        const fresh = createHost('native-configuration-fresh');
+        try {
+            await fresh.provisionRuntime({ initialPrompt: 'Open with the admitted configuration' });
+            expect(boundary.opens[0]).toMatchObject({
+                kind: 'create', configuration: { ...narrowed.configuration, providerSessionResume },
+            });
+            boundary.complete();
+            await fresh.waitForTurnCompletion?.();
+        } finally {
+            await fresh.dispose();
+        }
+
+        const retained = createHost('native-configuration-retained');
+        try {
+            await retained.provisionRuntime({ resumeRuntimeId: 'provider-session-with-config' });
+            expect(boundary.opens[1]).toMatchObject({
+                kind: 'resume', providerSessionId: 'provider-session-with-config',
+                configuration: { ...narrowed.configuration, providerSessionResume },
+            });
+        } finally {
+            await retained.dispose();
+        }
+
+        // With no Session carrier yet, the retained native owner still uses the
+        // same fallback projector and cannot widen an admitted no-tools scope.
+        const fallback = createNativeAgentSessionInteractionHostRuntime({
+            runtime: { sessions: { open: boundary.open } },
+            lease: { pluginId: 'acme.configuration', pluginVersion: '1.0.0', agentId: 'acme.configuration/default',
+                localAgentId: 'default', occurrenceId: 'native-configuration-fallback', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'native-configuration-fallback', scope: 'detached',
+                backendId: 'acme.configuration/default', modelId: 'native-b', permissionMode: 'no_tools',
+                workspaceWrites: 'deny', sessionConfigOptionOverrides: rawOverrides,
+                start: { intent: 'delegate', allowedTools: ['mcp__project__build'], unlistedTools: 'ask' } },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        try {
+            await fallback.provisionRuntime({ initialPrompt: 'Open fallback with no tools' });
+            expect(boundary.opens[2]).toMatchObject({
+                kind: 'create', configuration: {
+                    model: { value: 'native-b', updatedAtMs: 0, selectionSource: 'inherited' },
+                    permissionIntent: { value: 'read-only', updatedAtMs: 0 }, workspaceWrites: 'deny',
+                    allowedTools: [], unlistedTools: 'deny',
+                    options: {
+                        'model-only': { value: 'high', updatedAtMs: 17 },
+                        global: { value: 'off', updatedAtMs: 23 },
+                    },
+                },
+            });
+            boundary.complete();
+            await fallback.waitForTurnCompletion?.();
+        } finally {
+            await fallback.dispose();
+        }
+    });
+
     it.each(['finite', 'retained'] as const)('awaits the %s Session context cleanup before retirement', async adapter => {
         const boundary = createNativeSessionBoundary();
         const cleanupEntered = createDeferred<void>();
