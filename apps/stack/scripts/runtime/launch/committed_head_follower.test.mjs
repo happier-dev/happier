@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -8,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { COMMITTED_MIGRATIONS_DESCRIPTOR } from '../../build/committed_migrations.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
@@ -144,7 +146,7 @@ test('committed startup prepares Protocol policy before service launch and refre
   await mkdir(join(repoDir, 'packages/protocol/scripts'), { recursive: true });
   await mkdir(join(repoDir, '.github/feature-policy'), { recursive: true });
   await copyFile(new URL(`../../../../../${generator}`, import.meta.url), join(repoDir, generator));
-  await writeFile(join(repoDir, '.gitignore'), `/${output}\n`);
+  await writeFile(join(repoDir, '.gitignore'), `/${output}\n/${COMMITTED_MIGRATIONS_DESCRIPTOR}\n`);
   await writePolicy('committed.initial');
   await writeFile(join(repoDir, '.github/feature-policy/production.json'), '{}');
   await git('add', '.gitignore', '.github', generator);
@@ -257,4 +259,97 @@ test('committed mode fast-forwards its own worktree to the primary checkout\'s n
   const status = JSON.parse(await readFile(runtimeStatePath, 'utf8')).committedHead;
   assert.deepEqual([status.loaded, status.head, status.refusal.code], [burst.at(-1), blocked, 'committed_checkout_refused']);
   assert.equal(await worktreeHead(), burst.at(-1));
+});
+
+test('repo-dev advances only when origin v0.3 publishes the commit', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-follow-origin-' });
+  const worktreeDir = sandbox.path('committed');
+  const tracked = 'refs/remotes/origin/v0.3';
+  const start = await commit();
+  await git('update-ref', '--create-reflog', tracked, start);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, start);
+  t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
+  const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671', logger: quiet });
+  t.after(() => follower.close());
+  const unpublished = await commit();
+  await settle();
+  assert.equal(await readCommittedHead(worktreeDir), start, 'a private local commit cannot enter the serving worktree');
+  await writeFile(join(repoDir, 'file.txt'), 'uncommitted draft\n');
+  await git('update-ref', tracked, unpublished, start);
+  await waitFor(async () => await readCommittedHead(worktreeDir) === unpublished, 'the published commit');
+  assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '2\n');
+});
+
+test('repo-dev refuses to load a worktree edit outside the incoming commit diff', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-dirty-' });
+  const worktreeDir = sandbox.path('committed');
+  const statePath = sandbox.path('runtime.json');
+  const tracked = 'refs/remotes/origin/v0.3';
+  await writeFile(join(repoDir, 'service.mjs'), 'export const marker = "committed";\n');
+  await git('add', 'service.mjs');
+  const incumbent = await commit();
+  await git('update-ref', '--create-reflog', tracked, incumbent);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+  const loaded = [];
+  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
+    runtimeStatePath: statePath, logger: quiet,
+    async reload() { loaded.push(await readFile(join(worktreeDir, 'service.mjs'), 'utf8')); },
+  });
+  t.after(() => follower.close());
+
+  const edit = 'export const marker = "worktree edit";\n';
+  await writeFile(join(worktreeDir, 'service.mjs'), edit);
+  const next = await commit();
+  await git('update-ref', tracked, next, incumbent);
+  const observed = async () => JSON.parse(await readFile(statePath, 'utf8')).committedHead;
+  await waitFor(async () => (await observed()).head === next && (await observed()).phase !== 'advancing', 'terminal advance');
+  assert.equal((await observed()).phase, 'refused');
+  assert.equal(await readCommittedHead(worktreeDir), incumbent);
+  assert.deepEqual(loaded, []);
+  assert.equal(await readFile(join(worktreeDir, 'service.mjs'), 'utf8'), edit);
+});
+
+test('repo-dev restores the serving checkout when a published replacement cannot start', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-refusal-' });
+  const worktreeDir = sandbox.path('committed');
+  const statePath = sandbox.path('runtime.json');
+  const board = sandbox.path('board.md');
+  const tracked = 'refs/remotes/origin/v0.3';
+  const incumbent = await commit();
+  await git('update-ref', '--create-reflog', tracked, incumbent);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
+  await writeFile(board, '# Board\n\n');
+  const failed = await commit();
+  const recovered = await commit();
+  const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+  const starts = [];
+  const observed = async () => JSON.parse(await readFile(statePath, 'utf8')).committedHead;
+  const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
+    runtimeStatePath: statePath, env: { HAPPIER_STACK_BOARD: board }, logger: quiet,
+    async reload({ revision }) {
+      starts.push(await readCommittedHead(worktreeDir));
+      if (revision === failed) throw new Error('replacement server failed its readiness check');
+    },
+  });
+  t.after(() => follower.close());
+  await git('update-ref', tracked, failed, incumbent);
+  await waitFor(async () => (await observed()).head === failed && (await observed()).phase !== 'advancing', 'terminal replacement verdict');
+  assert.equal((await observed()).phase, 'refused');
+  assert.equal((await observed()).loaded, incumbent);
+  assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '1\n');
+  await waitFor(async () => (await readFile(board, 'utf8')).includes('— URGENT —'), 'the failure report');
+  const refusal = await readFile(board, 'utf8');
+  assert.equal(refusal.match(/— URGENT —/gu)?.length, 1);
+  assert.match(refusal, new RegExp(failed.slice(0, 11), 'u'));
+  await follower.requestReload('source-runtime');
+  assert.deepEqual(starts, [failed, incumbent], 'another event for the same refused HEAD must not restart it');
+  await git('update-ref', tracked, recovered, failed);
+  await waitFor(async () => (await observed()).loaded === recovered, 'recovering commit');
+  assert.deepEqual(starts, [failed, incumbent, recovered]);
 });

@@ -26,6 +26,10 @@ export function isCommittedSourceMode(env = process.env) {
   return String(env?.HAPPIER_STACK_RUNTIME_MODE ?? '').trim().toLowerCase() === 'committed';
 }
 
+export function isRepoDevStack(stackName) {
+  return /^repo-dev(?:-[a-f0-9]{8,10})?$/u.test(stackName);
+}
+
 export function resolveStackRuntimeMode({ argv = [], env = process.env, activeRuntimeState = null } = {}) {
   const resolved = resolveStackRuntimeModeOnly({ argv, env, activeRuntimeState });
   return resolved.mode === 'source' && isCommittedSourceMode(env) ? { ...resolved, committed: true } : resolved;

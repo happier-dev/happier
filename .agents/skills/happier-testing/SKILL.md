@@ -227,6 +227,8 @@ Most live failures in 0.3 were correct owners wired together wrongly: an empty e
 
 QA-host browser ownership, controlled-stack browser routing, dedicated-stack routing and blank web-startup diagnosis live in [references/live-qa.md](references/live-qa.md) (moved there verbatim); read it before browser or stack QA.
 
+Run functional QA from the selected commit and the stack's declared overlay using the authored source tree. Use `HAPPIER_STACK_SOURCE_TREES=1` on stacks that require the explicit setting. Check the loaded server and daemon revisions before replaying a scenario. Use compiled service builds for release validation and explicitly requested compiled performance runs. See the [stack source and reload guide](../../../apps/stack/docs/stacks.md#run-a-stack).
+
 For QA Account sign-in, use `dev-targets browser signin` as documented in the [Stack browser guide](../../../apps/docs/content/docs/hstack/dev-targets.mdx). Pin each QA identity to one stack and include re-sign-in in that stack's reload recipe. A fresh guest proves its loaded build matches the current reload before replay credit (2026-11-15: setup identities adopted repo-dev's Home descriptor; guest Update downgraded to 0.2.20).
 
 Before asking the owner for any live OAuth consent, run a dummy-code exchange from each real client through the product path and assert the vendor's typed refusal (not a transport or CORS error; 2026-11-29: prevented wasted owner OAuth clicks).

@@ -51,8 +51,8 @@ async function git(repoDir, args) {
 
 /** HEAD's reflog changes on every commit, checkout or reset of the checkout: the one
  * trigger for the rolling producer and for committed Stacks (committed_head_follower.mjs). */
-export async function resolveHeadReflogPath(repoDir) {
-  return (await git(repoDir, ['rev-parse', '--path-format=absolute', '--git-path', 'logs/HEAD'])).toString('utf8').trim();
+export async function resolveHeadReflogPath(repoDir, ref = 'HEAD') {
+  return (await git(repoDir, ['rev-parse', '--path-format=absolute', '--git-path', `logs/${ref}`])).toString('utf8').trim();
 }
 
 function nulList(buffer) {

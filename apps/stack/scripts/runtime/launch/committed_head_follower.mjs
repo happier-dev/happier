@@ -12,6 +12,7 @@ import { namesCommit, parseBoardPosts } from '../../perf/break-attribution.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { resolveHeadReflogPath, resolveSourceRevisionIdentity } from '../../build/source_revision.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
+import { isRepoDevStack } from '../shared/runtime_mode.mjs';
 
 const execFileAsync = promisify(execFile);
 const short = sha => String(sha ?? 'none').slice(0, 11);
@@ -23,50 +24,52 @@ async function git(repoDir, args, encoding = 'utf8') {
   return typeof stdout === 'string' ? stdout.trim() : stdout;
 }
 
-export async function readCommittedHead(repoDir) {
-  return (await resolveSourceRevisionIdentity({ repoDir })).revision;
+export async function readCommittedHead(repoDir, ref = 'HEAD') {
+  return (await resolveSourceRevisionIdentity({ repoDir, rev: ref })).revision;
 }
 
 /**
- * Follows `repoDir`'s HEAD and calls `advance(head)` after commits. Only HEAD's reflog
+ * Follows a selected ref and calls `advance(head)` after commits. Only that ref's reflog
  * triggers it (native file events, no poll). The existing reload coordinator
  * coalesces: one advance runs at a time, and commits that land meanwhile produce
  * exactly one trailing advance to the then-newest HEAD. A refused advance leaves
  * the loaded revision in place; the first refusal after a success is reported, and
  * the next commit retries.
  */
-export async function startCommittedHeadFollower({ repoDir, loadedRevision, advance, report = async () => {},
+export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loadedRevision, advance, report = async () => {},
   onState = async () => {}, isShuttingDown, logger = console, stackName = '' }) {
   let loaded = loadedRevision;
-  let refused = false;
+  let refusedHead = null;
   const label = stackName ? `[committed:${stackName}]` : '[committed]';
   const executor = {
     target: 'source-runtime',
     async build() {
-      const head = await readCommittedHead(repoDir);
-      if (head === loaded) return { skipped: true };
+      const head = await readCommittedHead(repoDir, ref);
+      if (head === loaded || head === refusedHead) return { skipped: true };
       logger.log(`${label} HEAD ${short(loaded)} -> ${short(head)}`);
       await onState({ phase: 'advancing', loaded, head });
       try {
         await advance(head, loaded);
       } catch (error) {
-        logger.error(`${label} advance to ${short(head)} refused; ${short(loaded)} stays loaded; the next commit retries`);
+        const disposition = error.rollbackFailed ? 'incumbent restoration failed' : `${short(loaded)} stays loaded`;
+        logger.error(`${label} advance to ${short(head)} refused; ${disposition}; the next commit retries`);
         await onState({ phase: 'refused', loaded, head, error });
-        if (!refused) {
-          refused = true;
+        const firstRefusal = refusedHead === null;
+        refusedHead = head;
+        if (firstRefusal) {
           await report({ loaded, head, error }).catch(reportError =>
             logger.error(`${label} refusal report failed: ${reportError?.message ?? reportError}`));
         }
         throw error;
       }
       loaded = head;
-      refused = false;
+      refusedHead = null;
       await onState({ phase: 'following', loaded, head });
       return { skipped: true };
     },
   };
   const watcher = startDevReloadCoordinator({
-    descriptors: [{ id: 'committed-head', target: 'source-runtime', paths: [await resolveHeadReflogPath(repoDir)] }],
+    descriptors: [{ id: 'committed-head', target: 'source-runtime', paths: [await resolveHeadReflogPath(repoDir, ref)] }],
     executors: [executor], debounceMs: 500, pollIntervalMs: 0, recursive: false, isShuttingDown, logger,
   });
   // Commits that landed while the Stack started move it on at once.
@@ -92,10 +95,11 @@ export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, l
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const code = error?.code ? ` (${error.code})` : '';
   const message = redactFailureDiagnostic(String(error?.message ?? error).split('\n')[0], env);
+  const disposition = error?.rollbackFailed ? `restoring ${short(loaded)} failed` : `${short(loaded)} stays loaded`;
   const entry = [
-    `### ${stamp} UTC — ${stackName} committed mode → ${['Systemic', ...lanes].join(', ')} — URGENT — ${stackName} could not advance to HEAD ${short(head)}; ${short(loaded)} stays loaded`,
+    `### ${stamp} UTC — ${stackName} committed mode → ${['Systemic', ...lanes].join(', ')} — URGENT — ${stackName} could not advance to HEAD ${short(head)}; ${disposition}`,
     `- act: advancing the committed checkout was refused${code}: ${message}`,
-    `- ${stackName} keeps ${short(loaded)} and retries on the next commit.`,
+    `- ${stackName} retries on the next commit.`,
     ...(error?.logPath ? [`- Log: ${error.logPath}`] : []),
     `- Commits since ${short(loaded)}: ${commits.map(line => `${line.slice(0, 11)} ${line.slice(41)}`).join('; ') || 'none listed'}`,
     '',
@@ -123,6 +127,13 @@ export async function resolveCommittedSource(worktreeDir) {
       { code: 'committed_checkout_not_worktree' });
   }
   return { sourceRepoDir: dirname(commonDir) };
+}
+
+async function assertCleanCommittedWorktree(worktreeDir) {
+  if (await git(worktreeDir, ['status', '--porcelain=v1', '--untracked-files=normal'])) {
+    throw Object.assign(new Error(`[committed] ${worktreeDir} contains local changes; keep the serving checkout clean`),
+      { code: 'committed_checkout_refused' });
+  }
 }
 
 /** Git rewrites only the files the commits changed; the live watchers (Metro, server,
@@ -170,6 +181,7 @@ async function applyCommittedPolicy({ worktreeDir, revision, env, logger, checko
 /** Prepare ignored compiler inputs before any service reads the committed worktree. */
 export async function prepareCommittedStackWorktree({ worktreeDir, env = process.env, logger = console }) {
   const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
+  await assertCleanCommittedWorktree(worktreeDir);
   const loadedRevision = await readCommittedHead(worktreeDir);
   await applyCommittedPolicy({ worktreeDir, revision: loadedRevision, env, logger });
   return { worktreeDir, sourceRepoDir, loadedRevision };
@@ -181,22 +193,46 @@ export async function prepareCommittedStackWorktree({ worktreeDir, env = process
  * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout). */
 export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
   stackName, runtimeStatePath, env = process.env,
-  isShuttingDown, logger = console }) {
+  reload, isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
+  const ref = isRepoDevStack(stackName) ? 'refs/remotes/origin/v0.3' : 'HEAD';
   const record = state => runtimeStatePath ? recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase: state.phase,
     loaded: state.loaded ?? null, head: state.head ?? null, at: new Date().toISOString(),
     refusal: state.error ? { code: state.error.code ?? null } : null } }) : Promise.resolve();
   await record({ phase: 'following', loaded: loadedRevision, head: loadedRevision });
-  logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${sourceRepoDir}`);
-  return await startCommittedHeadFollower({ repoDir: sourceRepoDir, loadedRevision, stackName, isShuttingDown, logger,
+  logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${ref} in ${sourceRepoDir}`);
+  return await startCommittedHeadFollower({ repoDir: sourceRepoDir, ref, loadedRevision, stackName, isShuttingDown, logger,
     onState: record,
     report: refusal => board ? postCommittedAdvanceRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve(),
     async advance(revision, loaded) {
-      const checkout = () => fastForwardWorktree(worktreeDir, revision);
-      const changed = await git(worktreeDir, ['diff', '--name-only', loaded, revision, '--', ...REVISION_FEATURE_POLICY_INPUTS]);
-      if (changed) await applyCommittedPolicy({ worktreeDir, revision, env, logger, checkout });
-      else await checkout();
+      const started = performance.now();
+      await assertCleanCommittedWorktree(worktreeDir);
+      const changedPaths = (await git(worktreeDir, ['diff', '--no-renames', '--name-only', '-z', loaded, revision, '--'], 'buffer'))
+        .toString('utf8').split('\0').filter(Boolean);
+      const policyChanged = REVISION_FEATURE_POLICY_INPUTS.some(path => changedPaths.includes(path));
+      const select = async rev => {
+        const checkout = () => fastForwardWorktree(worktreeDir, rev);
+        if (policyChanged) await applyCommittedPolicy({ worktreeDir, revision: rev, env, logger, checkout });
+        else await checkout();
+      };
+      await select(revision);
+      const selected = performance.now();
+      try {
+        await reload?.({ revision, changedPaths });
+      } catch (error) {
+        try {
+          await select(loaded);
+          await reload?.({ revision: loaded, changedPaths, rollback: true });
+        } catch (rollbackError) {
+          throw Object.assign(new AggregateError([error, rollbackError],
+            `Restoring ${short(loaded)} failed: ${rollbackError.message}`), { code: 'committed_rollback_failed', rollbackFailed: true });
+        }
+        throw error;
+      } finally {
+        const now = performance.now();
+        logger.log(`[committed:${stackName}] revision=${short(revision)} checkoutMs=${Math.round(selected - started)} reloadMs=${Math.round(now - selected)} elapsedMs=${Math.round(now - started)}`);
+      }
     },
   });
 }

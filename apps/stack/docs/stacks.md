@@ -334,14 +334,16 @@ code loads. Set it up once per host:
 `git worktree add --detach <path> HEAD`, then
 `hstack stack env <stack> set HAPPIER_STACK_REPO_DIR=<path> HAPPIER_STACK_RUNTIME_MODE=committed`
 and restart the Stack's `stack dev`. Startup generates Protocol's embedded feature
-policy from the selected commit before launching services. The follower watches the primary checkout's HEAD
-reflog (no timer) and runs `git -C <path> checkout --detach <newest HEAD>`; Git
-rewrites only the changed files. When the policy inputs change, the follower also
+policy from the selected commit before launching services. Repo-dev follows the
+primary checkout's `origin/v0.3` reflog. Other committed stacks follow the primary
+checkout's HEAD reflog. The follower checks out the selected commit in the detached
+worktree, and Git rewrites only the changed files. When the policy inputs change, the follower also
 refreshes the generated module. The live watchers react as to an edit. The
 reload coordinator coalesces: one advance at a time, and commits landing meanwhile
-end in one advance to the newest HEAD. Never edit the committed worktree: a local
-edit that a commit would overwrite refuses the advance, keeps the loaded revision,
-records `runtime.committedHead.phase = refused` (stack info), and, with
+end in one advance to the newest commit. Keep the worktree clean. Local edits and
+untracked files outside Git's ignore rules refuse startup or advance. A refused
+advance keeps the loaded revision, records `runtime.committedHead.phase = refused`
+in `stack info`, and, with
 `HAPPIER_STACK_BOARD=<board path relative to the primary checkout>`, posts one
 URGENT to Systemic and the committing lanes. Stack info shows `runtime.sourceMode`
 (`live`/`committed`) and `runtime.committedHead`. A checkout that is not a linked
