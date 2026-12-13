@@ -7,10 +7,11 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplatePreviewResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
-import { BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
+import { BotTemplateUpdateApplyResultV1Schema, BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -232,7 +233,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             });
         });
 
-        it('keeps the recipient Bot on its private accepted base while reviewing the next shared release', async () => {
+        it('reviews a shared Bot update against the private base and keeps the recipient edit on apply', async () => {
             const readerId = readAccountIdFromToken(reader.credentials.token);
             if (!readerId) throw new Error('The Bot recipient must be an independent signed Account');
             const recipientMachine = await fixture.enrollDaemon(reader);
@@ -251,19 +252,25 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(await author.executeAsPerson('template.preview', { source: acceptedBase }))
                 .toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
 
+            const sessionRef = { serverId: fixture.serverId, sessionId: birth.sessionId };
+            const current = BotTemplateUpdateDiffResultV1Schema.parse(await reviewed(reader, 'template.updates.diff', { sessionRef }));
+            if (!current.instructions) throw new Error('The Bot did not retain its installed instructions');
+            const { ref, title, revision } = current.instructions;
+            const mine = 'Check the recipient evidence before reporting.';
+            await reviewed(reader, 'prompt_doc.update', { artifactId: ref.artifactId, title, expectedRevision: revision, markdown: mine });
+
             const nextTask = 'Check the release evidence and flag changes since the last review.';
+            const theirs = 'Read the release evidence and summarize changes before reporting.';
             const edited = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
                 sourceSessionRef: offer.draft.sourceSessionRef, draftArtifactId: offer.draft.draftArtifactId,
-                expectedRevision: offer.draft.revision, content: { ...content, firstTask: nextTask },
+                expectedRevision: offer.draft.revision, content: { ...content, instructions: { markdown: theirs }, firstTask: nextTask },
             }));
             const updated = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
                 draftArtifactId: edited.draftArtifactId, expectedRevision: edited.revision, version: '1.1.0', changelog: 'Review changes.',
             }));
             expect(updated.artifactId).toBe(offer.source.artifactId);
             fixture.takeRequestObservations();
-            const review = BotTemplateUpdateDiffResultV1Schema.parse(await reviewed(reader, 'template.updates.diff', {
-                sessionRef: { serverId: fixture.serverId, sessionId: birth.sessionId },
-            }));
+            const review = BotTemplateUpdateDiffResultV1Schema.parse(await reviewed(reader, 'template.updates.diff', { sessionRef }));
             expect(review).toMatchObject({ offer: 'available', instance, acceptedSuggestions: { firstTask },
                 upstream: { release: { version: updated.release.version, content: { firstTask: nextTask } } } });
             expect(await readBotInstance(reader, birth.sessionId)).toEqual(instance);
@@ -271,6 +278,20 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 (method === 'POST' && (path === '/v1/sessions' || path === '/v1/artifacts')) ||
                 (['PATCH', 'PUT', 'DELETE'].includes(method) && path.startsWith('/v1/artifacts/'))
             ))).toEqual([]);
+
+            const instructions = review.instructions;
+            if (!instructions) throw new Error('The release review lost the installed instructions');
+            const conflict = instructions.comparison.segments.find(segment => segment.kind === 'conflict');
+            if (!conflict) throw new Error('Review did not show the conflicting recipient and author edits');
+            expect(conflict).toMatchObject({ base: content.instructions.markdown, mine, theirs });
+            const applied = BotTemplateUpdateApplyResultV1Schema.parse(await reviewed(reader, 'template.updates.apply', {
+                sessionRef, expectedVersion: review.upstream.release.version, expectedRevision: review.upstream.revision,
+                instructions: { expectedRevision: instructions.revision, choices: { [String(conflict.index)]: 'mine' } },
+            }));
+            expect(applied).toMatchObject({ acceptedVersion: updated.release.version, kept: ['instructions'] });
+            expect(await readBotInstance(reader, birth.sessionId)).toMatchObject({ acceptedVersion: updated.release.version });
+            expect(PromptDocReadResultV1Schema.parse(await reviewed(reader, 'prompt_doc.get', { artifactId: ref.artifactId })))
+                .toMatchObject({ markdown: mine, revision: instructions.revision });
         });
 
         it.fails('delivers the released first-task choice to the native Bot onboarding turn (PC-CORE-S1 U2)', async () => {
