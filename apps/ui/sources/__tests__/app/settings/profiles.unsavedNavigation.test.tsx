@@ -3,10 +3,9 @@ import { LaunchProfileArtifactReferenceV1Schema, readLaunchProfileArtifactV1 } f
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
@@ -512,22 +511,18 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftId)}`);
     });
 
-    it('keeps built-in Save As prompt semantics', async () => {
+    it('opens Provider migration before editing a retained built-in Profile', async () => {
         const { DEFAULT_PROFILES } = await import('@/sync/domains/profiles/profileUtils');
+        const { LaunchProfileEditorMigration } = await import('@/components/profiles/migration/LaunchProfileEditorMigration');
         const builtInDefinition = DEFAULT_PROFILES[0];
         if (!builtInDefinition) throw new Error('Expected at least one built-in Profile fixture');
-        defaultModalDecision = 'keepEditing';
-
-        await renderDirtyEditor({ kind: 'profile', profileId: builtInDefinition.id });
-        await invokeAndFlush(goBack('built-in'));
-
-        expect(promptUnsavedChangesAlertSpy).toHaveBeenCalledWith(
-            expect.any(Function),
-            expect.objectContaining({
-                saveText: 'common.saveAs',
-                message: expect.stringContaining('profiles.builtInSaveAsHint'),
-            }),
-        );
+        const screen = await renderDetail({ kind: 'profile', profileId: builtInDefinition.id });
+        await waitForHomeGovernance(() => {
+            expect(screen.findAllByType(LaunchProfileEditorMigration).map(node => node.props.profile.id))
+                .toEqual([builtInDefinition.id]);
+        });
+        expect(hasEditor(screen)).toBe(false);
+        expect(applyProfileSaveSpy).not.toHaveBeenCalled();
     });
 
     it('uses the shared browser-unload guard only while the editor is dirty', async () => {
@@ -594,14 +589,7 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
     artifactStore.clear();
     for (const artifact of Object.values(artifacts)) {
         if (!artifact.isDecrypted || !artifact.header) throw new Error('Expected readable plain fixture Artifact');
-        artifactStore.replaceStoredRow({
-            id: artifact.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
-            header: encodePlainArtifactStoredContent(artifact.rawHeader ?? artifact.header),
-            body: encodePlainArtifactStoredContent({ body: artifact.body ?? null }),
-            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-            seq: artifact.seq, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
-        });
+        artifactStore.replaceStoredRow(createPlainArtifactHttpFixture(artifact, scope.accountId));
     }
     profileRows.clear();
     for (const source of profileFixture.profiles) {
@@ -635,6 +623,8 @@ function headerMenuActions(screen: RenderScreenResult): ReadonlyArray<{ id: stri
 }
 
 describe('Settings › Profiles detail: Share…', () => {
+    let unregisterShareModal: (() => void) | undefined;
+
     beforeEach(async () => {
     modalDecisions.length = 0;
     defaultModalDecision = 'keepEditing';
@@ -648,10 +638,25 @@ describe('Settings › Profiles detail: Share…', () => {
         shareState.savedFiles = [];
         promptUnsavedChangesAlertSpy.mockReset();
         profileFixture.profiles = [savedV2Profile];
-
+        // The shared sheet reaches the real Modal manager via its eager UI imports.
+        const { Modal } = await vi.importActual<typeof import('@/modal/ModalManager')>('@/modal/ModalManager');
+        unregisterShareModal = Modal.registerProvider({
+            isRoot: true,
+            showModal: config => {
+                if (config.type === 'custom' && config.chrome?.testID === 'document-share-modal') {
+                    shareState.shown.push(config);
+                }
+                return 'profile-share';
+            },
+            hideModal: () => {},
+            hideAllModals: () => {},
+            updateCustomModalProps: () => {},
+        });
     });
 
     afterEach(() => {
+        unregisterShareModal?.();
+        unregisterShareModal = undefined;
         standardCleanup();
     });
 
@@ -691,14 +696,16 @@ describe('Settings › Profiles detail: Share…', () => {
 
         await waitForHomeGovernance(() => {
             expect(shareState.calls).toEqual([{
-            actionId: 'launch_profiles.publish',
-            input: { profileId: savedV2Profile.id },
-            context: expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: runtime.serverId }),
-        }]);
-        expect(shareState.shown[0]).toMatchObject({
-            chrome: { testID: 'document-share-modal' },
-            props: { kind: 'launch-profile.v1', artifactId: publishedArtifactId },
-        });
+                actionId: 'launch_profiles.publish',
+                input: { profileId: savedV2Profile.id },
+                context: expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: runtime.serverId }),
+            }]);
+            expect(shareState.alerts).toEqual([]);
+            expect(artifactStore.list()).toHaveLength(1);
+            expect(shareState.shown[0]).toMatchObject({
+                chrome: { testID: 'document-share-modal' },
+                props: { kind: 'launch-profile.v1', artifactId: publishedArtifactId },
+            });
         });
     });
 

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
   ProjectSourcesMoveToTeamOutputV1Schema,
@@ -97,6 +98,27 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     })).toMatchObject({ ok: true, result: { status: 'deleted' } });
   }
 
+  async function createEnvironment(author: Account, sourceId: string, machineId: string) {
+    const created = await author.executeAsPerson('deployments.environments.create', {
+      serverId: fixture.serverId, projectSourceId: sourceId, requestKey: randomUUID(),
+      name: 'Release review', retainPreviousDeployments: 1,
+      definition: { from: 'compose', document: JSON.stringify({ services: { app: { image: 'example.invalid/review:latest' } } }),
+        profiles: [], services: ['app'] },
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      controllerMachineId: machineId, buildMachineId: machineId,
+    });
+    if (!created.ok) throw new Error(`Environment creation refused: ${created.errorCode}`);
+    const environment = DeploymentActionOutputSchemasV1['deployments.environments.create'].parse(created.result);
+    if (!('ok' in environment) || !environment.ok) throw new Error('The Environment did not settle from its reviewed creation');
+    return environment.environmentId;
+  }
+
+  async function readEnvironment(reader: Account, environmentId: string) {
+    return DeploymentActionOutputSchemasV1['deployments.environments.get'].parse(
+      await invoke(reader, 'deployments.environments.get', { serverId: fixture.serverId, environmentId }),
+    );
+  }
+
   it('admits private Source context and defaults into one native Session before Account erasure', async () => {
     const retiring = await fixture.createAccount('personal-source-control');
     const source = await createSource(retiring, 'Private checkout', { kind: 'account', accountId: accountId(retiring) });
@@ -120,6 +142,9 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'private-source-native'),
       captureEnvironmentKeys: [], logFullStdin: true });
     const machine = await fixture.enrollDaemon(retiring, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const environmentId = await createEnvironment(retiring, source.id, machine.target.machineId);
+    expect(await readEnvironment(retiring, environmentId)).toMatchObject({ ok: true,
+      environment: { id: environmentId, projectSourceId: source.id } });
     const created = await retiring.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
@@ -184,6 +209,23 @@ describe('Project Source lifetime after a creator erases their Account', () => {
       sessionDefaults: before.sessionDefaults,
     });
     expect(fixture.takeRequestObservations().filter(({ method }) => ['PUT', 'PATCH', 'DELETE'].includes(method))).toEqual([]);
+  });
+
+  it.fails('retains the Team Source and its independently managed Environment after creator erasure (Team U2)', async () => {
+    const retiring = await fixture.createAccount('team-deployment-source-creator');
+    await invoke(manager, 'teams.members.add', { v: 1, teamId, role: 'admin', accountId: accountId(retiring), historyAccess: 'all_existing' });
+    const owner = { kind: 'team', teamId } as const;
+    const source = await createSource(retiring, 'Team release deployment', owner);
+    const machine = await fixture.enrollDaemon(manager);
+    expect(await manager.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, principal: owner, level: 'view',
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    const environmentId = await createEnvironment(manager, source.id, machine.target.machineId);
+    const before = await readEnvironment(manager, environmentId);
+    expect(before).toMatchObject({ ok: true, environment: { id: environmentId, projectSourceId: source.id } });
+    await erase(retiring);
+    expect(await readSource(manager, source.id)).toMatchObject({ source: { id: source.id, owner } });
+    expect(await readEnvironment(manager, environmentId)).toEqual(before);
   });
 
   it.fails('starts a Team Project with both defaults after the author retires (Team U2/U3 and Presets and Crews U1/U3/U11, F14)', async () => {

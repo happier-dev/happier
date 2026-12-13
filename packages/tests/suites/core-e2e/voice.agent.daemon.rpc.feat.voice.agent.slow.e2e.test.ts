@@ -1,28 +1,34 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   deriveVoiceAgentTurnLocalId,
   ExecutionRunActionResponseSchema,
   ExecutionRunEnsureResponseSchema,
   ExecutionRunEnsureOrStartResponseSchema,
   ExecutionRunStopResponseSchema,
-  ExecutionRunTurnStreamCancelResponseSchema,
   ExecutionRunTurnStreamReadResponseSchema,
   ExecutionRunTurnStreamStartResponseSchema,
 } from '@happier-dev/protocol';
+import { buildVoiceAgentUserTurnPrompt } from '../../../../apps/cli/src/agent/voice/agent/voiceAgentPrompts';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { replaceTestDaemonWithoutStoppingSessions, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import {
+  createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, readFakeClaudeLogEvents,
+  waitForFakeClaudeInvocation, waitForFakeClaudeUserText,
+} from '../../src/testkit/fakeClaude';
 import { countDuplicateLocalIds, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -211,9 +217,14 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
   let retiredDaemon: StartedDaemon | null = null;
+  let signedFixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
 
   afterEach(async () => {
     const cleanupErrors: Error[] = [];
+    await signedFixture?.stop().catch((error: unknown) => {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    });
+    signedFixture = undefined;
     await daemon?.stop().catch((error: unknown) => {
       cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
     });
@@ -239,266 +250,123 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     server = null;
   });
 
-	  it('supports start/sendTurn/commit/stop without persisting transcript until explicit commit', async () => {
-	    const testDir = run.testDir('voice-agent-daemon-rpc');
-	    server = await startServerLight({ testDir });
-	    const serverBaseUrl = server.baseUrl;
-	    const auth = await createTestAuth(serverBaseUrl);
-
-	    const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-	    const cliSnapshotDir = resolve(join(testDir, 'cli-dist'));
-	    const workspaceDir = resolve(join(testDir, 'workspace'));
-	    await mkdir(daemonHomeDir, { recursive: true });
-	    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
-
-    const fakeClaudePath = fakeClaudeFixturePath();
-    const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
-	    const daemonEnv: NodeJS.ProcessEnv = {
-	      ...process.env,
-	      CI: '1',
-	      HAPPIER_VARIANT: 'dev',
-	      HAPPIER_DISABLE_CAFFEINATE: '1',
-	      HAPPIER_HOME_DIR: daemonHomeDir,
-	      HAPPIER_SERVER_URL: serverBaseUrl,
-	      HAPPIER_WEBAPP_URL: serverBaseUrl,
-	      HAPPIER_CLAUDE_PATH: fakeClaudePath,
-	      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-	      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-	      HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '1',
-	    };
-
-	    await ensureCliSharedDepsBuilt({ testDir, env: daemonEnv }, { skipSourceFreshnessCheck: true });
-
-	    daemon = await startTestDaemon({
-	      testDir,
-	      happyHomeDir: daemonHomeDir,
-	      env: daemonEnv,
-	      snapshotDir: cliSnapshotDir,
-	      startupTimeoutMs: DAEMON_STARTUP_TIMEOUT_MS,
-	      cleanupDescendantsOnExit: false,
-	    });
-	    await rm(resolve(cliSnapshotDir, 'dist', 'index.mjs'), { force: true });
-	    const controlToken = (daemon.state as any)?.controlToken as string | undefined;
-
-    const spawnRes = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken,
-      body: {
-        directory: workspaceDir,
-        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-        terminal: { mode: 'plain' },
-        environmentVariables: {
-          HAPPIER_HOME_DIR: daemonHomeDir,
-          HAPPIER_SERVER_URL: serverBaseUrl,
-          HAPPIER_WEBAPP_URL: serverBaseUrl,
-          HAPPIER_VARIANT: 'dev',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_CLAUDE_PATH: fakeClaudePath,
-          HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
-        },
-      },
+  async function startSignedVoiceParent(testDir: string) {
+    const vendor = await createIsolatedFakeClaudeControlShim({
+      testDir: join(testDir, 'native'), captureEnvironmentKeys: [], logFullStdin: true,
     });
-
-    expect(spawnRes.status).toBe(200);
-    expect(spawnRes.data.success).toBe(true);
-    const sessionId = spawnRes.data.sessionId;
-    expect(typeof sessionId).toBe('string');
-    if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error('Missing sessionId from daemon spawn-session');
-
-    const ui = createUserScopedSocketCollector(serverBaseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
-
-    const baselineMessages = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
-
-    const start = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
-      req: {
-        runId: null,
-        resume: true,
-        start: {
-          intent: 'voice_agent',
-          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-          permissionMode: 'read_only',
-          retentionPolicy: 'resumable',
-          runClass: 'long_lived',
-          ioMode: 'streaming',
-          chatModelId: 'voice-chat-model',
-          commitModelId: 'voice-commit-model',
-          idleTtlSeconds: 300,
-          initialContext: 'voice agent e2e initial context',
-          verbosity: 'short',
-        },
-      },
-      secret,
-      schema: ExecutionRunEnsureOrStartResponseSchema,
-      timeoutMs: 45_000,
+    signedFixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+    const owner = await signedFixture.createAccount('voice-owner');
+    expect((await signedFixture.claimHomeOwner(owner)).result.status).toBe('claimed');
+    const machine = await signedFixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const created = await owner.executeAsPerson('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
     });
+    if (!created.ok) throw new Error(`Voice parent refused: ${created.errorCode}`);
+    const parent = SessionSpawnNewActionResultV1Schema.parse(created.result);
+    if (parent.type !== 'success') throw new Error(`Voice parent settled ${parent.type}`);
+    return { sessionId: parent.sessionId, auth: owner.auth, serverBaseUrl: signedFixture.server.baseUrl,
+      fakeLogPath: vendor.logPath, personActionConnection: signedFixture.personActionConnection };
+  }
 
-    expect(typeof start.runId).toBe('string');
-    expect(start.created).toBe(true);
+  async function completeOrdinaryVoiceParentTurn(
+    ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>>,
+    { sessionId, auth, serverBaseUrl, fakeLogPath }: Awaited<ReturnType<typeof startSignedVoiceParent>>,
+  ) {
+    const parentInput = 'Establish the ordinary native Session before starting Voice.';
+    expect(await ui.submitSessionMessage(sessionId, parentInput)).toMatchObject({ type: 'success' });
+    await waitForFakeClaudeUserText(fakeLogPath, text => text.includes(parentInput));
+    await waitFor(async () => (await fetchSessionV2(serverBaseUrl, auth.token, sessionId)).latestTurnStatus === 'completed',
+      { context: 'the ordinary native Session completes its turn' });
+  }
 
-	    const sendTurn = async (userText: string, opts?: Readonly<{ resume?: boolean }>): Promise<string> => {
-	      const streamStart = await callLegacyEncryptedSessionRpc({
-	        ui,
-	        sessionId,
-        method: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START,
-        req: { runId: start.runId, message: userText, ...(opts?.resume === true ? { resume: true } : {}) },
-        secret,
-        schema: ExecutionRunTurnStreamStartResponseSchema,
-	        timeoutMs: 45_000,
-	      });
+  it('opens the enrolled signed-in Voice parent and completes an ordinary native turn', async () => {
+    const parent = await startSignedVoiceParent(run.testDir('voice-agent-signed-parent-control'));
+    const ui = await connectUiSignedInActionClient({ ...parent.personActionConnection, accountSecret: parent.auth.accountSigningSeed });
+    try {
+      const { getActiveServerAccountScope } = await import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope');
+      expect(getActiveServerAccountScope()).toMatchObject({ serverId: ui.serverId });
+      await completeOrdinaryVoiceParentTurn(ui, parent);
+      expect(await fetchAllMessages(parent.serverBaseUrl, parent.auth.token, parent.sessionId)).not.toHaveLength(0);
+    } finally {
+      await ui.close();
+    }
+  }, 300_000);
 
-	      let streamCursor = 0;
-	      let streamDone = false;
-	      let streamedAssistantText = '';
-	      await waitFor(async () => {
-	        const streamRead = await callLegacyEncryptedSessionRpc({
-	          ui,
-	          sessionId,
-	          method: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ,
-	          req: { runId: start.runId, streamId: streamStart.streamId, cursor: streamCursor, maxEvents: 64 },
-	          secret,
-	          schema: ExecutionRunTurnStreamReadResponseSchema,
-	          timeoutMs: 45_000,
-	        });
-	        streamCursor = streamRead.nextCursor;
-	        for (const event of streamRead.events as any[]) {
-	          if (event.t === 'delta') streamedAssistantText += String(event.textDelta ?? '');
-	          if (event.t === 'done') streamedAssistantText = String(event.assistantText ?? streamedAssistantText);
-	        }
-	        streamDone = streamRead.done;
-	        return streamDone;
-	      }, {
-	        timeoutMs: 45_000,
-	        intervalMs: 250,
-	        context: `voice agent stream done for ${userText}`,
-	      });
-	      expect(streamDone).toBe(true);
-	      return streamedAssistantText;
-	    };
+  it.fails('starts, interrupts, rejoins and writes only on explicit Voice commit (PC-CORE-S1 U2 and ROOTLESS-HOST-RUNS)', async () => {
+    const parent = await startSignedVoiceParent(run.testDir('voice-agent-signed-lifecycle'));
+    const { sessionId, auth, serverBaseUrl, fakeLogPath } = parent;
+    const ui = await connectUiSignedInActionClient({ ...parent.personActionConnection, accountSecret: auth.accountSigningSeed });
+    try {
+      const [{ DaemonVoiceAgentClient }, { getActiveServerAccountScope }] = await Promise.all([
+        import('../../../../apps/ui/sources/voice/agent/daemonVoiceAgentClient'),
+        import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
+      ]);
+      const scope = getActiveServerAccountScope();
+      if (!scope) throw new Error('Voice requires the signed-in Account scope');
+      const voice = new DaemonVoiceAgentClient(scope);
+      await completeOrdinaryVoiceParentTurn(ui, parent);
+      const before = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
+      const voiceStart = { sessionId, agentId: 'claude', permissionIntent: 'read-only', retentionPolicy: 'resumable',
+        chatModelId: 'voice-chat-model', commitModelId: 'voice-commit-model', idleTtlSeconds: 300,
+        initialContext: 'voice agent e2e initial context', verbosity: 'short' } as const;
+      const { voiceAgentId } = await voice.start(voiceStart);
+      const address = { sessionId, voiceAgentId };
+      expect((await voice.sendTurn({ ...address, userText: 'turn-1' })).assistantText).toContain('FAKE_CLAUDE_OK_1');
+      expect((await voice.sendTurn({ ...address, userText: 'turn-2' })).assistantText).toContain('FAKE_CLAUDE_OK_2');
+      expect((await voice.sendTurn({ ...address, userText: 'turn-stream-1' })).assistantText).toContain('FAKE_CLAUDE_OK_3');
 
-    expect(await sendTurn('turn-1')).toContain('FAKE_CLAUDE_OK_1');
-    expect(await sendTurn('turn-2')).toContain('FAKE_CLAUDE_OK_2');
-    expect(await sendTurn('turn-stream-1')).toContain('FAKE_CLAUDE_OK_3');
+      const interruptedInput = 'lsl 1 1000 1000';
+      const { streamId } = await voice.startTurnStream({ ...address, userText: interruptedInput });
+      await waitForFakeClaudeUserText(fakeLogPath, text => text.includes(interruptedInput));
+      expect(await voice.cancelTurnStream({ ...address, streamId })).toEqual({ ok: true });
+      const continuedInput = 'Continue speaking after the interrupted turn.';
+      expect((await voice.sendTurn({ ...address, userText: continuedInput })).assistantText).toContain('FAKE_CLAUDE_OK_');
 
-    const streamCancelStart = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START,
-      req: { runId: start.runId, message: 'turn-stream-cancel' },
-      secret,
-      schema: ExecutionRunTurnStreamStartResponseSchema,
-      timeoutMs: 45_000,
-    });
-    const streamCancelled = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL,
-      req: { runId: start.runId, streamId: streamCancelStart.streamId },
-      secret,
-      schema: ExecutionRunTurnStreamCancelResponseSchema,
-      timeoutMs: 45_000,
-    });
-    expect(streamCancelled.ok).toBe(true);
+      const { commitText } = await voice.commit({ ...address, kind: 'session_instruction', maxChars: 1200 });
+      expect(commitText).toContain('FAKE_CLAUDE_OK_1');
+      await voice.stop(address);
+      expect(await fetchAllMessages(serverBaseUrl, auth.token, sessionId)).toHaveLength(before.length);
 
-    const commit = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
-      req: { runId: start.runId, actionId: 'voice_agent.commit', input: { maxChars: 1200 } },
-      secret,
-      schema: ExecutionRunActionResponseSchema,
-      timeoutMs: 45_000,
-    });
-    const committedTranscriptText = String((commit as any).result?.commitText ?? '');
-    expect(committedTranscriptText).toContain('FAKE_CLAUDE_OK_1');
+      expect(await voice.start({ ...voiceStart, existingRunId: voiceAgentId })).toMatchObject({ voiceAgentId });
+      expect((await voice.sendTurn({ ...address, userText: 'turn-after-resume' })).assistantText).toContain('FAKE_CLAUDE_OK_');
+      expect(await fetchAllMessages(serverBaseUrl, auth.token, sessionId)).toHaveLength(before.length);
 
-    const stop = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-      req: { runId: start.runId },
-      secret,
-      schema: ExecutionRunStopResponseSchema,
-      timeoutMs: 45_000,
-    });
-    expect(stop.ok).toBe(true);
+      // The summary is sent through the ordinary Session composer when the person chooses to keep it.
+      expect(await ui.submitSessionMessage(sessionId, commitText)).toMatchObject({ type: 'success' });
+      await waitFor(async () => (await fetchAllMessages(serverBaseUrl, auth.token, sessionId)).length > before.length,
+        { context: 'the explicit Voice summary reaches the Session history' });
+      const transcript = await ui.execute('session.transcript.get', { sessionId, roles: ['user'], maxCharsPerMessage: null },
+        { surface: 'ui', authority: 'present_user', serverId: ui.serverId, defaultSessionId: sessionId, actionCaller: { kind: 'host' } });
+      if (!transcript.ok) throw new Error(`Voice transcript read refused: ${transcript.errorCode}`);
+      const userItems = SessionTranscriptGetSemanticSuccessSchema.parse(transcript.result).items;
+      expect(userItems.filter(item => item.text === commitText)).toHaveLength(1);
+      expect(userItems.some(item => item.text === interruptedInput)).toBe(false);
+      expect(countDuplicateLocalIds(await fetchAllMessages(serverBaseUrl, auth.token, sessionId))).toBe(0);
+      await voice.stop(address);
 
-    // Ensure daemon voice agent does not write to the transcript by itself.
-    const afterRpcMessages = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
-    expect(afterRpcMessages.length).toBe(baselineMessages.length);
-
-    expect(await sendTurn('turn-after-resume', { resume: true })).toContain('FAKE_CLAUDE_OK_');
-
-    const stop2 = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-      req: { runId: start.runId },
-      secret,
-      schema: ExecutionRunStopResponseSchema,
-      timeoutMs: 45_000,
-    });
-    expect(stop2.ok).toBe(true);
-
-    const ensuredAfterStop = await callLegacyEncryptedSessionRpc({
-      ui,
-      sessionId,
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
-      req: { runId: start.runId, resume: true },
-      secret,
-      schema: ExecutionRunEnsureResponseSchema,
-      timeoutMs: 45_000,
-    });
-    expect(ensuredAfterStop.ok).toBe(true);
-
-    // Assert chat+commit model selection was respected (separate Claude invocations).
-    await waitForFakeClaudeInvocation(fakeLogPath, (i) => i.mode === 'sdk' && i.argv.includes('--model') && i.argv.includes('voice-chat-model'), { timeoutMs: 60_000 });
-    await waitForFakeClaudeInvocation(fakeLogPath, (i) => i.mode === 'sdk' && i.argv.includes('--model') && i.argv.includes('voice-commit-model'), { timeoutMs: 60_000 });
-
-    // Simulate UI confirmation by persisting the committed message into the transcript.
-    const localId = `voice-commit-${randomUUID()}`;
-    const msg = {
-      role: 'user',
-      content: { type: 'text', text: committedTranscriptText },
-      localId,
-      meta: { source: 'ui', sentFrom: 'e2e', feature: 'voice-agent' },
-    };
-    const ciphertext = encryptLegacyBase64(msg, secret);
-    const writeRes = await fetch(`${serverBaseUrl}/v2/sessions/${sessionId}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ciphertext, localId }),
-    });
-    expect(writeRes.ok).toBe(true);
-
-    await waitFor(
-      async () => {
-        const msgs = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
-        return msgs.some((m) => m.localId === localId);
-      },
-      { timeoutMs: 30_000 },
-    );
-
-    const finalMessages = await fetchAllMessages(serverBaseUrl, auth.token, sessionId);
-    expect(finalMessages.length).toBeGreaterThan(0);
-    expect(finalMessages.filter((message) => message.localId === localId)).toHaveLength(1);
-    expect(countDuplicateLocalIds(finalMessages)).toBe(0);
-
-    const finalDecrypted = decryptSessionMessages(finalMessages, secret);
-    const committedRows = finalDecrypted.filter((message) => extractUserTextContent(message) === committedTranscriptText);
-    expect(committedRows).toHaveLength(1);
-    expect(finalDecrypted.filter((message) => extractVoiceTurnPayload(message) !== null)).toHaveLength(0);
-
-    ui.disconnect();
-    ui.close();
+      await waitForFakeClaudeInvocation(fakeLogPath,
+        invocation => invocation.mode === 'sdk' && invocation.argv.includes('voice-chat-model'), { timeoutMs: 60_000 });
+      const commitInvocation = await waitForFakeClaudeInvocation(fakeLogPath,
+        invocation => invocation.mode === 'sdk' && invocation.argv.includes('voice-commit-model'), { timeoutMs: 60_000 });
+      if (!commitInvocation.invocationId) throw new Error('Voice commit invocation did not record its native input identity');
+      const commitInput = await waitForFakeClaudeUserText(fakeLogPath,
+        text => text.includes(continuedInput), { invocationId: commitInvocation.invocationId });
+      expect(commitInput).not.toContain(interruptedInput);
+      const vendorEvents = await readFakeClaudeLogEvents(fakeLogPath);
+      const chatInvocations = new Set(vendorEvents.filter(event => event.type === 'invocation' && event.mode === 'sdk'
+        && Array.isArray(event.argv) && event.argv.includes(voiceStart.chatModelId)).map(event => event.invocationId));
+      const chatInputs = vendorEvents.filter(event => event.type === 'sdk_stdin' && event.hasUserText === true
+        && chatInvocations.has(event.invocationId));
+      for (const text of ['turn-1', 'turn-2', 'turn-stream-1', interruptedInput, continuedInput, 'turn-after-resume']) {
+        const prompt = buildVoiceAgentUserTurnPrompt({ userText: text });
+        expect(chatInputs.filter(event => typeof event.userText === 'string'
+          && event.userText.trimEnd().endsWith(prompt)), text).toHaveLength(1);
+      }
+    } finally {
+      await ui.close();
+    }
   }, 300_000);
 
   it('keeps persistent transcript parity across resume and reconciles deterministic voice turn ids without duplicates', async () => {

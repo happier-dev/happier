@@ -2,19 +2,24 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema, type SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { readEncryptedAccountSettingsV2OrEmpty, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { repoRootDir } from '../../src/testkit/paths';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
@@ -24,8 +29,10 @@ type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
 type Machine = Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
 
 // A lead-less Crew is the authored record for a Subagents list.
+const gemini = { kind: 'agent', identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } } as const;
 const personal = { rowId: 'account-review', as: 'subagent', label: 'Account reviewer', job: 'Read the release diff' };
-const project = { rowId: 'project-review', as: 'subagent', label: 'Project reviewer', job: 'Review the Project change' };
+const project = { rowId: 'project-review', as: 'subagent', label: 'Project reviewer', job: 'Review the Project change',
+  setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2(gemini) } } };
 const reviewAfterTurn = { target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
   trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
 } satisfies SessionInitialTriggerV1;
@@ -45,12 +52,16 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       observeActionRequests: true, advertiseRequestObservationEndpoint: true });
     owner = await fixture.createAccount('default-subagents-author');
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
-    machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    machine = await fixture.enrollDaemon(owner, { env: {
+      HAPPIER_CLAUDE_PATH: native.executablePath,
+      HAPPIER_GEMINI_PATH: join(repoRootDir(), 'packages/tests/fixtures/acp-stub-provider/acp-stub-provider.mjs'),
+      GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
+    } });
   });
 
   afterAll(async () => { await fixture?.stop(); });
 
-  async function createList(name: string, row: typeof personal): Promise<string> {
+  async function createList(name: string, row: typeof personal | typeof project): Promise<string> {
     const created = await owner.executeReviewed('crews.create' as ActionId, { crew: { name, members: [row] } });
     if (!created.ok) {
       console.info('Crew create result:', created.errorCode);
@@ -81,6 +92,17 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     await fixture.assertKnownGoodMachineControl(owner, machine);
     const sessionId = await startCode();
     expect(await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).toMatchObject({ id: sessionId });
+  });
+
+  it('receives an ordinary reply from the enrolled Gemini Agent (F12 control)', async () => {
+    const started = await fixture.createSessionFromArgv(machine, ['--agent', 'gemini',
+      '--env', 'GEMINI_API_KEY=e2e-fake-gemini-api-key', '--permission-mode', 'read-only',
+      '--prompt', 'ACP_STUB_USAGE_UPDATE=project-review-control'], 'default-subagents-gemini-control');
+    expect(started).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: expect.any(String) } } });
+    if (!isRecord(started.data) || !isRecord(started.data.session) || typeof started.data.session.id !== 'string') {
+      throw new Error('The Gemini CLI start did not return a Session identity');
+    }
+    await fixture.assertSessionAgentOutput(owner, started.data.session.id, 'ACP_STUB_USAGE_UPDATE_DONE project-review-control');
   });
 
   it('saves and reloads a personal Project default through signed Actions', async () => {
@@ -132,15 +154,18 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       .toEqual([]);
   });
 
-  it.fails('round-trips both Project choices and refuses a deleted winning dependency before birth (Presets and Crews U1, U3 and U11, F14)', async () => {
-    const projectRef = { serverId: fixture.serverId, projectKey: 'release-start-defaults' };
-    const subagentsCrewId = await createList('Release reviewers', project);
+  it.fails.each(['preset', 'subagents Crew'] as const)('refuses a deleted winning Project %s before birth (Presets and Crews U1, U3, U5 and U11, F14)', async missing => {
+    const projectKey = missing === 'preset' ? 'release-start-defaults-preset' : 'release-start-defaults-crew';
+    const projectRef = { serverId: fixture.serverId, projectKey };
+    const subagentsCrewId = await createList(`Reviewers for ${projectKey}`, project);
     const startAsPresetId = randomUUID();
     const now = Date.now();
-    expect(await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
-      v: 3, id: startAsPresetId, name: 'Release review', createdAt: now, updatedAt: now,
+    const preset = await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+      v: 3, id: startAsPresetId, name: `Review for ${projectKey}`, createdAt: now, updatedAt: now,
       startsAs: { kind: 'role', roleId: 'assistant' },
-    } })).toMatchObject({ ok: true, result: { status: 'updated' } });
+    } });
+    expect(preset).toMatchObject({ ok: true, result: { status: 'updated', revision: expect.any(Number) } });
+    if (!preset.ok || !isRecord(preset.result)) throw new Error('The saved default Preset could not be created');
     const defaults = { startAsPresetId, subagentsCrewId };
     expect(await owner.executeReviewed('projects.organization.update', { projectRef, expectedRevision: 'absent',
       sessionDefaults: { expectedRevision: 'absent', defaults },
@@ -149,15 +174,22 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       .toMatchObject({ ok: true, result: { personalDefaultsRow: { defaults } } });
     await startCode(projectRef);
 
-    const crew = await owner.execute('crews.get' as ActionId, { crewId: subagentsCrewId });
-    expect(crew).toMatchObject({ ok: true, result: { revision: expect.anything() } });
-    if (!crew.ok || !isRecord(crew.result)) throw new Error('The saved default Crew is unavailable to its own Account');
-    expect(await owner.executeReviewed('crews.delete' as ActionId, { crewId: subagentsCrewId, expectedRevision: crew.result.revision }))
-      .toMatchObject({ ok: true });
+    if (missing === 'preset') {
+      expect(await owner.executeReviewed('session_presets.delete' as ActionId, { id: startAsPresetId, expectedRevision: preset.result.revision }))
+        .toMatchObject({ ok: true, result: { status: 'updated' } });
+    } else {
+      const crew = await owner.execute('crews.get' as ActionId, { crewId: subagentsCrewId });
+      expect(crew).toMatchObject({ ok: true, result: { revision: expect.anything() } });
+      if (!crew.ok || !isRecord(crew.result)) throw new Error('The saved default Crew is unavailable to its own Account');
+      expect(await owner.executeReviewed('crews.delete' as ActionId, { crewId: subagentsCrewId, expectedRevision: crew.result.revision }))
+        .toMatchObject({ ok: true });
+    }
     fixture.takeRequestObservations();
     const refused = await owner.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
       directory: { kind: 'path', path: machine.workspaceDir }, projectContext: { projectRef } });
-    expect(refused).toMatchObject({ ok: false, effectAttempted: false, errorCode: expect.stringMatching(/crew.*(?:unavailable|not_shared|not_found)/) });
+    expect(refused).toMatchObject({ ok: false, effectAttempted: false,
+      errorCode: expect.stringMatching(missing === 'preset' ? /preset.*(?:unavailable|not_shared|not_found)/ : /crew.*(?:unavailable|not_shared|not_found)/),
+    });
     expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
       .toEqual([]);
   });
@@ -165,15 +197,25 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
   it.fails('selects one list at birth and delivers the Project row without an engine operand (Presets and Crews U11 and U3, F12)', async () => {
     const accountList = await createList('Account list', personal);
     const projectList = await createList('Project list', project);
-    await upsertEncryptedAccountSettingsV2({ baseUrl: fixture.server.baseUrl, token: owner.auth.token,
-      material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, settings: { defaultSubagentsCrewId: accountList } });
+    const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
+    if (!material) throw new Error('The signed Account settings require its Account content material');
+    const settings = { baseUrl: fixture.server.baseUrl, token: owner.credentials.token, material };
+    const current = await readEncryptedAccountSettingsV2OrEmpty(settings);
+    await upsertEncryptedAccountSettingsV2({ ...settings, expectedVersion: current.settingsVersion,
+      settings: { ...current.rawSettings, defaultSubagentsCrewId: accountList },
+    });
 
     const projectRef = { serverId: fixture.serverId, projectKey: 'subagents-project' };
     expect(await owner.executeReviewed('projects.organization.update', { projectRef, expectedRevision: 'absent',
       sessionDefaults: { expectedRevision: 'absent', defaults: { subagentsCrewId: projectList } },
     })).toMatchObject({ ok: true });
+    const observedListReads = () => fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
+      && [accountList, projectList].some(id => path.split('?')[0] === `/v1/artifacts/${id}`));
+    observedListReads();
     const accountSession = await startCode();
+    expect(observedListReads().map(({ path }) => path.split('?')[0])).toEqual([`/v1/artifacts/${accountList}`]);
     const projectSession = await startCode(projectRef);
+    expect(observedListReads().map(({ path }) => path.split('?')[0])).toEqual([`/v1/artifacts/${projectList}`]);
     const roster = async (id: string) => {
       const { work } = await owner.readSessionMetadata(id);
       return JSON.stringify(isRecord(work) ? work.sessionRolesV1 ?? null : null);
@@ -192,13 +234,30 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     const previous = await readTurn();
     const actionId = 'subagents.delegate.start';
     const response = await fixture.executeSessionMcpAction(owner, { sessionId: projectSession, logPath }, actionId, {
-      sessionId: projectSession, crewRowId: project.rowId, instructions: 'Review the Project change.',
+      sessionId: projectSession, crewRowId: project.rowId, instructions: 'Review the Project change. ACP_STUB_USAGE_UPDATE=project-review-worker',
     });
-    expect(prepareActionCompletionV1(getActionSpec(actionId).completion, response)).toMatchObject({ kind: 'awaiting' });
+    const admitted = prepareActionCompletionV1(getActionSpec(actionId).completion, response);
+    if (admitted.kind !== 'awaiting') throw new Error(`The default row did not retain a Run: ${admitted.kind}`);
+    expect(admitted.state.awaitedRuns).toHaveLength(1);
+    const runId = admitted.state.awaitedRuns?.[0]?.runId;
+    if (!runId) throw new Error('The default row returned no Run identity');
+    await waitFor(async () => {
+      const observed = await owner.execute('execution.run.get', { sessionId: projectSession, runId });
+      if (!observed.ok) throw new Error(`Project reviewer Run read refused: ${observed.errorCode}`);
+      const run = ExecutionRunGetResponseSchema.parse(observed.result);
+      if (run.run.status === 'running') return false;
+      const target = run.run.backendTarget;
+      if (target.kind !== 'builtInAgent') throw new Error('The reviewer did not start a bundled Agent');
+      expect(areSameAgentRoutingIdentity(target.agentId,
+        buildQualifiedPluginContributionKey(gemini.identity))).toBe(true);
+      expect(JSON.stringify(run.latestToolResult)).toContain('ACP_STUB_USAGE_UPDATE_DONE project-review-worker');
+      return true;
+    }, { context: 'the Project reviewer reaches its selected Gemini Agent' });
     await waitFor(async () => {
       const current = await readTurn();
       return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
     }, { context: 'the delegate Action’s native turn completes' });
+    expect(observedListReads()).toEqual([]);
     const startup = (await readFakeClaudeLogEvents(logPath)).filter(event => event.type === 'startup_instructions');
     expect(startup.some(event => typeof event.text === 'string'
       && event.text.includes(project.job) && event.text.includes(project.rowId))).toBe(true);
@@ -208,7 +267,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       row: { rowId: localRole, label: 'Session reviewer', as: 'subagent', job: 'Review the session',
         instructions: 'Check the session evidence.' },
     })).toMatchObject({ ok: true, result: { updated: true } });
-    fixture.takeRequestObservations();
+    observedListReads();
     const child = await fixture.executeSessionMcpAction(owner, { sessionId: projectSession, logPath }, 'session.spawn_new', {
       directory: { kind: 'path', path: machine.workspaceDir },
     });
@@ -219,7 +278,6 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     expect(childRoster).toContain(project.rowId);
     expect(childRoster).toContain(localRole);
     expect(childRoster).not.toContain(personal.rowId);
-    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'GET'
-      && [accountList, projectList].some(id => path.split('?')[0] === `/v1/artifacts/${id}`))).toEqual([]);
+    expect(observedListReads()).toEqual([]);
   });
 });

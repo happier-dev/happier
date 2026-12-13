@@ -139,6 +139,15 @@ describe('remembered launch profile through real New Session state', () => {
             control: null, controlRevision: 'absent',
         }, true));
         expect(launcher().selectedProfileId).toBe(profileId);
+
+        const homeCalls = network.httpRequests.length;
+        const daemonCalls = network.requests.length;
+        await act(async () => launcher().handlePermissionModeChange('read-only'));
+        expect(launcher().permissionMode).toBe('read-only');
+        expect(launcher().selectedProfileId).toBe(profileId);
+        expect(network.httpRequests).toHaveLength(homeCalls);
+        expect(network.requests).toHaveLength(daemonCalls);
+
         await model.unmount();
         await projection.unmount();
         expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })?.selectedProfileId).toBe(profileId);

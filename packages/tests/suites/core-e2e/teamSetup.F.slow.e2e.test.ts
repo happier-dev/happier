@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema,
   WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -402,15 +404,16 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       await runNativeControl(requester);
     }, 0);
 
-    it.fails('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
-      const list = await requester.executeAsPerson('mcp.servers.list', {});
+    async function configureProjectMcp(account: FixtureAccount, names: readonly string[]) {
+      const list = await account.executeAsPerson('mcp.servers.list', {});
       if (!list.ok) throw new Error(`MCP list refused: ${list.errorCode}`);
       const catalog = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.list'].parse(list.result);
       if (catalog.status !== 'ready') throw new Error(`MCP catalog is ${catalog.status}`);
-      const projects = await Promise.all(['release', 'support'].map(async name => {
+      const projects = [];
+      for (const name of names) {
         const directory = join(machine.workspaceDir, name);
         await mkdir(directory);
-        const opened = await requester.executeAsPerson('projects.open', { ...machine.target, source: { kind: 'folder', path: directory },
+        const opened = await account.executeAsPerson('projects.open', { ...machine.target, source: { kind: 'folder', path: directory },
           materialization: { kind: 'attach' } });
         if (!opened.ok) throw new Error(`Project open refused: ${opened.errorCode}`);
         const project = OpenProjectResultV1Schema.parse(opened.result);
@@ -424,20 +427,72 @@ describe('Team setup F: every launcher captures Session defaults', () => {
             handler: async () => ({ content: [{ type: 'text' as const, text: `${name} verification record` }] }) }] },
         } });
         disposeMcpEndpoints.push(mcp.dispose);
-        return { name, toolName, projectKey: project.facts.projectKey, endpoint: mcp.endpoint };
-      }));
+        projects.push({ id: randomUUID(), name, toolName, projectKey: project.facts.projectKey, endpoint: mcp.endpoint });
+      }
       expect(new Set(projects.map(project => project.projectKey)).size).toBe(2);
-      const createdServers = await requester.executeAsPerson('mcp.servers.create', { expectedRevision: catalog.revision,
-        entries: projects.map(({ projectKey, name, endpoint }) => ({
-          entry: { id: randomUUID(), name, transport: 'http', env: {}, createdAt: Date.now(), updatedAt: Date.now(),
+      const createdServers = await account.executeAsPerson('mcp.servers.create', { expectedRevision: catalog.revision,
+        entries: projects.map(({ id, projectKey, name, endpoint }) => ({
+          entry: { id, name, transport: 'http', env: {}, createdAt: Date.now(), updatedAt: Date.now(),
             remote: { url: endpoint.url, headers: { authorization: { t: 'literal', v: endpoint.headers.authorization } } },
             tools: { default: 'allow_all', overrides: {} } },
           where: { kind: 'replace', rules: [{ target: { t: 'project', projectKey }, enabled: true }] },
         })),
       });
       expect(createdServers).toMatchObject({ ok: true, result: { status: 'updated' } });
-      const capabilitySelection = { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } };
+      return projects;
+    }
+
+    it('saves and independently reopens each Project-scoped MCP entry for the Machine custodian', async () => {
+      const projects = await configureProjectMcp(custodian, ['release-control', 'support-control']);
+      for (const { id, name, projectKey } of projects) {
+        const read = await custodian.execute('mcp.servers.read', { serverId: id });
+        expect(read).toMatchObject({ ok: true, result: { status: 'present',
+          server: { id, name }, bindings: [{ target: { t: 'project', projectKey }, enabled: true }],
+        } });
+      }
+    }, 0);
+
+    it.fails('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
+      const projects = await configureProjectMcp(requester, ['release', 'support']);
+      const skillName = 'records-verification';
+      const skillBody = 'Use the record ID to verify the result independently.';
+      const skillText = `---\nname: ${skillName}\ndescription: Verify a Project record\n---\n${skillBody}\n`;
+      const saved = await requester.executeAsPerson('skills.create', { name: skillName, files: [
+        { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillText).toString('base64') },
+      ] });
+      if (!saved.ok) throw new Error(`Selected skill creation refused: ${saved.errorCode}`);
+      const { skillId } = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(saved.result);
+      const capabilitySelection = {
+        skills: { v: 1, forceIncludeSkillIds: [skillId], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
+      };
       const seenNative = new Set((await readFakeClaudeLogEvents(native.logPath)).map(event => event.invocationId));
+      async function expectProjectToolOnNativeOpen(name: string, toolName: string) {
+        const invocation = await waitForFakeClaudeInvocation(native.logPath, row => row.mode === 'sdk'
+          && row.cwd === machine.workspaceDir && !seenNative.has(row.invocationId));
+        seenNative.add(invocation.invocationId);
+        const pluginRoots = invocation.argv.flatMap((arg, index) => arg === '--plugin-dir'
+          ? [invocation.argv[index + 1]].filter((root): root is string => typeof root === 'string') : []);
+        const deliveredSkills = await Promise.all(pluginRoots.map(root => readFile(join(root, 'skills', skillName, 'SKILL.md'), 'utf8')
+          .catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+            return undefined;
+          })));
+        expect(deliveredSkills.filter(content => content?.includes(skillBody))).toHaveLength(1);
+        const advertised = invocation.mergedMcpServers ?? {};
+        expect(Object.keys(advertised).filter(key => projects.some(project => project.name === key))).toEqual([name]);
+        const config = advertised[name];
+        if (!isRecord(config) || typeof config.command !== 'string' || !Array.isArray(config.args) || !isRecord(config.env)) {
+          throw new Error('Expected the Agent-advertised MCP stdio relay');
+        }
+        const relay = await connectStdioMcp({ command: config.command, args: config.args.map(String),
+          cwd: machine.workspaceDir, env: Object.fromEntries(Object.entries(config.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
+        try {
+          expect((await relay.client.listTools()).tools.map(tool => tool.name)).toEqual([toolName]);
+          await expect(relay.client.callTool({ name: toolName, arguments: {} })).resolves.toMatchObject({
+            content: [{ type: 'text', text: `${name} verification record` }],
+          });
+        } finally { await relay.client.close(); }
+      }
       for (const { name, toolName, projectKey } of projects) {
         const projectContext = { projectRef: { serverId: detachedFixture.serverId, projectKey } };
         const localInputId = randomUUID();
@@ -450,32 +505,29 @@ describe('Team setup F: every launcher captures Session defaults', () => {
           expect(await observe(runId, localInputId)).toMatchObject({ ok: true, result: { run: { inputTurns: {
             last: { state: 'completed', inputIds: [localInputId] },
           } } } });
-          const invocation = await waitForFakeClaudeInvocation(native.logPath, row => row.mode === 'sdk'
-            && row.cwd === machine.workspaceDir && !seenNative.has(row.invocationId));
-          seenNative.add(invocation.invocationId);
-          const advertised = invocation.mergedMcpServers ?? {};
-          expect(Object.keys(advertised).filter(key => projects.some(project => project.name === key))).toEqual([name]);
-          const config = advertised[name];
-          if (!isRecord(config) || typeof config.command !== 'string' || !Array.isArray(config.args) || !isRecord(config.env)) {
-            throw new Error('Expected the Agent-advertised MCP stdio relay');
-          }
-          const relay = await connectStdioMcp({ command: config.command, args: config.args.map(String),
-            cwd: machine.workspaceDir, env: Object.fromEntries(Object.entries(config.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
-          try {
-            expect((await relay.client.listTools()).tools.map(tool => tool.name)).toEqual([toolName]);
-            await expect(relay.client.callTool({ name: toolName, arguments: {} })).resolves.toMatchObject({
-              content: [{ type: 'text', text: `${name} verification record` }],
-            });
-          } finally { await relay.client.close(); }
+          await expectProjectToolOnNativeOpen(name, toolName);
           const warmInput = randomUUID();
-          expect(await requester.executeAsPerson('execution.run.send', { sessionId: null, runId,
-            message: 'Read the retained Project again.', delivery: 'prompt', localInputId: warmInput }, context())).toMatchObject({ ok: true });
-          expect(await observe(runId, warmInput)).toMatchObject({ ok: true, result: { run: { inputTurns: {
-            last: { state: 'completed', inputIds: [warmInput] },
-          } } } });
+          await requester.withPersonActionClient(async execute => {
+            detachedFixture.takeRequestObservations();
+            expect(await execute('execution.run.send', { sessionId: null, runId,
+              message: 'Read the retained Project again.', delivery: 'prompt', localInputId: warmInput }, context())).toMatchObject({ ok: true });
+            expect(await execute('execution.run.get', { sessionId: null, runId, waitForInputId: warmInput }, context()))
+              .toMatchObject({ ok: true, result: { run: { inputTurns: { last: { state: 'completed', inputIds: [warmInput] } } } } });
+            expect(detachedFixture.takeRequestObservations().filter(({ path }) => path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
+              || path.startsWith(`${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}/`))).toEqual([]);
+          });
           const warmInvocations = (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'invocation'
             && event.mode === 'sdk' && event.cwd === machine.workspaceDir && !seenNative.has(event.invocationId));
           expect(warmInvocations).toEqual([]);
+
+          expect(await stop(runId)).toMatchObject({ ok: true });
+          const reopenedInput = randomUUID();
+          expect(await requester.executeAsPerson('execution.run.send', { sessionId: null, runId, resume: true,
+            message: 'Read the Project records after reopening.', delivery: 'prompt', localInputId: reopenedInput }, context())).toMatchObject({ ok: true });
+          expect(await observe(runId, reopenedInput)).toMatchObject({ ok: true, result: { run: { runId, inputTurns: {
+            last: { state: 'completed', inputIds: [reopenedInput] },
+          } } } });
+          await expectProjectToolOnNativeOpen(name, toolName);
         } finally { await stop(runId); }
       }
     }, 0);

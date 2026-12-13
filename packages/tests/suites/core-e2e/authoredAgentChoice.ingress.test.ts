@@ -70,6 +70,15 @@ describe('Authored choices in signed Session and Run ingress', () => {
     return session.id;
   }
 
+  async function completeNativeTurn(sessionId: string, prompt: string) {
+    const execute = await fixture.resolveSessionControlExecute(author, machine);
+    expect(await execute('session.message.send', { sessionId, message: prompt, reply: 'none' }))
+      .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt));
+    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId)).latestTurnStatus === 'completed',
+      { context: 'the signed Session completes its native turn', intervalMs: 1_000 });
+  }
+
   async function savePreset(permission: 'read-only' | 'default', name: string) {
     const presetId = randomUUID();
     const now = Date.now();
@@ -106,13 +115,7 @@ describe('Authored choices in signed Session and Run ingress', () => {
     }));
     if (parent.type !== 'success') throw new Error(`Review parent settled ${parent.type}`);
     const { sessionId } = parent;
-    const execute = await fixture.resolveSessionControlExecute(author, machine);
-    const prompt = `Collect the facts for Review ${sessionId}.`;
-    expect(await execute('session.message.send', { sessionId, message: prompt, reply: 'none' }))
-      .toMatchObject({ ok: true, result: { status: 'accepted' } });
-    await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt));
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId)).latestTurnStatus === 'completed',
-      { context: 'the Review parent completes a native turn', intervalMs: 1_000 });
+    await completeNativeTurn(sessionId, `Collect the facts for Review ${sessionId}.`);
     const ui = await connectUiPersonActionClient({ ...fixture.personActionConnection, accountSecret: author.auth.accountSigningSeed });
     try { await runReview(ui.executeConfirmed, sessionId, presetId); }
     finally { await ui.close(); }
@@ -193,6 +196,7 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await fixture.assertKnownGoodMachineControl(author, machine);
     const sessionId = await startSession({ roleId });
     expect(readSessionRoleIdV1(await author.readSessionMetadata(sessionId))).toBe(roleId);
+    await completeNativeTurn(sessionId, 'Use the saved Release implementation Role to review the findings.');
   });
 
   it.fails('seeds Work visibility on the real daemon birth and keeps the later person choice (F2, PC-SPINE U1 and U10)', async () => {
@@ -216,11 +220,7 @@ describe('Authored choices in signed Session and Run ingress', () => {
 
   it.fails('switches an ordinary live Session to the selected saved Role (F3, PC-SPINE U1)', async () => {
     const sessionId = await startSession({ roleId: 'builder' });
-    const execute = await fixture.resolveSessionControlExecute(author, machine);
-    expect(await execute('session.message.send', { sessionId, message: 'Confirm the Builder Session is ready.', reply: 'none' }))
-      .toMatchObject({ ok: true, result: { status: 'accepted' } });
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, author.auth.token, sessionId)).latestTurnStatus === 'completed',
-      { context: 'the original Builder completes a native turn', intervalMs: 1_000 });
+    await completeNativeTurn(sessionId, 'Confirm the Builder Session is ready.');
     expect(await runPersonAction('session.role.set', { sessionId, roleId }, { defaultSessionId: sessionId })).toMatchObject({ updated: true });
     await waitFor(async () => readSessionRoleIdV1(await author.readSessionMetadata(sessionId)) === roleId,
       { context: 'the saved Role switch is visible from Home', intervalMs: 1_000 });
@@ -251,7 +251,7 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await startReview(id);
   });
 
-  it.fails('uses one saved Preset in CLI, Action and Run ingress without reopening it on launch (F7 and F17, PC-SPINE U1 and U5)', async () => {
+  it.fails('uses one saved Preset in CLI, Action and Run ingress without reopening it in a native turn (F1, F7 and F17, PC-SPINE U1 and U5)', async () => {
     const profile = await savePreset('read-only', 'Release implementation');
     const presetId = profile.id;
     const read = 'session_presets.read' as ActionId;
@@ -272,6 +272,8 @@ describe('Authored choices in signed Session and Run ingress', () => {
         machineId: machine.target.machineId, permissionMode: 'read-only',
       });
     }
+    await completeNativeTurn(sessionId, 'Review the release evidence using the admitted Preset.');
+    expect(presetReads()).toEqual([]);
     const result = await author.executeAsPerson('execution.run.start', { sessionId, presetId, intent: 'agent',
       backendTarget: target, instructions: 'Inspect the release evidence and report ready.', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true,

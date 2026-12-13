@@ -17,7 +17,9 @@ import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivate
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema,
   PROVIDER_BROKER_OPEN_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
@@ -27,13 +29,15 @@ import { readSessionTeamCredentialResourceCatalog } from '../../../../apps/cli/s
 import { MUSE_MSP_PLAYBACK_SCRIPT, readMuseLoginRecording } from '../../../plugins/muse/src/agent/testkit/mspProcess';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
 
-async function exerciseTeamCredentialJourney(journey: 'broker-limit' | 'direct' | 'preset' | 'crew') {
-  const useSavedPreset = journey === 'preset' || journey === 'crew';
+async function exerciseTeamCredentialJourney(journey: 'broker-limit' | 'direct' | 'preset' | 'crew' | 'crew-row' | 'project-source') {
+  const projectSource = journey === 'project-source';
+  const crewRow = journey === 'crew-row';
+  const useSavedPreset = journey === 'preset' || journey === 'crew' || projectSource;
   const dbProvider = journey === 'broker-limit' ? 'postgres' : 'sqlite';
   const testDir = createRunDirs({ runLabel: 'team-credential-limit' }).testDir(randomUUID());
   const nativeDir = join(testDir, 'native');
@@ -50,13 +54,13 @@ process.env.MUSE_TEST_SCHEMA = '{}';
 ${MUSE_MSP_PLAYBACK_SCRIPT}
 `, { mode: 0o755 });
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: 'credential-limit',
-    captureEnvironmentKeys: [], logFullStdin: true });
+    captureEnvironmentKeys: [], logFullStdin: true, captureStartupInstructions: crewRow });
   const fixtureDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
   const postgres = dbProvider === 'postgres' && !fixtureDatabaseUrl ? await startDatabaseWorkbenchPostgres() : undefined;
   let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
   try {
     fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
-      observeActionRequests: useSavedPreset, advertiseRequestObservationEndpoint: useSavedPreset, serverEnv: {
+      observeActionRequests: useSavedPreset || crewRow, advertiseRequestObservationEndpoint: useSavedPreset || crewRow, serverEnv: {
       ...(dbProvider === 'postgres' ? { DATABASE_URL: fixtureDatabaseUrl ?? postgres?.homeDatabaseUrl } : {}),
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     } });
@@ -148,6 +152,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     };
     let presetStart: { executionTarget: typeof worker.target; directory: typeof spawnInput.directory;
       terminal: typeof spawnInput.terminal; presetId: string } | undefined;
+    let projectContext: { sourceRef: { serverId: string; sourceId: string } } | undefined;
     let savedPreset: unknown;
     const readPreset = 'session_presets.read' as ActionId;
     if (useSavedPreset) {
@@ -155,16 +160,42 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
       if (!declaration) throw new Error('The loaded provider does not declare the selected connected account purpose');
       const presetId = randomUUID();
       const now = Date.now();
-      const result = await act(member, 'session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
-        v: 3, id: presetId, name: 'Team review account', createdAt: now, updatedAt: now,
-        preferredAgentTargetKey: model.application.agentTargetKey,
-        preferredModelSelection: spawnInput.modelSelection,
-        connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
-          choice: { account: 'team', resourceId } }],
-      } });
+      const presetAuthor = projectSource ? owner : member;
+      const teamOwner = { kind: 'team', teamId } as const;
+      const result = await act(presetAuthor, 'session_presets.create' as ActionId, {
+        ...(projectSource ? { owner: teamOwner } : {}),
+        expectedRevision: 'absent',
+        profile: {
+          v: 3, id: presetId, name: 'Team review account', createdAt: now, updatedAt: now,
+          preferredAgentTargetKey: model.application.agentTargetKey,
+          preferredModelSelection: spawnInput.modelSelection,
+          connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
+            choice: { account: 'team', resourceId } }],
+        },
+      });
       expect(result).toMatchObject({ status: 'updated', id: presetId });
       savedPreset = await act(member, readPreset, { id: presetId });
       presetStart = { executionTarget: worker.target, directory: spawnInput.directory, terminal: spawnInput.terminal, presetId };
+      if (projectSource) {
+        const creator = await fixture.createAccount('credential-project-creator');
+        const creatorId = await fetchAccountId(fixture.server.baseUrl, creator.credentials.token);
+        await act(owner, 'teams.members.add', { v: 1, teamId, accountId: creatorId, role: 'admin', historyAccess: 'all_existing' });
+        const created = ProjectSourcesReadOutputV1Schema.parse(await act(creator, 'projects.sources.create', {
+          serverId: fixture.serverId, requestKey: randomUUID(), name: 'Team release checkout', owner: teamOwner,
+        }));
+        if (!created.ok) throw new Error(`Team Project Source creation refused: ${created.error}`);
+        const sourceId = created.source.id;
+        const updated = ProjectSourcesReadOutputV1Schema.parse(await act(creator, 'projects.sources.update', {
+          serverId: fixture.serverId, sourceId, expectedRevision: created.source.revision,
+          patch: { sessionDefaults: { expectedRevision: 'absent', defaults: { startAsPresetId: presetId } } },
+        }));
+        expect(updated).toMatchObject({ ok: true, sessionDefaults: { defaults: { startAsPresetId: presetId } } });
+        expect(await act(owner, 'home.accounts.delete', { accountId: creatorId })).toMatchObject({ status: 'deleted' });
+        projectContext = { sourceRef: { serverId: fixture.serverId, sourceId } };
+        expect(await act(member, 'projects.sources.read', projectContext.sourceRef)).toMatchObject({
+          ok: true, source: { id: sourceId, owner: teamOwner }, sessionDefaults: { defaults: { startAsPresetId: presetId } },
+        });
+      }
     }
     if (journey === 'crew') {
       if (!presetStart) throw new Error('The saved Team credential Preset was not opened');
@@ -205,7 +236,43 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
       expect(await act(member, readPreset, { id: presetStart.presetId })).toEqual(savedPreset);
       return;
     }
-    const start = await member.executeAsPerson('session.spawn_new', presetStart ?? spawnInput);
+    const savedStart = projectContext ? {
+      executionTarget: worker.target, directory: spawnInput.directory, terminal: spawnInput.terminal, projectContext,
+    } : presetStart;
+    const rowInstructions = 'Verify the signed provenance of the release evidence.';
+    const activeFixture = fixture;
+    async function startCrewRow() {
+      const declaration = resolveManagedProviderBrokerPurpose({ registry, application: model.application, service });
+      if (!declaration) throw new Error('The model application does not declare its Team account purpose');
+      const builder = {
+        rowId: 'release-evidence-builder', as: 'session', label: 'Release evidence', job: 'Read the release metadata',
+        instructions: rowInstructions,
+        setup: { kind: 'custom', setup: {
+          preferredAgentTargetKey: model.application.agentTargetKey,
+          preferredModelSelection: spawnInput.modelSelection,
+          defaultPermissionModeByTargetKey: { [model.application.agentTargetKey]: 'read-only' },
+          capabilitySelection: spawnInput.capabilitySelection,
+          connectedAccounts: [{ purpose: { consumer: model.application.implementationIdentity, purpose: declaration.purpose },
+            choice: { account: 'team', resourceId } }],
+        } },
+      };
+      const check = { rowId: 'release-evidence-check', as: 'subagent', parentRowId: builder.rowId,
+        label: 'Check the evidence', job: 'Compare the evidence with the signed result' };
+      const lead = { rowId: 'release-evidence-lead', as: 'session', roleId: 'orchestrator', job: 'Coordinate the release' };
+      const crew = { name: 'Release evidence Crew', lead, members: [builder, check] };
+      const created = await act(member, 'crews.create' as ActionId, { crew });
+      if (!isRecord(created) || typeof created.crewId !== 'string') throw new Error('Crew creation omitted its identity');
+      expect(await act(member, 'crews.get' as ActionId, { crewId: created.crewId })).toMatchObject({ crew });
+      const started = SessionSpawnNewActionResultV1Schema.parse(await act(member, 'session.spawn_new', {
+        executionTarget: worker.target, directory: spawnInput.directory, terminal: spawnInput.terminal, crewId: created.crewId,
+      }));
+      if (started.type !== 'success') throw new Error(`The Crew lead settled ${started.type}`);
+      activeFixture.takeRequestObservations();
+      return activeFixture.executeSessionMcpAction(member, { sessionId: started.sessionId, logPath: agent.logPath },
+        'session.spawn_new', { crewRowId: builder.rowId });
+    }
+    if (projectContext) fixture.takeRequestObservations();
+    const start = crewRow ? await startCrewRow() : await member.executeAsPerson('session.spawn_new', savedStart ?? spawnInput);
     if (!start.ok) {
       const refusal = SessionSpawnNewActionResultV1Schema.safeParse(start.details).data;
       const codes = refusal?.type === 'error'
@@ -215,6 +282,12 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const spawned = SessionSpawnNewActionResultV1Schema.parse(start.result);
     expect(spawned.type).toBe('success');
     if (spawned.type !== 'success') throw new Error('The real Team-model Session failed to start');
+    if (projectContext || crewRow) {
+      const observed = fixture.takeRequestObservations();
+      expect(observed.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toHaveLength(1);
+      expect(observed.filter(({ method, path }) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+        && (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')))).toEqual([]);
+    }
     const post = async (token: string, path: string, body: unknown) => {
       const response = await fetchJson<unknown>(`${fixture!.server.baseUrl}${path}`, { method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -227,21 +300,48 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
     const opened = ProviderBrokerOpenResponseV1Schema.parse(await post(member.credentials.token, PROVIDER_BROKER_OPEN_HTTP_PATH_V1, openRequest));
     expect(opened.ok, 'The same real broker fixture must admit before its refusal counts').toBe(true);
     if (!opened.ok) throw new Error(`Broker open refused (${opened.reasonCode})`);
-    if (presetStart) {
-      await act(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
+    if (crewRow) {
+      const metadata = await member.readSessionMetadata(spawned.sessionId);
+      expect(readSessionCreationCorrespondence(metadata)?.recipe).toMatchObject({
+        modelSelection: { ref: spawnInput.modelSelection.ref }, requestedPermissionMode: 'read-only',
+        capabilitySelection: spawnInput.capabilitySelection,
+      });
+      const crewPrompt = 'Read the signed release notes using the saved Crew row setup.';
+      expect(await executeMember('session.message.send', { sessionId: spawned.sessionId, message: crewPrompt, reply: 'none' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(crewPrompt), { invocationId: 'credential-limit' });
+      expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'startup_instructions'))
+        .toContainEqual(expect.objectContaining({ text: expect.stringContaining(rowInstructions) }));
+      return;
+    }
+    if (presetStart && savedStart) {
+      if (projectContext) {
+        const currentResource = TeamCredentialResourceSummaryV1Schema.parse(await act(owner, 'teams.credentials.get', { resourceId }));
+        await act(owner, 'teams.credentials.update', { resourceId, expectedRevision: currentResource.revision,
+          replacement: { allMembersAllowedRoutes: null } });
+      } else {
+        await act(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
+      }
       fixture.takeRequestObservations();
-      expect(await member.executeAsPerson('session.spawn_new', presetStart)).toMatchObject({
+      expect(await member.executeAsPerson('session.spawn_new', savedStart)).toMatchObject({
         ok: false, errorCode: 'session_team_credential_binding_rejected', details: { reason: 'access_removed' },
       });
       expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
         .toEqual([]);
-      const own = await member.executeAsPerson('session.spawn_new', { ...presetStart,
+      const own = await member.executeAsPerson('session.spawn_new', { ...savedStart,
         connectedServices: spawnInput.connectedServices, modelSelection: null });
       if (!own.ok) throw new Error(`The member's one-start override refused: ${own.errorCode}`);
       expect(SessionSpawnNewActionResultV1Schema.parse(own.result)).toMatchObject({ type: 'success' });
-      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
-        .toHaveLength(1);
+      const observed = fixture.takeRequestObservations();
+      expect(observed.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toHaveLength(1);
+      expect(observed.filter(({ method, path }) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+        && (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')))).toEqual([]);
       expect(await act(member, readPreset, { id: presetStart.presetId })).toEqual(savedPreset);
+      if (projectContext) {
+        expect(await act(member, 'projects.sources.read', projectContext.sourceRef)).toMatchObject({
+          ok: true, sessionDefaults: { defaults: { startAsPresetId: presetStart.presetId } },
+        });
+      }
       return;
     }
     const admit = async () => ProviderBrokerRequestAdmissionResponseV1Schema.parse(await post(owner.credentials.token,
@@ -276,3 +376,9 @@ it.fails('refuses a withdrawn Preset credential before birth and leaves the save
 
 it.fails('refuses a Crew lead without the selected credential and leaves unrelated member starts available (Presets and Crews F16, PC-SPINE U1/U5, Presets and Crews U3, PC-TEAM U3)',
   () => exerciseTeamCredentialJourney('crew'), 0);
+
+it.fails('reopens a Team Project after its creator retires and withdraws only the saved credential grant (Team F3, PC-TEAM U2/U3 and PC-SPINE U1/U5)',
+  () => exerciseTeamCredentialJourney('project-source'), 0);
+
+it.fails('reopens a role-less Crew row and launches its saved model, permission and Team credential (Presets and Crews F5, U3 and PC-TEAM U3)',
+  () => exerciseTeamCredentialJourney('crew-row'), 0);
