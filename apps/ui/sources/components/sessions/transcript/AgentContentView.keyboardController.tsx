@@ -12,11 +12,12 @@ interface AgentContentViewProps {
     input?: React.ReactNode | null;
     content?: React.ReactNode | null;
     placeholder?: React.ReactNode | null;
+    corner?: React.ReactNode;
     /** Space kept under the composer (a Session's bottom gap), painted with the content's own surface. */
     bottomInsetPx?: number;
 }
 
-export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ input, content, placeholder, bottomInsetPx = 0 }) => {
+export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ input, content, placeholder, corner, bottomInsetPx = 0 }) => {
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const bottomChromeHeight = useSessionCockpitComposerBottomChromeHeight();
@@ -82,6 +83,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
                     {placeholder}
                 </ScrollView>
             ) : null}
+            {corner}
         </ComposerKeyboardScaffold>
         </View>
     );

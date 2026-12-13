@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { ComposerKeyboardFloatingInset, useComposerKeyboardLayoutContext } from '@/components/sessions/keyboardAvoidance';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -22,18 +23,18 @@ export function StarAskCorner(
   props: Readonly<{ children: React.ReactNode }>,
 ): React.ReactElement {
   const insets = useChromeSafeAreaInsets();
+  const composerLayout = useComposerKeyboardLayoutContext();
   const phone = useDeviceType() === 'phone';
   const inset = phone ? PHONE_INSET_PX : CORNER_INSET_PX;
   return (
-    <View
-      pointerEvents="box-none"
+    <ComposerKeyboardFloatingInset
+      baseBottom={inset + (composerLayout ? 0 : insets.bottom)}
       testID="star-ask-corner"
       style={[
         styles.lane,
         {
           left: insets.left + inset,
           right: insets.right + inset,
-          bottom: insets.bottom + inset,
         },
       ]}
     >
@@ -43,7 +44,7 @@ export function StarAskCorner(
       >
         {props.children}
       </View>
-    </View>
+    </ComposerKeyboardFloatingInset>
   );
 }
 

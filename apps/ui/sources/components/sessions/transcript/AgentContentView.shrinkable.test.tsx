@@ -28,6 +28,30 @@ vi.mock('./useKeyboardDismissOnTap', () => ({
 }));
 
 describe('AgentContentView (shrinkable layout)', () => {
+    it('places the Session ask inside the transcript body above the composer and bottom dock', async () => {
+        const { View } = await import('react-native');
+        const { SessionViewLayout } = await import('../shell/view/SessionViewLayout');
+        const { StarAskCorner } = await import('../shell/view/StarAskCorner');
+        const screen = await renderScreen(
+            <SessionViewLayout
+                content={<Content />}
+                input={<Composer />}
+                placeholder={null}
+                isLandscape={false}
+                deviceType="phone"
+                onBackPress={() => {}}
+                corner={(
+                    <StarAskCorner>
+                        <View testID="star-ask-action" />
+                    </StarAskCorner>
+                )}
+            />,
+        );
+
+        const transcriptBodies = screen.tree.root.findAllByProps({ testID: 'agent-content-scroll-region' });
+        expect(transcriptBodies.some((body) => body.findAllByProps({ testID: 'star-ask-action' }).length > 0)).toBe(true);
+    });
+
     it('keeps the content region shrinkable so the composer can remain visible in split panes', async () => {
         const { AgentContentView } = await import('./AgentContentView');
 

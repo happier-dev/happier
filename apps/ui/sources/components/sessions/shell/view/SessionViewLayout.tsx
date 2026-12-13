@@ -70,9 +70,9 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
                         content={props.content}
                         input={props.input}
                         placeholder={props.placeholder}
+                        corner={props.corner}
                         bottomInsetPx={contentPaddingBottom}
                     />
-                    {props.corner}
                 </View>
                 {props.companion}
             </View>
