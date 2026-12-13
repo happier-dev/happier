@@ -4,18 +4,25 @@ import cors from '@fastify/cors';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -1021,6 +1028,79 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await ingest(f)).statusCode).toBe(200);
     });
 
+    it('lists readable Artifacts after a hosted Environment changes to Account-encrypted content', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const { accountId } = await createRotatedE2eeAccount();
+        await db.account.update({ where: { id: accountId }, data: { plan: 'pro' } });
+        const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}`,
+            'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+        const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+            serverId, requestKey: randomUUID(), name: 'Hosted analytics', audience: [],
+            repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'Synthetic Git',
+                baseUrl: 'https://forge.example.invalid' }, repository: { nameWithOwner: 'test/analytics',
+                cloneUrl: 'https://forge.example.invalid/test/analytics.git', visibility: 'private' }, protocol: 'https' },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const created = await app.inject({ method: 'POST', url: '/v1/deployments/environments', headers,
+            payload: { serverId, requestKey: randomUUID(), projectSourceId: source.source.id, controllerMachineId: null,
+                purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', name: 'Production',
+                definition: { from: 'repository', ref: 'main' } } });
+        expect(created.statusCode, created.body).toBe(200);
+        const { environmentId } = created.json();
+        const initial = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+        const list = () => app.inject({ method: 'GET', url: '/v1/artifacts?includeBody=true', headers });
+        const before = await list();
+        expect(before.statusCode, before.body).toBe(200);
+        expect(before.json()).toMatchObject([{ id: initial.contentArtifactId, encryptionMode: 'plain', body: expect.any(String) }]);
+
+        const id = randomUUID();
+        const eventsPublicKey = `pub_${randomUUID()}`;
+        const dataKey = tweetnacl.randomBytes(32);
+        const content = { name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' },
+            bindings: [], telemetry: { events: true }, eventsPublicKey };
+        const encode = async (value: unknown) => Buffer.from(await sealSessionDataKeyBundleV0(value, dataKey)).toString('base64');
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
+        if (!recipient) throw new Error('Expected the current Account Artifact recipient');
+        const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+            purpose: 'artifact', dataKey, randomBytes: tweetnacl.randomBytes });
+        const encrypted = {
+            header: await encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }),
+            body: await encode({ body: JSON.stringify(content) }),
+            dataEncryptionKey: envelope.encryptedDataKey,
+        };
+        const artifact = await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+            payload: { id, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, ...encrypted,
+                expectedOwnerContentPublicKeyFingerprint: recipient.bindingFingerprint } });
+        expect(artifact.statusCode, artifact.body).toBe(200);
+        const { headerVersion, bodyVersion } = artifact.json();
+        const rebound = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environmentId}/bindings`, headers,
+            payload: { serverId, environmentId, expectedRevision: initial.revision, contentArtifactId: id,
+                contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion, telemetryMachineId: null,
+                telemetryCapabilities: { events: true }, eventsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex'),
+                grants: [], referencedSavedSecretRevisions: [] } });
+        expect(rebound.statusCode, rebound.body).toBe(200);
+
+        const after = await list();
+        expect(after.statusCode, after.body).toBe(200);
+        expect(after.json()).toHaveLength(2);
+        expect(after.json()).toContainEqual(expect.objectContaining({ id, encryptionMode: 'e2ee', ...encrypted }));
+        const retained = after.json().find((item: { id: string }) => item.id === initial.contentArtifactId);
+        expect(ArtifactHttpLockedListItemV1Schema.parse(retained)).toMatchObject({
+            id: initial.contentArtifactId, access: 'owner', availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+        });
+        expect(retained).not.toHaveProperty('header');
+        expect(retained).not.toHaveProperty('body');
+        expect(retained).not.toHaveProperty('dataEncryptionKey');
+
+        const headersOnly = await app.inject({ method: 'GET', url: '/v1/artifacts', headers });
+        expect(headersOnly.statusCode, headersOnly.body).toBe(200);
+        expect(headersOnly.json()).toContainEqual(retained);
+        expect(headersOnly.json()).toContainEqual(expect.objectContaining({ id, header: encrypted.header }));
+    });
+
     it('sets up and disables Product events from an authenticated collectorless Environment', async () => {
         await start();
         registerDeploymentRoutes(app);
@@ -1065,9 +1145,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     });
 
     it('commits sealed Product events content to the exact encrypted Environment Artifact', async () => {
-        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
-        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
         await start();
         registerDeploymentRoutes(app);
         const keys = tweetnacl.box.keyPair();

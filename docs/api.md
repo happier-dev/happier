@@ -3244,7 +3244,9 @@ Artifact bytes and grants. See the
   `includeBody=true` additionally returns the stored `body` for that same authorized
   batch. The Artifact access and Account-mode
   owner applies the same content checks as an exact read; E2EE bodies remain
-  opaque until the client opens them. Workflow library counts use these opened
+  opaque until the client opens them. An owned row whose content Home cannot
+  serve keeps its inventory position as a locked row containing only metadata.
+  Home continues the page with the other admitted rows. Workflow library counts use these opened
   bodies, not persisted count metadata or per-row requests. Omitting the option
   retains the header-only response. This is not a released availability claim.
 - `POST /v1/artifacts/read` is the 0.3 development selected-detail read. Its

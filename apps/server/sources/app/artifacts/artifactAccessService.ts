@@ -977,38 +977,25 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 && !row.kind?.startsWith(`v1:${input.kind}:`)) continue;
             const access = resolveArtifactAccessFromFacts(row, input.actorAccountId);
             if (!access) continue;
-            const decodedKind = decodeArtifactKindV1(row.kind);
-            const locked = (): ArtifactLockedListItemForCaller => ({ id: row.id,
-                kind: decodedKind.kind, kindHint: decodedKind.kindHint, ownerAccountId: access.ownerAccountId,
-                access: access.level, ...(access.encryptionMode === null ? {} : { encryptionMode: access.encryptionMode }),
-                ownerDisplayName: resolveAccountDisplayLabelV1(row.account),
-                sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantFacts(row), input.actorAccountId),
-                availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
-                headerVersion: row.headerVersion, bodyVersion: row.bodyVersion, seq: row.seq,
-                createdAt: row.createdAt, updatedAt: row.updatedAt,
-                publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
-            const read = projectArtifactAdmittedHeader(row, input.actorAccountId);
-            if (!read.ok) {
-                if (input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
-                    result.push(locked());
-                    if (result.length === input.limit) return result;
-                    continue;
-                }
-                if (access.level === "owner") throw new Error("Artifact content is unavailable");
-                continue;
+            const read = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, access);
+            const content = !read.ok ? read : input.includeBody && !input.unclassified
+                ? projectArtifactBody(read.artifact, row) : projectArtifactRevisionMetadata(read.artifact, row);
+            if (content.ok) {
+                result.push({ ...content.artifact,
+                    publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
+            } else if (access.level === 'owner' || input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
+                // An unavailable owned document still occupies its inventory position.
+                const decodedKind = decodeArtifactKindV1(row.kind);
+                result.push({ id: row.id,
+                    kind: decodedKind.kind, kindHint: decodedKind.kindHint, ownerAccountId: access.ownerAccountId,
+                    access: access.level, ...(access.encryptionMode === null ? {} : { encryptionMode: access.encryptionMode }),
+                    ownerDisplayName: resolveAccountDisplayLabelV1(row.account),
+                    sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantFacts(row), input.actorAccountId),
+                    availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+                    headerVersion: row.headerVersion, bodyVersion: row.bodyVersion, seq: row.seq,
+                    createdAt: row.createdAt, updatedAt: row.updatedAt,
+                    publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
             }
-            const content = input.includeBody && !input.unclassified ? projectArtifactBody(read.artifact, row) : projectArtifactRevisionMetadata(read.artifact, row);
-            if (!content.ok) {
-                if (input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
-                    result.push(locked());
-                    if (result.length === input.limit) return result;
-                    continue;
-                }
-                if (access.level === "owner") throw new Error("Artifact content is unavailable");
-                continue;
-            }
-            result.push({ ...content.artifact,
-                publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
             if (result.length === input.limit) return result;
         }
         if (rows.length < input.limit) break;
