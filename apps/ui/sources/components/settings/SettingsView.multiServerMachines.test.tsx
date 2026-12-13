@@ -83,7 +83,6 @@ vi.mock('@/hooks/session/useConnectTerminal', () => ({
 
 
 vi.mock('@/track', () => ({
-    trackPaywallButtonClicked: vi.fn(),
     trackWhatsNewClicked: vi.fn(),
 }));
 

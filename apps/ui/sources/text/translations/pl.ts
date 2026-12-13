@@ -16626,12 +16626,6 @@ settingsSession: {
     restartNow: "Uruchom ponownie",
   },
 
-  connectButton: {
-    authenticate: "Uwierzytelnij terminal",
-    authenticateWithUrlPaste: "Uwierzytelnij terminal poprzez wklejenie URL",
-    pasteAuthUrl: "Wklej URL uwierzytelnienia z terminala",
-  },
-
   updateBanner: {
     updateAvailable: "Dostępna aktualizacja",
     nativeUpdateAvailable: "Dostępna aktualizacja aplikacji",

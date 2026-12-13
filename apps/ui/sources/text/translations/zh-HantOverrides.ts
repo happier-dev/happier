@@ -13739,12 +13739,6 @@ settingsSession: {
         restartNow: '立即重新啟動',
     },
 
-    connectButton: {
-        authenticate: '驗證終端',
-        authenticateWithUrlPaste: '透過 URL 貼上驗證終端',
-        pasteAuthUrl: '貼上來自您終端的驗證 URL',
-    },
-
     updateBanner: {
         updateAvailable: '有可用更新',
         nativeUpdateAvailable: '應用程式更新可用',

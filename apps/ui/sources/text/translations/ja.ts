@@ -17075,12 +17075,6 @@ settingsSession: {
     restartNow: "今すぐ再起動",
   },
 
-  connectButton: {
-    authenticate: "ターミナルを認証",
-    authenticateWithUrlPaste: "URLペーストでターミナルを認証",
-    pasteAuthUrl: "ターミナルから認証URLを貼り付け",
-  },
-
   updateBanner: {
     updateAvailable: "アップデートが利用可能",
     nativeUpdateAvailable: "アプリのアップデートが利用可能",

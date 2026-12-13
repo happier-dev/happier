@@ -17012,12 +17012,6 @@ settingsSession: {
     restartNow: "Riavvia ora",
   },
 
-  connectButton: {
-    authenticate: "Autentica terminale",
-    authenticateWithUrlPaste: "Autentica terminale incollando URL",
-    pasteAuthUrl: "Incolla l'URL di autenticazione dal terminale",
-  },
-
   updateBanner: {
     updateAvailable: "Aggiornamento disponibile",
     nativeUpdateAvailable: "Aggiornamento app disponibile",

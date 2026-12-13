@@ -16668,12 +16668,6 @@ settingsSession: {
     restartNow: "Redémarrer",
   },
 
-  connectButton: {
-    authenticate: "Authentifier le terminal",
-    authenticateWithUrlPaste: "Authentifier le terminal en collant l’URL",
-    pasteAuthUrl: "Colle l’URL d’auth depuis ton terminal",
-  },
-
   updateBanner: {
     updateAvailable: "Mise à jour disponible",
     nativeUpdateAvailable: "Mise à jour de l’app disponible",

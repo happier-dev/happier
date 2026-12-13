@@ -113,7 +113,6 @@ vi.mock('@/sync/sync', () => ({
 }));
 
 vi.mock('@/track', () => ({
-    trackPaywallButtonClicked: vi.fn(),
     trackWhatsNewClicked: vi.fn(),
     trackReviewStoreShown: vi.fn(),
 }));

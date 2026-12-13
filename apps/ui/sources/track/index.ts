@@ -60,42 +60,8 @@ export function trackLogout() {
 /**
  * Core user interactions
  */
-export function trackConnectAttempt() {
-    tracking?.capture('connect_attempt');
-}
-
 export function trackMessageSent() {
     tracking?.capture('message_sent');
-}
-
-/**
- * Paywall events
- */
-export function trackPaywallButtonClicked() {
-    tracking?.capture('paywall_button_clicked');
-}
-
-export function trackPaywallPresented() {
-    tracking?.capture('paywall_presented');
-}
-
-export function trackPaywallPurchased() {
-    tracking?.capture('paywall_purchased');
-}
-
-export function trackPaywallCancelled() {
-    tracking?.capture('paywall_cancelled');
-}
-
-export function trackPaywallRestored() {
-    tracking?.capture('paywall_restored');
-}
-
-/** Paywall failures leave the device as a code; the SDK's message stays local. */
-export type PaywallErrorCode = 'not_initialized' | 'presentation_failed' | 'exception';
-
-export function trackPaywallError(code: PaywallErrorCode) {
-    tracking?.capture('paywall_error', { error_code: code });
 }
 
 /**

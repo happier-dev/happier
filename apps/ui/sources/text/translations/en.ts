@@ -19195,12 +19195,6 @@ const enSettingsLanguage = {
   restartNow: 'Restart now',
 };
 
-const enConnectButton = {
-  authenticate: 'Authenticate Terminal',
-  authenticateWithUrlPaste: 'Authenticate Terminal with URL paste',
-  pasteAuthUrl: 'Paste the auth URL from your terminal',
-};
-
 const enUpdateBanner = {
   updateAvailable: 'Update available',
   nativeUpdateAvailable: 'App Update Available',
@@ -27067,7 +27061,6 @@ export const en: TranslationStructure = {
   settingsVoice: enSettingsVoice,
   settingsAccount: enSettingsAccount,
   settingsLanguage: enSettingsLanguage,
-  connectButton: enConnectButton,
   updateBanner: enUpdateBanner,
   changelog: enChangelog,
   releaseNotes: enReleaseNotes,
@@ -27541,7 +27534,6 @@ type EnglishNamespaces10 = TranslationOverlay<
     readonly settingsVoice: typeof enSettingsVoice;
     readonly settingsAccount: typeof enSettingsAccount;
     readonly settingsLanguage: typeof enSettingsLanguage;
-    readonly connectButton: typeof enConnectButton;
     readonly updateBanner: typeof enUpdateBanner;
     readonly changelog: typeof enChangelog;
     readonly releaseNotes: typeof enReleaseNotes;

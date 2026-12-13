@@ -16299,12 +16299,6 @@ settingsSession: {
     restartNow: "立即重启",
   },
 
-  connectButton: {
-    authenticate: "认证终端",
-    authenticateWithUrlPaste: "通过 URL 粘贴认证终端",
-    pasteAuthUrl: "粘贴来自您终端的认证 URL",
-  },
-
   updateBanner: {
     updateAvailable: "有可用更新",
     nativeUpdateAvailable: "应用更新可用",
