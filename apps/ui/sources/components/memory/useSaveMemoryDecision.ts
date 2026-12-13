@@ -54,7 +54,7 @@ export function useSaveMemoryDecision(props: Readonly<{
   const [controller] = React.useState(() => new AbortController());
   React.useEffect(() => () => controller.abort(), [controller]);
   const [storedTargets, setTargets] = React.useState<readonly MemoryDecisionTarget[]>([]);
-  const [targetBinding, setTargetBinding] = React.useState<typeof binding>(undefined);
+  const [targetBinding, setTargetBinding] = React.useState<typeof binding>(null);
   const targets = targetBinding === binding && binding?.isCurrent() ? storedTargets : NO_TARGETS;
   const [targetStatus, setTargetStatus] = React.useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
   const [targetCoverage, setTargetCoverage] = React.useState<'complete' | 'partial'>('complete');

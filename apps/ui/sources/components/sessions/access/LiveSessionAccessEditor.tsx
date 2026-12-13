@@ -44,11 +44,14 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
         onOpenFullSurface={props.onOpenFullSurface} linkPath={buildScopedSessionRouteHref({sessionId:props.sessionId})} testID={props.testID}/>;
 }
 
+const RECHECKING = Object.freeze({ kind: 'resolving' } as const);
+
 /** Lazy composer host; exact Account resolution starts only when its popover mounts. */
 export function LiveSessionAccessEditor(props:Readonly<{target:SessionAddress;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
     const {displayBinding,resolution}=useServerCredentialAccountScopeDisplayBinding(props.target.serverId);
     if(!displayBinding){
-        return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.target.serverId} testIDPrefix="session-access-editor"/>;
+        // A bound Account whose lifetime is not yet shown is still being rechecked, so it reads as resolving.
+        return <UnboundSessionHomeScopeCard resolution={resolution.kind==='bound'?RECHECKING:resolution} serverId={props.target.serverId} testIDPrefix="session-access-editor"/>;
     }
     const {scope}=displayBinding;
     const editorKey = JSON.stringify([

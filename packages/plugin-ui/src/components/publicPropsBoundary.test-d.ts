@@ -366,6 +366,7 @@ type _AuthorSelectionTilesPropKeysAreCurated = Assert<IsEqual<keyof SelectionTil
   | 'minimumTileWidth'
   | 'subtitleLines'
   | 'descriptionPlacement'
+  | 'contentAlign'
   | 'renderOptionFooter'
   | 'renderOptionAccessory'
   | 'scroll'
