@@ -767,7 +767,7 @@ describe("pendingMessageService (shared sessions)", () => {
         } })).resolves.toBeNull();
     });
 
-    it.each(['permission_mode_not_granted', 'session_model_transition_apply_failed', 'team_credential_binding_not_current', 'session_team_credential_binding_rejected', 'provider_unavailable_before_acceptance'] as const)(
+    it.each(['permission_mode_not_granted', 'session_model_transition_apply_failed', 'team_credential_binding_not_current', 'session_team_credential_binding_rejected', 'provider_unavailable_before_acceptance', 'attachment_unavailable'] as const)(
         'settles an encrypted shared editor input refused before dispatch (%s) and delivers the following input', async refusal => {
         const ownerKey = tweetnacl.box.keyPair();
         const editorKey = tweetnacl.box.keyPair();
@@ -786,7 +786,7 @@ describe("pendingMessageService (shared sessions)", () => {
             await getSocketHandler(serverSocket, event)(input, (value: unknown) => { response = value; });
             return response;
         } });
-        const senderHeaders = { 'x-test-user-id': editor.id, 'x-test-auth-token-kind': 'terminal' };
+        const senderHeaders = { 'x-test-user-id': editor.id };
         const encryptionKey = new Uint8Array(32).fill(3);
         await db.session.update({ where: { id: session.id }, data: { metadataLayoutVersion: 1,
             ownerMetadata: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
@@ -916,7 +916,15 @@ describe("pendingMessageService (shared sessions)", () => {
                     expect((await queue.waitForMessagesAndGetAsString()).message.localId).toBe(refused);
                     return;
                 }
-                if (refusal === 'session_model_transition_apply_failed' || refusal === 'team_credential_binding_not_current' || refusal === 'session_team_credential_binding_rejected') {
+                if (refusal === 'attachment_unavailable') {
+                    const rejected = (await queue.waitForMessagesAndGetAsString()).message;
+                    expect(rejected.localId).toBe(refused);
+                    client.markPendingProviderInputDispatched([refused]);
+                    outcomes.observeProviderInputOutcome({ type: 'input-rejected', localInputId: refused,
+                        userMessageSeq: rejected.userMessageSeq ?? null, retryable: false,
+                        diagnostic: { code: 'browser_media_unavailable', severity: 'error' },
+                    });
+                } else if (refusal === 'session_model_transition_apply_failed' || refusal === 'team_credential_binding_not_current' || refusal === 'session_team_credential_binding_rejected') {
                     expect((await queue.waitForMessagesAndGetAsString()).message.localId).toBe(refused);
                     if (refusal === 'team_credential_binding_not_current') client.markPendingProviderInputDispatched([refused]);
                     await client.observeProviderInputSettlement({
@@ -939,7 +947,16 @@ describe("pendingMessageService (shared sessions)", () => {
                 } } as const, idOrPrefix: session.id };
                 const result = await runWithServerHttpBaseUrl('https://permission-home.example.test', () =>
                     waitForSessionInputResult({ ...sender, localId: refused, observeReply: true, timeoutMs: 1000 }));
-                expect(result, JSON.stringify(senderReads)).toEqual({ ok: false, code: refusal });
+                if (refusal === 'attachment_unavailable') {
+                    expect(result, JSON.stringify(senderReads)).toMatchObject({ ok: true, result: { kind: 'fulfilled', outcome: {
+                        kind: 'failed', runtimeIssueV1: { code: 'browser_media_unavailable', failureCause: { retryable: false } },
+                    } } });
+                    const delivery = await runWithServerHttpBaseUrl('https://permission-home.example.test', () =>
+                        waitForSessionInputResult({ ...sender, localId: refused, observeReply: false, timeoutMs: 1000 }));
+                    expect(delivery).toEqual({ ok: false, code: refusal });
+                } else {
+                    expect(result, JSON.stringify(senderReads)).toEqual({ ok: false, code: refusal });
+                }
                 await expect(client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ localId: allowed });
                 expect(queue.size()).toBe(1);
                 expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: { text: allowed, localId: allowed } });

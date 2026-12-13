@@ -708,7 +708,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       let terminalReply = await readTerminalReply();
       // Read custody after reply progress so a concurrent pre-provider refusal
       // cannot be observed as a generic failed reply before its discard reason.
-      const deliveryStatus = await readPromptDeliveryStatus(params);
+      let deliveryStatus = await readPromptDeliveryStatus(params);
       params.signal?.throwIfAborted();
       // Home commits the refusal and the blocked state together. Read the
       // exact original after Pending so a newer blocked state cannot hide it.
@@ -723,10 +723,21 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
       params.signal?.throwIfAborted();
-      if (materialized?.inputDeliveryIssue) {
-        return { kind: 'blocked', reason: 'team_access_removed', inputDeliveryIssue: materialized.inputDeliveryIssue };
+      const inputDeliveryIssue = materialized?.inputDeliveryIssue;
+      if (inputDeliveryIssue && deliveryStatus?.status !== 'blocked') {
+        // The committed diagnostic may be newer than the Pending observation.
+        deliveryStatus = await readPromptDeliveryStatus(params);
+        params.signal?.throwIfAborted();
+      }
+      if (inputDeliveryIssue && deliveryStatus?.status === 'blocked' && deliveryStatus.reason === 'team_access_removed') {
+        return { kind: 'blocked', reason: deliveryStatus.reason, inputDeliveryIssue };
       }
       if (deliveryStatus?.status === 'discarded' && isPreDispatchInputRejectionCodeV1(deliveryStatus.reason)) {
+        if (deliveryStatus.reason === 'attachment_unavailable') {
+          // A verified attachment can fail after Send admitted its Reply obligation.
+          terminalReply ??= await readTerminalReply();
+          if (terminalReply?.observation.outcome.kind === 'failed') return terminalReply.observation;
+        }
         return { kind: 'rejected', code: deliveryStatus.reason };
       }
       if (!terminalReply && deliveryStatus?.status === 'blocked'
@@ -742,7 +753,8 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       if (deliveryStatus?.status === 'discarded' && deliveryStatus.reason === 'session_input_cancelled') return { kind: 'cancelled' };
       if (deliveryStatus?.status === 'blocked') {
         const { reason, runtimeIssueV1 } = deliveryStatus;
-        return { kind: 'blocked', reason, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
+        return { kind: 'blocked', reason, ...(inputDeliveryIssue ? { inputDeliveryIssue } : {}),
+          ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
       }
       // Host transcript custody precedes provider acceptance. Keep observing
       // the same Pending original until its owner settles it; a committed user

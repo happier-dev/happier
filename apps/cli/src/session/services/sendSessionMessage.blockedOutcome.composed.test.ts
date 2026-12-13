@@ -37,6 +37,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true, materializedImageRefusal: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
@@ -52,7 +53,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       }).failureCause : { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'team_access_removed' },
     } : undefined;
     const providerIssue: SessionRuntimeIssueV1 | undefined = 'providerRefusal' in row ? {
-      v: 1, scope: 'primary_session', status: 'failed', code: 'model_not_found',
+      v: 1, scope: 'primary_session', status: 'failed',
+      code: 'materializedImageRefusal' in row ? 'browser_media_unavailable' : 'model_not_found',
       source: 'agent_session_error', occurredAt: 2,
     } : undefined;
     const configIssue: SessionRuntimeIssueV1 | undefined = 'runtimeConfigCause' in row ? {
@@ -87,11 +89,12 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async () => {
       expect(accepted.has(localId)).toBe(true);
       if ((providerIssue && !('materializedBeforeRefusal' in row)) || 'runtimeConfigBlock' in row) return { message: null };
+      const issue = 'materializedImageRefusal' in row ? providerIssue : inputDeliveryIssue;
       // The incident's user row was already committed when Turn publication
       // failed after native acceptance; a committed row cannot decide effects.
       return { message: { id: 'committed-input', seq: 3, localId, createdAt: 1, updatedAt: 1,
         sidechainId: recipient ? 'sidechain-a' : null,
-        ...(inputDeliveryIssue && refusalCommitted ? { inputDeliveryIssue } : {}),
+        ...(issue && refusalCommitted ? { inputDeliveryIssue: issue } : {}),
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run pwd' } } } } };
     });
     const providerReply = { v: 1 as const, mode: 'wait', disposition: 'observing',

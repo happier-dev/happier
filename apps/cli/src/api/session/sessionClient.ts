@@ -6324,10 +6324,14 @@ export class ApiSessionClient extends EventEmitter {
         const diagnostic = outcome.kind === 'rejected_before_effect' ? outcome.diagnostic : undefined;
         const details = diagnostic?.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
             ? diagnostic.details : undefined;
+        const failureCause = details?.failureCause ?? (diagnostic && outcome.kind === 'rejected_before_effect'
+            && outcome.reason === 'attachment_unavailable' ? {
+                phase: 'turn_start', failureReason: 'unknown', providerErrorCode: diagnostic.code, retryable: outcome.retryable,
+            } : undefined);
         const issue = diagnostic ? SessionRuntimeIssueV1Schema.safeParse({
             v: 1, scope: 'primary_session', status: 'failed', occurredAt: Date.now(),
             code: diagnostic.code, source: details?.source ?? 'agent_session_error',
-            ...(details?.failureCause ? { failureCause: details.failureCause } : {}),
+            ...(failureCause ? { failureCause } : {}),
         }) : undefined;
         return issue?.success ? projectSessionRuntimeIssueMetadataV1(issue.data) : undefined;
     }

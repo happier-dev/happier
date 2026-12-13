@@ -1,4 +1,4 @@
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 
 type NativeInputAcceptedEvent = Extract<
@@ -57,6 +57,8 @@ type RuntimeAcceptedOutcome = Extract<RuntimeExactProviderInputOutcome, Readonly
 type RuntimeRejectedOutcome = Extract<RuntimeExactProviderInputOutcome, Readonly<{ type: 'input-rejected' }>>;
 type RuntimeCustodyUnknownOutcome = Extract<RuntimeExactProviderInputOutcome, Readonly<{ type: 'input-custody-unknown' }>>;
 type RuntimeDeliveryFailedOutcome = Extract<RuntimeExactProviderInputOutcome, Readonly<{ type: 'input-delivery-failed' }>>;
+
+const unavailableImageCode: AgentInputImageUnavailableSendResult['diagnostic']['code'] = 'browser_media_unavailable';
 
 export type SessionProviderInputOutcomeIdentity = Readonly<{
     localId: string;
@@ -288,7 +290,9 @@ export function normalizeHostProviderInputOutcome(
             return {
                 kind: 'rejected_before_effect',
                 ...identity,
-                reason: outcome.retryable ? 'provider_unavailable_before_acceptance' : 'provider_rejected_before_acceptance',
+                reason: outcome.retryable ? 'provider_unavailable_before_acceptance'
+                    : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
+                    : 'provider_rejected_before_acceptance',
                 diagnostic: outcome.diagnostic,
                 retryable: outcome.retryable,
             };

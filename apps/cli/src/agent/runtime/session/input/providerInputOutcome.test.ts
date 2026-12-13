@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer } from './providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome } from './providerInputOutcome';
+
+describe('normalizeHostProviderInputOutcome', () => {
+  it('settles an attachment refused by the host before a native effect with its exact diagnostic', () => {
+    const diagnostic = { code: 'browser_media_unavailable', severity: 'error' } as const;
+    expect(normalizeHostProviderInputOutcome({
+      type: 'input-rejected', localInputId: 'original-image', userMessageSeq: 41,
+      diagnostic, retryable: false,
+    })).toEqual({
+      kind: 'rejected_before_effect', localId: 'original-image', userMessageSeq: 41,
+      reason: 'attachment_unavailable', diagnostic, retryable: false,
+    });
+  });
+});
 
 describe('createSessionProviderInputOutcomeNormalizer', () => {
   it('settles exactly represented retained inputs before their accepting primary without delaying replay acceptance', async () => {
