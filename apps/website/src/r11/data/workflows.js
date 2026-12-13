@@ -1034,7 +1034,7 @@ export default {
         { id: 'repo-file', label: 'Version in Git', icon: 'file', title: 'Commit workflows as clean JSON files in your repository.', text: 'Review workflow changes in pull requests alongside your code, with no brittle YAML, and exports automatically omit machine placement and credentials.',
           points: [
             'Export any saved Workflow into one canonical JSON file with happier workflow definition export',
-            'Review workflow changes in pull requests alongside code, with no brittle YAML',
+            'Browse .happier/workflows in the Library and edit definitions as steps or YAML',
             'Leave machine placement and credentials out automatically; Runs freeze the committed HEAD',
           ],
           pic: { code: REPO_CODE } },

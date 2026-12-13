@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
@@ -67,6 +68,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const [baseline, setBaseline] = React.useState<Document | null>(null);
     const [yaml, setYaml] = React.useState('');
     const [mode, setMode] = React.useState<'visual' | 'yaml'>('visual');
+    const [visualSeed, setVisualSeed] = React.useState<WorkflowDefinitionV1>();
     const [visualDirty, setVisualDirty] = React.useState(false);
     const [failure, setFailure] = React.useState<WorkflowProblemPresentation | null>(null);
     const [saved, setSaved] = React.useState(false);
@@ -86,7 +88,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const title = repositoryWorkflowTitle(path);
     const isCurrent = () => mounted.current && lifetime.isCurrent();
     const yamlDirty = baseline !== null && yaml !== baseline.yaml;
-    const dirty = mode === 'yaml' ? yamlDirty : visualDirty;
+    const dirty = yamlDirty || (mode === 'visual' && visualDirty);
     React.useEffect(() => {
         // The adopted editor survives a same-Account credential refresh. Keep
         // its draft until the person explicitly asks to read the file again.
@@ -98,6 +100,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
             loadedAttempt.current = attempt;
             setBaseline(value);
             setYaml(value.yaml);
+            setVisualSeed(undefined);
             setVisualDirty(false);
             setFailure(null);
             setSaved(false);
@@ -130,9 +133,12 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 setBaseline({ ...baseline, ...result });
                 retry();
             } else {
+                const acceptedDefinition = definition ?? (mode === 'visual' ? visualSeed : undefined);
                 setBaseline({ ...baseline, ...result, yaml: value,
-                    ...(definition ? { document: { ...baseline.document, definition } } : {}) });
+                    ...(acceptedDefinition ? { document: { ...baseline.document, definition: acceptedDefinition } } : {}) });
+                setYaml(value);
             }
+            setVisualSeed(undefined);
             setVisualDirty(false);
             setFailure(null);
             setSaved(true);
@@ -203,12 +209,58 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const disabled = pending || !authorized;
     const location = [machineName,
         formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machineHomeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
-    const switchMode = () => {
-        if (!isCurrent() || dirty || saving.current) return;
-        setMode(mode === 'visual' ? 'yaml' : 'visual');
+    const reopenFileAs = (nextMode: typeof mode) => {
+        setMode(nextMode);
         setBaseline(null);
         setFailure(null);
         retry();
+    };
+    const showYaml = async (readDraft?: () => Promise<string | null>) => {
+        if (!isCurrent() || saving.current) return;
+        if (!dirty) {
+            reopenFileAs('yaml');
+            return;
+        }
+        const draft = visualDirty && readDraft ? await readDraft() : yaml;
+        if (draft === null || !isCurrent() || saving.current) return;
+        setYaml(draft);
+        setVisualDirty(false);
+        setMode('yaml');
+    };
+    const showSteps = async () => {
+        if (!isCurrent() || saving.current || !baseline) return;
+        try {
+            await editor.current?.flushPendingChange();
+        } catch (error) {
+            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
+            return;
+        }
+        if (!isCurrent() || saving.current) return;
+        const value = editor.current?.getValue() ?? yaml;
+        if (value === baseline.yaml) {
+            reopenFileAs('visual');
+            return;
+        }
+        const parsed = await parseWorkflowDocumentYamlIngressV1(value);
+        if (!isCurrent() || saving.current || editor.current?.getValue() !== value) return;
+        if (!parsed.ok) {
+            setFailure(resolveRepositoryWorkflowProblem(new WorkflowActionError({
+                rawCode: 'invalid_input', message: parsed.code, rawDetails: parsed,
+            })));
+            return;
+        }
+        const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition);
+        if (editability) {
+            setFailure(resolveRepositoryWorkflowProblem(new WorkflowActionError({
+                rawCode: 'invalid_input', message: editability.issue.code,
+                rawDetails: { code: 'workflow_document_invalid_definition', issues: [editability.issue] },
+            })));
+            return;
+        }
+        setYaml(value);
+        setVisualSeed(definition);
+        setFailure(null);
+        setMode('visual');
     };
     const notice = !authorized ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
         : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}
@@ -218,20 +270,20 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={`${attempt}:${baseline.digest}`}
-        seed={seed} baseline={baseline} lifetime={lifetime} title={title} location={location}
+        seed={seed} baseline={baseline} initialDefinition={visualSeed} lifetime={lifetime} title={title} location={location}
         notice={baseline.editability === undefined ? notice : <>
             {notice}
             <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-legacy-read-only"
                 title={t(`workflows.issue.${baseline.editability.issue.code}`)}
                 action={baseline.editability.issue.code === 'legacy_run_when_requires_save'
                     ? { label: t('common.save'), disabled, onPress: () => { void save({ upgradeLegacy: true }); } }
-                    : { label: t('workflows.destination.repository.yaml'), disabled, onPress: switchMode }} />
+                    : { label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
-        onSave={(definition, compareConflict) => save({ definition, compareConflict })}
+        onSave={(definition, compareConflict) => save(visualDirty ? { definition, compareConflict } : { compareConflict })}
+        onShowYaml={showYaml}
         onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
-            { id: 'yaml', title: t('workflows.destination.repository.yaml'), disabled: dirty || disabled, onSelect: switchMode },
             ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
             { id: 'commit', title: t('workflows.destination.repository.commit'), disabled: !authorized, onSelect: openCommit },
         ]} />;
@@ -249,7 +301,9 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                 <RoundButton size="small" display="inverted" title={t(run ? 'common.back' : 'workflows.start.start')}
                     testID="workflow-repository-editor:run" disabled={disabled || dirty} onPress={() => { if (isCurrent()) setRun(!run); }} />
                 {!run ? <>
-                    <RoundButton size="small" title={t('workflows.tabs.steps')} display="inverted" disabled={dirty || disabled} onPress={switchMode} />
+                    <RoundButton size="small" title={t('workflows.tabs.steps')} display="inverted" disabled={disabled}
+                        testID="workflow-repository-editor:steps"
+                        onPress={() => { void showSteps(); }} />
                     <RoundButton size="small" title={t('common.save')} testID="workflow-repository-editor:save"
                         disabled={disabled || !dirty} loading={pending} onPress={() => { void save(); }} />
                 </> : null}
@@ -270,6 +324,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
 function RepositoryWorkflowVisualEditor(props: Readonly<{
     seed: Seed;
     baseline: Document;
+    initialDefinition: WorkflowDefinitionV1 | undefined;
     lifetime: ServerAccountScopeLifetime;
     title: string;
     location: string;
@@ -280,14 +335,15 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     authorized: boolean;
     setDirty: (dirty: boolean) => void;
     onSave: (definition: WorkflowDefinitionV1, compareConflict: () => void) => Promise<boolean>;
+    onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
     onRun: () => void;
     readFile: ReadComparisonFile;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
-    const [baseline] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
-        draftId: props.seed.workflow, name: props.title, definition: props.baseline.document.definition,
+    const [openingDraft] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
+        draftId: props.seed.workflow, name: props.title, definition: props.initialDefinition ?? props.baseline.document.definition,
     }));
-    const [draftStore] = React.useState(() => createWorkflowEditorReadable(baseline));
+    const [draftStore] = React.useState(() => createWorkflowEditorReadable(openingDraft));
     const readValidation = React.useRef<(() => WorkflowDraftValidation) | null>(null);
     const [selected, setSelected] = React.useState<string | null>(null);
     const isPhone = useDeviceType() === 'phone';
@@ -298,16 +354,21 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [comparison, setComparison] = React.useState<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>(null);
     useWorkflowDraftComparison({ comparison, title: t('workflows.destination.repository.compareFile'),
         testIDPrefix: 'workflow-repository-editor', onRequestClose: () => setComparison(null) });
+    const readYamlDraft = async () => {
+        const draft = draftStore.get();
+        const definition = readValidation.current?.().normalizedDefinition;
+        const yaml = definition
+            ? await serializeWorkflowDocumentYamlV1({ ...props.baseline.document, definition })
+            : (await import('yaml')).stringify({ ...props.baseline.document,
+                definition: buildWorkflowDefinitionCandidate(draft) }, { aliasDuplicateObjects: false });
+        return draftStore.get() === draft ? yaml : null;
+    };
     const compareWithFile = useEventCallback(async (options?: Parameters<ReadComparisonFile>[0]) => {
         const current = await props.readFile(options);
         if (current === null) return;
         if (!('document' in current)) {
-            const definition = readValidation.current?.().normalizedDefinition;
-            const yaml = definition
-                ? await serializeWorkflowDocumentYamlV1({ ...props.baseline.document, definition })
-                : (await import('yaml')).stringify({ ...props.baseline.document,
-                    definition: buildWorkflowDefinitionCandidate(draftStore.get()) }, { aliasDuplicateObjects: false });
-            if (!props.lifetime.isCurrent()) return;
+            const yaml = await readYamlDraft();
+            if (yaml === null || !props.lifetime.isCurrent()) return;
             showTextComparison({ oldText: current.yaml, newText: yaml, filePath: props.baseline.path,
                 subtitle: t('workflows.destination.repository.compareFileSubtitle') });
             return;
@@ -320,6 +381,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const menuActions = [
         { id: 'compareFile', title: t('workflows.destination.repository.compareFile'), disabled: !props.dirty || !props.authorized,
             onSelect: () => { void compareWithFile(); } },
+        { id: 'yaml', title: t('workflows.destination.repository.yaml'), disabled: props.pending || !props.authorized,
+            onSelect: () => { void props.onShowYaml(readYamlDraft); } },
         ...(props.menuActions ?? []),
     ];
     const editable = props.authorized && props.baseline.editability === undefined;
@@ -328,7 +391,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onChange={draft => {
             if (!editable) return;
             draftStore.set(draft);
-            props.setDirty(!workflowEditorSnapshotsEqual(draft, baseline));
+            props.setDirty(!workflowEditorSnapshotsEqual(draft, openingDraft));
         }}
         machineName={props.machineName} projectTarget={props.seed.project}
         showNameField={false} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}

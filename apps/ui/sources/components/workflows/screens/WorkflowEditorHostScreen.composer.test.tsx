@@ -37,6 +37,7 @@ const runStart = vi.fn<(request: ReturnType<typeof WorkflowRunStartRequestV1Sche
 let runFailure: Readonly<{ errorCode: string; error: string }> | null = null;
 const runBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 const viewport = vi.hoisted(() => ({ width: 1280 }));
+const yamlWebView = vi.hoisted(() => ({ draft: '' }));
 const appliedHome = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a.example', generation: 0 }));
 const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string>, platform: 'ios', credentials: null as { token: string } | null }));
 vi.mock('react-native', async () => {
@@ -57,6 +58,20 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
+vi.mock('react-native-webview', () => ({
+    WebView: React.forwardRef<{ postMessage: (data: string) => void },
+        { onMessage: (event: { nativeEvent: { data: string } }) => void }>(function WorkflowTestWebView({ onMessage }, ref) {
+        React.useImperativeHandle(ref, () => ({
+            postMessage: data => {
+                const message = JSON.parse(data) as { type: string; payload?: { requestId?: string } };
+                if (message.type !== 'requestDoc' || !message.payload?.requestId) return;
+                onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docSnapshot',
+                    payload: { requestId: message.payload.requestId, doc: yamlWebView.draft } }) } });
+            },
+        }), [onMessage]);
+        return null;
+    }),
+}));
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params) => key === 'errors.errorWithCode'
@@ -886,6 +901,70 @@ describe('editor workflow composer', () => {
             expect(reads).toBe(2);
             expect(body().props.draftStore.get()).toEqual(localDraft);
             expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('switches an unsaved repository draft between Steps and YAML without rereading the file', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { serializeWorkflowDocumentYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+        const { WebView } = await import('react-native-webview');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/switch.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const document = { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } as const;
+        const yaml = await serializeWorkflowDocumentYamlV1(document);
+        let reads = 0;
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => {
+                reads += 1;
+                return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required', document, yaml };
+            },
+        }));
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            const yamlAction = () => body().props.menuActions.find((action: { id: string }) => action.id === 'yaml');
+            const editor = () => screen.root.findByType(CodeEditor);
+            const draft = body().props.draftStore.get();
+            await act(async () => body().props.onChange({ ...draft, blocks: [{ ...draft.blocks[0]!, id: 'visual-edit' }] }));
+            expect(yamlAction()).toMatchObject({ disabled: false });
+            await act(async () => yamlAction().onSelect());
+            await waitForHomeGovernance(() => expect(editor().props.value).toContain('id: visual-edit'));
+            const editedYaml = '# Uncommitted note\n' + editor().props.value.replace('id: visual-edit', 'id: yaml-edit');
+            const emit = (type: 'ready' | 'docChanged', payload: Record<string, unknown>) => {
+                screen.root.findByType(WebView).props.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) } });
+            };
+            const invalidYaml = 'version: [broken\n';
+            await act(async () => {
+                emit('ready', {});
+                yamlWebView.draft = invalidYaml;
+                emit('docChanged', { doc: invalidYaml });
+            });
+            expect(editor().props.value).toBe(invalidYaml);
+            await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard)
+                .some(card => card.props.kind === 'error')).toBe(true));
+            expect(editor().props.value).toBe(invalidYaml);
+            yamlWebView.draft = editedYaml;
+            await screen.pressByTestIdAsync('workflow-repository-editor:steps');
+            await waitForHomeGovernance(() => expect(body().props.draftStore.get().blocks[0].id).toBe('yaml-edit'));
+            expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
+            await act(async () => yamlAction().onSelect());
+            await waitForHomeGovernance(() => expect(editor().props.value).toBe(editedYaml));
+            expect(reads).toBe(1);
         } finally {
             await screen.unmount();
         }
