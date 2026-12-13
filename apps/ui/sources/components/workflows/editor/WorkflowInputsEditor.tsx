@@ -231,25 +231,29 @@ function WorkflowInputRow(props: Readonly<{
         : isWorkflowAgentChoiceInput(input) ? AGENT_TYPE : input.valueType;
     const selectType = (id: string) => {
         setTypeOpen(false);
+        const { minItems, uniqueItems, ...scalarInput } = input;
         if (id === AGENT_TYPE) {
             const { inputType: _inputType, multiple: _multiple, enum: _enum,
-                optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = input;
+                optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = scalarInput;
             setDefaultText('');
             props.onChange({ ...base, valueType: 'string', optionsSourceId: EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID });
             return;
         }
         if (id === PARTICIPANT_TYPE || id === PARTICIPANT_LIST_TYPE) {
             const { inputType: _inputType, multiple: _multiple, enum: _enum,
-                optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = input;
+                optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = scalarInput;
             setDefaultText('');
             props.onChange({ ...base, valueType: 'json', inputType: { hostType: 'agentParticipant' },
-                ...(id === PARTICIPANT_LIST_TYPE ? { multiple: true } : {}) });
+                ...(id === PARTICIPANT_LIST_TYPE ? { multiple: true,
+                    ...(minItems === undefined ? {} : { minItems }),
+                    ...(uniqueItems === undefined ? {} : { uniqueItems }),
+                } : {}) });
             return;
         }
         const valueType = VALUE_TYPES.find((candidate) => candidate === id);
         if (valueType === undefined) return;
         const nextDefault = parseDefault(valueType, defaultText);
-        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, ...base } = input;
+        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, ...base } = scalarInput;
         props.onChange({ ...base, valueType,
             ...(optionsSourceId === undefined || isWorkflowAgentChoiceInput(input) ? {} : { optionsSourceId }),
             ...(nextDefault === undefined ? { default: undefined } : { default: nextDefault }) });

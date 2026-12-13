@@ -19,6 +19,7 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ModalProvider, useModal } from '@/modal/ModalProvider';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
@@ -1509,6 +1510,22 @@ describe('workflow editor body', () => {
         expect(onChange).toHaveBeenLastCalledWith([{
             name: 'runner', valueType: 'string', required: true, optionsSourceId: 'execution.backends.enabled',
         }]);
+    });
+
+    it.each(['agent', 'agentParticipant', 'string'] as const)('converts a constrained participant roster into a valid %s input', async (kind) => {
+        const { WorkflowInputsEditor } = await import('@/components/workflows/editor/WorkflowInputsEditor');
+        const { WorkflowInputDefinitionSchema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const onChange = vi.fn<(inputs: readonly WorkflowInputDefinition[]) => void>();
+        const screen = await renderScreen(<WorkflowInputsEditor inputs={[{
+            name: 'reviewer', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' },
+            multiple: true, minItems: 2, uniqueItems: true,
+        }]} onChange={onChange} testIDPrefix="workflow-editor" />);
+        const type = dropdownField(screen, 'workflow-editor-input-0-type');
+        await act(async () => { type.props.onSelect(kind); });
+        const input = WorkflowInputDefinitionSchema.parse(onChange.mock.lastCall?.[0][0]);
+        expect(input).toMatchObject({ name: 'reviewer', required: true });
+        expect(input).not.toHaveProperty('minItems');
+        expect(input).not.toHaveProperty('uniqueItems');
     });
 
     it('switches the shared Step Agent picker between a named input, a participant, and Workflow inheritance', async () => {
