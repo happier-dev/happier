@@ -19,12 +19,17 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
+import { buildTemporaryComputerSelectionRows } from '@/components/sessions/new/components/machineSelection/buildTemporaryComputerSelectionRows';
+import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
+import { describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 
 /**
  * Dev-only: the composer's machine picker (machine-pick-1204 group A) drawn by the real picker content and list model
  * with fixed machines, presets and actions. Live vitals come only from a reporting machine, so online rows here keep
  * their columns empty; sizes come from what the fixture publishes (none for a Machine outside the store: "—").
  * `?scene=cols|error|offline|homes` (`homes`: the same machines split across two Homes, the several-Home path).
+ * `retry-wait` / `retry-ready`: the Temporary computer row under a publication rate limit whose reset is still ahead
+ * (no Retry) or has passed (Retry again), drawn by the real row and copy owners.
  */
 const SERVER_NAME = 'Personal Home';
 const SECOND_SERVER_NAME = 'Team Home';
@@ -209,6 +214,22 @@ export function MachinePickerStatesSpecimen(
     () => (props.scene === 'error' ? { onRetry: noop } : null),
     [props.scene],
   );
+  const temporaryComputers = React.useMemo(() => {
+    if (!serverId) return [];
+    const resetAtMs = props.scene === 'retry-wait' ? Date.now() + 20 * 60_000
+      : props.scene === 'retry-ready' ? Date.now() - 60_000 : null;
+    if (resetAtMs === null) {
+      return [{ serverId, artifactTarget: 'darwin-arm64', selected: false, workspace: null, onSelect: noop }];
+    }
+    const availability: TemporaryComputerAvailability = {
+      status: 'unavailable', reason: 'request_failed', retry: noop,
+      publicationFailure: { reason: 'rate_limited', resetAtMs },
+    };
+    return buildTemporaryComputerSelectionRows({
+      serverId, availability, selectedTarget: null, launchBlockText: null,
+      unavailableText: describeTemporaryComputerUnavailability(availability), onSelect: noop,
+    });
+  }, [props.scene, serverId]);
   const selected = MACHINES[0]!;
   return (
     <View style={styles.stage}>
@@ -235,19 +256,7 @@ export function MachinePickerStatesSpecimen(
             onSelectManagedMachine={noop}
             onOpenManagedPresets={noop}
             onConnectMachine={noop}
-            temporaryComputers={
-              serverId
-                ? [
-                    {
-                      serverId,
-                      artifactTarget: 'darwin-arm64',
-                      selected: false,
-                      workspace: null,
-                      onSelect: noop,
-                    },
-                  ]
-                : []
-            }
+            temporaryComputers={temporaryComputers}
             onToggleFavorite={noop}
             maxHeight={536}
             testIdPrefix="machine-picker-specimen"

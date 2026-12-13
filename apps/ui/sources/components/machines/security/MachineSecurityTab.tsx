@@ -95,7 +95,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
   };
   const gradeView = security.status === 'unsupported'
     ? null
-    : machineSecurityGradeView(security, { machineId: machine.id, canManage: !needsManage });
+    : machineSecurityGradeView(security, { machineId: machine.id, canManage });
   const needsManage = !canManage;
   if (page === 'network') {
     return (
