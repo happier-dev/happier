@@ -133,7 +133,7 @@ export function useDatabaseRelations(targetKey: string, after?: string) {
         return { schemas: snapshot.data?.schemas ?? emptySchemas, completeness, nextPageAfter,
             nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter), previousPage: cursor.previousPage,
             status: projectWorkbenchStatus(snapshot, snapshot.data?.schemas.length === 0),
-            error: snapshot.error, refresh: () => resource.invalidate() };
+            error: snapshot.error, refresh: resource.refresh };
     }, [snapshot, resource, cursor.next, cursor.previousPage]);
 }
 /** Unopened schemas acquire no relation resource. */
@@ -168,7 +168,7 @@ function useRelationCataloguePage(
             nextPageAfter, nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter),
             previousPage: cursor.previousPage,
             status: projectWorkbenchStatus(snapshot, snapshot.data?.relations.length === 0), error: snapshot.error,
-            refresh: () => resource?.invalidate() };
+            refresh: () => resource?.refresh() };
     }, [snapshot, resource, cursor.next, cursor.previousPage]);
 }
 export function useRelationSummary(targetKey: string, relation: DatabaseRelationV1, railCatalogue: boolean) {
@@ -204,7 +204,7 @@ export function useRelationPage(location: WorkbenchLocation) {
         environmentAccess: access.environmentTarget !== null,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.rows.length === 0), error: snapshot.error,
         cellValue: snapshot.data?.cellValue, inspectCell: snapshot.data?.inspectCell, foreignKey: snapshot.data?.foreignKey,
-        exportInput: snapshot.data?.exportInput, refresh: () => resource.invalidate() }), [snapshot, resource, location, denied, accessReason, access.environmentTarget]);
+        exportInput: snapshot.data?.exportInput, refresh: resource.refresh }), [snapshot, resource, location, denied, accessReason, access.environmentTarget]);
 }
 export function useStructure(relation: DatabaseRelationV1) {
     const instance = useWorkbenchInstance();
@@ -220,7 +220,7 @@ export function useStructure(relation: DatabaseRelationV1) {
         indexes: snapshot.data?.indexes.map(index => ({ ...index, method: null })) ?? emptyRows,
         status: snapshot.status === 'failed' ? 'unsupported' as const : snapshot.status === 'loading' ? 'loading' as const
             : snapshot.data?.columns.length ? 'loaded' as const : 'empty' as const,
-        error: snapshot.error, refresh: () => resource.invalidate() }), [snapshot, resource, targetKey]);
+        error: snapshot.error, refresh: resource.refresh }), [snapshot, resource, targetKey]);
 }
 export function useWorkbenchLocation() {
     const instance = useWorkbenchInstance();
@@ -448,7 +448,7 @@ export function useDatabaseInsights(targetKey: string, request: Exclude<Database
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
             instance.renewStatisticsDemand(targetKey, request.group, snapshot.data?.status === 'available');
-            resource.invalidate();
+            resource.refresh();
         } }), [snapshot, resource, instance, targetKey, request.group]);
 }
 
@@ -532,6 +532,10 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
     }, [resource, offline, intervalMs, refreshOnReveal]);
     return useMemo(() => ({ observation: snapshot.value ?? undefined,
         loading: snapshot.loading, error: snapshot.error,
-        supported: resource !== undefined, offline, autoRefreshEnabled: intervalMs > 0 && !offline, refresh: () => resource?.refresh() }),
-    [snapshot, resource, intervalMs, offline]);
+        supported: resource !== undefined, offline, autoRefreshEnabled: intervalMs > 0 && !offline, refresh: () => {
+            if (!resource) return;
+            instance.retryReadDemand(targetKey);
+            resource.refresh();
+        } }),
+    [snapshot, resource, intervalMs, offline, instance, targetKey]);
 }

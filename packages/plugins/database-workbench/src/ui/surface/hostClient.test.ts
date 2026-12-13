@@ -252,6 +252,40 @@ it('shares one admitted demand when the same target arrives in a different prope
   }
 });
 
+it('reconnects a failed catalogue demand on explicit Refresh and keeps the recovered watch', async () => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const targetKey = workbenchTargetKey(descriptor.target);
+  const content = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  const initialSnapshot = { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(content)}`,
+    bytes: new TextEncoder().encode(content) };
+  const fixture = await createHostFixture('catalogue-retry', {
+    async executeAction({ input: operand }) {
+      expect(DatabaseOperationInputV1Schema.parse(operand)).toMatchObject({ operation: 'schemas.list', subscriptionId: 'recovered' });
+      return { ok: true, operation: 'schemas.list', schemas: [{ name: 'recovered' }], completeness: { complete: true } };
+    },
+  });
+  const watchResource = vi.fn<PluginUiHostApi['watchResource']>()
+    .mockRejectedValueOnce(new PluginError({ code: 'plugin_resource_aborted', details: { requestId: 'refused-watch' } }))
+    .mockResolvedValue({ subscriptionId: 'recovered', initialSnapshot, dispose: async () => {} });
+  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource }, { pageLocation: false });
+  const instance = createWorkbenchInstance({ client, scope: { kind: 'catalog' }, selectedTarget: descriptor,
+    location: { targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 40, offset: 0 }, fkTrail: [] },
+    cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
+  const catalogue = instance.relations(targetKey);
+  const unsubscribe = catalogue.subscribe(() => {});
+  try {
+    await catalogue.demand();
+    expect(catalogue.get()).toMatchObject({ status: 'failed', error: { code: 'plugin_resource_aborted', details: { requestId: 'refused-watch' } } });
+    catalogue.refresh();
+    await catalogue.demand();
+    expect(catalogue.get()).toMatchObject({ status: 'ready', data: { schemas: [{ name: 'recovered' }] } });
+    instance.refresh(targetKey);
+    await catalogue.demand();
+    expect(catalogue.get()).toMatchObject({ status: 'ready', data: { schemas: [{ name: 'recovered' }] } });
+    expect(watchResource).toHaveBeenCalledTimes(2);
+  } finally { unsubscribe(); instance.close(); client.dispose(); await fixture.dispose(); }
+});
+
 it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supplied and refreshes both workbenches from producer revisions (%s)', async watch => {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-host-demand-'));
   const path = join(directory, 'database.sqlite');

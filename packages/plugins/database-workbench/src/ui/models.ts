@@ -99,6 +99,8 @@ export interface WorkbenchClient {
     readDemandSubscriptionId?(target: DatabaseTargetV1, signal?: AbortSignal): Promise<string | undefined>;
     /** Refresh the connection setup facts only when explicitly requested. */
     releaseReadDemand?(target: DatabaseTargetV1): void;
+    /** An explicit refresh can reopen a rejected connection demand. */
+    retryReadDemand?(target: DatabaseTargetV1): void;
     access(target: DatabaseTargetV1, signal: AbortSignal): Promise<WorkbenchAccess>;
     /** One selected R4 demand carries own writes and optional Worktree access updates. */
     subscribeOwnWrites(listener: (change: Readonly<{ target: DatabaseTargetV1; relation?: DatabaseRelationV1 }>

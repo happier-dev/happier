@@ -85,7 +85,12 @@ export function createHostWorkbenchClient(
     return oneTimeConnection ? { ...input, oneTimeConnection } : input;
   }
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
-  const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; subscriptionId(): string; dispose(): void }>>();
+  const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; failed(): boolean; subscriptionId(): string; dispose(): void }>>();
+  function releaseReadDemand(targetKey: string) {
+    const held = demands.get(targetKey);
+    demands.delete(targetKey);
+    held?.dispose();
+  }
   function demand(target: DatabaseTargetV1) {
     const targetKey = workbenchTargetKey(target);
     const held = demands.get(targetKey);
@@ -96,6 +101,8 @@ export function createHostWorkbenchClient(
     let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
     let rejectReady!: (error: unknown) => void;
     const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    let failed = false;
+    void ready.catch(() => { failed = true; });
     let admission: ReturnType<PluginUiHostApi['watchResource']>;
     const store = createPluginUiResourceStore({ client: {
       skipInitialReadOnLiveWatch: true,
@@ -160,7 +167,7 @@ export function createHostWorkbenchClient(
       }
     }
     const unsubscribe = selected.subscribe(changed, true);
-    const value = { ready, subscriptionId: () => subscriptionId, dispose() {
+    const value = { ready, failed: () => failed, subscriptionId: () => subscriptionId, dispose() {
       rejectReady(Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' }));
       unsubscribe();
       store.dispose();
@@ -202,10 +209,11 @@ export function createHostWorkbenchClient(
     dispose,
     readDemandSubscriptionId,
     releaseReadDemand(target) {
+      releaseReadDemand(workbenchTargetKey(target));
+    },
+    retryReadDemand(target) {
       const targetKey = workbenchTargetKey(target);
-      const held = demands.get(targetKey);
-      demands.delete(targetKey);
-      held?.dispose();
+      if (demands.get(targetKey)?.failed()) releaseReadDemand(targetKey);
     },
     async describe(target, signal) {
       const connected = await waitForConnectionDemand(target, signal);

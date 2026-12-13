@@ -82,6 +82,10 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const consoles = new Map<string, WorkbenchConsole>();
     let closed = false;
     if (options.selectedTarget) targets.set(workbenchTargetKey(options.selectedTarget.target), options.selectedTarget);
+    function retryReadDemand(targetKey: string) {
+        const descriptor = targets.get(targetKey);
+        if (descriptor) client.retryReadDemand?.(descriptor.target);
+    }
     function resource<T>(
         resourceKey: string, load: () => Promise<T>, targetKey?: string, scope?: ResourceScope,
         equivalent?: (previous: T, next: T) => boolean,
@@ -90,7 +94,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         const held = resources.get(resourceKey);
         // Each private key is bound to one loader/result type for this instance.
         if (held) return held.resource as WorkbenchResource<T>;
-        const value = createResource(load, equivalent);
+        const value = createResource(load, equivalent, targetKey === undefined ? undefined : () => retryReadDemand(targetKey));
         resources.set(resourceKey, { targetKey, scope, resource: value as WorkbenchResource<unknown> });
         return value;
     }
@@ -260,6 +264,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 input: projectStagedApplyInput(target(first.targetKey).target, first.relation, selected) };
         },
         target,
+        retryReadDemand,
         releaseTargetReads(targetKey: string) {
             const descriptor = targets.get(targetKey);
             if (descriptor) client.releaseReadDemand?.(descriptor.target);
@@ -331,7 +336,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 const cancellation = mergeAbortSignals([reads.signal, signal]);
                 try { return await readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after, cancellation.signal); }
                 finally { cancellation.dispose(); }
-            });
+            }, undefined, () => retryReadDemand(targetKey));
         },
         relationSummary(targetKey: string, relation: DatabaseRelationV1) {
             return resource(key(['relationSummary', targetKey, relation]), async () =>
@@ -443,6 +448,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             if (previous) { await client.navigate(previous); local.set('location', previous); }
         },
         refreshTableStatistics(targetKey: string) {
+            retryReadDemand(targetKey);
             for (const { targetKey: owner, scope, resource } of resources.values()) {
                 if (owner === targetKey && scope?.kind === 'stats' && (scope.group === 'tables' || scope.group === 'indexes')) {
                     resource.invalidate();
@@ -450,6 +456,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             }
         },
         refresh(targetKey?: string, relation?: DatabaseRelationV1) {
+            if (targetKey === undefined) {
+                for (const key of targets.keys()) retryReadDemand(key);
+            } else retryReadDemand(targetKey);
             invalidate(targetKey, relation);
             const location = local.get('location');
             if (!relation || location.targetKey !== targetKey || !sameRelation(location.relation, relation)) return;

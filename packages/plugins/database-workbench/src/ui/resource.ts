@@ -1,6 +1,6 @@
 export type ResourceSnapshot<T> = Readonly<{ status: 'loading' | 'ready' | 'failed'; data?: T; error?: unknown }>;
 /** One demanded resource. Hiding/revealing its consumer does not change its answer. */
-export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equivalent?: (previous: T, next: T) => boolean) {
+export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equivalent?: (previous: T, next: T) => boolean, beforeRefresh?: () => void) {
     let state: ResourceSnapshot<T> = { status: 'loading' };
     // Keep the current request through settlement so a reveal reuses its answer.
     let request: Promise<void> | undefined;
@@ -41,6 +41,12 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         cancellation = undefined;
         request = undefined;
     }
+    function invalidate() {
+        if (disposed) return;
+        cancel();
+        request = undefined;
+        if (readers.size) void demand();
+    }
     return {
         cancel,
         get: () => state,
@@ -56,7 +62,12 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
             publishReady(data);
         },
         dispose() { if (disposed) return; disposed = true; cancel(); request = undefined; publish({ status: 'loading' }); readers.clear(); observers.clear(); },
-        invalidate() { if (disposed) return; cancel(); request = undefined; if (readers.size) void demand(); },
+        invalidate,
+        refresh() {
+            if (disposed) return;
+            beforeRefresh?.();
+            invalidate();
+        },
     };
 }
 export type WorkbenchResource<T> = ReturnType<typeof createResource<T>>;
