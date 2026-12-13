@@ -5786,6 +5786,8 @@ model ReviewComment {
     @@index([projectId, anchorFilePath, updatedAt])
     @@unique([accountId, createClientMutationId], map: "review_comments_account_create_mutation_key")
     @@unique([accountId, findingScopeKey], map: "review_comments_account_finding_scope_key")
+    @@index([accountId, sessionId, runId, updatedAt, serverRevision, id], map: "review_comments_account_session_run_updated_rev_id_idx")
+    @@index([findingIdentity, reviewId], map: "review_comments_finding_identity_review_idx")
     @@map("review_comments")
 }
 
