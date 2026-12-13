@@ -117,10 +117,10 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
       assertCurrent();
       store = params.operationContext ? createCliProfileStoreForOperation({ operationContext: params.operationContext, signal: context.signal })
         : createCliProfileStore({ credentials: params.credentials, signal: context.signal });
-      await refreshCatalog();
+      const initialCatalog = await refreshCatalog();
       assertCurrent();
       const capturedStore = store;
-      let projection = await capturedStore.readCatalog();
+      let projection = await capturedStore.readCatalog(initialCatalog);
       let visible: ReturnType<typeof readProfilesFromAccountSettings> | undefined;
       const addressedId = request.actionId === 'launch_profiles.read' ? request.input.id : undefined;
       const requiresVisibility = request.actionId === 'launch_profiles.search'
@@ -141,8 +141,8 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
         visible = readProfilesFromAccountSettings(source.raw, projection.artifactsById, { lastUsedProfile }, projection.catalog);
       }
       const refresh = async () => {
-        await refreshCatalog();
-        projection = await capturedStore.readCatalog();
+        const refreshedCatalog = await refreshCatalog();
+        projection = await capturedStore.readCatalog(refreshedCatalog);
       };
       const acknowledged = async (id: string, result: ProfileRowMutationResponseV1) => {
         const outcome = mutationResult(id, result);

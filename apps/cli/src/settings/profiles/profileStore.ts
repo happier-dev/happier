@@ -174,8 +174,10 @@ function createCapturedCliProfileStore(input: Readonly<{
       c: sealAccountScopedBlobCiphertext({ writePolicy: source.writePolicy, kind: 'account_settings', material: source.material, payload: raw,
         randomBytes: (length) => new Uint8Array(randomBytes(length)) }) },
   });
-  const readCatalog = async () => {
-    const { catalog, source } = await readProfileCatalogCapture(true);
+  const readCatalog = async (admittedCatalog?: ProfileCatalogSnapshotV1) => {
+    const { catalog, source } = admittedCatalog?.status === 'ready' && admittedCatalog.source === 'destination'
+      ? { catalog: admittedCatalog, source: undefined }
+      : await readProfileCatalogCapture(true);
     if (catalog.status !== 'ready') return { catalog, artifactsById: new Map<string, ArtifactSharingResourceV1>() };
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const references = [...catalog.records.map(({ record }) => record),

@@ -41,7 +41,8 @@ import {
 } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { logger } from '@/ui/logger';
@@ -85,14 +86,16 @@ export function createExternalMcpServer(params: Readonly<{
       ) ?? null
     : null;
   const toolSurface = 'mcp' as const;
-  const resolveServerFeaturesSnapshot = async () => (
-    params.serverFeaturesSnapshot?.status === 'ready'
-      ? params.serverFeaturesSnapshot
-      : await fetchServerFeaturesSnapshot({
-          serverUrl: serverHttpBaseUrl,
-          token: params.credentials.token,
-        })
-  );
+  const homeFeatures = createServerUrlServerFeaturesSnapshotStore({
+    serverUrl: serverHttpBaseUrl,
+    token: params.credentials.token,
+    onError: error => { throw error; },
+  });
+  const resolveServerFeaturesSnapshot = async () => {
+    if (params.serverFeaturesSnapshot?.status === 'ready') return params.serverFeaturesSnapshot;
+    const snapshot = homeFeatures.getSnapshot();
+    return snapshot?.status === 'ready' ? snapshot : await homeFeatures.refresh();
+  };
   const pluginToolCatalog = params.pluginToolCatalog;
   const actionsSettingsProvider = createMcpActionSettingsProvider({ credentials: params.credentials });
 

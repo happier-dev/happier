@@ -1031,8 +1031,10 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
             terminalPromise: Promise.resolve(), resolveTerminal() {},
         };
+        const authorizeProviderEffect = vi.fn(async () => ({ ok: true }));
         const delivery = createRetainedExecutionRunInputDelivery({
-            runId: 'run-pending', controller, authorizeProviderEffect: async () => ({ ok: true }),
+            runId: 'run-pending', controller, authorizeProviderEffect,
+            beforeProviderInput: async () => undefined,
         });
         const outcomes: unknown[] = [];
         const runtimeEvents: AgentExecutionRunEvent[] = [];
@@ -1044,6 +1046,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 authorAccountId: 'alice', inputAdmissionReceipt: null, pendingProviderAction: 'send',
             });
             expect(result).toEqual({ status: 'admitted' });
+            expect(authorizeProviderEffect).toHaveBeenCalledOnce();
             expect(requests[0]?.inputIds).toEqual(['pending-input']);
             expect(delivery.readActiveTurnAdmissionWitness()?.turnId).toBe(requests[0]?.delivery.turnId);
             expect(contextReader.read?.()?.inputId).toBe('pending-input');
@@ -1084,6 +1087,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             rejectNext = false;
             expect(await delivery.delivery.deliver(retryInput)).toEqual({ status: 'admitted' });
             expect(requests.at(-1)?.inputIds).toEqual(['retry-input']);
+            expect(authorizeProviderEffect).toHaveBeenCalledTimes(3);
         } finally {
             await host.dispose();
         }

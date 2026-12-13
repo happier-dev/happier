@@ -8,6 +8,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { listExecutionRunMarkers, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import * as executionRunRegistry from '@/daemon/executionRunRegistry';
 
 it('retains only the selected approval profile reference and persists attachment and detachment', async () => {
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
@@ -29,5 +30,20 @@ it('retains only the selected approval profile reference and persists attachment
       expect((await listExecutionRunMarkers()).find(marker => marker.runId === started.runId))
         .toMatchObject({ approvalProfileId });
     }
+  } });
+});
+
+it('retains the selected running approval profile once', async () => {
+  await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+    const started = await fixture.start({ approvalProfileId: 'builtin:apply-safe' });
+    const retain = vi.spyOn(executionRunRegistry, 'retainExecutionRunState');
+    retain.mockClear();
+
+    await expect(fixture.bridge!.applyAction(started.runId, {
+      actionId: 'approval_profile.set', input: { approvalProfileId: 'custom:read-only' },
+    })).resolves.toMatchObject({ ok: true });
+    await readRetainedExecutionRunRecord(started.runId);
+
+    expect(retain).toHaveBeenCalledOnce();
   } });
 });

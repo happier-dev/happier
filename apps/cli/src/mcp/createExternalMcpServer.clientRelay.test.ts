@@ -121,16 +121,22 @@ describe('standalone MCP client Action admission', () => {
     }
   });
 
-  it('binds a standalone MCP command to the workspace of its Session before requesting approval', async () => {
+  it('binds standalone MCP commands to the Session workspace with one authenticated Home feature read', async () => {
     const sessionId = 'cmcpcommandbound1234567890';
     const machineId = 'command-machine';
     const directory = '/owned/command-workspace';
     const requests: ReturnType<typeof ApprovalRequestV2Schema.parse>[] = [];
     const artifacts = new Map<string, object>();
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    let homeFeatureRequests = 0;
     const home = createServer(async (request, response) => {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
       response.setHeader('content-type', 'application/json');
-      if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+      if (path === '/v1/features/authenticated') {
+        expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+        homeFeatureRequests += 1;
+        response.end(JSON.stringify(features));
+      } else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
         mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
       }));
       else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
@@ -164,27 +170,31 @@ describe('standalone MCP client Action admission', () => {
     const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
       credentials, machineId, defaultSessionId: sessionId,
       daemonControlTarget: null,
-      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) },
+      serverFeaturesSnapshot: { status: 'error', reason: 'response_status', httpStatus: 503 },
     }));
     const client = new Client({ name: 'bound-command', version: '1' });
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     try {
       await mcp.connect(serverTransport); await client.connect(clientTransport);
-      const input = { command: 'cat', stdin: { fixture: 'bound workspace' } };
-      const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
-        arguments: { actionId: 'machines.command.run', input } }));
-      const content = response.content.find(entry => entry.type === 'text');
-      expect(content?.type === 'text' ? JSON.parse(content.text) : null)
-        .toMatchObject({ kind: 'approval_request_created', artifactId: expect.any(String) });
-      expect(requests).toEqual([expect.objectContaining({ actionId: 'machines.command.run', actionArgs: input,
-        executionOriginV1: expect.objectContaining({ target: { kind: 'machine', machineId, project: { machineId, directory } } }) })]);
+      for (const fixture of ['first command', 'second command']) {
+        const input = { command: 'cat', stdin: { fixture } };
+        const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+          arguments: { actionId: 'machines.command.run', input } }));
+        const content = response.content.find(entry => entry.type === 'text');
+        expect(content?.type === 'text' ? JSON.parse(content.text) : null)
+          .toMatchObject({ kind: 'approval_request_created', artifactId: expect.any(String) });
+        expect(requests.at(-1)).toMatchObject({ actionId: 'machines.command.run', actionArgs: input,
+          executionOriginV1: { target: { kind: 'machine', machineId, project: { machineId, directory } } } });
+      }
+      expect(requests).toHaveLength(2);
+      expect(homeFeatureRequests).toBe(1);
     } finally {
       await client.close(); await mcp.close();
       home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
     }
   });
 
-  it('reads Workflow triggers through the authenticated exact-Home feature resolver', async () => {
+  it('reads Workflow triggers with the already authenticated Home features', async () => {
     const features = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} });
     const requests: string[] = [];
     // HTTP is the boundary; MCP dispatch, feature decisions, Account-mode
@@ -220,7 +230,7 @@ describe('standalone MCP client Action admission', () => {
       const content = result.content.find(item => item.type === 'text');
       const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
       expect(payload).toMatchObject({ sets: [] });
-      expect(requests).toContain('/v1/features/authenticated');
+      expect(requests.filter(path => path === '/v1/features/authenticated')).toHaveLength(0);
       expect(requests).toContain('/v3/automations/query');
     } finally {
       await client.close(); await mcp.close();

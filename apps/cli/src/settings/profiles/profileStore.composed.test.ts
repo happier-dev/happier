@@ -22,6 +22,35 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 
+it('reuses the refreshed Profile catalog for a direct launch-profile lookup', async () => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-catalog-reuse-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
+    const reads: string[] = [];
+    server.addHook('onRequest', async request => { reads.push(`${request.method} ${request.url}`); });
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
+          callMachineAction: async () => { throw new Error('Unknown Profile must not reach the Machine'); } }),
+      });
+      await expect(executor.execute('launch_profiles.read', { id: 'qa-r37g-no-such-profile' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'profile-home',
+      })).resolves.toMatchObject({ ok: true, result: { status: 'invalid', reason: 'profile-not-found', id: 'qa-r37g-no-such-profile' } });
+      expect(reads.filter(path => path === 'GET /v1/account/entity-rows/profiles')).toEqual(['GET /v1/account/entity-rows/profiles']);
+    });
+  } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
+
 it('refuses an unknown launch Profile through real admission and MCP without reading remembered builtin visibility', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-admission-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;

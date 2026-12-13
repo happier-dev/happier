@@ -4457,7 +4457,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         approvalProfileTeamOrGroupDerived: false });
       if (run.status === 'running') await this.writeActivityMarker(runId, this.getNowMs(), { force: true });
       else await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(this.captureRetainedState(runId)!));
-      this.emitPublicStateUpdated(runId);
+      this.emitPublicStateUpdated(runId, { alreadyRetained: true });
       return { ok: true, result: { approvalProfileId: parsed.data.approvalProfileId } };
     }
     // Narration selects other Reviews. Follow-up preparation reads the effective findings.

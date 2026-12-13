@@ -275,9 +275,6 @@ export function createRetainedExecutionRunInputDelivery(
                 retryable: true,
             };
         }
-        const refusalBeforePreparation = await readProviderEffectRefusal();
-        if (refusalBeforePreparation) return refusalBeforePreparation;
-
         try {
             if (options.beforeProviderInput) await options.beforeProviderInput(localId);
         } catch {
@@ -289,12 +286,8 @@ export function createRetainedExecutionRunInputDelivery(
             };
         }
 
-        // Preparation can await disk. Reuse the incumbent authority after that
-        // boundary and never send through a cancelled or replaced occurrence.
-        if (options.beforeProviderInput) {
-            const refusalAfterPreparation = await readProviderEffectRefusal();
-            if (refusalAfterPreparation) return refusalAfterPreparation;
-        }
+        // Preparation can await disk. Do not send through a cancelled or
+        // replaced occurrence, then ask the provider authority once at effect.
         if (controller.cancelled || controller.runtimeId !== runtimeId) {
             return {
                 status: 'rejected_before_effect',
@@ -303,6 +296,8 @@ export function createRetainedExecutionRunInputDelivery(
                 retryable: true,
             };
         }
+        const refusal = await readProviderEffectRefusal();
+        if (refusal) return refusal;
 
         const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
