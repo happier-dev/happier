@@ -131,6 +131,24 @@ it('says a Key flow with no traffic is unknown, with no value, quietly', async (
   expect(meta.getTextContent()).not.toBe('');
 });
 
+it('shows the saved Key flow even when another check on its trigger is failing', async () => {
+  const saved = createServiceCheckRowFixture({ key: 'receipt', keyFlow: assist, state: 'unknown', nowMs: NOW });
+  const sibling = createServiceCheckRowFixture({ key: 'orders', keyFlow: checkout, state: 'failing', nowMs: NOW });
+  if (saved.definitionFacts.kind !== 'available' || sibling.definitionFacts.kind !== 'available' ||
+    saved.lastResults.kind !== 'available' || sibling.lastResults.kind !== 'available') throw new Error('Expected retained check fixtures');
+  const row = {
+    ...saved,
+    definitionFacts: { ...saved.definitionFacts, checks: [...saved.definitionFacts.checks, ...sibling.definitionFacts.checks] },
+    lastResults: { ...saved.lastResults, checks: [...sibling.lastResults.checks, ...saved.lastResults.checks] },
+  };
+  const { element, lent } = framed(<ServiceCheckWidgetView row={row} environmentName="Production" testID="w" />);
+  const screen = await renderScreen(element);
+  expect(lent.identity?.title).toBe('Assist');
+  expect(screen.getTextContent()).toContain('no requests in');
+  const meta = await renderScreen(<>{lent.meta}</>);
+  expect(meta.getTextContent()).toMatch(/unknown/i);
+});
+
 it('draws any other saved check by its latest response and 30-day uptime, saying nothing while it passes', async () => {
   const row = createServiceCheckRowFixture({
     key: 'site',

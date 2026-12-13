@@ -68,7 +68,7 @@ function ServiceCheckWidgetState(props: Readonly<{ text: string; testID: string 
  */
 export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredCheckRow; environmentName: string | null; testID: string }>) {
   const { theme } = useUnistyles();
-  const facts = React.useMemo(() => serviceCheckListFacts(props.row), [props.row]);
+  const facts = React.useMemo(() => serviceCheckListFacts(props.row, SERVICE_CHECK_ROW_BARS, 'saved'), [props.row]);
   const loading = props.row.definitionFacts.kind === 'loading';
   const identity = React.useMemo(() => loading ? NO_MARK_TITLE : { title: facts.title, mark: 'pulse' as const }, [facts.title, loading]);
   useWidgetFrameBodyIdentity(identity);

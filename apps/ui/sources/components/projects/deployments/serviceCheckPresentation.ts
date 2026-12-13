@@ -774,13 +774,19 @@ function addressBeyondTitle(
 }
 
 /**
- * One Checks row with its name, kind, cadence and the shown target's results: a failing target first, else the definition's,
- * else the first. Its bars, response, cause and failing time are that target's; the uptime is the row's lowest.
+ * Lists summarize the trigger's worst target. A widget bound to the saved Check uses the first definition,
+ * which is the Check the saved options source names for this trigger.
  */
-export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_CHECK_ROW_BARS): ServiceCheckListFacts {
+export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_CHECK_ROW_BARS,
+    selection: 'aggregate' | 'saved' = 'aggregate'): ServiceCheckListFacts {
   const head = serviceCheckShownDefinition(row.definitionFacts, null);
   const definition = head.kind === 'available' ? head.definition : null;
-  const facts = readServiceCheckFacts(row.lastResults);
+  let results = row.lastResults;
+  if (selection === 'saved' && results.kind === 'available') {
+    const result = definition ? selectServiceCheck(results.checks, definition.checkId) : undefined;
+    results = { ...results, checks: result ? [result] : NO_CHECKS };
+  }
+  const facts = readServiceCheckFacts(results);
   const shown = facts.checks.find((check) => serviceCheckStatusTone(check.result.status) !== null)
     ?? facts.checks.find((check) => check.checkId === definition?.checkId) ?? facts.checks[0] ?? null;
   const word = shown ? serviceCheckResultWord(shown.result.status) : null;
