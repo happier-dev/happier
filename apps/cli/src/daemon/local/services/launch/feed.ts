@@ -150,8 +150,11 @@ function managedTarget(handle: ProjectManagedServiceHandle): LocalServiceLaunchT
         // Machine control path still owns Stop/retry for that exact occurrence.
         // The private-preview owner admits Workspace occurrences. Opening one does
         // not depend on a scanner listener or a pre-existing registration.
-        actions: active ? ['manage', ...(handle.kind === 'workspace' && readProjectManagedServicePreviewEndpoint(handle)
-            ? ['register_preview' as const] : [])] : [],
+        // A Failed Workspace occurrence stays supervised until dismissed, and Restart admits it (stop the remnant, then
+        // start again): it is still managed. Preview registration needs a serving occurrence.
+        actions: active || (snapshot.state === 'failed' && handle.kind === 'workspace' && servingCurrent)
+            ? ['manage', ...(active && handle.kind === 'workspace' && readProjectManagedServicePreviewEndpoint(handle)
+                ? ['register_preview' as const] : [])] : [],
     };
 }
 

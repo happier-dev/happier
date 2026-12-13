@@ -48,6 +48,7 @@ import { createLocalServiceLauncherFeed } from './feed';
 import { createLocalServiceLauncherRoutes } from './routes';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
 import { createLocalServicePreviewRegistry } from '../preview/registry';
+import { resolveLocalServiceActionEligibility } from '../actions/policy';
 import { createLocalServiceLauncherHistoryStore } from './leaves';
 import { createLocalServiceActionRoutes } from '../actions/routes';
 import { createLocalServicesDaemonRestartPreparation, createLocalServicesDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
@@ -1907,7 +1908,8 @@ describe('accepted Project Service declaration starter', () => {
             });
     });
 
-    it('retains the real occupied-port establishment cause through declaration Start and its strict consumer', async () => {
+    /** A real Start into a port another process holds: the service ends Failed and its occurrence stays supervised. */
+    async function startIntoOccupiedPort() {
         const listener = createServer();
         await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
         cleanups.push(async () => { if (listener.listening) {
@@ -1937,6 +1939,11 @@ describe('accepted Project Service declaration starter', () => {
             ...f.request, expectedEffectDigest: review.reviewedEffectDigest,
         }));
         assertActionOutputContract('localServices.launcher.start', result);
+        return { f, address, action, review, result, occupant };
+    }
+
+    it('retains the real occupied-port establishment cause through declaration Start and its strict consumer', async () => {
+        const { f, address, action, review, result, occupant } = await startIntoOccupiedPort();
         expect(result).toMatchObject({ status: 'failed', reasonCode: 'project_service_start_unavailable',
             failureCause: { phase: 'managed_service.establishment', errorCode: expect.any(String) },
             establishmentFailure: { cause: 'port_in_use', port: address.port, sameProject: true, exitCode: 1,
@@ -1958,6 +1965,16 @@ describe('accepted Project Service declaration starter', () => {
         expect(replay).toMatchObject({ status: result.status, reasonCode: result.reasonCode,
             failureCause: result.failureCause, establishmentFailure: result.establishmentFailure });
         expect(occupant.exitCode).toBeNull();
+    });
+
+    it('keeps a Failed occurrence restartable: the feed declares it managed and Restart is admissible', async () => {
+        const { f } = await startIntoOccupiedPort();
+        const [failedHandle] = f.owner.listProjectServices();
+        const feed = createLocalServiceLauncherFeed({ machineId: f.targetWorkspace.machineId, projectManagedServices: f.owner,
+            inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
+        expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failedHandle! },
+            terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
     });
 
     it.skipIf(process.platform === 'win32')('retains a real Unix-socket collision without blaming the declared TCP port', async () => withSocketTempDir(async socketRoot => {

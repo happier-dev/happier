@@ -120,9 +120,11 @@ export function resolveLocalServiceEntryActions(
       row.status === 'starting' ||
       row.status === 'stopping' ||
       hasUnsettledLocalServiceCustody(row));
+  // Restart also recovers a Failed service the supervisor still holds: the daemon stops the remnant and starts again.
   const restartManaged =
-    managedLive &&
-    row.status === 'running' &&
+    row.target.source === 'managed_service' &&
+    row.target.actions.includes('manage') &&
+    (row.status === 'running' || row.status === 'failed') &&
     Boolean(handlers.onRestartManagedService);
   return {
     open,

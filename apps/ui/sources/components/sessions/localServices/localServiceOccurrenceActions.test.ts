@@ -63,3 +63,25 @@ describe('the selected occurrence\'s launcher target', () => {
     expect(selectLocalServiceOccurrenceTarget(null, { serviceId: 'api', expectedGeneration: 'api-1' })).toBeNull();
   });
 });
+
+describe('Restart for a managed occurrence', () => {
+  const occurrence = (serviceState: string, actions: readonly string[]) => LocalServiceLaunchTargetV1Schema.parse({ id: 'web',
+    source: 'managed_service', machineId: 'machine', title: 'web', confidence: 'high', state: 'available', serviceState, actions,
+    sourceClass: { kind: 'managed_service', managedServiceId: 'web-1' } });
+  const offered = (serviceState: string, actions: readonly string[]) => {
+    const target = occurrence(serviceState, actions);
+    const row = buildLocalServiceRows({ inventoryRows: [], launchTargets: [target], sessionId: null, scope: 'workspace' })[0];
+    return { target, offers: resolveLocalServiceEntryActions(row, { onShowServiceLogs: async () => {}, onRestartManagedService: async () => {} }) };
+  };
+
+  it.each(['healthy', 'failed'])('is offered once the supervisor still controls a %s service, in the row and in the fault card', serviceState => {
+    const { target, offers } = offered(serviceState, ['manage']);
+    expect(offers.restartManaged).toBe(true);
+    expect(offers.showLogs?.restartTarget).toEqual(target);
+  });
+
+  it('is not offered for a failed service the supervisor no longer controls, and a failed service is never stoppable', () => {
+    expect(offered('failed', []).offers.restartManaged).toBe(false);
+    expect(offered('failed', ['manage']).offers.stopManaged).toBe(false);
+  });
+});

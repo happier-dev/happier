@@ -820,15 +820,18 @@ export function ServiceRowView(props: Readonly<{
             onPress={handleOpen}
         />
     ) : null;
-    const startControl = canStart ? (
+    // A Failed service offers the Stopped row's Start control: the supervisor still holds it, so Start restarts it.
+    const restartsFailed = row.status === 'failed' && canRestart;
+    const restartLabel = t('localServices.actions.restartTitle');
+    const startControl = canStart || restartsFailed ? (
         <IconButton
             testID={`${props.testID}-start`}
             iconName="play"
             variant="plain"
-            accessibilityLabel={startLabel}
-            tooltip={startLabel}
+            accessibilityLabel={canStart ? startLabel : restartLabel}
+            tooltip={canStart ? startLabel : restartLabel}
             animationEnabled={props.animationEnabled}
-            onPress={handleStart}
+            onPress={canStart ? handleStart : handleRestart}
         />
     ) : null;
 
@@ -977,15 +980,15 @@ export function ServiceRowView(props: Readonly<{
                         reasonsInList
                         testID={`${props.testID}-public-preview`}
                     />
-                    {canStart ? (
+                    {canStart || restartsFailed ? (
                         <ItemGroup>
                             <Item
                                 testID={`${props.testID}-start-row`}
-                                title={t('common.start')}
-                                accessibilityLabel={startLabel}
+                                title={canStart ? t('common.start') : restartLabel}
+                                accessibilityLabel={canStart ? startLabel : restartLabel}
                                 showChevron={false}
                                 loading={pending || startInFlight || row.status === 'starting'}
-                                onPress={handleStart}
+                                onPress={canStart ? handleStart : handleRestart}
                             />
                         </ItemGroup>
                     ) : null}

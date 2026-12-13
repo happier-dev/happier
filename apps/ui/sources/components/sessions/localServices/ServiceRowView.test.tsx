@@ -961,6 +961,16 @@ describe('ServiceRowView', () => {
         expect(screen.findByTestId('row-source')).toBeTruthy();
     });
 
+    it('gives a Failed managed service the same Start control a Stopped one has, and it restarts the supervised occurrence', async () => {
+        const target = projectTarget({ state: 'available', serviceState: 'failed', actions: ['manage'] });
+        const row = projectRow(target);
+        const onRestart = vi.fn(async () => ({ status: 'succeeded' }));
+        const screen = await renderScreen(<ServiceRowView row={row} machineName="devbox" onRestartManagedService={onRestart} testID="row" />);
+        expect(row.status).toBe('failed');
+        await pressTestInstanceAsync(screen.findByTestId('row-start'), 'row-start');
+        expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
     it('says a live service with no endpoint has no address and keeps Restart, Stop and Hide on the row', async () => {
         const target = projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'] });
         const row = projectRow(target);
