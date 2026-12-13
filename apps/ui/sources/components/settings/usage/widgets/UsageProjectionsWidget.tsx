@@ -862,13 +862,14 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
   const reset = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
-  // A phone has room for the run-out and its reset on one line. Inline meters keep their shared column widths.
-  const resetInVerdict = props.stacked && statement.kind === 'depletes';
+  const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
+  // A phone has room for the reading and its reset on one line, whether the reading is a run-out or a projection,
+  // so every stacked row has one shape (D11). Inline meters keep their shared column widths.
+  const resetInVerdict = props.stacked && (statement.kind === 'depletes' || projection !== '');
   // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).
   const caption = [resetInVerdict ? null : reset, statusText,
     props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
     .filter(Boolean).join(' · ');
-  const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
   const pace = window.pace;
   const detail = pace && statement.kind === 'at_reset'
     ? t('usage.board.plans.projectionAtReset', {
@@ -890,7 +891,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
       hideRemaining
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
-      resetText={resetInVerdict ? reset ?? '' : projection}
+      resetText={resetInVerdict ? [projection, reset].filter(Boolean).join(' · ') : projection}
       depletion="column"
       pace={window.pace ?? undefined}
     />

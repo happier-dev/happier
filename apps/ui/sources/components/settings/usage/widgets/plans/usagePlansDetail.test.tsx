@@ -1445,21 +1445,21 @@ it.each([
   const meter = (id: string) => screen.findAllByType(UsageMeterRow).find(node => node.props.testID === `proj.window.work.${id}`)!;
   const projected = read.pace.find(row => row.meterId === 'weekly')!.value;
   if (projected.status !== 'available') throw new Error('Expected available pace');
-  expect(meter('weekly').props.resetText).toBe(t('usage.board.plans.projectionAtReset', { percent: `${Math.round(Math.max(0, 1 - projected.projectedResetUtilizationFraction) * 100)}%` }));
-  // The column never holds a countdown or a cause.
+  // A stacked row says its projection and its countdown on one line, as a run-out row does (D11): one row shape.
+  const weeklyLine = String(meter('weekly').props.resetText);
+  expect(weeklyLine.startsWith(`${t('usage.board.plans.projectionAtReset', { percent: `${Math.round(Math.max(0, 1 - projected.projectedResetUtilizationFraction) * 100)}%` })} · `), weeklyLine).toBe(true);
+  expect(weeklyLine).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
+  // A row without a projection keeps its cause and countdown in the caption.
   expect(meter('daily').props.resetText).toBe('');
   const caption = (id: string) => screen.findByTestId(`proj.window.work.${id}.caption`)!.findAll(node => typeof node.type === 'string')
     .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
   expect(caption('daily')).toContain(t(causeKey));
   expect(caption('daily')).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
-  expect(caption('weekly')).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
+  expect(screen.findHostByTestId('proj.window.work.weekly.caption')).toBeFalsy();
   // Too narrow for the projection beside the bar: the row stacks, so its words are never cut.
   expect(meter('weekly').props.layout).toBe('stacked');
   expectProjectionRowReading(screen, 'proj.window.work.daily', 'caption', [
     'Daily', '3h', t(causeKey),
-  ]);
-  expectProjectionRowReading(screen, 'proj.window.work.weekly', 'caption', [
-    'Weekly', t('usage.board.plans.projectionAtReset', { percent: '40%' }), '23h',
   ]);
   expect(screen.getTextContent()).not.toContain('70% left');
   expect(screen.getTextContent()).not.toContain('90% left');
