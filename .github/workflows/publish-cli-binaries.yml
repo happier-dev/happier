@@ -291,6 +291,7 @@ jobs:
       - name: Allocate immutable version
         id: version
         env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           PREPARED_VERSION: ${{ inputs.prepared_version }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
@@ -305,6 +306,7 @@ jobs:
             --channel "$CHANNEL" \
             --allow-stable "$ALLOW_STABLE" \
             --base-version "$CANDIDATE_BASE_VERSION" \
+            --authorized-sha "$SOURCE_SHA" \
             "${VERSION_ARGS[@]}" \
             --resolve-version-only \
             --github-output "$GITHUB_OUTPUT" \

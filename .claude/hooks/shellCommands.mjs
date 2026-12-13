@@ -7,7 +7,7 @@ const assignments = /^[A-Za-z_]\w*=/;
 const gitValueOptions = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source']);
 
 // This is a lexical inspection of literal Bash commands. Input is never evaluated.
-export function shellCommands(source) {
+function readShellCommands(source, parent) {
   const commands = [];
   let index = 0;
 
@@ -189,7 +189,38 @@ export function shellCommands(source) {
     flush('');
   }
 
-  readList('');
+  readList('', parent);
+  return commands;
+}
+
+function shellScript(words) {
+  const [executable = '', ...args] = commandWords(words);
+  if (!['bash', 'sh', 'zsh'].includes(basename(executable))) return undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) return args[index + 1];
+    if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(arg)) index++;
+    else if (!/^[+-][a-zA-Z]+$/.test(arg) && !['--login', '--noprofile', '--norc'].includes(arg)) break;
+  }
+  return undefined;
+}
+
+export function shellCommands(source) {
+  const commands = [];
+  const pending = [readShellCommands(source, null).values()];
+  // Use the same lexer for literal -c bodies. Each body has its own scope and
+  // is shorter than its enclosing source, so no additional depth limit is needed.
+  while (pending.length > 0) {
+    const next = pending.at(-1).next();
+    if (next.done) {
+      pending.pop();
+      continue;
+    }
+    const command = next.value;
+    commands.push(command);
+    const script = shellScript(command.args);
+    if (script) pending.push(readShellCommands(script, command.scope).values());
+  }
   return commands;
 }
 
@@ -202,6 +233,44 @@ export function shellScopeState(create) {
     return states.get(scope);
   }
   return get;
+}
+
+const commandWrappers = new Map([
+  ['timeout', {
+    flags: /^(?:--foreground|--preserve-status|-v|--verbose)$/,
+    values: /^(-[ks]|--kill-after|--signal)(.*)$/,
+  }],
+  ['nice', { flags: /^-[+-]?\d+$/, values: /^(-n|--adjustment)(.*)$/ }],
+  ['nohup', {}],
+  ['sudo', {
+    flags: /^(?:-[AbEHnPS]+|--askpass|--background|--preserve-env(?:=.*)?|--set-home|--non-interactive|--preserve-groups|--stdin)$/,
+    values: /^(-[ughpTCrta]|--user|--group|--host|--prompt|--command-timeout|--close-from|--role|--type|--auth-type)(.*)$/,
+  }],
+  ['exec', { flags: /^-[cl]+$/, values: /^(-a)(.*)$/ }],
+  ['xargs', {
+    flags: /^(?:-[0oprtx]+|--null|--open-tty|--interactive|--no-run-if-empty|--verbose|--exit|--replace(?:=.*)?|--eof(?:=.*)?|--max-lines(?:=.*)?)$/,
+    values: /^(-[aEdILnPs]|--arg-file|--delimiter|--max-args|--max-procs|--max-chars|--process-slot-var)(.*)$/,
+  }],
+]);
+
+function wrappedCommandIndex(words, index, executable, wrapper) {
+  while (index < words.length) {
+    const arg = words[index];
+    if (arg === '--') {
+      index++;
+      break;
+    }
+    if (wrapper.flags?.test(arg) || (executable === 'sudo' && assignments.test(arg))) {
+      index++;
+      continue;
+    }
+    if (!arg.startsWith('-')) break;
+    const option = wrapper.values?.exec(arg);
+    if (!option || (option[1].startsWith('--') && option[2] && !option[2].startsWith('='))) return words.length;
+    index += option[2] ? 1 : 2;
+  }
+  // timeout's duration precedes the executable.
+  return executable === 'timeout' ? index + 1 : index;
 }
 
 export function commandWords(words) {
@@ -223,7 +292,11 @@ export function commandWords(words) {
             /^(?:--unset|--chdir)=/.test(arg)) index++;
         else break;
       }
-    } else break;
+    } else {
+      const wrapper = commandWrappers.get(executable);
+      if (!wrapper) break;
+      index = wrappedCommandIndex(words, index + 1, executable, wrapper);
+    }
   }
   return words.slice(index);
 }

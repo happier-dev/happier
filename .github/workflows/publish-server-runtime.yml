@@ -249,7 +249,7 @@ jobs:
           fi
           PHASE=build-candidate
           VERSION_ARGS=()
-          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION"); fi
+          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION" --authorized-sha "$AUTHORIZED_SHA"); fi
           if [[ -n "$RETRY_VERSION" ]]; then
             PHASE=promote-rolling
             VERSION_ARGS=(--version "$RETRY_VERSION" --authorized-sha "$AUTHORIZED_SHA")
