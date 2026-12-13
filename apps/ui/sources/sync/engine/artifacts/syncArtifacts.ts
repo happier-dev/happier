@@ -865,7 +865,7 @@ export async function fetchAndApplyArtifactsList(params: {
             }
             while (cursor !== null && Number(cursor) < Number(frontier.cursor)) {
                 const page = await fetchChanges({ credentials, request: params.request, serverId: params.serverId ?? scope?.serverId, afterCursor: cursor,
-                    limit: params.changesPageLimit ?? loadSyncTuning().changesPageLimit });
+                    limit: params.changesPageLimit ?? loadSyncTuning().changesPageLimit, kinds: ['artifact'] });
                 if (!shouldContinue()) return;
                 if (page.status === 'cursor-gone') {
                     coverageLoss = 'cursor_gone';

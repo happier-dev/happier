@@ -10,6 +10,7 @@ import {
     CurrentCursorResponseSchema,
     CursorGoneErrorSchema,
     type ChangeEntry,
+    type ChangeKind,
 } from '@happier-dev/protocol/changes';
 
 const REQUEST_ORIGIN = {
@@ -25,6 +26,7 @@ export async function fetchChanges(params: {
     /** Required for an injected transport to consume that Home's negotiated support. */
     serverId?: string;
     sessionId?: string;
+    kinds?: readonly ChangeKind[];
 }): Promise<
     | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string; full?: boolean }
     | { status: 'cursor-gone'; currentCursor: string }
@@ -42,7 +44,8 @@ export async function fetchChanges(params: {
     const serverId = params.serverId ?? (params.request ? undefined : getActiveServerSnapshot().serverId);
     const features = serverId ? getCachedServerFeaturesSnapshot({ serverId }) : null;
     const cursorHeader = features?.status === 'ready' && features.features.capabilities.changes?.cursorHeaderVersion === 1;
-    const read = buildChangesReadRequest({ after, limit, sessionId: params.sessionId, cursorHeader });
+    const kinds = params.kinds && params.kinds.length > 0 ? params.kinds : undefined;
+    const read = buildChangesReadRequest({ after, limit, sessionId: params.sessionId, kinds, cursorHeader });
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
