@@ -15,6 +15,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePl
     DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, SOCKET_RPC_EVENTS,
     ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { EnvironmentSecretClientBindingsInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, projectDeploymentPreparationAdmissionV1,
     createDeploymentCandidatePublicationV1, createDeploymentLinkContentArtifactIdV1,
@@ -62,7 +63,8 @@ import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/ac
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+    DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
@@ -1784,6 +1786,77 @@ describe('reviewed create preparation authority', () => {
                         method: 'GET', path,
                         privateKey: f.key.secretKey }),
                 } })).statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it('admits Template copyFrom only for a managed Environment in the same Source at its reviewed revision', async () => {
+        const f = await fixture();
+        const content = await f.artifact(f.actor.id);
+        const linkContent = await f.artifact(f.actor.id, 'deployment-target-link.v1');
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, f.actor.id, {
+            serverId, projectSourceId: f.destination.source.id, requestKey: crypto.randomUUID(),
+            controllerMachineId: f.machine.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...content,
+            firstTargetLink: { machines: [{ machineId: f.machine.id, installationId: f.machine.installationId! }],
+                ...linkContent },
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const target = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId }, include: { runtimeTargetLink: true } });
+        const targetLink = target.runtimeTargetLink;
+        if (!targetLink) throw new Error('Expected the Template target runtime Link');
+        const anotherSource = await inTx(tx => createProjectSourceInTx(tx, f.actor.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Another managed Source', audience: [],
+        }));
+        if (!anotherSource.ok) throw new Error(anotherSource.error);
+        const addSourceEnvironment = async (projectSourceId: string) => db.deploymentEnvironment.create({ data: {
+            projectSourceId, createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'managers', controllerMachineId: f.machine.id, ...await f.artifact(f.actor.id),
+        } });
+        const sameSource = await addSourceEnvironment(f.destination.source.id);
+        const differentSource = await addSourceEnvironment(anotherSource.source.id);
+        const actionId = DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1;
+        const mint = (selected: { id: string; revision: number }, expectedRevision = selected.revision) => {
+            const input = DeploymentTemplateInstantiateInputV1Schema.parse({
+                mode: 'apply', serverId, machineId: f.machine.id, projectSourceId: f.destination.source.id,
+                templateRef: { sourceId: 'apps', itemId: 'web', version: '1',
+                    ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } },
+                environment: { kind: 'existing', environmentId: target.id, expectedRevision: target.revision },
+                target: { kind: 'existing', targetLinkId: targetLink.id,
+                    expectedRevision: targetLink.revision, installationId: f.machine.installationId },
+                destination: { kind: 'copiedDefinition', source: { environmentId: selected.id, expectedRevision }, services: ['web'] },
+                bindings: [],
+            });
+            const requestId = crypto.randomUUID();
+            const envelope = { v: 1 as const, requestId, target: f.binding.target, input };
+            return auth.mintExternalActionExecutionAuthorization({ ...f.binding, actionId, requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+            }, { input });
+        };
+
+        const authorization = await mint(sameSource);
+        const outcome = (attempt: ReturnType<typeof mint>) => attempt.then(
+            () => ({ status: 'admitted' }),
+            (error: unknown) => ({ status: 'refused', code: error instanceof Error && 'code' in error ? error.code : undefined }),
+        );
+        for (const [label, selected] of [['view-only Source', f.original], ['different managed Source', differentSource]] as const) {
+            expect.soft(await outcome(mint(selected)), label).toEqual({ status: 'refused', code: 'credential_scope_denied' });
+        }
+        expect.soft(await outcome(mint(sameSource, sameSource.revision + 1))).toEqual({ status: 'refused', code: 'source_changed' });
+
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const path = `/v1/deployments/environments/${sameSource.id}?serverId=${serverId}`;
+            const effectActionId = DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1;
+            const response = await app.inject({ method: 'GET', url: path, headers: {
+                ...currentAccountStoredContentCompatibilityHeaders,
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(f.binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId, target: f.binding.target, installationId: f.machine.installationId!,
+                    requestId: authorization.binding.requestId, method: 'GET', path, privateKey: f.key.secretKey }),
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ ok: true, environment: { id: sameSource.id, revision: sameSource.revision } });
         }, { authentication: 'real' });
     });
 
