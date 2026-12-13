@@ -16,7 +16,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageColumnProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -856,6 +856,11 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const scopeBar = props.viewTabs || scopeToggle
         ? <ServicesViewBar views={props.viewTabs} scope={scopeToggle} page={page} phone={phone} /> : null;
 
+    // A side pane lists in grouped rows, while a contributed section (Databases) always heads itself as a page section:
+    // the pane's own sections take the page presentation too, so every section on the surface has the same head.
+    const pagePresentation = useListPresentation() === 'page';
+    const withPageSections = (content: React.ReactNode) => pagePresentation
+        ? content : <ListPresentationProvider value="page">{content}</ListPresentationProvider>;
     if (props.viewBody) {
         return (
             <ScrollView testID={`${testID}-view`} style={styles.root} contentContainerStyle={styles.stateScrollContent}>
@@ -943,7 +948,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                             <DiagnosticsBanner diagnostics={viewModel.diagnostics} homeDir={props.machine?.homeDir} testID={`${testID}-error`} checkAgain={checkAgain} />
                             {detailRow ? null : effectReview}
                             {hasRows
-                                ? sections.map((entry, index) => (
+                                ? withPageSections(sections.map((entry, index) => (
                                     <View key={entry.section} testID={`${testID}-section-${entry.section}`}>
                                         {entry.section === 'happier' ? (
                                             <ItemGroup selectableItemCountOverride={1}>
@@ -962,27 +967,17 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                                                 </ExpandableItem>
                                             </ItemGroup>
                                         ) : (
-                                            <>
-                                                {/* What the rows share and how many: the list's quiet group label
-                                                    (lab s-services), not a page section title. */}
-                                                <CollectionListGroupLabel
-                                                    testID={`${testID}-section-${entry.section}-label`}
-                                                    title={sectionTitle(entry.section, machineName)}
-                                                    count={entry.rows.length}
-                                                    first={index === 0}
-                                                />
-                                                <ItemGroup
-                                                    header="none"
-                                                    accessibilityLabel={sectionTitle(entry.section, machineName)}
-                                                    surface="none"
-                                                    selectableItemCountOverride={entry.rows.length}
-                                                >
-                                                    {renderedRowsBySection[index]}
-                                                </ItemGroup>
-                                            </>
+                                            // The page's own sections head themselves as a contributed section beside them does
+                                            // (the Databases section, lab dbFind-devservers): one shared section head, one surface.
+                                            <ItemGroup
+                                                title={sectionTitle(entry.section, machineName)}
+                                                selectableItemCountOverride={entry.rows.length}
+                                            >
+                                                {renderedRowsBySection[index]}
+                                            </ItemGroup>
                                         )}
                                     </View>
-                                ))
+                                )))
                                 : emptyCard}
                         </>}
                         {props.footer && (

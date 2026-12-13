@@ -5,6 +5,8 @@ import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfa
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { HappierCollectionListGroupLabel, HappierPageSectionHeader } from '@happier-dev/plugin-ui/presentation';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { renderSurface as renderDatabases } from '../../../../../../packages/plugins/database-workbench/src/ui/surface/DatabasesPanel';
 
 import {
@@ -113,6 +115,48 @@ it('renders the remote Services specimen with sharing instead of a private Open'
     expect(screen.findAllByTestId('services-specimen-pane-row:inventory:storybook-share').length).toBeGreaterThan(0);
     expect(screen.findAllByTestId('services-specimen-pane-row:inventory:web-open')).toHaveLength(0);
     expect(screen.findAllByTestId('services-specimen-pane-row:inventory:storybook-open')).toHaveLength(0);
+});
+
+// The Dev servers page (a Project page) and the Session pane both host contributed sections beside the host's own:
+// every section on the surface names itself through the one shared page-section head (DESIGN-ACCEPT-DBW D-1a).
+it.each(['page', 'pane'] as const)('heads its own sections and a contributed Databases section through one section head (%s)', async presentation => {
+    const transport = await createPluginUiTestkit({
+        identity: { instanceId: 'db-heads', mountNonce: 'db-heads' },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' },
+        launchInput: { scope: { kind: 'worktree', accountId: 'account', installationId: 'installation',
+            projectKey: 'project', workspace: { serverId: 'home', machineId: 'machine-a', workspaceId: 'work', rootPath: '/repo' } } },
+        surface: null,
+        surfaceContext: createSurfaceContextFixture({ target: { kind: 'services' } }),
+        adapter: { async mount() { return {
+            async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
+        }; } },
+        handlers: { executeAction: async () => ({ ok: true, targets: [], looked: [] }) },
+    });
+    const readyTarget = LocalServiceLaunchTargetV1Schema.parse({
+        id: 'package:storybook', source: 'package_script', machineId: 'machine-a', title: 'storybook',
+        cwd: '/repo', confidence: 'high', state: 'available', actions: ['start'],
+        workspace: { serverId: 'home', machineId: 'machine-a', workspaceId: 'work', rootPath: '/repo' },
+        declaration: { workspaceRefId: 'work', selection: { kind: 'native',
+            source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'storybook' } } },
+    });
+    const footer = <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(transport.context.surface)}
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
+        {renderDatabases(transport.context)}
+    </PluginUiHostPresentationScope>;
+    const pane = <DetectedLocalServicesPane
+        inventoryState={buildLocalServiceInventoryState({ rows: [buildLocalServiceInventoryRow({ id: 'openable-row' })], generatedAt: 3000 })}
+        launcherState={launcherStateWith([openableTarget, readyTarget], 'session-a')}
+        sessionId="session-a" scope="machine" machine={MACBOOK_ONLINE} presentation={presentation}
+        footer={footer} testID="section-heads" />;
+    const screen = await renderScreen(presentation === 'page' ? <ListPresentationProvider value="page">{pane}</ListPresentationProvider> : pane);
+    try {
+        const heads = screen.findAll(node => node.type === HappierPageSectionHeader).map(node => node.props.title);
+        expect(heads).toEqual(expect.arrayContaining(['Running', 'Ready to start', 'Databases']));
+        expect(screen.findAll(node => node.type === HappierCollectionListGroupLabel)).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+        await transport.dispose();
+    }
 });
 
 async function expandRow(screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string): Promise<void> {
