@@ -156,6 +156,13 @@ export function createRetentionRuleRegistry(table?: LimitTable): readonly Retent
             cutoffField: 'expiresAt',
             intrinsicExpiry: true,
         }),
+        createDeleteManyRetentionRule({
+            id: 'accountLiveActivityTargetExpiry',
+            modelName: 'accountLiveActivityTarget',
+            primaryField: 'id',
+            cutoffField: 'endedAt',
+            intrinsicExpiry: true,
+        }),
         ...createIntrinsicExpiryRetentionRules(),
     ]);
 }

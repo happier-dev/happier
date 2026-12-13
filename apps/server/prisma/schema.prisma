@@ -2016,6 +2016,8 @@ model AccountLiveActivityTarget {
     @@index([accountId, serverId, sessionId, activityName, endedAt], map: "AccountLiveActivityTarget_lookup_active_idx")
     @@index([accountId, transportMode, endedAt])
     @@index([accountId, signInId])
+    @@index([endedAt, id], map: "AccountLiveActivityTarget_endedAt_id_idx")
+    @@index([accountId, sessionId], map: "AccountLiveActivityTarget_accountId_sessionId_idx")
 }
 
 //

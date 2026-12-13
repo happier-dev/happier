@@ -2,7 +2,10 @@ import { z } from "zod/mini";
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
 import { decryptLiveActivityTargetSecret, encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
+import { inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Fastify } from "../../types";
 import {
     buildLiveActivityTargetIdentityHash,
@@ -50,6 +53,53 @@ async function assertSessionBelongsToAccount(accountId: string, sessionId: strin
         select: { id: true },
     });
     return Boolean(session);
+}
+
+async function lockOwnedSessionForLiveActivityWriteInTx(
+    tx: Tx,
+    accountId: string,
+    sessionId: string,
+): Promise<boolean> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres") {
+        // Lock Account then Session in canonical order (matching deleteOwnedSession /
+        // acquireSessionAccountCursorLocksInTx) with KEY SHARE so concurrent registrations
+        // and session writes do not contend, while Session deletion's FOR UPDATE and
+        // Account erasure's FOR UPDATE serialize cleanly with zero deadlock.
+        const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+            'WITH locked_account AS MATERIALIZED (SELECT "id" FROM "Account" WHERE "id" = $1 FOR KEY SHARE) '
+            + 'SELECT "id" FROM "Session" WHERE "id" = $2 AND "accountId" = $1 '
+            + 'AND (SELECT COUNT(*) FROM locked_account) = 1 FOR KEY SHARE',
+            accountId,
+            sessionId,
+        );
+        return rows.length > 0;
+    }
+    if (dialect === "mysql") {
+        // Lock Account then Session in canonical order using LOCK IN SHARE MODE
+        // (compatible with MySQL 8 and MariaDB) so deleteOwnedSession's FOR UPDATE
+        // serializes cleanly with zero deadlock.
+        const accounts = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+            "SELECT `id` FROM `Account` WHERE `id` = ? LOCK IN SHARE MODE",
+            accountId,
+        );
+        if (accounts.length === 0) return false;
+        const sessions = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+            "SELECT `id` FROM `Session` WHERE `id` = ? AND `accountId` = ? LOCK IN SHARE MODE",
+            sessionId,
+            accountId,
+        );
+        return sessions.length > 0;
+    }
+    // SQLite write-mode inTx already holds BEGIN IMMEDIATE database-wide writer exclusion.
+    const session = await tx.session.findFirst({
+        where: {
+            id: sessionId,
+            accountId,
+        },
+        select: { id: true },
+    });
+    return session !== null;
 }
 
 async function registerDirectApnsTarget(_accountId: string, input: LiveActivityTargetRegistration) {
@@ -310,53 +360,64 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 field: "rawToken",
                 value: transportData.data.rawToken,
             });
-        const target = await db.accountLiveActivityTarget.upsert({
-            where: {
-                accountId_targetIdentityHash: {
-                    accountId,
-                    targetIdentityHash,
+        const target = await inTx(async (tx) => {
+            if (!await lockOwnedSessionForLiveActivityWriteInTx(tx, accountId, input.sessionId)) {
+                return null;
+            }
+            return tx.accountLiveActivityTarget.upsert({
+                where: {
+                    accountId_targetIdentityHash: {
+                        accountId,
+                        targetIdentityHash,
+                    },
                 },
-            },
-            update: {
-                deviceId: input.deviceId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityInstanceKey: input.activityInstanceKey,
-                activityId: input.activityId,
-                activityName: input.activityName,
-                transportMode: input.transportMode,
-                bundleId,
-                environment,
-                tokenKind: input.tokenKind,
-                rawTokenEncrypted,
-                expoPushToken: transportData.data.expoPushToken,
-                clientServerUrl,
-                previewCeiling,
-                signInId,
-                endedAt: null,
-                lastFailureCode: null,
-            },
-            create: {
-                accountId,
-                deviceId: input.deviceId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityInstanceKey: input.activityInstanceKey,
-                activityId: input.activityId,
-                activityName: input.activityName,
-                targetIdentityHash,
-                transportMode: input.transportMode,
-                bundleId,
-                environment,
-                tokenKind: input.tokenKind,
-                rawTokenEncrypted,
-                expoPushToken: transportData.data.expoPushToken,
-                clientServerUrl,
-                previewCeiling,
-                signInId,
-            },
-            select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
+                update: {
+                    deviceId: input.deviceId,
+                    serverId: input.serverId,
+                    sessionId: input.sessionId,
+                    activityInstanceKey: input.activityInstanceKey,
+                    activityId: input.activityId,
+                    activityName: input.activityName,
+                    transportMode: input.transportMode,
+                    bundleId,
+                    environment,
+                    tokenKind: input.tokenKind,
+                    rawTokenEncrypted,
+                    expoPushToken: transportData.data.expoPushToken,
+                    clientServerUrl,
+                    previewCeiling,
+                    signInId,
+                    endedAt: null,
+                    lastFailureCode: null,
+                },
+                create: {
+                    accountId,
+                    deviceId: input.deviceId,
+                    serverId: input.serverId,
+                    sessionId: input.sessionId,
+                    activityInstanceKey: input.activityInstanceKey,
+                    activityId: input.activityId,
+                    activityName: input.activityName,
+                    targetIdentityHash,
+                    transportMode: input.transportMode,
+                    bundleId,
+                    environment,
+                    tokenKind: input.tokenKind,
+                    rawTokenEncrypted,
+                    expoPushToken: transportData.data.expoPushToken,
+                    clientServerUrl,
+                    previewCeiling,
+                    signInId,
+                },
+                select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
+            });
+        }, {
+            isolationLevel: "ReadCommitted",
+            transactionClass: "live-activity-target-register",
         });
+        if (!target) {
+            return reply.code(404).send({ code: "live_activity_session_not_found" });
+        }
 
         return reply.send({ success: true, target: redactLiveActivityTarget(target) });
     });
@@ -365,7 +426,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         const targets = await db.accountLiveActivityTarget.findMany({
-            where: { accountId: request.userId },
+            where: { accountId: request.userId, endedAt: null },
             orderBy: { updatedAt: "desc" },
             select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
         });

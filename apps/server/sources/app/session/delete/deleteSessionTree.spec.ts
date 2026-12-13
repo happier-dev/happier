@@ -62,6 +62,7 @@ describe('deleteSessionTree', () => {
             sessionMessage: { deleteMany: deleteMessages },
             usageReport: { deleteMany: vi.fn(async () => ({ count: 0 })) },
             accessKey: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+            accountLiveActivityTarget: { deleteMany: vi.fn(async () => ({ count: 0 })) },
             ephemeralRunnerActivation: { findFirst: vi.fn(async () => null) },
             sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),
         } as unknown as Tx, {

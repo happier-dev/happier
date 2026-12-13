@@ -55,6 +55,7 @@ const deleteSession = vi.fn(async () => ({ count: 1 }));
 const deleteMessages = vi.fn(async () => ({ count: 2 }));
 const deleteReports = vi.fn(async () => ({ count: 1 }));
 const deleteAccessKeys = vi.fn(async () => ({ count: 1 }));
+const deleteLiveActivityTargets = vi.fn(async () => ({ count: 0 }));
 const findRunnerActivation = vi.fn(async () => null);
 const findSessionDraft = vi.fn(async () => null);
 const findSessionDrafts = vi.fn(async () => []);
@@ -103,6 +104,7 @@ function createTx() {
             usageReport: { deleteMany: deleteReports },
             usageEvent: { groupBy: async () => [] },
             accessKey: { deleteMany: deleteAccessKeys, findMany: async () => [] },
+            accountLiveActivityTarget: { deleteMany: deleteLiveActivityTargets },
             artifact: { findMany: async () => [] },
             ephemeralRunnerActivation: { findFirst: findRunnerActivation },
             sessionFollowEdge: createEmptySessionFollowEdgeTransactionModel(),

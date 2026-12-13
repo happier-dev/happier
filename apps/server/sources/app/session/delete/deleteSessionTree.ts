@@ -117,6 +117,10 @@ export async function deleteSessionTree(
     }
     // "Allow for this Session" ends with its Session.
     await deleteSessionApprovalConsentsInTx(tx, { sessionId: params.sessionId });
+    // Live Activity targets belong to the Session's owner; remove them so deleted Sessions leave no orphan tokens.
+    await tx.accountLiveActivityTarget.deleteMany({
+        where: { accountId: params.actorAccountId, sessionId: params.sessionId },
+    });
 
     const usageResources = await tx.usageEvent.groupBy({
         by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
@@ -185,6 +189,7 @@ export async function deleteRetiredAccountSessionTreesInTx(
         const ids = [...chunk];
         await deleteSessionTranscriptRowsInTx(tx, ids);
         await deleteSessionTreeAccessKeysInTx(tx, ids);
+        await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, sessionId: { in: ids } } });
         const result = await tx.session.deleteMany({ where: { accountId, id: { in: ids } } });
         if (result.count !== ids.length) throw new SessionDeleteConditionLostError();
         for (const sessionId of ids) publishSessionTreeRemovalAfterCommit(tx, sessionId);

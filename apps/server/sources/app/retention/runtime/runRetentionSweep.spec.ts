@@ -11,6 +11,7 @@ const dbMocks = createDbMocks({
     authPairingSession: ['findMany', 'deleteMany'],
     repeatKey: ['findMany', 'deleteMany'],
     automationWorkerClaimReceipt: ['findMany', 'deleteMany'],
+    accountLiveActivityTarget: ['findMany', 'deleteMany'],
     automationRun: ['findMany'],
     automation: ['findMany'],
 } as const);
@@ -25,6 +26,8 @@ dbMocks.db.repeatKey.deleteMany.mockResolvedValue({ count: 0 });
 // Expiry and Account-owned automation retention run independently of operator keep_forever.
 dbMocks.db.automationWorkerClaimReceipt.findMany.mockResolvedValue([]);
 dbMocks.db.automationWorkerClaimReceipt.deleteMany.mockResolvedValue({ count: 0 });
+dbMocks.db.accountLiveActivityTarget.findMany.mockResolvedValue([]);
+dbMocks.db.accountLiveActivityTarget.deleteMany.mockResolvedValue({ count: 0 });
 dbMocks.db.automationRun.findMany.mockResolvedValue([]);
 dbMocks.db.automation.findMany.mockResolvedValue([]);
 installDbModuleMock({ db: dbMocks.db });
