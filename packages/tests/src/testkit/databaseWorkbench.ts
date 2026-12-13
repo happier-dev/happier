@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { cp, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { resolveInstalledRuntimePackage } from '@happier-dev/cli-common/workspaceRuntimeDependencies';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -17,6 +18,8 @@ export { prepareDatabaseWorkbenchPostgresService } from './process/databaseWorkb
 import type { EnvOverrides } from './env';
 import type { RecordedHttpProxyRequest } from './httpRequestRecordingProxy';
 import { repoRootDir } from './paths';
+import { runLoggedCommand } from './process/spawnProcess';
+import { sourceBuildNodeArgs } from '../../../../apps/stack/scripts/utils/proc/sourceBuildNodeArgs.mjs';
 import { startSessionMcpAgent } from './sessionMcpAgent';
 
 /** Register authored source owned by this run. The daemon watches the registered
@@ -58,6 +61,7 @@ async function installDatabaseFixturePlugin(params: FixturePluginInstallation, p
       await symlink(dirname(await realpath(installedManifest)), link, 'junction');
     }),
   ]);
+  await ensureFixturePluginWorkspaceDependenciesBuilt(sourceRoot, params.testDir, packageName);
   if (packageName === 'database-workbench' && params.moduleImportJournal) {
     const activationEntry = join(pluginRoot, 'src', 'activate.ts');
     const source = await readFile(activationEntry, 'utf8');
@@ -72,6 +76,26 @@ ${source}`);
     pluginId, interactionId: `${packageName}-fixture-install`,
   });
   return { sourceRoot: pluginRoot, installation };
+}
+
+/** The run-owned copy lives outside the workspace, so the daemon gives it plain
+ * package resolution: linked workspace packages load from their dists. Bring those
+ * dists current through the canonical builder, which skips packages already current. */
+async function ensureFixturePluginWorkspaceDependenciesBuilt(componentDir: string, testDir: string, packageName: string) {
+  const repoDir = repoRootDir();
+  const owner = pathToFileURL(join(repoDir, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs')).href;
+  await runLoggedCommand({
+    command: process.execPath,
+    args: sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['--eval',
+      `const { ensureWorkspacePackagesBuiltForComponent } = await import(${JSON.stringify(owner)});
+await ensureWorkspacePackagesBuiltForComponent(process.argv[1], { env: process.env });`, componentDir] }),
+    cwd: repoDir,
+    env: { ...process.env, CI: '1' },
+    stdoutPath: join(testDir, `${packageName}-plugin.workspace-build.stdout.log`),
+    stderrPath: join(testDir, `${packageName}-plugin.workspace-build.stderr.log`),
+    // The workspace publisher owns admission and build completion.
+    timeoutMs: null,
+  });
 }
 
 type DatabaseWorkbenchFixture = Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
