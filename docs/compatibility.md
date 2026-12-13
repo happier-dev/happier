@@ -7000,6 +7000,13 @@ headers in the keyholding Action host before paging Project Work. The key stays
 out of the transport query. Sending this selector requires the matching 0.3
 Action host.
 
+The optional `artifact.list` selector `sharedFolderId` restricts the read to
+Artifacts directly filed in that shared folder. Home must echo the requested
+folder ID on every page. The UI and CLI check the echo before opening rows.
+If an earlier Home returns an ordinary list with no echo, the Action returns
+`artifact_content_unavailable`. The scoped result includes `sharedFolder`
+with the folder ID and `complete` or `partial` coverage.
+
 Artifact kind filtering is an additive HTTP and persistence extension.
 Current readers send the optional coarse `kind` query, exact `kinds` set, or
 `browserListed=true`. These wire selectors and `unclassified` are mutually
