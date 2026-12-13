@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createSessionAccountActionExecutor } from './createSessionAccountActionExecutor';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
-import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -137,6 +137,30 @@ describe('Session MCP Account routing', () => {
     } });
     try {
       expect(await executor.execute(actionId, input, { surface: 'mcp' })).toEqual(outcome);
+    } finally { await daemon.close(); }
+  });
+
+  it.each([
+    [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable, { issueFingerprint: 'usage-limit:provider:turn:1:no-reset' }, 'waiting'],
+    [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel, { issueFingerprint: 'usage-limit:provider:turn:1:no-reset', armedAtMs: 1000 }, 'cancelled'],
+    [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, {}, 'waiting'],
+  ] as const)('routes %s on a stopped Session to the witnessed daemon', async (actionId, operands, status) => {
+    const input = { sessionId: 'stopped-session', ...operands };
+    const outcome = { ok: true as const, result: { ok: true, status, sessionId: input.sessionId } };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session', execute: async operation => {
+      expect(operation).toMatchObject({ actionId, input, surface: 'mcp', witness: { turnId: 'host-turn' } });
+      return outcome;
+    } });
+    const executor = createSessionAccountActionExecutor({ hasAccountAuthority: false, base: createRestrictedExecutor(), client: {
+      sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 } }),
+    } });
+    try {
+      const actual = await executor.execute(actionId, input, { surface: 'mcp' });
+      expect(daemon.actionRequestCount, JSON.stringify(actual)).toBe(1);
+      expect(actual).toEqual(outcome);
     } finally { await daemon.close(); }
   });
 
