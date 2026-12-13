@@ -666,6 +666,6 @@ describe('Session lifecycle scoped admission', () => {
         } finally { stop(); }
         expect(models.filter(model => model === 'AutomationTrigger')).toHaveLength(1);
         expect(models.filter(model => model !== 'AutomationTrigger' && model !== 'SimpleCache'))
-            .toEqual(['Session', 'SessionGrant']);
+            .toEqual(['Session', 'SessionGrant', 'Automation']);
     });
 });

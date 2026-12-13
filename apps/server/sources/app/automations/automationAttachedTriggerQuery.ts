@@ -9,6 +9,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/wo
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { inReadSnapshot } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
@@ -53,44 +54,162 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         const lifetimeSessionId = 'subject' in params && params.subject.kind === 'session'
             && params.subject.serverId === await readCurrentServerIdentityId(process.env, tx)
             ? params.subject.sessionId : null;
-        const readSubjectCandidates = async (cursor: string | null) => {
-            const common = {
-                deletedAt: null, consentForAutomationId: null,
-                ...(cursor === null ? {} : { id: { gt: cursor } }),
-            };
-            const selection = {
-                select: { id: true, subjectKind: true, subjectKey: true, reachesOthers: true,
-                    automation: { select: { id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true } } },
-                orderBy: { id: 'asc' as const },
-                take: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
-            } as const;
-            // Combine subject, Account session-lifecycle, and lifetime branches into one ordered OR query inside the tx.
-            const branches: Prisma.AutomationTriggerWhereInput[] = [
-                ...[...subjects].map(([subjectKey, subject]) => ({ subjectKind: subject.kind, subjectKey })),
-                ...('subject' in params && params.subject.kind === 'session'
-                    ? [{
-                        kind: 'sessionLifecycle' as const,
-                        subjectKind: null,
-                        subjectKey: null,
-                        definitionEnvelope: { not: null },
-                        automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null },
-                    }]
-                    : []),
-                ...(lifetimeSessionId === null
-                    ? []
-                    : [{
-                        subjectKind: null,
-                        subjectKey: null,
-                        automation: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null },
-                    }]),
-            ];
-            return tx.automationTrigger.findMany({
-                where: { ...common, automation: { deletedAt: null }, OR: branches },
-                ...selection,
-            });
+        const subjectKeysByKind = new Map<string, string[]>();
+        for (const [subjectKey, subject] of subjects) {
+            const keys = subjectKeysByKind.get(subject.kind);
+            if (keys) keys.push(subjectKey);
+            else subjectKeysByKind.set(subject.kind, [subjectKey]);
+        }
+        const broadAutomationIds = 'subject' in params && params.subject.kind === 'session'
+            ? (await tx.automation.findMany({
+                where: { accountId: params.accountId, scopeSessionId: null, deletedAt: null },
+                select: { id: true },
+            })).map(row => row.id)
+            : [];
+        const lifetimeAutomationIds = lifetimeSessionId === null
+            ? []
+            : (await tx.automation.findMany({
+                where: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null },
+                select: { id: true },
+            })).map(row => row.id);
+        const candidateSelect = {
+            id: true, subjectKind: true, subjectKey: true, reachesOthers: true,
+            automation: { select: { id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true } },
+        } as const;
+        type SubjectCandidate = Prisma.AutomationTriggerGetPayload<{ select: typeof candidateSelect }>;
+        type CandidateArm = {
+            buffer: SubjectCandidate[];
+            offset: number;
+            dbCursor: string | null;
+            exhausted: boolean;
+            fetchMore: (take: number) => Promise<void>;
         };
-        const readCandidates = async (cursor: string | null): Promise<Awaited<ReturnType<typeof readSubjectCandidates>>> => {
-            if (!('actionId' in params)) return readSubjectCandidates(cursor);
+        const createCandidateArm = (
+            fetchPage: (cursor: string | null, take: number) => Promise<readonly SubjectCandidate[]>,
+        ): CandidateArm => {
+            const arm: CandidateArm = {
+                buffer: [],
+                offset: 0,
+                dbCursor: params.cursor ?? null,
+                exhausted: false,
+                fetchMore: async (take: number) => {
+                    const rows = await fetchPage(arm.dbCursor, take);
+                    if (rows.length > 0) arm.dbCursor = rows.at(-1)!.id;
+                    if (rows.length < take) arm.exhausted = true;
+                    if (rows.length > 0) {
+                        if (arm.offset >= arm.buffer.length) {
+                            arm.buffer = [...rows];
+                            arm.offset = 0;
+                        } else {
+                            arm.buffer.push(...rows);
+                        }
+                    }
+                },
+            };
+            return arm;
+        };
+        // Split scalar subject, Account broad session-lifecycle, and session-lifetime arms into sequential,
+        // DB-bounded (id > cursor, ORDER BY id ASC, LIMIT take) indexed streams merged in codepoint id order.
+        const scalarArms: CandidateArm[] = [];
+        const accountNullSubjectArms: CandidateArm[] = [];
+        if ('subject' in params) {
+            for (const [subjectKind, subjectKeys] of subjectKeysByKind) {
+                for (const keyChunk of portableQueryChunks({ values: subjectKeys, bindingsPerValue: 1, fixedBindings: 5 })) {
+                    scalarArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
+                        where: {
+                            deletedAt: null,
+                            consentForAutomationId: null,
+                            ...(cursor === null ? {} : { id: { gt: cursor } }),
+                            automation: { deletedAt: null },
+                            subjectKind,
+                            subjectKey: keyChunk.length === 1 ? keyChunk[0]! : { in: [...keyChunk] },
+                        },
+                        select: candidateSelect,
+                        orderBy: { id: 'asc' },
+                        take,
+                    })));
+                }
+            }
+            if (broadAutomationIds.length > 0) {
+                // Push kind/consent/null-subject eligibility into SQL via NOT(OR(...)) so SQLite
+                // drives via AutomationTrigger(automationId, enabled, updatedAt) instead of scanning
+                // cross-tenant NULL-subject rows, while returning zero non-matching rows over the wire.
+                for (const idChunk of portableQueryChunks({ values: broadAutomationIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+                    accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
+                        where: {
+                            automationId: idChunk.length === 1 ? idChunk[0]! : { in: [...idChunk] },
+                            deletedAt: null,
+                            definitionEnvelope: { not: null },
+                            ...(cursor === null ? {} : { id: { gt: cursor } }),
+                            NOT: {
+                                OR: [
+                                    { kind: { not: 'sessionLifecycle' } },
+                                    { consentForAutomationId: { not: null } },
+                                    { subjectKind: { not: null } },
+                                    { subjectKey: { not: null } },
+                                ],
+                            },
+                        },
+                        select: candidateSelect,
+                        orderBy: { id: 'asc' },
+                        take,
+                    })));
+                }
+            }
+            if (lifetimeAutomationIds.length > 0) {
+                for (const idChunk of portableQueryChunks({ values: lifetimeAutomationIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                    accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
+                        where: {
+                            automationId: idChunk.length === 1 ? idChunk[0]! : { in: [...idChunk] },
+                            deletedAt: null,
+                            ...(cursor === null ? {} : { id: { gt: cursor } }),
+                            NOT: {
+                                OR: [
+                                    { consentForAutomationId: { not: null } },
+                                    { subjectKind: { not: null } },
+                                    { subjectKey: { not: null } },
+                                ],
+                            },
+                        },
+                        select: candidateSelect,
+                        orderBy: { id: 'asc' },
+                        take,
+                    })));
+                }
+            }
+        }
+        const allSubjectArms: readonly CandidateArm[] = [...scalarArms, ...accountNullSubjectArms];
+        let lastEmittedSubjectId: string | null = null;
+        const readNextSubjectBatch = async (
+            batchTake: number,
+            includeAccountNullSubject: boolean,
+        ): Promise<SubjectCandidate[]> => {
+            const activeArms = includeAccountNullSubject ? allSubjectArms : scalarArms;
+            const batch: SubjectCandidate[] = [];
+            while (batch.length < batchTake) {
+                let minArm: CandidateArm | null = null;
+                let minRow: SubjectCandidate | null = null;
+                for (const arm of activeArms) {
+                    while (arm.offset >= arm.buffer.length && !arm.exhausted) {
+                        await arm.fetchMore(batchTake);
+                    }
+                    if (arm.offset >= arm.buffer.length) continue;
+                    const head = arm.buffer[arm.offset]!;
+                    if (minRow === null || head.id < minRow.id) {
+                        minRow = head;
+                        minArm = arm;
+                    }
+                }
+                if (minArm === null || minRow === null) break;
+                minArm.offset += 1;
+                if (minRow.id === lastEmittedSubjectId) continue;
+                lastEmittedSubjectId = minRow.id;
+                batch.push(minRow);
+            }
+            return batch;
+        };
+        const readActionCandidates = async (cursor: string | null): Promise<SubjectCandidate[]> => {
+            if (!('actionId' in params)) return [];
             const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
             // Match the complete structural selector. The singleton actionId leaf
             // cannot answer a multi-Action lookup. PostgreSQL's phase-specific GIN
@@ -126,19 +245,26 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 ORDER BY t."id" ASC LIMIT ${AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS}`;
             const query = dialect === 'postgres' ? selection.text
                 : dialect === 'mysql' ? selection.sql.replaceAll('"', '`') : selection.sql;
-            type Candidate = Awaited<ReturnType<typeof readSubjectCandidates>>[number];
-            const rows = await tx.$queryRawUnsafe<Array<Pick<Candidate, 'id' | 'subjectKind' | 'subjectKey' | 'reachesOthers'>
-                & Candidate['automation'] & { automationId: string }>>(query, ...selection.values);
+            const rows = await tx.$queryRawUnsafe<Array<Pick<SubjectCandidate, 'id' | 'subjectKind' | 'subjectKey' | 'reachesOthers'>
+                & SubjectCandidate['automation'] & { automationId: string }>>(query, ...selection.values);
             return rows.map(({ automationId, accountId, workflowDefinitionId, scopeSessionId, ...row }) => ({ ...row,
                 reachesOthers: Boolean(row.reachesOthers), automation: { id: automationId, accountId, workflowDefinitionId, scopeSessionId } }));
         };
-        const page: Awaited<ReturnType<typeof readCandidates>> = [];
+        const page: SubjectCandidate[] = [];
         const workflowAccess = new Map<string, WorkflowSummaryArtifactAccess>();
         const subjectReadability = new Map<string, boolean>();
         let skippedNotSharedCount = 0;
         let candidateCursor = params.cursor ?? null;
         for (;;) {
-          const candidates = await readCandidates(candidateCursor);
+          // Account-owned broad/lifetime rows have subjectKey === null and can never increment
+          // skippedNotSharedCount; once page has limit + 1 admitted rows, only scalar arms need to finish.
+          const needsPageRows = page.length <= limit;
+          const batchTake = 'actionId' in params
+            ? AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS
+            : (needsPageRows ? limit + 1 : AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
+          const candidates = 'actionId' in params
+            ? await readActionCandidates(candidateCursor)
+            : await readNextSubjectBatch(batchTake, needsPageRows);
           if (candidates.length === 0) break;
           const scoped = candidates.filter(row => row.automation.accountId === params.accountId
             || (canProjectSharedAutomationTriggerSummary(row.automation, row) && row.automation.workflowDefinitionId !== null));
@@ -160,13 +286,12 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             // Permission work follows distinct requested subjects, never trigger rows.
             const pendingSubjects = [...subjects].filter(([key]) => deniedKeys.has(key) && !subjectReadability.has(key));
             if (pendingSubjects.length > 0) {
-              const resolvedSubjects = await Promise.all(pendingSubjects.map(async ([key, subject]) => [
-                key,
-                await resolveAutomationActionSubjectAccessInTx(tx, {
+              for (const [key, subject] of pendingSubjects) {
+                const readable = await resolveAutomationActionSubjectAccessInTx(tx, {
                   accountId: params.accountId, authentication: params.authentication, subject, capability: 'read',
-                }),
-              ] as const));
-              for (const [key, readable] of resolvedSubjects) subjectReadability.set(key, readable);
+                });
+                subjectReadability.set(key, readable);
+              }
             }
             skippedNotSharedCount += denied.filter(row => row.subjectKey !== null
               && subjectReadability.get(row.subjectKey) === true).length;
@@ -181,7 +306,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
           }
           // Action detail and continuation pages do not rescan beyond their page boundary.
           if ((('actionId' in params) || params.cursor != null) && page.length > limit) break;
-          if (candidates.length < AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) break;
+          if (candidates.length < batchTake) break;
           candidateCursor = candidates.at(-1)!.id;
         }
         const selected = page.slice(0, limit);
@@ -193,10 +318,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const sources: AutomationTriggerSummarySource[] = rows;
-        const [events, lifecycle] = await Promise.all([
-            loadAutomationEventStatusProjections({ automations: sources, tx }),
-            loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx }),
-        ]);
+        const events = await loadAutomationEventStatusProjections({ automations: sources, tx });
+        const lifecycle = await loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx });
         const sourcesById = new Map(sources.map(source => [source.id, source]));
         const factsById = new Map(selected.map(row => [row.id, row]));
         const attached: WorkflowAttachedTriggerPageV1['attached'] = [];

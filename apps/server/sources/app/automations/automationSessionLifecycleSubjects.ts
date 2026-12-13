@@ -53,36 +53,74 @@ export function projectAutomationSessionLifecycleSourceSubjects(
 /** Discover demanded candidate Accounts once; an empty bucket does no ACL work.
  * The source owner consumes its admitted fan-out set. Other candidates resolve
  * visibility and admit in their own short transactions after source commit. */
-export function buildAutomationSessionLifecycleCandidateWheres(
+export function buildAutomationSessionLifecycleSubjectCandidateWheres(
     sources: readonly Pick<AutomationSessionLifecycleSourceSubjects, 'contexts'>[],
-    audienceAccountIds: readonly string[],
 ): readonly Prisma.AutomationTriggerWhereInput[] {
-    const selections = new Map<string, Readonly<{ subjectKind: string | null; subjectKey: string | null }>>();
+    const keysByKind = new Map<string, Set<string>>();
     for (const source of sources) {
-        const subjects = source.contexts.map(context => ({
-            subjectKind: context.subject.kind, subjectKey: automationSubjectKeyV1(context.subject),
-        }));
-        for (const subject of subjects) {
-            selections.set(JSON.stringify(subject), subject);
+        for (const context of source.contexts) {
+            const subjectKind = context.subject.kind;
+            const subjectKey = automationSubjectKeyV1(context.subject);
+            let keys = keysByKind.get(subjectKind);
+            if (!keys) keysByKind.set(subjectKind, keys = new Set());
+            keys.add(subjectKey);
         }
     }
-    const scopes = [...selections.values(), ...audienceAccountIds.map(accountId => ({ accountId }))];
-    // Each subject uses two binds and each broad-trigger Account uses one.
-    // Kind and Prisma's portable offset are the statement's fixed bindings.
-    return portableQueryChunks({ values: scopes, bindingsPerValue: 2, fixedBindings: 2 }).map(chunk => {
-        const accounts = chunk.flatMap(scope => 'accountId' in scope ? [scope.accountId] : []);
-        const subjects = chunk.filter(
-            (scope): scope is Readonly<{ subjectKind: string | null; subjectKey: string | null }> => !('accountId' in scope),
-        );
-        return { kind: 'sessionLifecycle', deletedAt: null,
+    const wheres: Prisma.AutomationTriggerWhereInput[] = [];
+    for (const [subjectKind, keys] of keysByKind) {
+        // Each subjectKey uses one bind; kind, subjectKind and Prisma's portable offset are fixed bindings.
+        for (const keyChunk of portableQueryChunks({ values: [...keys], bindingsPerValue: 1, fixedBindings: 4 })) {
+            wheres.push({
+                kind: 'sessionLifecycle',
+                deletedAt: null,
+                // Legacy exact-source rows also have null subject columns. Their
+                // explicit one-time migration must precede current matching.
+                definitionEnvelope: { not: null },
+                automation: { deletedAt: null },
+                subjectKind,
+                subjectKey: keyChunk.length === 1 ? keyChunk[0]! : { in: [...keyChunk] },
+            });
+        }
+    }
+    return wheres;
+}
+
+export function buildAutomationSessionLifecycleBroadCandidateWheres(
+    broadAutomationIds: readonly string[],
+): readonly Prisma.AutomationTriggerWhereInput[] {
+    const uniqueAutomationIds = [...new Set(broadAutomationIds)];
+    if (uniqueAutomationIds.length === 0) return [];
+    const wheres: Prisma.AutomationTriggerWhereInput[] = [];
+    // Push kind/subjectKind/subjectKey eligibility into SQL via NOT(OR(...)) so SQLite drives via
+    // AutomationTrigger(automationId, enabled, updatedAt) instead of scanning cross-tenant NULL-subject
+    // rows, while returning zero non-matching rows over the wire.
+    for (const idChunk of portableQueryChunks({ values: uniqueAutomationIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        wheres.push({
+            automationId: idChunk.length === 1 ? idChunk[0]! : { in: [...idChunk] },
+            deletedAt: null,
             // Legacy exact-source rows also have null subject columns. Their
             // explicit one-time migration must precede current matching.
-            definitionEnvelope: { not: null }, automation: { deletedAt: null },
-            OR: [...subjects, ...(accounts.length === 0 ? [] : [{ subjectKind: null, subjectKey: null,
-                automation: { accountId: { in: accounts } },
-            }])],
-        };
-    });
+            definitionEnvelope: { not: null },
+            NOT: {
+                OR: [
+                    { kind: { not: 'sessionLifecycle' } },
+                    { subjectKind: { not: null } },
+                    { subjectKey: { not: null } },
+                ],
+            },
+        });
+    }
+    return wheres;
+}
+
+export function buildAutomationSessionLifecycleCandidateWheres(params: Readonly<{
+    sources: readonly Pick<AutomationSessionLifecycleSourceSubjects, 'contexts'>[];
+    broadAutomationIds: readonly string[];
+}>): readonly Prisma.AutomationTriggerWhereInput[] {
+    return [
+        ...buildAutomationSessionLifecycleSubjectCandidateWheres(params.sources),
+        ...buildAutomationSessionLifecycleBroadCandidateWheres(params.broadAutomationIds),
+    ];
 }
 
 /** A committed stall only needs audience and cause reads when its Event has demand.
@@ -167,10 +205,44 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
                 ...(knownRecipientsBySession.get(source.sessionId) ?? recipients.get(source.sessionId) ?? []),
             ])]));
         const audienceAccountIds = [...new Set([...audienceBySession.values()].flatMap(ids => [...ids]))];
-        const rows = (await Promise.all(buildAutomationSessionLifecycleCandidateWheres(sources, audienceAccountIds)
-            .map(where => timeWebLatencyPhase('automation.sessionLifecycle.candidates', () => tx.automationTrigger.findMany({
-                where, orderBy: { id: 'asc' }, select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
-            }))))).flat();
+        const rows = await timeWebLatencyPhase('automation.sessionLifecycle.candidates', async () => {
+            const broadAutomationIds: string[] = [];
+            if (audienceAccountIds.length > 0) {
+                for (const accountChunk of portableQueryChunks({
+                    values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 2,
+                })) {
+                    const automations = await tx.automation.findMany({
+                        where: {
+                            accountId: accountChunk.length === 1 ? accountChunk[0]! : { in: [...accountChunk] },
+                            deletedAt: null,
+                        },
+                        select: { id: true },
+                    });
+                    for (const automation of automations) broadAutomationIds.push(automation.id);
+                }
+            }
+            const byId = new Map<string, SessionLifecycleCandidateRow>();
+            for (const where of buildAutomationSessionLifecycleSubjectCandidateWheres(sources)) {
+                const chunkRows = await tx.automationTrigger.findMany({
+                    where,
+                    orderBy: { id: 'asc' },
+                    select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
+                });
+                for (const row of chunkRows) {
+                    if (!byId.has(row.id)) byId.set(row.id, row);
+                }
+            }
+            for (const where of buildAutomationSessionLifecycleBroadCandidateWheres(broadAutomationIds)) {
+                const chunkRows = await tx.automationTrigger.findMany({
+                    where,
+                    select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
+                });
+                for (const row of chunkRows) {
+                    if (!byId.has(row.id)) byId.set(row.id, row);
+                }
+            }
+            return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        });
         for (const source of sources) prepared.set(source.sessionId, {
             source,
             rows: rows.filter(row => row.subjectKey === null
