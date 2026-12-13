@@ -77,7 +77,8 @@ function requireManagedPresentUser(request: FastifyRequest): void {
     if (!isManagedPresentUser(request)) throw new ManagedMachineError('permission_denied');
 }
 
-type TerminalApprovalFailure = Exclude<Awaited<ReturnType<typeof completeTerminalAuthRequestInTx>>, { status: 'success' }>;
+type TerminalApprovalFailure = Exclude<Awaited<ReturnType<typeof completeTerminalAuthRequestInTx>>, { status: 'success' }>
+    | { status: 'present_user_required' };
 /** Refusals roll back the pairing binding together with terminal completion. */
 class ManagedPairingApprovalError extends Error {
     constructor(readonly outcome: TerminalApprovalFailure) { super(outcome.status); }
@@ -269,6 +270,7 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
     try { return reply.send(await execute()); }
     catch (error) {
         if (error instanceof ManagedPairingApprovalError) {
+            if (error.outcome.status === 'present_user_required') return reply.code(403).send({ error: error.outcome.status });
             const { statusCode, ...body } = terminalAuthCompletionFailure(error.outcome);
             return reply.code(statusCode).send(body);
         }
@@ -856,12 +858,10 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                         terminal: request.authTerminalCredential, legacySignIn: request.authLegacySignIn,
                     })) throw new ManagedMachineError('permission_denied');
                 const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-                // Opaque presets keep their billing facts sealed; the Account's
-                // Restricted default cannot authorize Full material without them.
+                // Cloud Full pairing belongs to ordinary present-user approval, never
+                // controller custody. Opaque presets cannot establish local billing.
                 if (!declaration || declaration.billing.location === 'cloud') {
-                    const account = await tx.account.findUniqueOrThrow({ where: { id: request.userId },
-                        select: { cloudMachineDefaultAccess: true } });
-                    if (account.cloudMachineDefaultAccess === 'restricted') throw new ManagedMachineError('permission_denied');
+                    throw new ManagedPairingApprovalError({ status: 'present_user_required' });
                 }
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
                 const terminal = await tx.terminalAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });

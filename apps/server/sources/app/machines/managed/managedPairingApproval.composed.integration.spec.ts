@@ -243,6 +243,32 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         await f.pending(guest);
     });
 
+    it.each(['full', 'restricted'] as const)('Decision 5: a cloud controller cannot approve Full guest pairing with the %s Account default', async cloudMachineDefaultAccess => {
+        const f = await fixture(true);
+        await db.account.update({ where: { id: f.account.id }, data: { cloudMachineDefaultAccess } });
+        const guest = await f.guest();
+        const denied = await f.approve(guest);
+        expect(denied.statusCode, denied.body).toBe(403);
+        expect(denied.json()).toEqual({ error: 'present_user_required' });
+        await f.pending(guest);
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: f.correlation.managedId } });
+        expect(row.admittedInput).not.toHaveProperty('managedPairingBinding');
+        if (cloudMachineDefaultAccess === 'full') {
+            const presentUserToken = await auth.createToken(f.account.id, undefined,
+                { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const approved = await f.app.inject({ method: 'POST', url: '/v1/auth/response',
+                headers: { authorization: `Bearer ${presentUserToken}` }, payload: {
+                    publicKey: guest.publicKey, response: guest.response, responseKind: guest.responseKind } });
+            expect(approved.statusCode, approved.body).toBe(200);
+            expect(TerminalApprovalSuccessSchema.parse(approved.json())).toEqual({ success: true });
+            const claimed = await claim(f, guest);
+            expect(claimed.statusCode, claimed.body).toBe(200);
+            expect(claimed.json()).toMatchObject({ state: 'authorized', response: guest.response });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedInput)
+                .not.toHaveProperty('managedPairingBinding');
+        }
+    });
+
     it('1: atomically binds and approves a Full guest, confines its terminal token until matching managed enrollment', async () => {
         const f = await fixture();
         const guest = await f.guest();
@@ -459,7 +485,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             response: guest.response, responseKind: guest.responseKind,
         } });
         expect(denied.statusCode, denied.body).toBe(403);
-        expect(denied.json()).toMatchObject({ code: 'permission_denied' });
+        expect(denied.json()).toEqual({ error: 'present_user_required' });
         await f.pending(guest);
     });
 
