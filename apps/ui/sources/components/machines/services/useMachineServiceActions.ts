@@ -57,7 +57,7 @@ export function useMachineServiceActions(input: Readonly<{
   }) : null;
   const watchId = service.watchId;
   const watchRevision = service.watchRevision;
-  const canAddCheck = input.active && enabled && Boolean(watchId);
+  const canAddCheck = input.active && enabled && (Boolean(watchId) || service.authority === 'infrastructure');
   const healthProjection = useDaemonMergedProjectionInputs({
     serverId: input.serverId, machineId: input.machineId, enabled: canAddCheck,
     accountLifetime: execution.binding, sections: HEALTH_SETUP_SECTIONS,

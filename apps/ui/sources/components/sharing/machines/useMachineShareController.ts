@@ -556,7 +556,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         }
         return names;
     }, [canWrite, response, grantDisplayName]);
-    return { model, actions, response, guestExecution, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
+    return { model, actions, response, grantCount: response?.grants.length, guestExecution, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
         audience, audienceNames,
         notice: unknownOperation?.kind === 'error' ? unknownOperation.error : notice, retryContent: load, approvalId: approval.approvalId,
         prepareKeys: (ref: PrincipalRefV1) => { if (canWrite && response?.grants.some(row =>

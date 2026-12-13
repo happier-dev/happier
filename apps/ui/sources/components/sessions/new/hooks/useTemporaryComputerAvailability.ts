@@ -47,6 +47,12 @@ export type TemporaryComputerAvailability =
 
 export type TemporaryComputerDestinationProjectionState = 'pending' | 'empty' | 'available';
 
+/** The publication reset controls both the Retry offer and its waiting copy. */
+export function waitsForTemporaryComputerRateLimitReset(availability: Extract<TemporaryComputerAvailability, { status: 'unavailable' }>): boolean {
+    const failure = availability.publicationFailure;
+    return failure?.reason === 'rate_limited' && failure.resetAtMs != null && failure.resetAtMs > Date.now();
+}
+
 /**
  * Projects the Temporary-computer owner into the only three facts a destination picker needs.
  * Transport/protocol failures remain pending: they do not prove that no alternate destination exists.

@@ -384,7 +384,8 @@ describe('MachineProcessesTab', () => {
   });
   it('keeps mounted Processes snapshots stable and updates CPU and memory from its Account-qualified demand', async () => {
     const snapshots = new Set<() => unknown>();
-    const useSyncExternalStore = React.useSyncExternalStore;
+    // Call the original hook rather than the mocked namespace's live forwarding wrapper.
+    const { useSyncExternalStore } = await vi.importActual<typeof import('react')>('react');
     const observe = vi.spyOn(React, 'useSyncExternalStore').mockImplementation((subscribe, getSnapshot, getServerSnapshot) => {
       snapshots.add(getSnapshot);
       return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);

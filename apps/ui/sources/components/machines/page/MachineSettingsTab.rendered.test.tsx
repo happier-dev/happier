@@ -120,6 +120,13 @@ async function mountSettings() {
       const settingsResponse = settingsHttp.handle(url, init);
       if (settingsResponse) return settingsResponse;
       if (path === '/v1/machines') return Response.json([row]);
+      if (path === '/v1/machines/settings-machine/access') return Response.json({
+        machineId: machine.id, custodian: { accountId: 'account-a', displayName: 'Owner' },
+        access: { custodian: { accountId: 'account-a', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        canManage: true, ownDirectGrant: false, ownAccessSources: [],
+        grants: [{ machineId: machine.id, principal: { kind: 'account', accountId: 'bob' }, level: 'view',
+          display: { name: 'Bob' }, readiness: 'ready', audience: [], removal: { losesAccessAccountIds: [] } }],
+      });
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         const input = MachineReadBatchRequestV1Schema.parse(
           JSON.parse(String(init.body)),
@@ -160,6 +167,12 @@ it('Settings (b5) says every setting in words, never a raw copy key', async () =
   // The Alerts card's description (a key that was nested under `row`) reads as words.
   expect(text).toContain(t('machineVitals.alerts.card.off'));
   expect(text).not.toMatch(/\bmachine[A-Za-z]*\.[A-Za-z]+\.[A-Za-z.]+/);
+});
+
+it('Settings Share shows the authoritative grant count for an owned machine', async () => {
+  const screen = await mountSettings();
+  await vi.waitFor(() => expect(screen.findAllByType(SettingCard)
+    .find(card => card.props.testID === 'machine-settings-share')?.props.value).toBe('1'));
 });
 
 it('Settings → This machine offers Remove beside Rename (lab b5: Rename · Replace · Remove)', async () => {

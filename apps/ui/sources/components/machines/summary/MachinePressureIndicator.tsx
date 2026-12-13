@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Animated, Easing, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_DATA_METRICS, HAPPIER_MOTION_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_MOTION_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -25,7 +25,7 @@ const LIT_PIPS: Readonly<Record<MachinePressureLevel, number>> = {
 /**
  * The one memory-pressure indicator (plan 20 §6.7, lab kit `pressure`): three pips and the word. Pressure
  * is a word, never only a colour; the pips light one, two or three steps. `small` sits beside a label
- * (calm), `large` takes a value's place when memory needs a look. The tone is the machine's published
+ * (calm). The tone is the machine's published
  * attention, passed in; the level word is the reading.
  */
 export const MachinePressureIndicator = React.memo(
@@ -33,7 +33,7 @@ export const MachinePressureIndicator = React.memo(
     props: Readonly<{
       level: MachinePressureLevel;
       tone: MachineResourceTone;
-      size: 'small' | 'large';
+      size: 'small';
       /** Where the reading came from, for hover and assistive technology ("Pressure reported by macOS"). */
       source?: string | null;
       /** Quiet words after the level ("for 6 min"). */
@@ -61,7 +61,7 @@ export const MachinePressureIndicator = React.memo(
         accessible
         accessibilityRole="text"
         accessibilityLabel={label}
-        style={[styles.row, props.size === 'large' ? styles.rowLarge : null]}
+        style={styles.row}
       >
         <View
           style={styles.pips}
@@ -75,13 +75,11 @@ export const MachinePressureIndicator = React.memo(
         <Text
           numberOfLines={1}
           style={[
-            props.size === 'large' ? styles.wordLarge : styles.wordSmall,
+            styles.wordSmall,
             {
               color:
                 props.tone === 'calm'
-                  ? props.size === 'large'
-                    ? theme.colors.text.primary
-                    : theme.colors.text.secondary
+                  ? theme.colors.text.secondary
                   : ink,
             },
           ]}
@@ -111,10 +109,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     minWidth: 0,
   },
-  rowLarge: {
-    gap: theme.space.s10,
-    alignItems: 'baseline',
-  },
   pips: {
     flexDirection: 'row',
     gap: theme.space.s2,
@@ -128,12 +122,6 @@ const styles = StyleSheet.create((theme) => ({
   wordSmall: {
     ...Typography.variant('meta'),
     ...Typography.default('medium'),
-  },
-  wordLarge: {
-    ...Typography.default('semiBold'),
-    fontSize: HAPPIER_DATA_METRICS.statValue.fontSize,
-    lineHeight: HAPPIER_DATA_METRICS.statValue.lineHeight,
-    letterSpacing: HAPPIER_DATA_METRICS.statValue.letterSpacing,
   },
   detail: {
     ...Typography.variant('meta'),

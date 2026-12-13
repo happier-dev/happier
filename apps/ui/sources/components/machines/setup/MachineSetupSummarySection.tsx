@@ -8,6 +8,7 @@ import { machineSetupItemPresentation } from '@/components/settings/machines/man
 import { readMachineSetupPresetChoices } from '@/components/settings/machines/managed/machineSetupPresetChoices';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -112,11 +113,12 @@ export function MachineSetupSummarySection(props: Readonly<{
       ) : undefined}
     >
       {loading ? <SkeletonItem testID="machine-tools-setup.loading" /> : rows.length === 0 ? (
-        <Item
+        <SurfaceStateCard
+          size="line" kind="empty"
           testID="machine-tools-setup.none"
           title={t('machinePresets.setup.tab.noRecipes')}
-          subtitle={t('machinePresets.setup.tab.noRecipesHelp')}
-          onPress={props.onOpenSetup}
+          reason={t('machinePresets.setup.tab.noRecipesHelp')}
+          action={{ label: t('machinePresets.setup.tab.attachPreset'), onPress: props.onOpenSetup }}
         />
       ) : rows.map((row) => (
         <Item

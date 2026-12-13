@@ -70,13 +70,19 @@ export function machineServiceCanShowHealthWarning(
 
 /**
  * The row's identity mark: what the service is (a container, a systemd unit, a Workspace's dev server), or the
- * infrastructure and plugin marks for those groups (lab `machine/services/list`: Caddy's globe, a container, a unit).
+ * infrastructure identity and plugin marks for those groups.
  */
 export function machineServiceIcon(
-  row: Pick<MachineServiceRowV1, 'authority' | 'lifecyclePurpose' | 'environmentId' | 'nativeInstance'>,
+  row: Pick<MachineServiceRowV1, 'authority' | 'lifecyclePurpose' | 'environmentId' | 'nativeInstance' | 'identity'>,
 ): IconName {
   const group = machineServiceGroupOf(row);
-  if (group === 'infrastructure') return 'globe';
+  if (group === 'infrastructure') {
+    const service = row.identity?.kind === 'infrastructure' ? row.identity.serviceId : null;
+    if (service === 'caddy') return 'shield-checkmark';
+    if (service === 'tailscaled') return 'handoff';
+    if (service === 'cloudflared') return 'cloud';
+    return 'hard-drives';
+  }
   if (group === 'plugin') return 'puzzle-piece';
   if (group === 'development') return 'code';
   return machineServiceKind(row) === 'compose' ? 'cube' : 'hard-drives';

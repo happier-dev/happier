@@ -120,6 +120,7 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
           />
           {shown.mode === 'off' ? null : (
             <SettingCardRow
+              controlIsField
               testID="machine-monitoring-interval"
               label={t('machineVitals.monitoring.interval')}
               control={editable ? (

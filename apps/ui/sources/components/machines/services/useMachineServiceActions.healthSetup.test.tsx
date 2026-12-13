@@ -59,7 +59,7 @@ afterEach(async () => {
     delete fixtureGlobal.watchedHealthInputs;
 });
 
-it('opens Health setup for the watched Service without choosing its observer', async () => {
+it.each([true, false])('opens Health setup without choosing its observer (watched: %s)', async (watched) => {
     const { homeId: serverIdentityId, accountId, machineId } = boundary;
     const { pluginId, localId: actionId } = HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1;
     const occurrenceId = 'health-install';
@@ -134,9 +134,12 @@ it('opens Health setup for the watched Service without choosing its observer', a
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
         snapshots, materializations: [materialization], intentReads: [] } });
     await publishMachineInventoryForTest(lifetime.scope, [machine]);
-    const service = MachineServiceRowV1Schema.parse({ serviceId: 'watched-web', name: 'Web', authority: 'machine',
-        lifecyclePurpose: 'development', state: 'running', generation: 'watched-generation', watchId: 'watch-web', watchRevision: '1',
-        capabilities: { exec: true, start: false, stop: false, restart: false, logs: true, accounting: true } });
+    const service = MachineServiceRowV1Schema.parse({ serviceId: watched ? 'watched-web' : 'caddy', name: 'Web',
+        authority: watched ? 'machine' : 'infrastructure',
+        ...(watched ? {} : { identity: { kind: 'infrastructure', machineId, serviceId: 'caddy', declarationRevision: '1' } }),
+        lifecyclePurpose: watched ? 'development' : 'infrastructure', state: 'running', generation: 'watched-generation',
+        ...(watched ? { watchId: 'watch-web', watchRevision: '1' } : {}),
+        capabilities: { exec: watched, start: false, stop: false, restart: false, logs: true, accounting: true } });
     let actions: ReturnType<typeof useMachineServiceActions> | undefined;
     function WatchedService() {
         actions = useMachineServiceActions({ serverId, machineId, machineName: 'Machine',

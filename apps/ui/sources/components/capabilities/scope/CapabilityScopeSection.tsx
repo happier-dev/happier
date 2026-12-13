@@ -145,27 +145,6 @@ const ScopeRow = React.memo(function ScopeRow(
   );
 });
 
-function EmptyLine(
-  props: Readonly<{
-    testID: string;
-    title: string;
-    actionLabel: string;
-    onPress: () => void;
-  }>,
-) {
-  return (
-    <Item
-      testID={props.testID}
-      mode="info"
-      showChevron={false}
-      title={props.title}
-      rightElement={
-        <TextLinkButton label={props.actionLabel} onPress={props.onPress} />
-      }
-    />
-  );
-}
-
 /** One sheet of the section; exported for its mounted state tests, which give it plain list data. */
 export const ScopeSheet = React.memo(function ScopeSheet(
   props: Readonly<{
@@ -210,34 +189,29 @@ export const ScopeSheet = React.memo(function ScopeSheet(
         )
       ) : null}
       {list.state === 'unavailable' && props.offlineMachine === null ? (
-        <EmptyLine
+        <SurfaceStateCard
+          kind="error"
+          size="line"
           testID={`${props.testID}.unavailable`}
           title={t('capabilities.scopeSection.loadFailed')}
-          actionLabel={t('common.retry')}
-          onPress={list.retry}
+          action={{ label: t('common.retry'), onPress: list.retry }}
         />
       ) : null}
       {list.state === 'loading' && props.offlineMachine === null ? (
         <CollectionSkeletonRows count={SCOPE_ROW_LIMIT} rowRole="catalogRow" />
       ) : null}
       {list.state === 'ready' && list.total === 0 ? (
-        <EmptyLine
+        <SurfaceStateCard
+          kind="empty"
+          size="line"
           testID={`${props.testID}.empty`}
           title={t(
             skills
               ? 'capabilities.scopeSection.emptySkills'
               : 'capabilities.scopeSection.emptyMcp',
           )}
-          actionLabel={t(
-            skills
-              ? 'capabilities.scopeSection.addSkill'
-              : 'capabilities.scopeSection.addMcp',
-          )}
-          onPress={() =>
-            data.open(
-              skills ? SETTINGS_ROUTES.skillsNew : `${SETTINGS_ROUTES.mcp}/new`,
-            )
-          }
+          action={{ label: t(skills ? 'capabilities.scopeSection.addSkill' : 'capabilities.scopeSection.addMcp'),
+            onPress: () => data.open(skills ? SETTINGS_ROUTES.skillsNew : `${SETTINGS_ROUTES.mcp}/new`) }}
         />
       ) : null}
       {list.rows.map((row) => (

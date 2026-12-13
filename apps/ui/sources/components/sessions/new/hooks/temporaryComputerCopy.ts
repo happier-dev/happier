@@ -2,7 +2,7 @@ import { t } from '@/text';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 
 import type { TemporaryComputerLaunchBlock } from './temporaryComputerLaunchReadiness';
-import type { TemporaryComputerAvailability } from './useTemporaryComputerAvailability';
+import { waitsForTemporaryComputerRateLimitReset, type TemporaryComputerAvailability } from './useTemporaryComputerAvailability';
 
 /**
  * The one place a Temporary-computer destination or launch problem becomes copy.
@@ -18,6 +18,9 @@ export function describeTemporaryComputerUnavailability(
     if (availability.status === 'loading') return t('newSession.temporaryComputer.unavailable.loading');
     if (availability.publicationFailure?.reason === 'rate_limited') {
         const resetAtMs = availability.publicationFailure.resetAtMs;
+        if (resetAtMs != null && !waitsForTemporaryComputerRateLimitReset(availability)) {
+            return t('newSession.temporaryComputer.unavailable.unreachable');
+        }
         return resetAtMs == null
             ? t('newSession.temporaryComputer.unavailable.rateLimited')
             : t('newSession.temporaryComputer.unavailable.rateLimitedUntil', {

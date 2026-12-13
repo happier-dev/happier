@@ -43,6 +43,7 @@ import { useMachineThisMachineSummaries } from './MachineThisMachineSection';
 import { describeMachineSharingSummary } from './machineThisMachineSummaries';
 import { useMachinesDoor } from './machinesDoor';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
+import { useMachineShareController } from '@/components/sharing/machines/useMachineShareController';
 
 /**
  * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
@@ -99,6 +100,9 @@ function MachineSettingsBody(
   const router = useRouter();
   const door = useMachinesDoor();
   const canManage = canManageMachine(machine);
+  const { binding } = useServerCredentialAccountScopeBinding(serverId);
+  const sharing = useMachineShareController({ machineId, machineName: props.machineName,
+    scope: binding?.isCurrent() ? binding.scope : null, online: props.online });
   const { summaries, open } = useMachineThisMachineSummaries({
     serverId,
     machine,
@@ -215,7 +219,7 @@ function MachineSettingsBody(
           icon="users"
           title={t(`${s}.shareTitle`)}
           subtitle={t(`${s}.share`)}
-          value={describeMachineSharingSummary(machine)}
+          value={describeMachineSharingSummary(machine) ?? sharing.grantCount?.toLocaleString()}
           onPress={() => setParams({ id: 'security', page: 'sharing' })}
         />
       </ItemGroup>

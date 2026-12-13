@@ -134,12 +134,15 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             // Account bootstrap is independent of this exact Machine audience read.
             const reads = () => home.requests.filter(request => request.path === '/v1/machines/machine/access');
             expect(reads()).toEqual([]);
+            expect(mounted.getCurrent().grantCount).toBeUndefined();
             expect(mounted.getCurrent().audience).toBeUndefined();
             await mounted.rerender({ active: true });
             await vi.waitFor(() => expect(mounted.getCurrent().audience).toEqual([{ kind: 'account', accountId: 'alice' }, bob]));
+            expect(mounted.getCurrent().grantCount).toBe(1);
             await mounted.rerender({ active: false });
             expect(mounted.getCurrent().audience).toBeUndefined();
             expect(mounted.getCurrent().response).toBeNull();
+            expect(mounted.getCurrent().grantCount).toBeUndefined();
             const beforeRetry = reads().length;
             await act(async () => { await mounted.getCurrent().retryContent(); });
             expect(reads()).toHaveLength(beforeRetry);

@@ -122,10 +122,13 @@ export function SettingCardRow(
     control?: React.ReactNode;
     onPress?: () => void;
     first?: boolean;
+    controlIsField?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
   const section = useHappierPageSection();
+  const phone = useDeviceType() === 'phone';
+  const stacked = props.controlIsField && phone;
   const body = (
     <>
       <Text style={styles.label} numberOfLines={1}>
@@ -136,7 +139,7 @@ export function SettingCardRow(
           {props.meta}
         </Text>
       ) : null}
-      <View style={styles.spacer} />
+      {stacked ? null : <View style={styles.spacer} />}
       {props.control}
       {props.onPress ? (
         <Icon
@@ -161,12 +164,12 @@ export function SettingCardRow(
           accessibilityRole="button"
           accessibilityLabel={props.label}
           onPress={props.onPress}
-          style={styles.row}
+          style={[styles.row, stacked ? styles.stackedRow : null]}
         >
           {body}
         </Pressable>
       ) : (
-        <View testID={props.testID} style={styles.row}>{body}</View>
+        <View testID={props.testID} style={[styles.row, stacked ? styles.stackedRow : null]}>{body}</View>
       )}
     </View>
   );
@@ -198,6 +201,7 @@ export function SettingCardState(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  stackedRow: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
   headWithRows: {
     paddingBottom: theme.space.s6,
   },

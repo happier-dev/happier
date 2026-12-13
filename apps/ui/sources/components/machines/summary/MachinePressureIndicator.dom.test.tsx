@@ -21,7 +21,7 @@ it('changes an attached pressure animation without updating another component du
     const renderPressure = async (level: 'calm' | 'elevated' | 'critical') => {
         await act(async () => {
             const tone = level === 'critical' ? 'crit' : level === 'elevated' ? 'warn' : 'calm';
-            root.render(<MachinePressureIndicator level={level} tone={tone} size="large" testID="pressure" />);
+            root.render(<MachinePressureIndicator level={level} tone={tone} size="small" testID="pressure" />);
         });
     };
     try {
