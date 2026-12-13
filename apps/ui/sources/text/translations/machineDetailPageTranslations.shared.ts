@@ -96,7 +96,7 @@ export const localHistory = {
     keepNever: 'Never remove logs',
     keepFinished: 'Your choices are saved.',
     keepTitle: ({ count }: { count: number }) => count === 1 ? '1 session leaves this machine' : `${count.toLocaleString()} sessions leave this machine`,
-    keepCard: ({ days }: { days: string }) => `Keep for another ${days}`,
+    keepCard: ({ days }: { days: string }) => `Keep for ${days}`,
 };
 
 export const english = {
