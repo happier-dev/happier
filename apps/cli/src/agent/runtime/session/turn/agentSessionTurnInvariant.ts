@@ -146,7 +146,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
     let lastTerminalTurn: Readonly<{
         turnId: string;
         state: KnownTurn;
-        rollbackBoundaryAllowed: boolean;
+        lateRollbackBoundaryAllowed: boolean;
     }> | null = null;
     let providerSessionId: string | null = null;
     /**
@@ -333,10 +333,6 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 if (activeTurnId !== event.turnId) return reject('agent_runtime_turn_not_active', event);
                 const identityFailure = validateAgentTurnId(turn, event);
                 if (identityFailure) return identityFailure;
-                const rollbackBoundaryAllowed = event.kind === 'turn-complete' || event.kind === 'turn-cancelled';
-                if (turn.rollbackBoundaryObserved && !rollbackBoundaryAllowed) {
-                    return reject('agent_runtime_rollback_boundary_terminal_conflict', event);
-                }
                 const observedAgentTurnId = readAgentTurnId(event);
                 if (!turn.agentTurnId && observedAgentTurnId) turn.agentTurnId = observedAgentTurnId;
                 turns.delete(event.turnId);
@@ -346,7 +342,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 lastTerminalTurn = Object.freeze({
                     turnId: event.turnId,
                     state: turn,
-                    rollbackBoundaryAllowed,
+                    // An admitted checkpoint does not change the terminal outcome.
+                    lateRollbackBoundaryAllowed: event.kind === 'turn-complete' || event.kind === 'turn-cancelled',
                 });
                 activeTurnId = null;
                 return accept(event);
@@ -388,7 +385,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                     if (event.kind !== 'turn-rollback-boundary') {
                         return reject('agent_runtime_turn_not_active', event);
                     }
-                    if (!lastTerminalTurn.rollbackBoundaryAllowed) {
+                    if (!lastTerminalTurn.lateRollbackBoundaryAllowed) {
                         return reject('agent_runtime_rollback_boundary_terminal_conflict', event);
                     }
                     const identityFailure = validateAgentTurnId(lastTerminalTurn.state, event);

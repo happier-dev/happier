@@ -141,6 +141,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
         } } } as unknown as AgentSessionRuntimeContext;
         const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
           ctx, directory: cwd, launchEnv, happierSessionId: sessionId, permissionMode: 'default',
+          enableFileCheckpointing: true,
         }), { kind: 'create', sessionId, cwd, launchEnvironment: { values: launchEnv, unset: [] } }, context);
         const host = createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
           context, cwd, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
@@ -154,7 +155,11 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
           },
         } });
         const rawFailures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
-        const nativeSubscription = native.watch(event => { if (event.kind === 'turn-failed') rawFailures.push(event); });
+        const nativeTerminals: string[] = [];
+        const nativeSubscription = native.watch(event => {
+          if (event.kind === 'turn-rollback-boundary' || event.kind === 'turn-failed') nativeTerminals.push(event.kind);
+          if (event.kind === 'turn-failed') rawFailures.push(event);
+        });
         const unsubscribe = host.subscribeRuntimeEvents(event => lifecycle.observeRuntimeEvent(event));
         const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
         const expectedWindow = { meterId: 'five_hour', remainingPct: 0, resetAtMs };
@@ -168,6 +173,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
             session_id: 'native-measured-quota', apiErrorStatus: 429, error: 'rate_limit_error', errors: ['Usage limit reached'],
             quotaLimits: { providerLimitId: 'five_hour', utilization: 100, resetAtMs },
           });
+          await vi.waitFor(() => expect(nativeTerminals).toEqual(['turn-rollback-boundary', 'turn-failed']));
           await vi.waitFor(() => expect(durableIssues).toHaveLength(1));
           expect(rawFailures).toMatchObject([{ diagnostic: { details: {
             runtimeAuthClassification: { serviceId, profileId: 'issued-profile', expectedCredentialRevision: revision },

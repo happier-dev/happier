@@ -477,26 +477,33 @@ describe('createAgentSessionTurnInvariant', () => {
         })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_turn_not_active' } });
     });
 
-    it('settles a cancelled turn after its rollback boundary and admits the next input', () => {
+    it.each([
+        {
+            name: 'a cancelled Claude turn',
+            providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: '0da62061-a5e3-46f6-b948-4a8645c1f007' },
+            terminal: { kind: 'turn-cancelled', cause: 'user' },
+        },
+        {
+            name: 'a failed OpenCode turn',
+            providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg_accepted_input' },
+            terminal: { kind: 'turn-failed', diagnostic: { code: 'opencode_session_retry', severity: 'error' } },
+        },
+    ])('settles $name after its rollback boundary and admits the next input', ({ providerCheckpoint, terminal }) => {
         const invariant = createAgentSessionTurnInvariant({ sessionId: 'session-1' });
         let sequence = 0;
         const observe = (event: Record<string, unknown>) => invariant.observe({
             sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event,
         });
-        const interruptedTurn = { turnId: 'turn-1', agentTurnId: 'agent-turn-1' };
+        const firstTurn = { turnId: 'turn-1', agentTurnId: 'agent-turn-1' };
         expect(observe({
-            kind: 'input-accepted', inputIds: ['input-1'], delivery: { kind: 'newTurn', turnId: interruptedTurn.turnId },
+            kind: 'input-accepted', inputIds: ['input-1'], delivery: { kind: 'newTurn', turnId: firstTurn.turnId },
         }).status).toBe('accepted');
-        expect(observe({ kind: 'turn-start', startedBy: 'host', ...interruptedTurn }).status).toBe('accepted');
+        expect(observe({ kind: 'turn-start', startedBy: 'host', ...firstTurn }).status).toBe('accepted');
         expect(observe({
-            kind: 'turn-rollback-boundary', ...interruptedTurn, inputId: 'input-1',
-            providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: '0da62061-a5e3-46f6-b948-4a8645c1f007' },
+            kind: 'turn-rollback-boundary', ...firstTurn, inputId: 'input-1', providerCheckpoint,
         }).status).toBe('accepted');
-        expect(observe({
-            kind: 'turn-failed', ...interruptedTurn, diagnostic: { code: 'provider_failed', severity: 'error' },
-        })).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_rollback_boundary_terminal_conflict' } });
-        const cancellation = { kind: 'turn-cancelled', cause: 'user', ...interruptedTurn };
-        expect(observe(cancellation)).toMatchObject({ status: 'accepted' });
+        const firstTerminal = { ...terminal, ...firstTurn };
+        expect(observe(firstTerminal)).toMatchObject({ status: 'accepted' });
 
         expect(observe({
             kind: 'input-accepted', inputIds: ['input-2'], delivery: { kind: 'newTurn', turnId: 'turn-2' },
@@ -504,7 +511,7 @@ describe('createAgentSessionTurnInvariant', () => {
         expect(observe({
             kind: 'turn-start', startedBy: 'host', turnId: 'turn-2', agentTurnId: 'agent-turn-2',
         }).status).toBe('accepted');
-        expect(observe(cancellation)).toMatchObject({
+        expect(observe(firstTerminal)).toMatchObject({
             status: 'rejected', diagnostic: { code: 'agent_runtime_duplicate_terminal' },
         });
         expect(invariant.read().activeTurnId).toBe('turn-2');
