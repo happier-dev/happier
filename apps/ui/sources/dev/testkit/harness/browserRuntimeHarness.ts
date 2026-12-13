@@ -1,4 +1,5 @@
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createRequire } from 'node:module';
 import { vi } from 'vitest';
 
 /** URL and window events for renderer tests that do not mount a DOM. */
@@ -23,10 +24,11 @@ export async function installBrowserRuntimeForTests(options: Readonly<{ url: str
     // Location.assign port, leaving the actual Window/Document and URL reader intact.
     let restoreNavigation: (() => void) | null = null;
     if (options.onNavigate) {
-        const implementation = Reflect.ownKeys(window.location).map(key => Reflect.get(window.location, key))
-            .find((value: unknown): value is object => Boolean(value && typeof value === 'object'
-                && typeof Reflect.get(value, 'assign') === 'function' && typeof Reflect.get(value, 'href') === 'string'));
-        if (!implementation) throw new Error('JSDOM Location navigation port is unavailable');
+        // jsdom keeps wrapper -> implementation in a private WeakMap; its own
+        // api.js reads it through this module, so use the same accessor.
+        const idlUtils: Readonly<{ implForWrapper(wrapper: object): object }> = createRequire(import.meta.url)('jsdom/lib/generated/idl/utils.js');
+        const implementation = idlUtils.implForWrapper(window.location);
+        if (typeof Reflect.get(implementation, 'assign') !== 'function') throw new Error('JSDOM Location navigation port is unavailable');
         const originalAssign: unknown = Reflect.get(implementation, 'assign');
         const navigate = (url: string) => options.onNavigate!(new URL(url, window.location.href).href);
         Reflect.set(implementation, 'assign', navigate);
