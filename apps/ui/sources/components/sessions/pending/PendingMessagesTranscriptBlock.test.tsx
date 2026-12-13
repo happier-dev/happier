@@ -425,6 +425,132 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).not.toHaveBeenCalled();
     });
 
+    it('warns before a modified Send Now, remembers acknowledgement, and still confirms ordinary clicks', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, 'p1');
+        const sendNow = screen.findByTestId('pendingMessages.sendNow:p1');
+        expect(sendNow).toBeTruthy();
+
+        const press = async (ctrlKey: boolean) => {
+            await act(async () => {
+                invokeTestInstanceHandler(sendNow, 'onPress', { nativeEvent: { ctrlKey, detail: 1 } });
+                await Promise.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+        };
+
+        modalConfirm.mockResolvedValueOnce(false);
+        await press(true);
+        expect(modalConfirm).toHaveBeenCalledWith('Warning', expect.any(String), expect.objectContaining({ confirmText: 'Acknowledge' }));
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+
+        modalConfirm.mockResolvedValueOnce(true);
+        await press(true);
+        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
+
+        await press(true);
+        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        expect(sendPendingMessageNow).toHaveBeenCalledTimes(2);
+
+        modalConfirm.mockResolvedValueOnce(false);
+        await press(false);
+        expect(modalConfirm).toHaveBeenLastCalledWith(
+            t('session.pendingMessages.sendConfirm.title'),
+            t('session.pendingMessages.sendConfirm.resumeBody'),
+            { confirmText: t('session.pendingMessages.actions.sendNow') },
+        );
+        expect(sendPendingMessageNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps keyboard Send Now confirmation-required even when Ctrl is held', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        modalConfirm.mockResolvedValueOnce(false);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, 'p1');
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pendingMessages.sendNow:p1'), 'onPress',
+                { nativeEvent: { ctrlKey: true, detail: 0 } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(modalConfirm).toHaveBeenCalledWith(
+            t('session.pendingMessages.sendConfirm.title'),
+            t('session.pendingMessages.sendConfirm.resumeBody'),
+            { confirmText: t('session.pendingMessages.actions.sendNow') },
+        );
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+    });
+
+    it('accepts modified Send Now from the message menu without showing its ordinary confirmation', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        modalConfirm.mockResolvedValueOnce(true);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [],
+        }));
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pendingMessages.message:p1')!, 'onPress', { nativeEvent: { pageX: 1, pageY: 1 } });
+        });
+        const menuItem = screen.root.findAll((node: any) =>
+            node.type === 'DropdownMenuItem'
+            && node.props.accessibilityLabel === t('session.pendingMessages.actions.sendNow'))[0];
+        expect(menuItem).toBeTruthy();
+        await act(async () => {
+            invokeTestInstanceHandler(menuItem, 'onPress', { primaryModifier: true });
+        });
+        expect(modalConfirm).toHaveBeenCalledTimes(1);
+        expect(modalConfirm).toHaveBeenCalledWith('Warning', expect.any(String), expect.anything());
+        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['icon', 'menu'] as const)('accepts modified Send Now from a discarded-message %s', async (surface) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        modalConfirm.mockResolvedValueOnce(true);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [],
+            discardedMessages: [{
+                id: 'd1', text: 'old', displayText: undefined, createdAt: 0, updatedAt: 0,
+                discardedAt: 0, discardedReason: 'manual', localId: 'd1', rawRecord: {},
+            }],
+        }));
+
+        if (surface === 'menu') {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('pendingMessages.discarded.message:d1')!, 'onPress', { nativeEvent: { pageX: 1, pageY: 1 } });
+            });
+        } else {
+            await hoverDiscardedMessageRow(screen, 'd1');
+        }
+        const target = surface === 'menu'
+            ? screen.root.findAll((node: any) =>
+                node.type === 'DropdownMenuItem'
+                && node.props.accessibilityLabel === t('session.pendingMessages.actions.sendNow'))[0]
+            : screen.findByTestId('pendingMessages.discarded.sendNow:d1');
+        expect(target).toBeTruthy();
+        await act(async () => {
+            invokeTestInstanceHandler(target, 'onPress',
+                surface === 'menu' ? { primaryModifier: true } : { nativeEvent: { ctrlKey: true, detail: 1 } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(modalConfirm).toHaveBeenCalledTimes(1);
+        expect(modalConfirm).toHaveBeenCalledWith('Warning', expect.any(String), expect.anything());
+        expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
+    });
+
     it('explains that background work continues when sending to the foreground agent now', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(false);
@@ -1335,7 +1461,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
         expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p1');
@@ -1395,7 +1521,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
         expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'd1');

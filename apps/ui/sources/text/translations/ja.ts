@@ -1515,7 +1515,7 @@ export const ja: TranslationStructure = {
     cancel: "キャンセル",
     primaryModifierBypassWarning: {
         title: '警告',
-        body: ({ modifier }: { modifier: string }) => `${modifier} を押しながらこのコントロールをクリックすると、確認がスキップされます。この確認はこのデバイスで一度だけ必要です。セッションの停止とメッセージの削除の両方に適用されます。`,
+        body: ({ modifier }: { modifier: string }) => `${modifier} を押しながらこのコントロールをクリックすると、確認がスキップされます。この確認はこのデバイスで一度だけ必要です。セッションの停止、メッセージの削除、メッセージの今すぐ送信に適用されます。`,
         acknowledge: '了解',
         abort: '中止',
     },

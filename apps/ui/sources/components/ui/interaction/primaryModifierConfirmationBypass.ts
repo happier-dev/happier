@@ -5,7 +5,8 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 const mmkv = new MMKV();
-const ACKNOWLEDGED_KEY = 'primary-modifier-confirmation-bypass-acknowledged-v1';
+// The new scope includes Send Now; earlier acknowledgements did not disclose it.
+const ACKNOWLEDGED_KEY = 'primary-modifier-confirmation-bypass-acknowledged-v2';
 const ACKNOWLEDGED_VALUE = '1';
 
 /**

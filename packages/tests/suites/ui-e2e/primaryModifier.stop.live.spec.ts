@@ -46,6 +46,8 @@ test.describe('ui e2e: stop session modifier bypass', () => {
         EXPO_PUBLIC_HAPPIER_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-primary-modifier-stop-${run.runId}`,
+        EXPO_PUBLIC_POSTHOG_KEY: '',
+        EXPO_PUBLIC_POSTHOG_API_KEY: '',
         HAPPIER_E2E_UI_WEB_MODE: 'export',
       },
     });
@@ -98,7 +100,7 @@ test.describe('ui e2e: stop session modifier bypass', () => {
       await expect(menu).toBeVisible({ timeout: 120_000 });
       const stopItem = page.getByTestId('dropdown-option-ui_session_stop');
       const stopCalls = () => rpcTap.calls().filter(call => call.method.endsWith(':stop-session') || call.method.endsWith(':killSession'));
-      const warningBody = `Holding ${modifierLabel} while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.`;
+      const warningBody = `Holding ${modifierLabel} while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.`;
       const ordinaryStopConfirm = 'Are you sure you want to stop this session?';
       await menu.click();
       await expect(stopItem).toBeVisible({ timeout: 30_000 });

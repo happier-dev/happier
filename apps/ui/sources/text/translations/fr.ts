@@ -1375,7 +1375,7 @@ export const fr: TranslationStructure = {
 	        cancel: 'Annuler',
 	        primaryModifierBypassWarning: {
 	            title: 'Avertissement',
-	            body: ({ modifier }: { modifier: string }) => `Si tu maintiens ${modifier} en cliquant sur ce contrôle, la confirmation sera contournée. Tu ne dois le confirmer qu’une seule fois sur cet appareil. Cela s’applique à l’arrêt de sessions et à la suppression de messages.`,
+	            body: ({ modifier }: { modifier: string }) => `Si tu maintiens ${modifier} en cliquant sur ce contrôle, la confirmation sera contournée. Tu ne dois le confirmer qu’une seule fois sur cet appareil. Cela s’applique à l’arrêt de sessions, à la suppression de messages et à l’envoi immédiat de messages.`,
 	            acknowledge: 'Compris',
 	            abort: 'Abandonner',
 	        },

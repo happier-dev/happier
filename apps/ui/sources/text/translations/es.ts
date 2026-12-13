@@ -1535,7 +1535,7 @@ export const es: TranslationStructure = {
     cancel: "Cancelar",
     primaryModifierBypassWarning: {
         title: 'Advertencia',
-        body: ({ modifier }: { modifier: string }) => `Si mantienes ${modifier} al hacer clic en este control, se omitirá la confirmación. Solo tienes que confirmarlo una vez en este dispositivo. Se aplica tanto a detener sesiones como a eliminar mensajes.`,
+        body: ({ modifier }: { modifier: string }) => `Si mantienes ${modifier} al hacer clic en este control, se omitirá la confirmación. Solo tienes que confirmarlo una vez en este dispositivo. Se aplica a detener sesiones, eliminar mensajes y enviar mensajes ahora.`,
         acknowledge: 'Entendido',
         abort: 'Abortar',
     },

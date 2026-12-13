@@ -1375,7 +1375,7 @@ export const de: TranslationStructure = {
 	        cancel: 'Abbrechen',
 	        primaryModifierBypassWarning: {
 	            title: 'Warnung',
-	            body: ({ modifier }: { modifier: string }) => `Wenn du ${modifier} beim Klicken auf dieses Steuerelement gedrückt hältst, wird die Bestätigung umgangen. Du musst dies nur einmal auf diesem Gerät bestätigen. Es gilt sowohl für das Stoppen von Sitzungen als auch für das Entfernen von Nachrichten.`,
+	            body: ({ modifier }: { modifier: string }) => `Wenn du ${modifier} beim Klicken auf dieses Steuerelement gedrückt hältst, wird die Bestätigung umgangen. Du musst dies nur einmal auf diesem Gerät bestätigen. Es gilt für das Stoppen von Sitzungen, das Entfernen von Nachrichten und das sofortige Senden von Nachrichten.`,
 	            acknowledge: 'Verstanden',
 	            abort: 'Abbrechen',
 	        },

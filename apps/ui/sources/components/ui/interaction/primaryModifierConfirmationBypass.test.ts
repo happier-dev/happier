@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MMKV } from 'react-native-mmkv';
 import { Modal } from '@/modal';
 
 const resolveKeyboardPlatform = vi.hoisted(() => vi.fn(() => 'windows'));
@@ -27,7 +28,7 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
 
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
             expect.objectContaining({
                 cancelText: 'Abort',
                 confirmText: 'Acknowledge',
@@ -43,7 +44,7 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
 
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CMD while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
+            'Holding CMD while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
             expect.anything(),
         );
     });
@@ -66,6 +67,14 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
         await expect(confirmPrimaryModifierConfirmationBypass()).resolves.toBe(false);
 
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('warns again when the device acknowledged the older scope without Send Now', async () => {
+        new MMKV().set('primary-modifier-confirmation-bypass-acknowledged-v1', '1');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+
+        await expect(confirmPrimaryModifierConfirmationBypass()).resolves.toBe(false);
+        expect(Modal.confirm).toHaveBeenCalledWith('Warning', expect.stringContaining('sending messages now'), expect.anything());
     });
 
 });

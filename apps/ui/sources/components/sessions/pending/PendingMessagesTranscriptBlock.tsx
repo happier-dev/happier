@@ -92,6 +92,12 @@ function resolvePendingMessageMenuPressAnchor(event: unknown): PendingMessageMen
     };
 }
 
+function isPrimaryModifierPointerPress(event: unknown): boolean {
+    const press = event as { nativeEvent?: { detail?: number }; detail?: number } | null;
+    const detail = press?.nativeEvent?.detail ?? press?.detail;
+    return detail !== 0 && isPrimaryModifierPressEvent(event);
+}
+
 function isActivePendingFifoRow(message: PendingMessage): boolean {
     return message.source === 'server_pending' || message.deliveryStatus === 'accepted';
 }
@@ -546,13 +552,18 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         });
     }, [pendingInputInterruptAndRun, runPendingDeliveryAction]);
 
-    const handlePendingSend = React.useCallback(async (message: PendingMessage, deliveryIntent: 'steer_now' | 'interrupt_and_send') => {
+    const handlePendingSend = React.useCallback(async (
+        message: PendingMessage,
+        deliveryIntent: 'steer_now' | 'interrupt_and_send',
+        primaryModifier = false,
+    ) => {
         await runPendingDeliveryAction(message, () => sendPendingMessageWithIntent({
-            sessionId: props.sessionId, session, message, deliveryIntent,
+            sessionId: props.sessionId, session, message, deliveryIntent, primaryModifier,
         }));
     }, [props.sessionId, session, runPendingDeliveryAction]);
     const handleSteerNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'steer_now'), [handlePendingSend]);
-    const handleSendNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'interrupt_and_send'), [handlePendingSend]);
+    const handleSendNow = React.useCallback((message: PendingMessage, primaryModifier = false) =>
+        handlePendingSend(message, 'interrupt_and_send', primaryModifier), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
         try {
@@ -580,8 +591,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleSteerDiscardedNow = React.useCallback((message: DiscardedPendingMessage) => sendPendingMessageWithIntent({
         sessionId: props.sessionId, session, message, deliveryIntent: 'steer_now',
     }), [props.sessionId, session]);
-    const handleSendDiscardedNow = React.useCallback((message: DiscardedPendingMessage) => sendPendingMessageWithIntent({
-        sessionId: props.sessionId, session, message, deliveryIntent: 'interrupt_and_send',
+    const handleSendDiscardedNow = React.useCallback((message: DiscardedPendingMessage, primaryModifier = false) => sendPendingMessageWithIntent({
+        sessionId: props.sessionId, session, message, deliveryIntent: 'interrupt_and_send', primaryModifier,
     }), [props.sessionId, session]);
 
     const renderMessage = React.useCallback((args: {
@@ -772,7 +783,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         await handleInterruptAndRun(message, transientAction);
                     }
                     if (itemId === 'steerNow') await handleSteerNow(message);
-                    if (itemId === 'sendNow') await handleSendNow(message);
+                    if (itemId === 'sendNow') await handleSendNow(message, selection.primaryModifier);
                 }}
                 popoverAnchor={menuAnchor}
                 placement="auto-vertical"
@@ -1055,7 +1066,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         testID={`pendingMessages.sendNow:${message.id}`}
                                         accessibilityLabel={sendNowActionLabel}
                                         icon="paper-plane"
-                                        onPress={() => handleSendNow(message)}
+                                        onPress={(event) => handleSendNow(message, isPrimaryModifierPointerPress(event))}
                                     />
                                 ) : null}
                             </View>
@@ -1158,7 +1169,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     if (itemId === 'requeue') await handleRequeueDiscarded(message.id);
                     if (itemId === 'remove') await handleRemoveDiscarded(message.id, selection.primaryModifier);
                     if (itemId === 'steerNow') await handleSteerDiscardedNow(message);
-                    if (itemId === 'sendNow') await handleSendDiscardedNow(message);
+                    if (itemId === 'sendNow') await handleSendDiscardedNow(message, selection.primaryModifier);
                 }}
                 popoverAnchor={menuAnchor}
                 placement="auto-vertical"
@@ -1251,7 +1262,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     testID={`pendingMessages.discarded.sendNow:${message.id}`}
                                     accessibilityLabel={sendNowActionLabel}
                                     icon="paper-plane"
-                                    onPress={() => handleSendDiscardedNow(message)}
+                                    onPress={(event) => handleSendDiscardedNow(message, isPrimaryModifierPointerPress(event))}
                                 />
                             </View>
                         ) : null}
