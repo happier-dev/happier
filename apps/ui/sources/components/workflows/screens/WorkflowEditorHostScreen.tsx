@@ -1865,7 +1865,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
     // the same typed failures, and a repair draft only for canonical issues.
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
-        sourceIsCurrent: () => boolean, options?: Readonly<{ confirmReplacement: boolean }>) => {
+        sourceIsCurrent: () => boolean, options?: Readonly<{ confirmReplacement: boolean; pasted?: boolean }>) => {
+        const failedTitle = t(options?.pasted ? 'workflows.interchange.importFailedPastedTitle' : 'workflows.interchange.importFailedTitle');
         const openReviewDraft = (review: WorkflowEditorDraft) => {
             if (!sourceIsCurrent()) return;
             if (sourceKind === 'saved') {
@@ -1886,16 +1887,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         let imported: WorkflowImportResult;
         try {
             imported = await importWorkflowDocumentViaAction({ source, currentDraft: draft, draftId: randomUUID() });
-        } catch {
-            if (sourceIsCurrent()) await Modal.alert(t('workflows.interchange.importFailedTitle'),
-                t('workflows.interchange.importFailedInvalidDocument'));
+        } catch (error) {
+            // The import Action's own refusal (a Machine or Home it could not reach) passes through as its typed cause,
+            // never as "not a Happier workflow".
+            if (sourceIsCurrent()) await Modal.alert(failedTitle, formatWorkflowProblemMessage(error));
             return;
         }
         if (!sourceIsCurrent()) return;
         if (!imported.ok) {
             if (imported.messageKey !== null || imported.issues.length === 0) {
                 await Modal.alert(
-                    t('workflows.interchange.importFailedTitle'),
+                    failedTitle,
                     t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument'),
                 );
                 return;
@@ -1952,7 +1954,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
 
-    const openWorkflowText = React.useCallback((read: () => Promise<string | null>, options?: Readonly<{ confirmReplacement: boolean }>) => {
+    const openWorkflowText = React.useCallback((read: () => Promise<string | null>, options?: Readonly<{ confirmReplacement: boolean; pasted?: boolean }>) => {
         const draft = draftStore.get();
         if (!canEditDefinition || draft === null) return;
         const sourceIsCurrent = captureSourceGeneration();
@@ -1962,7 +1964,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             await openImportedWorkflowSource(text, draft, sourceIsCurrent, options);
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
-    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { confirmReplacement: true }), [openWorkflowText]);
+    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { confirmReplacement: true, pasted: true }), [openWorkflowText]);
 
     const writeClipboard = useClipboardWrite();
     const handleCopyDocument = React.useCallback((format: 'yaml' | 'json') => {

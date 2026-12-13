@@ -6085,6 +6085,22 @@ describe('WorkflowEditorHostScreen composition', () => {
             }
         });
 
+        it('names a paste that is not a workflow as a paste and keeps the open draft (LAB-PARITY P1)', async () => {
+            await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            const original = readBodyProps()!.draftStore.get();
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'other.tool.pipeline', version: 1, definition: {} }));
+            try {
+                await act(async () => { await readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect(); });
+                await waitForHomeGovernance(() => expect(readAlert()?.title).toBe(t('workflows.interchange.importFailedPastedTitle')));
+                expect(readAlert()?.message).toBe(t('workflows.interchange.importFailedInvalidDocument'));
+                expect(readBodyProps()!.draftStore.get()).toBe(original);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
         it('starts fresh history when import opens a different review document', async () => {
             await serveMountedDraftActionHome();
             const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
