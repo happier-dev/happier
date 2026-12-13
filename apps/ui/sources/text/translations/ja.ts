@@ -13346,6 +13346,13 @@ localTailscale: {
       useWithoutGitHubAccount: 'GitHub アカウントなしで使う',
     },
     runningPrograms: {
+      subtitle: 'このセッションで起動',
+      offlineState: 'オフラインのため状態不明',
+      running: '実行中',
+      exited: (_: { count: number }) => '終了',
+      populatedTitle: '実行中のプログラム',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'プログラム',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count}件・最終確認 ${age}前`,
       disconnectedOffline: ({ count }: { count: number }) => `${count}件・オフライン`,

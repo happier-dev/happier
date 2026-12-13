@@ -12884,6 +12884,13 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       useWithoutGitHubAccount: 'Utiliser sans compte GitHub',
     },
     runningPrograms: {
+      subtitle: 'Démarrés par cette session',
+      offlineState: 'état inconnu hors ligne',
+      running: 'en cours',
+      exited: ({ count }: { count: number }) => plural({ count, singular: 'terminé', plural: 'terminés' }),
+      populatedTitle: 'Programmes en cours',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'Programmes',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} vu pour la dernière fois il y a ${age}`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} hors ligne`,

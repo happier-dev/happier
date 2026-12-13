@@ -323,10 +323,10 @@ function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
     const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
     const metaParts: string[] = [];
     if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
-        metaParts.push(`PID ${program.pid}`);
+        metaParts.push(t('localServices.runningPrograms.pid', { pid: program.pid }));
     }
     if (props.disconnected) {
-        metaParts.push('state unknown while offline');
+        metaParts.push(t('localServices.runningPrograms.offlineState'));
     } else if (isStopping) {
         metaParts.push(t('localServices.rowStatus.stopping'));
     } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
@@ -514,8 +514,8 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
         return (
             <View testID="session-running-programs-empty" style={styles.popoverBody}>
                 <View style={styles.popoverHeader}>
-                    <Text style={styles.popoverTitle}>Programs</Text>
-                    <Text style={styles.popoverSubtitle}>Started by this session</Text>
+                    <Text style={styles.popoverTitle}>{t('localServices.runningPrograms.title')}</Text>
+                    <Text style={styles.popoverSubtitle}>{t('localServices.runningPrograms.subtitle')}</Text>
                 </View>
                 <View style={styles.emptyContainer}>
                     <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
@@ -530,8 +530,8 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
     return (
         <View testID="session-running-programs-popover" style={styles.popoverBody}>
             <View style={styles.popoverHeader}>
-                <Text style={styles.popoverTitle}>Running programs</Text>
-                <Text style={styles.popoverSubtitle}>Started by this session</Text>
+                <Text style={styles.popoverTitle}>{t('localServices.runningPrograms.populatedTitle')}</Text>
+                <Text style={styles.popoverSubtitle}>{t('localServices.runningPrograms.subtitle')}</Text>
             </View>
 
             {props.disconnected ? (
@@ -662,11 +662,11 @@ export function SessionRunningProgramsPill(
                                 {runningPrograms.length > 0 ? (
                                     <>
                                         <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
-                                        <Text style={styles.pillWord}>running ·</Text>
+                                        <Text style={styles.pillWord}>{t('localServices.runningPrograms.running')} ·</Text>
                                     </>
                                 ) : null}
                                 <Text style={styles.pillCount}>{String(errorPrograms.length)}</Text>
-                                <Text style={styles.pillWord}>exited</Text>
+                                <Text style={styles.pillWord}>{t('localServices.runningPrograms.exited', { count: errorPrograms.length })}</Text>
                             </View>
                             {portsSummary ? (
                                 <Text style={styles.pillPorts}>{portsSummary}</Text>
@@ -676,7 +676,7 @@ export function SessionRunningProgramsPill(
                         <>
                             <View style={styles.pillLabelRow}>
                                 <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
-                                <Text style={styles.pillWord}>running</Text>
+                                <Text style={styles.pillWord}>{t('localServices.runningPrograms.running')}</Text>
                             </View>
                             {portsSummary ? (
                                 <Text style={styles.pillPorts}>{portsSummary}</Text>

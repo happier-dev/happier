@@ -13163,6 +13163,13 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       useWithoutGitHubAccount: 'Usar sem uma conta do GitHub',
     },
     runningPrograms: {
+      subtitle: 'Iniciados por esta sessão',
+      offlineState: 'estado desconhecido offline',
+      running: 'em execução',
+      exited: ({ count }: { count: number }) => plural({ count, singular: 'encerrado', plural: 'encerrados' }),
+      populatedTitle: 'Programas em execução',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'Programas',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} visto pela última vez há ${age}`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,

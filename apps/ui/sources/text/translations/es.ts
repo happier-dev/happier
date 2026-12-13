@@ -13046,6 +13046,13 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       useWithoutGitHubAccount: 'Usar sin una cuenta de GitHub',
     },
     runningPrograms: {
+      subtitle: 'Iniciados por esta sesión',
+      offlineState: 'estado desconocido sin conexión',
+      running: 'en ejecución',
+      exited: ({ count }: { count: number }) => plural({ count, singular: 'finalizado', plural: 'finalizados' }),
+      populatedTitle: 'Programas en ejecución',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'Programas',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} visto por última vez hace ${age}`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} sin conexión`,

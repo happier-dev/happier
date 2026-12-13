@@ -12902,6 +12902,13 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       useWithoutGitHubAccount: 'Использовать без аккаунта GitHub',
     },
     runningPrograms: {
+      subtitle: 'Запущены в этой сессии',
+      offlineState: 'состояние неизвестно без подключения',
+      running: 'работают',
+      exited: (_: { count: number }) => 'завершены',
+      populatedTitle: 'Работающие программы',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'Программы',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} в последний раз замечено ${age} назад`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} не в сети`,

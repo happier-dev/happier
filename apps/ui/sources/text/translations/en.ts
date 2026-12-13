@@ -14203,6 +14203,13 @@ const enLocalServices = {
     addressOpensHere: 'Opens on this phone through Local services',
   },
   runningPrograms: {
+    subtitle: 'Started by this session',
+    offlineState: 'state unknown while offline',
+    running: 'running',
+    exited: (_: { count: number }) => 'exited',
+    populatedTitle: 'Running programs',
+    pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+    title: 'Programs',
     disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
       `${count} last seen ${age} ago`,
     disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,

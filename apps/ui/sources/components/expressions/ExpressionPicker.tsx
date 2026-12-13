@@ -971,7 +971,6 @@ export function ExpressionPickerView(
                 setTab(next);
                 setQuery('');
               }}
-              compact
               testIDPrefix="expression-picker-tab"
               accessibilityLabel={t('agentInput.expressions.open')}
             />

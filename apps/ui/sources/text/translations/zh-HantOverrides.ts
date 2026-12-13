@@ -10656,6 +10656,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             useWithoutGitHubAccount: '無需 GitHub 帳戶即可使用',
         },
         runningPrograms: {
+            subtitle: '由此工作階段啟動',
+            offlineState: '離線時狀態未知',
+            running: '執行中',
+            exited: (_: { count: number }) => '已結束',
+            populatedTitle: '執行中的程式',
+            pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+          title: '程式',
             disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
                 `${count} 個上次連線於 ${age} 前`,
             disconnectedOffline: ({ count }: { count: number }) => `${count} 個離線`,

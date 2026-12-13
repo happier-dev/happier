@@ -12241,6 +12241,13 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             useWithoutGitHubAccount: 'Utilitza sense un compte de GitHub',
         },
         runningPrograms: {
+            subtitle: 'Iniciats per aquesta sessió',
+            offlineState: 'estat desconegut sense connexió',
+            running: 'en execució',
+            exited: ({ count }: { count: number }) => plural({ count, singular: 'finalitzat', plural: 'finalitzats' }),
+            populatedTitle: 'Programes en execució',
+            pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+            title: 'Programes',
             disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
                 `${count} vist per última vegada fa ${age}`,
             disconnectedOffline: ({ count }: { count: number }) => `${count} sense connexió`,

@@ -12930,6 +12930,13 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             useWithoutGitHubAccount: 'Ohne GitHub-Konto verwenden',
         },
         runningPrograms: {
+            subtitle: 'Von dieser Sitzung gestartet',
+            offlineState: 'Status offline unbekannt',
+            running: 'aktiv',
+            exited: (_: { count: number }) => 'beendet',
+            populatedTitle: 'Laufende Programme',
+            pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+            title: 'Programme',
             disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
                 `${count} zuletzt gesehen vor ${age}`,
             disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,

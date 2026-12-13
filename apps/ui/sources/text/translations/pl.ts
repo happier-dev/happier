@@ -12879,6 +12879,13 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       useWithoutGitHubAccount: 'Używaj bez konta GitHub',
     },
     runningPrograms: {
+      subtitle: 'Uruchomione przez tę sesję',
+      offlineState: 'stan nieznany w trybie offline',
+      running: 'uruchomione',
+      exited: (_: { count: number }) => 'zakończone',
+      populatedTitle: 'Uruchomione programy',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: 'Programy',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} ostatnio widziano ${age} temu`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,

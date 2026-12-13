@@ -12680,6 +12680,13 @@ export const zhHans: TranslationStructure = {
       useWithoutGitHubAccount: '无需 GitHub 账户即可使用',
     },
     runningPrograms: {
+      subtitle: '由此会话启动',
+      offlineState: '离线时状态未知',
+      running: '运行中',
+      exited: (_: { count: number }) => '已退出',
+      populatedTitle: '运行中的程序',
+      pid: ({ pid }: { pid: number }) => `PID ${pid}`,
+      title: '程序',
       disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
         `${count} 个上次在线于 ${age} 前`,
       disconnectedOffline: ({ count }: { count: number }) => `${count} 个离线`,
