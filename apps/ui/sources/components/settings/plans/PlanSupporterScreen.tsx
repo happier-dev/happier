@@ -49,7 +49,7 @@ import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
@@ -158,10 +158,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
     const data = entry.data;
-    // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
-    const cloudNextNumber = useCloudNextSupporterNumber(
-        Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
-    );
     const projectedPlan = data?.plan ?? null;
     const planId = projectedPlan?.id ?? null;
     // The upgrade sheet that opened the checkout waits for it, so it leaves with it.
@@ -486,7 +482,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         <ItemGroup header="none">
             <SupporterOfferBlock
                 compact={compact}
-                previewNumber={data.nextSupporterNumber ?? cloudNextNumber}
+                previewNumber={data.nextSupporterNumber ?? null}
                 primary={!paidPlans}
                 fromLabel={supporterFrom ? t('planSurface.fromAmount', { amount: supporterFrom }) : null}
                 onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
@@ -757,6 +753,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {props.supporter ? (
                 <ItemGroup>
+                    {!isOfficialCloud && !accountBilling ? (
+                        <Item
+                            testID="plan-show-supporters"
+                            title={t('planSurface.showSupporters')}
+                            onPress={() => router.push(SETTINGS_ROUTES.credits)}
+                        />
+                    ) : null}
                     <GithubStarRow />
                 </ItemGroup>
             ) : null}
@@ -828,21 +831,6 @@ function PassColumn(props: Readonly<{
             ) : null}
         </View>
     );
-}
-
-/**
- * The next Supporter number from Happier Cloud's public list, read once while `enabled`; null until
- * it answers, and kept null when it cannot be reached (the preview then shows a blank number).
- */
-function useCloudNextSupporterNumber(enabled: boolean): number | null {
-    const [next, setNext] = React.useState<number | null>(null);
-    React.useEffect(() => {
-        if (!enabled) return undefined;
-        const controller = new AbortController();
-        fetchCloudNextSupporterNumber(controller.signal).then(setNext, () => {});
-        return () => controller.abort();
-    }, [enabled]);
-    return enabled ? next : null;
 }
 
 /**

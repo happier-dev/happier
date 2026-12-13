@@ -1880,6 +1880,7 @@ export const pl: TranslationStructure = {
         done: 'Gotowe',
         creditsTitle: 'Podziękowania',
         creditsSubtitle: 'Ludzie, którzy wspierają Happier',
+        showSupporters: 'Pokaż wspierających',
         quota: {
             title: 'Twój plan w tym miesiącu',
             description: 'Co obejmuje Twój plan i ile już wykorzystałeś. Happier Cloud stosuje limity według tych samych liczb.',

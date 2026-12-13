@@ -9,6 +9,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/action
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -35,6 +36,10 @@ import { t } from '@/text';
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
 // The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
 // plan checkout opens in the browser.
 const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }, hide: null as null | import('vitest').Mock }));
@@ -983,40 +988,51 @@ describe('PlanSupporterScreen', () => {
         expect(offerText(unknown)).toContain('····');
     });
 
-    it('previews the next Cloud Supporter number on a self-hosted server from Cloud\'s public list, and a blank one offline', async () => {
+    it('reads the public Supporter wall once after Show supporters on a self-hosted Home', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
-        const offerText = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
-            texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never);
-        const publicReads: string[] = [];
-        let cloudPublic: () => Response = () => Response.json({ total: 3, entries: [{ number: 2, name: null }, { number: 3, name: 'Ada' }], githubLabels: [] });
+        const externalReads: Array<{ url: string; authenticated: boolean }> = [];
         setRuntimeFetch(async (input, init) => {
-            const url = String(input);
-            if (url.endsWith('/v1/supporters/public')) {
-                publicReads.push(`${url} auth=${new Headers(init?.headers).has('Authorization')}`);
-                return cloudPublic();
+            const url = new URL(String(input));
+            if (url.origin !== 'https://self-hosted.example.test') {
+                externalReads.push({ url: url.href, authenticated: new Headers(init?.headers).has('Authorization') });
             }
-            if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
-            if (url.includes('/v2/sessions/leaving')) return leaving();
-            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            if (url.pathname === '/supporters.json' || url.pathname === '/v1/supporters/public') {
+                return Response.json({ schemaVersion: 1, generatedAt: '2026-12-13', total: 3, entries: [{ number: 3, name: 'Ada' }], githubLabels: [] });
+            }
+            if (url.pathname === '/v1/account/plan') { planReads++; return respond(); }
             return Response.json({});
         });
         respond = () => Response.json(freeOnCloud([]));
 
-        const selfHosted = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
-        await flush();
-        await flush();
-        expect(offerText(selfHosted)).toContain('Supporter No.');
-        expect(offerText(selfHosted)).toContain('0004');
-        // Asked of Happier Cloud, once, with no credential; never of the self-hosted server itself.
-        expect(publicReads).toEqual(['https://api.happier.dev/v1/supporters/public auth=false']);
+        function SettingsNavigation() {
+            const [pathname, setPathname] = React.useState<string>(SETTINGS_ROUTES.plan);
+            if (pathname === SETTINGS_ROUTES.credits) return <CreditsScreen />;
+            return (
+                <DestinationInstanceContext.Provider value={{
+                    tabId: 'plans', ref: { kind: 'settings', params: { pageId: 'plan' } }, pathname,
+                    focused: true, visible: true, isFocused: () => true,
+                    navigation: { push: href => setPathname(String(href)), replace: () => {}, back: () => {} },
+                }}>
+                    <PlanSupporterScreen plans={false} supporter />
+                </DestinationInstanceContext.Provider>
+            );
+        }
 
-        cloudPublic = () => { throw new TypeError('offline'); };
-        resetAccountPlanResourceForTests();
-        const offline = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
-        await flush();
-        await flush();
-        expect(offerText(offline)).toContain('····');
-        expect(offerText(offline)).not.toContain('0004');
+        const selfHosted = await renderScreen(<SettingsNavigation />);
+        try {
+            await flush();
+            expect(planReads).toBe(1);
+            expect(externalReads).toHaveLength(0);
+            expect(selfHosted.getTextContent()).toContain('····');
+            expect(selfHosted.getTextContent()).toContain('Show supporters');
+
+            await selfHosted.pressByTestIdAsync('plan-show-supporters');
+            await flush();
+            expect(externalReads).toEqual([{ url: 'https://stats.happier.dev/supporters.json', authenticated: false }]);
+            expect(selfHosted.getTextContent()).toContain('Ada');
+        } finally {
+            await selfHosted.unmount();
+        }
     });
 
     it('captions the unowned pass as a preview', async () => {

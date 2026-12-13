@@ -1753,6 +1753,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         done: '完成',
         creditsTitle: '致謝',
         creditsSubtitle: '支持 Happier 的人們',
+        showSupporters: '查看支持者',
         quota: {
             title: '本月的方案',
             description: '你的方案包含的內容和你的用量。Happier Cloud 依照這些數字套用限額。',

@@ -26367,6 +26367,7 @@ const enPlanSurface = {
         done: 'Done',
         creditsTitle: 'Credits',
         creditsSubtitle: 'The people who back Happier',
+        showSupporters: 'Show supporters',
         quota: {
             title: 'Your plan this month',
             description: 'What your plan includes and what you’ve used. Happier Cloud applies limits from these same numbers.',

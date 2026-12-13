@@ -1812,6 +1812,7 @@ export const fr: TranslationStructure = {
         done: 'Terminé',
         creditsTitle: 'Crédits',
         creditsSubtitle: 'Les personnes qui soutiennent Happier',
+        showSupporters: 'Voir qui soutient Happier',
         quota: {
             title: 'Votre forfait ce mois-ci',
             description: 'Ce que comprend votre forfait et ce que vous avez utilisé. Happier Cloud applique les limites d’après ces mêmes chiffres.',

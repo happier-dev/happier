@@ -1881,6 +1881,7 @@ export const ru: TranslationStructure = {
         done: 'Готово',
         creditsTitle: 'Титры',
         creditsSubtitle: 'Люди, которые поддерживают Happier',
+        showSupporters: 'Показать тех, кто поддерживает Happier',
         quota: {
             title: 'Ваш тариф в этом месяце',
             description: 'Что входит в ваш тариф и сколько вы использовали. Happier Cloud применяет лимиты по этим же числам.',

@@ -1830,6 +1830,7 @@ export const ca: TranslationStructure = {
         done: 'Fet',
         creditsTitle: 'Crèdits',
         creditsSubtitle: 'Les persones que donen suport a Happier',
+        showSupporters: 'Mostra qui dona suport a Happier',
         quota: {
             title: 'El teu pla aquest mes',
             description: 'Què inclou el teu pla i què has fet servir. Happier Cloud aplica els límits amb aquestes mateixes xifres.',

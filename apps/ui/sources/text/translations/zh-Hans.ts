@@ -1862,6 +1862,7 @@ export const zhHans: TranslationStructure = {
         done: '完成',
         creditsTitle: '致谢',
         creditsSubtitle: '支持 Happier 的人们',
+        showSupporters: '查看支持者',
         quota: {
             title: '本月的套餐',
             description: '你的套餐包含的内容和你的用量。Happier Cloud 按这些数字执行限额。',

@@ -24,7 +24,6 @@ import {
     type AccountSupporterResponseV1,
 } from '@happier-dev/protocol/plans/supporterV1';
 
-import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { z } from 'zod/mini';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 
@@ -274,20 +273,4 @@ export async function postSupporterGooglePass(card: SupporterWalletCard): Promis
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return z.object({ saveUrl: z.url({ protocol: /^https$/, hostname: /^pay\.google\.com$/ }) }).parse(await response.json()).saveUrl;
-}
-
-/**
- * The Supporter number joining now would give, from Happier Cloud's public supporter list
- * (`GET /v1/supporters/public`): numbers are issued by Cloud whatever server someone is on. A public
- * route on another origin, so no credential is sent; never asked of the person's own server.
- */
-export async function fetchCloudNextSupporterNumber(signal?: AbortSignal): Promise<number> {
-    const path = '/v1/supporters/public';
-    const response = await serverFetch(`${HAPPIER_CLOUD_ORIGIN}${path}`, { method: 'GET', signal }, { includeAuth: false });
-    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    const { total, entries } = z.object({
-        total: z.int().check(z.nonnegative()),
-        entries: z.array(z.object({ number: z.int().check(z.positive()) })),
-    }).parse(await response.json());
-    return Math.max(total, ...entries.map((entry) => entry.number)) + 1;
 }

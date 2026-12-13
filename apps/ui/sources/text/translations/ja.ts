@@ -1846,6 +1846,7 @@ export const ja: TranslationStructure = {
         done: '完了',
         creditsTitle: 'クレジット',
         creditsSubtitle: 'Happier を支えてくれる人たち',
+        showSupporters: 'サポーターを表示',
         quota: {
             title: '今月のプラン',
             description: 'プランに含まれる内容と使用量です。Happier Cloud はこの数値で上限を適用します。',
