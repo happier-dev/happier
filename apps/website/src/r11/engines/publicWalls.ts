@@ -5,8 +5,8 @@ import { statsUrl } from '../../components/publicStats';
  * /open supporter planet) and the contributor grid (/contributors).
  *
  * Both files are third-party input to this bundle like every other public stat, so they are validated rather than
- * trusted, and every string reaches the page escaped. A named supporter can have an HTTPS link.
- * A contributor row links only to a GitHub profile and draws only a GitHub
+ * trusted, and every string reaches the page escaped. Individual supporter names are plain text.
+ * Company sponsorships own their own links. A contributor row links only to a GitHub profile and draws only a GitHub
  * avatar, over https. A document that cannot be read leaves the page on what it already shows.
  */
 
@@ -14,7 +14,6 @@ export type SupporterEntry = {
   number: number;
   name: string | null;
   since: number | null;
-  link?: string;
 };
 export type Supporters = { total: number; entries: SupporterEntry[] };
 export type Contributor = {
@@ -45,10 +44,10 @@ function totalOf(total: unknown, listed: number): number {
     : listed;
 }
 
-/** `{ number, name?, since?, link? }`: a link is only shown with a public name. */
+/** `{ number, name?, since? }`: a missing or blank name means the supporter chose no public name. */
 function parseSupporterEntry(raw: unknown): SupporterEntry | null {
   if (typeof raw !== 'object' || raw === null) return null;
-  const { number, name, since, link } = raw as Record<string, unknown>;
+  const { number, name, since } = raw as Record<string, unknown>;
   if (typeof number !== 'number' || !Number.isInteger(number) || number < 1)
     return null;
   if (name !== undefined && name !== null && typeof name !== 'string')
@@ -62,12 +61,10 @@ function parseSupporterEntry(raw: unknown): SupporterEntry | null {
   )
     return null;
   const trimmed = typeof name === 'string' ? name.trim() : '';
-  const publicLink = trimmed ? httpsUrl(link) : null;
   return {
     number,
     name: trimmed.length > 0 ? trimmed : null,
     since: typeof since === 'number' ? since : null,
-    ...(publicLink ? { link: publicLink } : {}),
   };
 }
 
@@ -85,11 +82,11 @@ export function parseSupporters(raw: unknown): Supporters | null {
 /** GitHub's own login rule: 1–39 letters, digits or single hyphens, not at either end. */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 
-function httpsUrl(raw: unknown, host?: string): string | null {
+function githubUrl(raw: unknown, host: string): string | null {
   if (typeof raw !== 'string') return null;
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && (!host || url.hostname === host) ? url.href : null;
+    return url.protocol === 'https:' && url.hostname === host ? url.href : null;
   } catch {
     return null;
   }
@@ -108,8 +105,8 @@ function parseContributor(raw: unknown): Contributor | null {
     contributions < 1
   )
     return null;
-  const avatar = httpsUrl(avatarUrl, 'avatars.githubusercontent.com');
-  const profile = httpsUrl(profileUrl, 'github.com');
+  const avatar = githubUrl(avatarUrl, 'avatars.githubusercontent.com');
+  const profile = githubUrl(profileUrl, 'github.com');
   if (!avatar || !profile) return null;
   return { login, avatarUrl: avatar, profileUrl: profile, contributions };
 }
@@ -146,25 +143,18 @@ export async function fetchPublicStat<T>(
   }
 }
 
-function supporterNameHtml(name: string, link: string | undefined): string {
-  const label = escapeHtml(name);
-  return link
-    ? `<a class="ul" href="${escapeHtml(link)}" rel="nofollow ugc noopener">${label}</a>`
-    : label;
-}
-
 /** The /s/<n> line, with the public name and year when present. */
-export function supporterLineHtml({ number, name, since, link }: SupporterEntry): string {
-  return `<b>No. ${number}</b>${name ? ` · ${supporterNameHtml(name, link)}` : ''}${since ? ` · since ${since}` : ''}, thank you`;
+export function supporterLineHtml({ number, name, since }: SupporterEntry): string {
+  return `<b>No. ${number}</b>${name ? ` · ${escapeHtml(name)}` : ''}${since ? ` · since ${since}` : ''}, thank you`;
 }
 
 /** One row of the wall. A supporter with no public name is listed by number alone. */
 export function supporterRowHtml(
-  { number, name, since, link }: SupporterEntry,
+  { number, name, since }: SupporterEntry,
   { me = false, mark = '' } = {},
 ): string {
   const label = name
-    ? `<span title="${escapeHtml(name)}">${supporterNameHtml(name, link)}</span>`
+    ? `<span title="${escapeHtml(name)}">${escapeHtml(name)}</span>`
     : '<span class="sr">Name not shown</span>';
   return `<div class="wr${me ? ' wr--me' : ''}"><span class="no">${number}</span><span class="nm">${label}${me ? mark : ''}</span><small>${since ?? ''}</small></div>`;
 }

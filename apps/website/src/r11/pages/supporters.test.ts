@@ -47,7 +47,7 @@ it('leaves the list unavailable when the public wall cannot be fetched', async (
     expect(tools?.innerHTML).toBe('');
 });
 
-it('shows only named supporters’ HTTPS links in the wall and on a scanned pass', async () => {
+it('shows individual supporter names without external links in the wall and on a scanned pass', async () => {
     const { rows, hero } = await renderWall(Response.json({
         schemaVersion: 1,
         total: 3,
@@ -58,9 +58,10 @@ it('shows only named supporters’ HTTPS links in the wall and on a scanned pass
         ],
     }), '', '/s/42');
 
-    const linkedName = /href="https:\/\/example\.com\/supporter\?a=1&amp;b=2"[^>]*>Linked Supporter<\/a>/;
-    expect(hero?.innerHTML).toMatch(linkedName);
-    expect(rows?.innerHTML).toMatch(linkedName);
+    expect(hero?.innerHTML).toContain('Linked Supporter');
+    expect(hero?.innerHTML).not.toContain('example.com/supporter');
+    expect(rows?.innerHTML).toContain('Linked Supporter');
+    expect(rows?.innerHTML).not.toContain('example.com/supporter');
     expect(rows?.innerHTML).toContain('Plain Supporter');
     expect(rows?.innerHTML).not.toContain('example.com/insecure');
     expect(rows?.innerHTML).not.toContain('example.com/anonymous');
