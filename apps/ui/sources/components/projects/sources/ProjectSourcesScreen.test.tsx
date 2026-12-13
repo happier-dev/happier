@@ -101,6 +101,13 @@ async function installSourceHostPorts() {
       shared.sources = shared.sources.filter((row: any) => row.id !== input.sourceId);
       return { ok: true, sourceId: input.sourceId, revision: input.expectedRevision + 1 };
     }
+    if (actionId === 'projects.sources.moveToTeam') {
+      const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
+      if (!current) return { ok: false, error: 'source_unavailable' };
+      const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
+      shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
+      return { kind: 'completed', source: moved, childOperations: [] };
+    }
     throw new Error(`Unexpected Source host request: ${actionId}`);
   };
   const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -119,9 +126,10 @@ async function installSourceHostPorts() {
       return { status: 'linked', workspaceId: checkout.workspaceId };
     },
     projectSourcesDelete: async input => schemas.ProjectSourcesDeleteOutputV1Schema.parse(await respond('projects.sources.delete', input)),
+    projectSourcesMoveToTeam: async input => schemas.ProjectSourcesMoveToTeamOutputV1Schema.parse(await respond('projects.sources.moveToTeam', input)),
     scmActionExecute: ({ actionId, input }) => respond(actionId, input),
   }));
-  const directSourceWrites = (['projects.sources.create', 'projects.sources.delete'] as const)
+  const directSourceWrites = (['projects.sources.create', 'projects.sources.delete', 'projects.sources.moveToTeam'] as const)
     .reduce((settings, actionId) => setActionApprovalOverride({
       settings, actionId, surface: 'ui', approvalRequired: false,
     }), normalizeActionsSettingsV1({ v: 1 }));
@@ -129,7 +137,7 @@ async function installSourceHostPorts() {
   const hostExecutor = {
     ...executor,
     execute: (...[actionId, input, context, ...rest]: Parameters<typeof executor.execute>) =>
-      executor.execute(actionId, input, actionId === 'projects.sources.create' || actionId === 'projects.sources.delete' ? {
+      executor.execute(actionId, input, actionId === 'projects.sources.create' || actionId === 'projects.sources.delete' || actionId === 'projects.sources.moveToTeam' ? {
         ...context, authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
         actionsSettings: directSourceWrites,
       } : context, ...rest),
@@ -996,5 +1004,72 @@ describe('Projects › Sources', () => {
       expect(grantReads.slice(6).every(request => request.accountId === (foreign ? 'replacement-dashboard-viewer' : 'source-viewer'))).toBe(true);
       expect(contentReads.length + grantReads.length).toBe(reads.length);
     } finally { releaseFirstRead.resolve(); await homes.dispose(); }
+  });
+
+  it('mounts a Move entry in the Project Source detail "…" menu through the registered projects.sources.moveToTeam Action', async () => {
+    signIn();
+    shared.sources = [{
+      id: 'personal-source', revision: 2, name: 'Billing API',
+      owner: { kind: 'account', accountId: 'account-1' },
+      audience: [], createdByAccountId: 'account-1',
+    }];
+    const { ProjectSourceDetail } = await import('./ProjectSourceDetail');
+    const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
+    const { createProjectSourcesController } = await import('./projectSourcesController');
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const controller = createProjectSourcesController({ serverId: 'server-1', accountId: 'account-1' }, createFrontDoorActionExecute());
+    await controller.select('personal-source');
+    const renderDetail = () => (
+      <ProjectSourceDetail
+        state={controller.getSnapshot()}
+        controller={controller}
+        accountId="account-1"
+        homeName="Home"
+        teamName={(id) => (id === 'team-1' ? 'Platform' : id === 'team-2' ? 'Infra' : null)}
+        teams={[{ id: 'team-1', name: 'Platform' }, { id: 'team-2', name: 'Infra' }]}
+        creating={false}
+        onCreated={() => {}}
+        onDiscardCreate={() => {}}
+        onOpen={() => {}}
+        onOpenCheckout={() => {}}
+        onDeleted={() => {}}
+      />
+    );
+    const screen = await renderScreen(renderDetail());
+    await flushHookEffects();
+    const menu = screen.findAllByType(PageHeaderMenu as never).find(node => node.props.testID === 'projects.sources.detail.menu');
+    expect(menu, 'Expected PageHeaderMenu on ProjectSourceDetail').toBeTruthy();
+    const moveAction = menu!.props.actions.find((action: { id: string }) => action.id === 'moveToTeam');
+    expect(moveAction).toMatchObject({
+      id: 'moveToTeam',
+      testID: 'projects.sources.detail.moveToTeam',
+      children: [
+        expect.objectContaining({ id: 'moveToTeam:team-1', title: 'Platform' }),
+        expect.objectContaining({ id: 'moveToTeam:team-2', title: 'Infra' }),
+      ],
+    });
+    await act(async () => {
+      await moveAction.children[0].onSelect();
+    });
+    await flushHookEffects();
+    expect(shared.calls.filter(call => call.actionId === 'projects.sources.moveToTeam')).toEqual([
+      {
+        actionId: 'projects.sources.moveToTeam',
+        input: {
+          serverId: 'server-1',
+          sourceId: 'personal-source',
+          expectedRevision: 2,
+          teamId: 'team-1',
+          requestKey: expect.any(String),
+        },
+      },
+    ]);
+    expect(controller.getSnapshot().current).toMatchObject({
+      id: 'personal-source',
+      revision: 3,
+      owner: { kind: 'team', teamId: 'team-1' },
+    });
+    await screen.unmount();
+    controller.dispose();
   });
 });

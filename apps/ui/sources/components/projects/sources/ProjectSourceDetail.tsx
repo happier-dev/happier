@@ -27,6 +27,7 @@ import {
   PageHeader,
   type PageHeaderMetaFact,
 } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
@@ -274,6 +275,8 @@ export type ProjectSourceDetailProps = Readonly<{
   accountId: string;
   homeName: string;
   teamName: (teamId: string) => string | null;
+  /** Teams on this Home that a personal Source may move to (or re-run Move for when already Team-owned). */
+  teams?: readonly Readonly<{ id: string; name: string }>[];
   /** The new-source editor rather than a saved Source. */
   creating: boolean;
   onCreated: (sourceId: string) => void;
@@ -520,6 +523,50 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const dirty = props.creating
     ? parsedNew !== null || (retryingCreate && retryReady)
     : draft !== null;
+  const moveTargets = (() => {
+    if (props.creating || !current || !canEdit || state.conflict || dirty) return [];
+    const owner = current.owner;
+    if (owner?.kind === 'account' && owner.accountId === props.accountId) {
+      return props.teams ?? [];
+    }
+    if (owner?.kind === 'team') {
+      const matched = (props.teams ?? []).filter((entry) => entry.id === owner.teamId);
+      if (matched.length > 0) return matched;
+      const resolvedName = props.teamName(owner.teamId);
+      return resolvedName ? [{ id: owner.teamId, name: resolvedName }] : [];
+    }
+    return [];
+  })();
+  const menuActions: readonly PageHeaderMenuAction[] = (() => {
+    if (moveTargets.length === 0) return [];
+    if (moveTargets.length === 1) {
+      const target = moveTargets[0]!;
+      return [{
+        id: 'moveToTeam',
+        testID: 'projects.sources.detail.moveToTeam',
+        title: t('projects.deployments.move.run'),
+        subtitle: target.name,
+        disabled: saving,
+        loading: saving,
+        onSelect: () => { void controller.moveToTeam(target.id); },
+      }];
+    }
+    return [{
+      id: 'moveToTeam',
+      testID: 'projects.sources.detail.moveToTeam',
+      title: t('projects.deployments.move.run'),
+      disabled: saving,
+      loading: saving,
+      onSelect: () => {},
+      children: moveTargets.map((target) => ({
+        id: `moveToTeam:${target.id}`,
+        testID: `projects.sources.detail.moveToTeam.${target.id}`,
+        title: target.name,
+        disabled: saving,
+        onSelect: () => { void controller.moveToTeam(target.id); },
+      })),
+    }];
+  })();
   const addressMachineName = (machineId: string) =>
     getMachineDisplayName(
       machines.find((machine) => machine.id === machineId) ?? { id: machineId, absence: 'unlisted' },
@@ -604,6 +651,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
                   }
                 : undefined
           }
+          {...(menuActions.length > 0
+            ? { menu: <PageHeaderMenu testID="projects.sources.detail.menu" actions={menuActions} /> }
+            : {})}
           {...(dirty || props.creating
             ? {
                 cancelAction: {

@@ -264,6 +264,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
       accountId={props.scope.accountId}
       homeName={homeName}
       teamName={teamName}
+      teams={teams}
       creating={creating}
       onCreated={(sourceId) => navigate(projectSourceRoute(sourceId), true)}
       onDiscardCreate={() =>

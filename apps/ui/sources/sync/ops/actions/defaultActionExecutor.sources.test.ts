@@ -8,7 +8,8 @@ import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/pro
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensRevokeActionInputV1Schema,
     AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1,
@@ -19,6 +20,7 @@ import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -120,7 +122,7 @@ async function requireMoveReview(serverId: string, secret?: Uint8Array) {
     } } });
 }
 
-async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' | 'token-unknown' | 'grant-pending' | 'secret-preparation-pending';
+async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' | 'token-unknown' | 'grant-pending' | 'secret-preparation-pending' | 'trigger-refused';
     mode?: 'plain' | 'e2ee'; scopedRequire?: boolean; reviewPolicy?: 'default' | 'waived' }> = {}) {
     const mode = options.mode ?? (options.failure === 'secret-preparation-pending' ? 'e2ee' : 'plain');
     const accountSecret = new Uint8Array(32).fill(11);
@@ -142,7 +144,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
-    homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true } }) });
+    homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
     homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
         const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
         effects.push(input.patch.owner ? 'source-owner' : 'source-audience');
@@ -156,12 +158,12 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
             }));
             if (mode === 'e2ee') expect(preparedArtifactIds.has(detail.environment.contentArtifactId)).toBe(true);
         } else {
-            expect(effects).toContain('token-child');
+            expect(effects).toContain('token-child-revoke');
             expect(effects).toContain('trigger');
         }
         source = ProjectSourceV1Schema.parse({ ...source, ...input.patch, revision: source.revision + 1 });
         detail.environment.owner = source.owner!;
-        return { body: { ok: true, source, canManage: true } };
+        return { body: { ok: true, source, canManage: true, canManageSessionDefaults: true } };
     } });
     answerMoveDefaults(serverId, source.id, source.revision);
     homes.answer(serverId, '/v1/deployments/environments', { select: (_raw, request) => {
@@ -194,7 +196,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } });
     homes.answer(serverId, 'DELETE /v1/machines/machine-a/access', { select: () => {
         effects.push('machine-withdraw');
-        expect(effects).toContain('token-child');
+        expect(effects).toContain('token-child-revoke');
         expect(effects).toContain('trigger');
         return { body: { kind: 'removed', effectiveAccess: 'manage' } };
     } });
@@ -353,13 +355,53 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     };
     const root = token('dd03e74b-4aae-4a0a-81ee-1c23ddc4525d', null);
     const child = token('ee03e74b-4aae-4a0a-81ee-1c23ddc4525d', root.tokenId);
-    homes.answer(serverId, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { body: { tokens: [root, child] } });
-    homes.answer(serverId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { select: raw => {
-        const current = raw && typeof raw === 'object' && 'tokenId' in raw && raw.tokenId === child.tokenId ? child : root;
-        effects.push(current.parentTokenId ? 'token-child' : 'token-root');
+    const activeTokens = new Map<string, ReturnType<typeof token>>([
+        [root.tokenId, root],
+        [child.tokenId, child],
+    ]);
+    let failTokenUnknown = options.failure === 'token-unknown';
+    let failTriggerRefused = options.failure === 'trigger-refused';
+    let createdTokenCount = 0;
+    const createdBearers: string[] = [];
+    homes.answer(serverId, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { select: () => ({ body: { tokens: [...activeTokens.values()] } }) });
+    homes.answer(serverId, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { select: raw => {
+        const input = AccountApiTokensCreateHttpInputV1Schema.parse(raw);
+        const which = createdTokenCount === 0 ? 'root' : 'child';
+        createdTokenCount++;
+        effects.push(`token-${which}-create`);
         expect(source.owner).toEqual({ kind: 'team', teamId: 'team' });
-        if (options.failure === 'token-unknown' && current.parentTokenId) return { dispatchThenFail: true };
-        return { body: { apiToken: { ...current, hasUnattendedTeamAccess: true } } };
+        expect(input.authorizeUnattendedTeamAccess).toBe(true);
+        expect(input.tokenId).not.toBe(root.tokenId);
+        expect(input.tokenId).not.toBe(child.tokenId);
+        if (failTokenUnknown && which === 'child') return { dispatchThenFail: true };
+        const bearer = `hap_v1_${input.tokenId}_${'a'.repeat(43)}`;
+        createdBearers.push(bearer);
+        const created = AccountApiTokenSummaryV1Schema.parse({
+            tokenId: input.tokenId,
+            label: projectPrivateLabelForRecipientV1({ recipientAccountId: 'account-owner', stored: input.label }),
+            displayPrefix: `hap_v1_${input.tokenId.slice(0, 8)}`,
+            createdAt: '2026-08-22T12:05:00.000Z', lastUsedAt: null, expiresAt: input.expiresAt ?? null,
+            hasEncryptionAccess: false, hasUnattendedTeamAccess: true,
+            grant: input.grant ?? API_TOKEN_FULL_GRANT_V1,
+            parentTokenId: null, activeChildCount: 0, embedConfig: input.embedConfig ?? null,
+        });
+        activeTokens.set(created.tokenId, created);
+        return { body: { token: bearer, apiToken: created } };
+    } });
+    homes.answer(serverId, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, { select: raw => {
+        const input = AccountApiTokensRevokeActionInputV1Schema.parse(raw);
+        const which = input.tokenId === child.tokenId ? 'child' : 'root';
+        effects.push(`token-${which}-revoke`);
+        expect(source.owner).toEqual({ kind: 'team', teamId: 'team' });
+        const existed = activeTokens.delete(input.tokenId);
+        return { body: { revoked: existed } };
+    } });
+    homes.answer(serverId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { select: () => {
+        throw new Error('Move to Team must reissue CI tokens via create+revoke, not update');
+    } });
+    homes.answer(serverId, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, { body: {
+        contentEncryptionMode: mode,
+        recipients: [],
     } });
     const workflow = createWorkflowAutomationHttpBoundary();
     const automationId = '11111111-1111-4111-8111-111111111111';
@@ -387,6 +429,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
             if (method === 'PUT' || method === 'PATCH') {
                 effects.push('trigger');
                 expect(source.owner).toEqual({ kind: 'team', teamId: 'team' });
+                if (failTriggerRefused) return { status: 403, body: { error: 'forbidden' } };
             }
             const response = await workflow.handle(new URL(request.url), request.init);
             if (!response) throw new Error('Unrecognized Automation boundary request');
@@ -420,6 +463,8 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } else if (options.reviewPolicy === 'waived') await homes.setActionPolicy(serverId, 'projects.sources.moveToTeam', 'ui', 'allowed');
     else if (options.reviewPolicy !== 'default') await requireMoveReview(serverId, mode === 'e2ee' ? accountSecret : undefined);
     return { serverId, detail, binding, effects, materials, original, workflow, preparedArtifactIds, preparedSecretIds, source: () => source,
+        activeTokens, createdBearers, rootTokenId: root.tokenId, childTokenId: child.tokenId,
+        clearFailures: () => { failTokenUnknown = false; failTriggerRefused = false; },
         originalArtifactIds: [detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.targetLink.contentArtifactId)],
         input: { serverId, sourceId: source.id, expectedRevision: source.revision, teamId: 'team', requestKey: 'composed-move' } };
 }
@@ -537,7 +582,8 @@ describe('Source admission through the default Account Action host', () => {
                 contentHeaderVersion: scenario.detail.environment.contentHeaderVersion, contentBodyVersion: scenario.detail.environment.contentBodyVersion }],
             renewedTokenIds: expect.any(Array), renewedTriggers: [{ automationId: expect.any(String), triggerId: expect.any(String), revision: 2 }] },
         } });
-        expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner', 'token-root', 'token-child', 'trigger',
+        expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
+            'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke', 'trigger',
             'machine-withdraw', 'source-audience']);
         expect(scenario.materials.get('original')).toBe(scenario.original);
         expect(scenario.source().audience).toEqual([{ principal: { kind: 'account', accountId: 'unrelated-reader' }, level: 'view' }]);
@@ -545,10 +591,22 @@ describe('Source admission through the default Account Action host', () => {
             .toContainEqual(expect.objectContaining({ principal: { kind: 'team', teamId: 'team' }, accessLevel: 'admin' }));
         expect(homes.artifacts(scenario.serverId).list().filter(artifact => artifact.kindHint === APPROVAL_ARTIFACT_KINDS_V1.builtIn)).toHaveLength(0);
         expect(JSON.stringify(result)).not.toContain('move-secret-sentinel');
+        for (const bearer of scenario.createdBearers) expect(JSON.stringify(result)).not.toContain(bearer);
+        const renewedIds = result.ok && typeof result.result === 'object' && result.result !== null
+            && 'resourceEffects' in result.result && result.result.resourceEffects
+            ? (result.result.resourceEffects as { renewedTokenIds: string[] }).renewedTokenIds : [];
+        expect(renewedIds).toHaveLength(2);
+        expect(renewedIds).not.toContain(scenario.rootTokenId);
+        expect(renewedIds).not.toContain(scenario.childTokenId);
+        expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(false);
+        expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(false);
+        for (const id of renewedIds) expect(scenario.activeTokens.get(id)?.hasUnattendedTeamAccess).toBe(true);
         // The native review and its confirmed execution share one invocation's
         // prepared census; no separate Inbox replay re-reads the inventory.
         expect(homes.requestsFor(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(1);
-        expect(homes.requestsFor(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1)).toHaveLength(2);
+        expect(homes.requestsFor(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1)).toHaveLength(2);
+        expect(homes.requestsFor(ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1)).toHaveLength(2);
+        expect(homes.requestsFor(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1)).toHaveLength(0);
         if (mode === 'e2ee') {
             expect([...scenario.preparedArtifactIds].sort()).toEqual([...scenario.originalArtifactIds, scenario.detail.environment.contentArtifactId].sort());
             expect(scenario.preparedSecretIds.size).toBe(1);
@@ -637,7 +695,43 @@ describe('Source admission through the default Account Action host', () => {
         expect(scenario.effects).not.toContain('machine-withdraw');
         expect(scenario.effects).not.toContain('source-audience');
         if (failure === 'grant-pending') expect(scenario.effects).toEqual(['machine-team']);
-        if (failure === 'token-unknown') expect(scenario.effects.filter(effect => effect.startsWith('token-'))).toEqual(['token-root', 'token-child']);
+        if (failure === 'token-unknown') {
+            expect(scenario.effects.filter(effect => effect.startsWith('token-'))).toEqual(['token-root-create', 'token-root-revoke', 'token-child-create']);
+            expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(false);
+            expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(true);
+        }
+    });
+
+    it('re-runs the same Move Action after a post-flip refusal to finish remaining effects without repeating source-owner', async () => {
+        const scenario = await openMoveScenario({ failure: 'trigger-refused' });
+        let reviews = 0;
+        const partial = await executeReviewedMove(scenario.input, async () => { reviews++; return true; });
+        expect(partial).toMatchObject({ ok: true, result: { kind: 'partial',
+            source: { owner: { kind: 'team', teamId: 'team' }, revision: 5 },
+            resourceEffects: { renewedTokenIds: [expect.any(String), expect.any(String)], renewedTriggers: [] },
+        } });
+        expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
+            'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke', 'trigger']);
+        expect(scenario.source().audience).toContainEqual({ principal: { kind: 'account', accountId: 'account-owner' }, level: 'view' });
+
+        // Clear the transient trigger refusal and re-run the exact same Action against the new revision.
+        scenario.clearFailures();
+        answerMoveDefaults(scenario.serverId, scenario.source().id, scenario.source().revision);
+        const beforeEffects = scenario.effects.length;
+        const completed = await executeReviewedMove({ ...scenario.input, expectedRevision: scenario.source().revision, requestKey: 'composed-move-retry' },
+            async () => { reviews++; return true; });
+        expect(completed, JSON.stringify(completed)).toMatchObject({ ok: true, result: { kind: 'completed',
+            source: { owner: { kind: 'team', teamId: 'team' } },
+            resourceEffects: { renewedTokenIds: [], renewedTriggers: [{ automationId: expect.any(String), triggerId: expect.any(String), revision: 2 }] },
+        } });
+        expect(reviews).toBe(2);
+        const rerunEffects = scenario.effects.slice(beforeEffects);
+        expect(rerunEffects).not.toContain('source-owner');
+        expect(rerunEffects.filter(effect => effect.startsWith('token-'))).toEqual([]);
+        expect(rerunEffects).toContain('trigger');
+        expect(rerunEffects).toContain('machine-withdraw');
+        expect(rerunEffects).toContain('source-audience');
+        expect(scenario.source().audience).toEqual([{ principal: { kind: 'account', accountId: 'unrelated-reader' }, level: 'view' }]);
     });
 
     it.each(['plain', 'e2ee'] as const)('prepares populated Move review for %s and cancels without effects through the default executor', async mode => {
@@ -750,7 +844,7 @@ describe('Source admission through the default Account Action host', () => {
             createdByAccountId: 'account-owner', owner: { kind: 'account', accountId: 'account-owner' }, audience: [] });
         answerMoveDefaults(serverId, source.id, source.revision);
         await requireMoveReview(serverId);
-        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true } }) });
+        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
             const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
             expect(input.expectedRevision).toBe(source.revision);
@@ -865,7 +959,7 @@ describe('Source admission through the default Account Action host', () => {
         let source = { id: 'source-app', revision: 4, name: 'App', createdByAccountId: 'account-owner',
             owner: { kind: 'account' as const, accountId: 'account-owner' }, audience: [] };
         answerMoveDefaults(serverId, source.id, source.revision);
-        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true } }) });
+        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
         homes.answer(serverId, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { body: { tokens: [] } });
         const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => {
@@ -1042,7 +1136,8 @@ it.each(['same-home', 'other-home', 'other-account'] as const)(
             expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: {
                 ok: true, result: { kind: 'completed', source: { owner: { kind: 'team', teamId: 'team' } } },
             } } });
-            expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner', 'token-root', 'token-child',
+            expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
+                'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke',
                 'trigger', 'machine-withdraw', 'source-audience']);
             expect(readApproval()).toMatchObject({ actionArgs: creatorInput,
                 executionOriginV1: pending.executionOriginV1, preview: pending.preview });

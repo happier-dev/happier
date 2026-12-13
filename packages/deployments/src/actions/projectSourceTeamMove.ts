@@ -4,7 +4,7 @@ import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPla
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ProjectSourcesMoveToTeamInputV1Schema, type ProjectSourcesFailureV1,
-    type ProjectSourcesMoveToTeamInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+    type ProjectSourcesMoveToTeamInputV1, type ProjectSourcesReadOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     decodeDeploymentReceiptHistoryPageV1, deploymentInProgressStates,
     type DeploymentEnvironmentHeaderV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -37,9 +37,22 @@ type MachineRole = DeploymentTargetLinkHeaderV1['role'] | 'build' | 'controller'
 const refuse: (code: string) => never = (code) => { throw new ProjectSourceTeamMoveReadFailure(moveFailure(code)); };
 const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
 
-/** The API-token owner discloses summaries; this owner selects the deployment credentials reviewed by Move. */
+/** The Source owner (personal Account) or an admin of the already-owning target Team may run/re-run Move. */
+export function canAdmitProjectSourceTeamMoveV1(
+    read: Extract<ProjectSourcesReadOutputV1, { ok: true }>,
+    accountId: string,
+    teamId: string,
+): boolean {
+    if (!read.canManage) return false;
+    const owner = read.source.owner;
+    if (owner?.kind === 'account') return owner.accountId === accountId;
+    if (owner?.kind === 'team') return owner.teamId === teamId && read.canManageSessionDefaults === true;
+    return false;
+}
+
+/** The API-token owner discloses summaries; this owner selects the personal deployment credentials that still need Team reissue. */
 export function selectProjectSourceTeamMoveApiTokensV1(tokens: readonly AccountApiTokenSummaryV1[], environmentIds: readonly string[]) {
-    return tokens.filter(token => environmentIds.some(environmentId =>
+    return tokens.filter(token => !token.hasUnattendedTeamAccess && environmentIds.some(environmentId =>
         evaluateApiTokenGrantV1({ grant: token.grant, actionId: 'deployments.deploy', environmentId }).ok));
 }
 
@@ -57,7 +70,7 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     const read = await ports.projectSourcesRead({ serverId: input.serverId, sourceId: input.sourceId }, context);
     if (!read.ok) throw new ProjectSourceTeamMoveReadFailure(read);
     const source = read.source;
-    if (!read.canManage || source.owner?.kind !== 'account' || source.owner.accountId !== account.accountId) {
+    if (!canAdmitProjectSourceTeamMoveV1(read, account.accountId, input.teamId)) {
         throw new ProjectSourceTeamMoveReadFailure({ ok: false, error: 'source_access_denied' });
     }
     if (source.revision !== input.expectedRevision) throw new ProjectSourceTeamMoveReadFailure({ ok: false, error: 'source_conflict', current: source });
@@ -257,11 +270,15 @@ export function createProjectSourceTeamMovePreparationV1(account: ProjectSourceT
                 scopeInput: { serverId: input.serverId, environmentId: detail.environment.id } },
                 { action: 'artifact.access.grants.set', role: role('binding-artifact', detail.environment.id) });
         }
-        children.push({ action: 'projects.sources.update', role: 'source-owner', input: {
-            serverId: input.serverId, sourceId: input.sourceId, expectedRevision: input.expectedRevision, patch: { owner: teamPrincipal(input.teamId) },
-        } });
-        for (const token of inventory.ciTokens) children.push({ action: 'account.apiTokens.update', role: role('token', token.tokenId),
-            input: { tokenId: token.tokenId, authorizeUnattendedTeamAccess: true } });
+        if (inventory.source.owner?.kind !== 'team' || inventory.source.owner.teamId !== input.teamId) {
+            children.push({ action: 'projects.sources.update', role: 'source-owner', input: {
+                serverId: input.serverId, sourceId: input.sourceId, expectedRevision: input.expectedRevision, patch: { owner: teamPrincipal(input.teamId) },
+            } });
+        }
+        for (const token of inventory.ciTokens) children.push(
+            { action: 'account.apiTokens.create', role: role('token-create', token.tokenId) },
+            { action: 'account.apiTokens.revoke', role: role('token-revoke', token.tokenId), input: { tokenId: token.tokenId } },
+        );
         for (const trigger of inventory.triggers) children.push({ action: 'workflow.trigger.update', role: role('trigger', `${trigger.automationId}/${trigger.triggerId}`) });
         // A new grant response identifies only this actor's removable explicit grant.
         // Intrinsic Artifact/Machine custody and unrelated audiences are never withdrawn.

@@ -3,10 +3,11 @@ import { z } from 'zod/mini';
 import {
     ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateActionInputV1Schema,
     ProjectSourcesCreateActionOutputV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourcesDeleteOutputV1Schema,
+    ProjectSourcesMoveToTeamOutputV1Schema,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourcesCreateInputV1, type ProjectSourcesUpdateInputV1,
     type ProjectSourcesListInputV1, type ProjectSourcesCreateActionInputV1, type ProjectSourceCheckoutLinkV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -525,6 +526,28 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 if (disposed) return null;
                 if (result.ok) acknowledge(result.source, result.canManage);
                 else domainFailure(result, current.id);
+                publish({ mutation: 'idle' });
+                return result;
+            } catch (error) { if (!disposed) mutationFailure(error, current.id); return null; }
+        },
+        async moveToTeam(teamId: string) {
+            const current = state.current;
+            if (disposed || !current || !state.canManage || state.mutation !== 'idle' || state.conflict || uncertainSources.has(current.id)) return null;
+            publish({ mutation: 'saving', issue: null });
+            try {
+                const result = ProjectSourcesMoveToTeamOutputV1Schema.parse(await invoke(PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, {
+                    serverId: scope.serverId, sourceId: current.id, expectedRevision: current.revision, teamId, requestKey: randomUUID(),
+                }));
+                if (disposed) return null;
+                if ('kind' in result) {
+                    if (result.source) acknowledge(result.source, state.canManage);
+                    if (result.kind === 'outcome_unknown') {
+                        uncertainSources.add(current.id);
+                        publish({ issue: 'outcome_unknown' });
+                    } else if (result.kind !== 'completed') {
+                        publish({ issue: result.kind });
+                    }
+                } else domainFailure(result, current.id);
                 publish({ mutation: 'idle' });
                 return result;
             } catch (error) { if (!disposed) mutationFailure(error, current.id); return null; }

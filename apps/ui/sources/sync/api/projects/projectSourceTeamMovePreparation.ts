@@ -6,7 +6,7 @@ import { createProjectSourceActionDeps } from './projectSourceActions';
 import { readProjectSourceTeamApiTokens } from './projectSourceTeamAuthority';
 import { readUiProjectDeploymentDefaults } from './projectDeploymentDefaultsRead';
 
-export { moveFailure, ProjectSourceTeamMoveReadFailure } from '@happier-dev/deployments';
+export { canAdmitProjectSourceTeamMoveV1, moveFailure, ProjectSourceTeamMoveReadFailure } from '@happier-dev/deployments';
 export type ProjectSourceTeamMoveReadPorts = Required<Pick<ActionExecutorDeps,
     'deploymentAction' | 'workflowAction' | 'machineAccessAction'>>;
 

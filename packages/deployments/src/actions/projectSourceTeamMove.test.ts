@@ -3,9 +3,12 @@ import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } 
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { AccountApiTokenSummaryV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentEnvironmentDetailV1 } from '../testing/v1.js';
-import { createProjectSourceTeamMovePreparationV1 } from './projectSourceTeamMove.js';
+import { createProjectSourceTeamMovePreparationV1, selectProjectSourceTeamMoveApiTokensV1 } from './projectSourceTeamMove.js';
 
 const homeRefusal = {
     ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false,
@@ -217,4 +220,97 @@ it('overlaps environments.get, receipts.list page-1, and readDefaults in one rou
     const result = await resultPromise;
     expect(result).toMatchObject({ children: expect.any(Array) });
     expect(firstStage).toEqual(['environments.get', 'readDefaults', 'receipts.list']);
+});
+
+it('admits a post-flip re-run when the target Team already owns the Source and requester administers that Team, and plans CI token create+revoke without repeating source-owner', async () => {
+    const accountId = 'account';
+    const input = { serverId: 'home', sourceId: 'source', teamId: 'team', expectedRevision: 3, requestKey: 'source-move-rerun' };
+    const environment = createDeploymentEnvironmentHeaderV1({ serverId: input.serverId, projectSourceId: input.sourceId, deletedAtMs: 2000 });
+    const { content } = createDeploymentEnvironmentDetailV1({ environment });
+    const artifact = {
+        artifactId: environment.contentArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }, body: JSON.stringify(content),
+    };
+    const makeToken = (tokenId: string, hasUnattendedTeamAccess: boolean) => AccountApiTokenSummaryV1Schema.parse({
+        tokenId,
+        label: projectPrivateLabelForRecipientV1({
+            recipientAccountId: accountId,
+            stored: sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'CI deploy' }),
+        }),
+        displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`,
+        createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        hasEncryptionAccess: false, hasUnattendedTeamAccess, grant: API_TOKEN_FULL_GRANT_V1,
+        parentTokenId: null, activeChildCount: 0, embedConfig: null,
+    });
+    const personalToken = makeToken('dd03e74b-4aae-4a0a-81ee-1c23ddc4525d', false);
+    const alreadyTeamToken = makeToken('ee03e74b-4aae-4a0a-81ee-1c23ddc4525d', true);
+    expect(selectProjectSourceTeamMoveApiTokensV1([personalToken, alreadyTeamToken], [environment.id]))
+        .toEqual([personalToken]);
+
+    const preparation = createProjectSourceTeamMovePreparationV1({
+        accountId, credentialAuthorityKind: 'account', assertCurrent: () => {},
+    }, {
+        projectSourcesRead: async () => ProjectSourcesReadOutputV1Schema.parse({
+            ok: true, canManage: true, canManageSessionDefaults: true, source: {
+                id: input.sourceId, revision: input.expectedRevision, name: 'Source',
+                owner: { kind: 'team', teamId: input.teamId },
+                audience: [{ principal: { kind: 'account', accountId }, level: 'view' }],
+                createdByAccountId: accountId,
+            },
+        }),
+        deploymentAction: async actionId => {
+            if (actionId === 'deployments.environments.list') return { ok: true, items: [environment], nextCursor: null };
+            if (actionId === 'deployments.environments.get') return {
+                ok: true, environment, targetLinks: [], retainedTargetLinkCleanupCompleteIds: [],
+            };
+            if (actionId === 'deployments.receipts.list') return { ok: true, items: [], nextCursor: null };
+            throw new Error(`Unexpected deployment action: ${actionId}`);
+        },
+        readDefaults: async () => ({
+            ok: true, projectSourceId: input.sourceId, sourceRevision: input.expectedRevision, revision: 0, content: null,
+        }),
+        readArtifactContents: async ids => ids.map(() => ({ status: 'fulfilled', value: artifact })),
+        machineAccessAction: async () => { throw new Error('Unexpected machineAccessAction'); },
+        workflowAction: async () => ({ sets: [] }),
+        readApiTokens: async () => [personalToken],
+        isSameHome: (left, right) => left === right,
+    });
+    const plan = await preparation.prepareHostReviewedChildren({
+        actionId: PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, input, context: {},
+    });
+    expect(plan).toMatchObject({ children: expect.any(Array) });
+    if (!plan || !('children' in plan)) throw new Error('Expected child plan');
+    expect(plan.children.some(child => child.role === 'source-owner')).toBe(false);
+    expect(plan.children.some(child => child.action === 'account.apiTokens.update')).toBe(false);
+    expect(plan.children).toEqual(expect.arrayContaining([
+        { action: 'account.apiTokens.create', role: `token-create:${personalToken.tokenId}` },
+        { action: 'account.apiTokens.revoke', role: `token-revoke:${personalToken.tokenId}`, input: { tokenId: personalToken.tokenId } },
+        { action: 'projects.sources.update', role: 'withdraw-source-audience' },
+    ]));
+});
+
+it.each([
+    { label: 'target Team without Team admin authority', teamId: 'team', canManageSessionDefaults: false },
+    { label: 'a different Team', teamId: 'other-team', canManageSessionDefaults: true },
+] as const)('refuses a Source owned by $label', async ({ teamId, canManageSessionDefaults }) => {
+    const accountId = 'account';
+    const unexpectedRead = async (): Promise<never> => { throw new Error('Read after owner refusal'); };
+    const preparation = createProjectSourceTeamMovePreparationV1({
+        accountId, credentialAuthorityKind: 'account', assertCurrent: () => {},
+    }, {
+        projectSourcesRead: async () => ProjectSourcesReadOutputV1Schema.parse({
+            ok: true, canManage: true, canManageSessionDefaults, source: {
+                id: 'source', revision: 3, name: 'Source',
+                owner: { kind: 'team', teamId }, audience: [], createdByAccountId: accountId,
+            },
+        }),
+        deploymentAction: unexpectedRead, workflowAction: unexpectedRead, machineAccessAction: unexpectedRead,
+        readDefaults: unexpectedRead, readArtifactContents: unexpectedRead, readApiTokens: unexpectedRead,
+        isSameHome: (left, right) => left === right,
+    });
+    expect(await preparation.prepareHostReviewedChildren({
+        actionId: PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1,
+        input: { serverId: 'home', sourceId: 'source', teamId: 'team', expectedRevision: 3, requestKey: 'source-move-refused' },
+        context: {},
+    })).toEqual({ ok: false, errorCode: 'source_access_denied', error: 'source_access_denied' });
 });

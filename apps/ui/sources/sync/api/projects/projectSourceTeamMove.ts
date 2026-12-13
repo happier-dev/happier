@@ -8,15 +8,18 @@ import { ProjectSourcesUpdateOutputV1Schema,
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
+    AccountApiTokensRevokeActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { copyUsedSavedSecretResourcesToTeam } from '@/sync/ops/settings/savedSecretResourceTeamCopy';
 import type { SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { randomUUID } from '@/platform/randomUUID';
+import { createPrivateLabelClientForActionAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import { createProjectSourceActionDeps } from './projectSourceActions';
-import { moveFailure, ProjectSourceTeamMoveReadFailure, createProjectSourceTeamMovePreparation, type ProjectSourceTeamMoveReadPorts } from './projectSourceTeamMovePreparation';
+import { canAdmitProjectSourceTeamMoveV1, moveFailure, ProjectSourceTeamMoveReadFailure, createProjectSourceTeamMovePreparation, type ProjectSourceTeamMoveReadPorts } from './projectSourceTeamMovePreparation';
 
 class MoveStopped extends Error {
     readonly code: string;
@@ -58,7 +61,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                 const current = await createProjectSourceActionDeps(account).projectSourcesRead({ serverId: input.serverId, sourceId: input.sourceId }, context);
                 if (!current.ok) return current;
                 source = current.source;
-                if (!current.canManage || source.owner?.kind !== 'account' || source.owner.accountId !== account.accountId) return { ok: false, error: 'source_access_denied' };
+                if (!canAdmitProjectSourceTeamMoveV1(current, account.accountId, input.teamId)) return { ok: false, error: 'source_access_denied' };
                 if (source.revision !== input.expectedRevision) return { ok: false, error: 'source_conflict', current: source };
                 for (const machine of inventory.machines) {
                     const result = MachineAccessMutationResultV1Schema.parse(await invoke('machines.access.grant.set', role('machine', machine.machineId), {
@@ -125,18 +128,45 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     resourceEffects.bindingArtifacts.push({ environmentId: written.environmentId, ...written.preparedArtifact });
                     await share(written.preparedArtifact.contentArtifactId, role('binding-artifact', detail.environment.id));
                 }
-                const owner = ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', 'source-owner', {
-                    serverId: input.serverId, sourceId: input.sourceId, expectedRevision: input.expectedRevision, patch: { owner: teamPrincipal(input.teamId) },
-                }));
-                if (!owner.ok) return changed ? { kind: 'partial', source: owner.current ?? source, childOperations, resourceEffects } : owner;
-                changed = true;
-                source = owner.source;
-                for (const token of inventory.ciTokens) {
-                    const renewed = AccountApiTokensUpdateActionOutputV1Schema.parse(await invoke('account.apiTokens.update', role('token', token.tokenId), {
-                        tokenId: token.tokenId, authorizeUnattendedTeamAccess: true,
-                    })).apiToken;
-                    if (renewed.tokenId !== token.tokenId || !renewed.hasUnattendedTeamAccess || !sameStrictJsonValue(renewed.grant, token.grant)) throw new MoveStopped('held');
-                    resourceEffects.renewedTokenIds.push(renewed.tokenId);
+                if (source.owner?.kind !== 'team' || source.owner.teamId !== input.teamId) {
+                    const owner = ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', 'source-owner', {
+                        serverId: input.serverId, sourceId: input.sourceId, expectedRevision: input.expectedRevision, patch: { owner: teamPrincipal(input.teamId) },
+                    }));
+                    if (!owner.ok) return changed ? { kind: 'partial', source: owner.current ?? source, childOperations, resourceEffects } : owner;
+                    changed = true;
+                    source = owner.source;
+                }
+                if (inventory.ciTokens.length > 0) {
+                    const contentEncryptionMode = await account.resolveAccountMode(context.signal);
+                    const labelClient = createPrivateLabelClientForActionAccountContext(account);
+                    const readPolicy = { kind: 'account-owned' as const, contentEncryptionMode };
+                    for (const token of inventory.ciTokens) {
+                        const openedLabel = await labelClient.open({
+                            binding: accountApiTokenLabelBindingV1(token.tokenId),
+                            label: token.label,
+                            readPolicy,
+                            signal: context.signal,
+                        });
+                        if (!openedLabel) throw new MoveStopped('held');
+                        const newTokenId = randomUUID();
+                        const created = AccountApiTokensCreateActionOutputV1Schema.parse(await invoke('account.apiTokens.create', role('token-create', token.tokenId), {
+                            tokenId: newTokenId,
+                            label: openedLabel,
+                            authorizeUnattendedTeamAccess: true,
+                            grant: token.grant,
+                            ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
+                            ...(token.embedConfig ? { embedConfig: token.embedConfig } : {}),
+                        }));
+                        if (created.apiToken.tokenId !== newTokenId
+                            || created.apiToken.tokenId === token.tokenId
+                            || !created.apiToken.hasUnattendedTeamAccess
+                            || !sameStrictJsonValue(created.apiToken.grant, token.grant)) throw new MoveStopped('held');
+                        changed = true;
+                        resourceEffects.renewedTokenIds.push(created.apiToken.tokenId);
+                        AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', token.tokenId), {
+                            tokenId: token.tokenId,
+                        }));
+                    }
                 }
                 const revisions = new Map<string, number>();
                 for (const trigger of inventory.triggers) {
