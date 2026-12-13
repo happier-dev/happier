@@ -7179,6 +7179,8 @@ afterEach(() => {
         providerEmail: 'codex@example.com',
       },
     });
+    const getConnectedServiceAuthGroup = vi.fn(async () => null);
+    const updateConnectedServiceCredentialHealth = vi.fn(async () => {});
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       getConnectedServiceCredentialPlain: vi.fn(async () => ({
@@ -7197,7 +7199,8 @@ afterEach(() => {
         currentRevision = 'csr_distbbbbbbbbbbbbbb0002';
         return { success: true, credentialRevision: currentRevision };
       }),
-      updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
+      getConnectedServiceAuthGroup,
+      updateConnectedServiceCredentialHealth,
     } as unknown as ApiClient;
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       access_token: 'new-access-committed',
@@ -7205,11 +7208,6 @@ afterEach(() => {
       expires_in: 3600,
       token_type: 'Bearer',
     }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
-
-    // Point the target session's materialization directory at a regular file so storage rotation commits first
-    // and only downstream runtime target distribution fails non-terminally.
-    const blockingTargetPath = join(baseDir, normalizeMaterializationKeyForPath('sess-dist-fail'));
-    await writeFile(blockingTargetPath, 'busy');
 
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
@@ -7221,13 +7219,31 @@ afterEach(() => {
       refreshLeaseMs: 30_000,
       now: () => now,
     });
+    // Group selection while getConnectedServiceAuthGroup returns null records canonical_group_state_unavailable in failedTargets
     coordinator.registerSpawnTarget({
       pid: 999,
       agentId: 'codex',
       sessionId: 'sess-dist-fail',
       connectedServicesBindingsRaw: {
         v: 1,
-        bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
+        bindingsByServiceId: {
+          'openai-codex': {
+            source: 'connected',
+            selection: 'group',
+            groupId: 'pool-a',
+            profileId: 'work',
+          },
+        },
+      },
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'group',
+          serviceId: 'openai-codex',
+          groupId: 'pool-a',
+          activeProfileId: 'work',
+          fallbackProfileId: 'work',
+          generation: 1,
+        }]),
       },
       materializationKey: 'sess-dist-fail',
     });
@@ -7239,9 +7255,107 @@ afterEach(() => {
       reason: 'near_expiry',
     });
 
+    expect(getConnectedServiceAuthGroup).toHaveBeenCalled();
+    expect(updateConnectedServiceCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      expectedCredentialRevision: 'csr_distbbbbbbbbbbbbbb0002',
+      health: expect.objectContaining({
+        status: 'refresh_failed_retryable',
+        reconnectRequired: false,
+      }),
+    }));
     expect(outcome.reauthRequired).toBe(false);
     expect(outcome.credentialRevision).toBe('csr_distbbbbbbbbbbbbbb0002');
     expect(outcome.record?.kind === 'oauth' ? outcome.record.oauth.accessToken : null).toBe('new-access-committed');
+  });
+
+  it('exposes the committed storage credential to quota consumers even when runtime target distribution rejects with ENOTDIR', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-dist-reject-quota-base-'));
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-dist-reject-quota-server-'));
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+    const now = 1_700_000_000_000;
+    let currentRevision = 'csr_rejectaaaaaaaaaaaa0001';
+    let currentRecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+        idToken: null,
+        scope: null,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-codex',
+        providerEmail: 'codex@example.com',
+      },
+    });
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: currentRevision,
+        content: { t: 'plain' as const, v: currentRecord },
+      })),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      acquireConnectedServiceRefreshLease: vi.fn(async () => ({
+        acquired: true,
+        leaseUntil: now + 60_000,
+        credentialRevision: currentRevision,
+      })),
+      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content?: { t: 'plain'; v: typeof currentRecord } }) => {
+        if (params.content?.v) currentRecord = params.content.v;
+        currentRevision = 'csr_rejectbbbbbbbbbbbb0002';
+        return { success: true, credentialRevision: currentRevision };
+      }),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
+    } as unknown as ApiClient;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      access_token: 'new-access-after-reject',
+      refresh_token: 'new-refresh-after-reject',
+      expires_in: 3600,
+      token_type: 'Bearer',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
+
+    // Block session materialization root with a file so resolveConnectedServicePreviousStateRoot throws ENOTDIR
+    await writeFile(join(baseDir, normalizeMaterializationKeyForPath('sess-dist-reject')), 'busy');
+
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api,
+      credentials,
+      machineIdProvider: () => 'machine-dist-reject',
+      activeServerDir,
+      baseDir,
+      refreshWindowMs: 10 * 60_000,
+      refreshLeaseMs: 30_000,
+      now: () => now,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 998,
+      agentId: 'codex',
+      sessionId: 'sess-dist-reject',
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
+      },
+      materializationKey: 'sess-dist-reject',
+    });
+
+    const outcome = await coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      force: false,
+      reason: 'near_expiry',
+    });
+
+    expect(outcome.reauthRequired).toBe(false);
+    expect(outcome.credentialRevision).toBe('csr_rejectbbbbbbbbbbbb0002');
+    expect(outcome.record?.kind === 'oauth' ? outcome.record.oauth.accessToken : null).toBe('new-access-after-reject');
   });
 });
 

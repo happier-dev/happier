@@ -264,6 +264,11 @@ export class ConnectedServiceRefreshCoordinator {
     credential: ConnectedServiceCredentialRecordV1;
     credentialRevision: string;
   }>>();
+  private readonly rejectedDistributionQuotaCredentialByKey = new Map<string, Readonly<{
+    credential: ConnectedServiceCredentialRecordV1;
+    credentialRevision: string;
+    error: unknown;
+  }>>();
   private readonly healthPersistedByRefreshResult = new WeakMap<ConnectedServiceCredentialRefreshResult, boolean>();
 
   constructor(private readonly params: Readonly<{
@@ -665,16 +670,31 @@ export class ConnectedServiceRefreshCoordinator {
     reason?: 'near_expiry' | 'auth_failure' | 'provider_context';
     expectedCredentialRevision?: string | null;
   }>): Promise<ConnectedServiceQuotaCredentialRefreshOutcome> {
-    const result = await this.refreshOauthBinding(
-      { serviceId: input.serviceId, profileId: input.profileId },
-      this.params.now(),
-      {
-        force: input.force,
-        reason: 'quota_bridge',
-        ensureProviderContext: input.reason === 'provider_context',
-        ...(input.expectedCredentialRevision ? { expectedCredentialRevision: input.expectedCredentialRevision } : {}),
-      },
-    );
+    let result: ConnectedServiceCredentialRefreshResult;
+    try {
+      result = await this.refreshOauthBinding(
+        { serviceId: input.serviceId, profileId: input.profileId },
+        this.params.now(),
+        {
+          force: input.force,
+          reason: 'quota_bridge',
+          ensureProviderContext: input.reason === 'provider_context',
+          ...(input.expectedCredentialRevision ? { expectedCredentialRevision: input.expectedCredentialRevision } : {}),
+        },
+      );
+    } catch (error) {
+      const key = bindingKey({ serviceId: input.serviceId, profileId: input.profileId });
+      const rejectedDistribution = this.rejectedDistributionQuotaCredentialByKey.get(key);
+      if (rejectedDistribution && rejectedDistribution.error === error) {
+        this.rejectedDistributionQuotaCredentialByKey.delete(key);
+        return {
+          record: rejectedDistribution.credential,
+          reauthRequired: false,
+          credentialRevision: rejectedDistribution.credentialRevision,
+        };
+      }
+      throw error;
+    }
     // Carry the reconnect-required verdict across the quota boundary: a refresh that failed
     // permanently (or was blocked by an existing needs_reauth latch) must not be reported as an
     // opaque `null` — the quota coordinator would otherwise overwrite the just-persisted
@@ -1145,7 +1165,20 @@ export class ConnectedServiceRefreshCoordinator {
       if (!this.distributingRefreshedBindings.has(distributionKey)) {
         this.distributingRefreshedBindings.add(distributionKey);
         try {
-          const distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
+          let distribution: RefreshedBindingDistributionResult;
+          try {
+            distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
+          } catch (distError) {
+            if (result.credential) {
+              this.rejectedDistributionQuotaCredentialByKey.set(distributionKey, {
+                credential: result.credential,
+                credentialRevision,
+                error: distError,
+              });
+            }
+            throw distError;
+          }
+          this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
           this.lastRefreshedDistributionByKey.set(distributionKey, distribution);
           const appliedRuntimeIdentityKeys = distribution.appliedRuntimeIdentityKeys;
           if (appliedRuntimeIdentityKeys.size > 0) {
