@@ -5,6 +5,7 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -200,8 +201,8 @@ describe('generated-key provisioning on a Plain Home', () => {
     const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
     const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
     const { deriveEd25519KeyPair } = await import('@happier-dev/protocol/crypto/ed25519');
-    const loading = Promise.withResolvers<void>();
-    const allowHybrid = Promise.withResolvers<void>();
+    const loading = createDeferred<void>();
+    const allowHybrid = createDeferred<void>();
     boundary.beforeHybridLoad = async () => {
       loading.resolve();
       await allowHybrid.promise;
