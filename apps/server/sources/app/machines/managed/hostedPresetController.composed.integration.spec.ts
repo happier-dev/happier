@@ -9,6 +9,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -165,28 +166,27 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             .toEqual({ kind: 'shared_resource', ...hostedProviderSecretRef });
     });
 
-    it('refuses Home launch of an encrypted preset before creating a Managed Machine', async () => {
+    it('requires an armed Run before a Home job can launch an encrypted preset', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         await createRealLaunchablePreset(account.id, presetId);
         const row = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
         const preset = readStoredOpaquePresetLaunch(row.launch);
         if (preset.content.t !== 'plain') throw new Error('Expected plain fixture');
-        const { publicKey } = tweetnacl.box.keyPair();
-        const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: preset.content.v, randomBytes,
-            recipientCensus: [{ account: { kind: 'account', accountId: account.id, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-                envelopeStatus: 'missing', readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) } }],
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: account.id });
+        const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+            ownerAccountId: account.id, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
+        }));
+        const sealed = await sealManagedMachinePresetContentV1({
+            homeId, presetId, mode: 'e2ee', content: preset.content.v, randomBytes, recipientCensus: census.recipients,
+            actor: { accountId: account.id, readXWingPublicKey: async () => currentRecipient.publicKey },
         });
-        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
         await db.managedMachinePreset.update({ where: { id: presetId }, data: { launch: storeOpaquePresetLaunch({
             contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients],
         }) } });
-        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+        await expect(inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
             homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
-        }));
-
-        await expect(admitHostedPresetSandbox({ job })).rejects.toMatchObject({ code: 'hosted_launch_requires_plain_preset' });
+        }))).rejects.toMatchObject({ code: 'automation_rearm_required' });
         expect(await db.managedMachine.count({ where: { custodianAccountId: account.id } })).toBe(0);
     });
 
@@ -447,15 +447,9 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
             installationPublicKey: differentKey,
         }));
-        await expect(replayWithDifferentKey()).resolves.toEqual(enrolledReplay);
+        await expect(replayWithDifferentKey()).rejects.toMatchObject({ code: 'enrollment_retired' });
         const retainedGuest = await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId } });
         expect(Buffer.from(retainedGuest.installationPublicKey!)).toEqual(Buffer.from(sandboxKeys.publicKey));
-        pqc.enabled = true;
-        try {
-            await expect(replayWithDifferentKey()).rejects.toMatchObject({ code: 'enrollment_retired' });
-        } finally {
-            pqc.enabled = false;
-        }
 
         // 6. Bind the enrolled sandbox directly to the waiting Automation Run.
         const bound = await inTx(tx => bindHostedPresetSandboxToAutomationRunInTx(tx, {
