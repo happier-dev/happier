@@ -76,7 +76,7 @@ export function WorkflowTriggerSentenceLines(
     testIDPrefix: string;
     lines: readonly WorkflowTriggerSentenceLine[];
     startOptions: readonly WorkflowTriggerStartOption[];
-    onAdd: (id: string) => void;
+    onAdd: (id: string, openSettings: (key: string) => void) => void;
     /** A start menu opened or closed: the plugin Event catalog is read while one is open. */
     onStartsOpenChange: (open: boolean) => void;
     /** The menu's foot: where plugin triggers come from. */
@@ -88,6 +88,8 @@ export function WorkflowTriggerSentenceLines(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const rows = React.useContext(WorkflowSentenceRowsContext);
+  const [openLineKey, setOpenLineKey] = React.useState<string | null>(null);
+  const add = (id: string) => props.onAdd(id, setOpenLineKey);
   const items = React.useCallback(
     (currentId: string | null): DropdownMenuItem[] =>
       props.startOptions.map((option) => ({
@@ -124,7 +126,7 @@ export function WorkflowTriggerSentenceLines(
                   testID={`${props.testIDPrefix}-sentence-add-trigger`}
                   label={t('workflows.sentence.orWhen')}
                   items={items(null)}
-                  onSelect={props.onAdd}
+                  onSelect={add}
                   onOpenChange={props.onStartsOpenChange}
                   footer={props.addFooter}
                   sheetTitle={t('workflows.triggers.card.add')}
@@ -208,6 +210,8 @@ export function WorkflowTriggerSentenceLines(
                   title={line.startTitle}
                   glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
                   renderRows={line.renderRows}
+                  open={openLineKey === line.key}
+                  onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
                   compact={rows}
                   payloadless={line.payloadless}
                   readInputSchema={line.readInputSchema}
@@ -227,7 +231,7 @@ export function WorkflowTriggerSentenceLines(
                 testID={`${props.testIDPrefix}-sentence-add-trigger`}
                 label={t('workflows.sentence.orMore')}
                 items={items(null)}
-                onSelect={props.onAdd}
+                onSelect={add}
                 onOpenChange={props.onStartsOpenChange}
                 footer={props.addFooter}
                 sheetTitle={t('workflows.triggers.card.add')}
@@ -314,20 +318,22 @@ function WorkflowSentenceRowsChip(
     placeholder: boolean;
     struck: boolean;
     renderRows: () => React.ReactNode;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
     compact: boolean;
     payloadless?: boolean;
     readInputSchema?: () => PluginJsonSchemaV2 | null;
     renderOutput?: () => React.ReactNode;
   }>,
 ) {
-  const [open, setOpen] = React.useState(false);
+  const { open, onOpenChange } = props;
   // Event setup replaces the Settings rows and retains the trigger owner's draft.
   const [stepping, setStepping] = React.useState(false);
   const anchorRef = React.useRef<View | null>(null);
   const close = React.useCallback(() => {
-    setOpen(false);
+    onOpenChange(false);
     setStepping(false);
-  }, []);
+  }, [onOpenChange]);
   const portalId = React.useId();
   const layerPortal = useLayerOverlayPortal();
   const nearestPortal = useOverlayPortal();
@@ -372,7 +378,13 @@ function WorkflowSentenceRowsChip(
         struck={props.struck}
         open={open}
         hasPopup="dialog"
-        onPress={() => (open ? close() : setOpen(true))}
+        onPress={() => {
+          if (open) close();
+          else {
+            setStepping(false);
+            onOpenChange(true);
+          }
+        }}
         testID={props.testID}
       />
       {portal === null ? overlay : null}

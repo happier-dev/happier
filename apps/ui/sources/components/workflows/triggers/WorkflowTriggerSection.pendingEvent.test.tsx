@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -20,6 +21,27 @@ const nativeEvent = {
   occurredAt: 10,
   coverage: 'live',
 } as const;
+
+it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %s trigger', async (start) => {
+  let latestDraft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { adds: [], updates: {}, removes: [] };
+  function Editor() {
+    const [draft, setDraft] = React.useState(latestDraft);
+    latestDraft = draft;
+    return <WorkflowTriggerSection testIDPrefix="add-start" set={null} presentation="sentence"
+      draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null} inputs={[]} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  const menu = () => screen.findAllByType(DropdownMenu)
+    .find(node => node.props.testID === 'add-start-sentence-add-trigger-menu')!;
+  await act(async () => { menu().props.onOpenChange(true); });
+  await act(async () => { menu().props.onSelect(start); });
+  expect(latestDraft.adds).toHaveLength(1);
+  const detail = `add-start-sentence-trigger:new:${latestDraft.adds[0]!.clientId}-detail`;
+  expect(screen.findHostByTestId(`${detail}-step-io`)).not.toBeNull();
+  expect(screen.findHostByTestId(`${detail}-destination`)).not.toBeNull();
+  if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
+});
 
 describe('a seeded Machine event whose trigger catalog has not resolved (WF-ACCEPT-1119 fix 5, 1119B fix 5)', () => {
   it.each(['sentence', 'card'] as const)(

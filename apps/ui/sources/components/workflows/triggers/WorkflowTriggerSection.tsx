@@ -256,7 +256,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const setEdits = (update: (current: WorkflowTriggerIncomplete['edits']) => WorkflowTriggerIncomplete['edits']) =>
         updateIncomplete((current) => ({ ...current, edits: update(current.edits) }));
     const [addOpen, setAddOpen] = React.useState(false);
-    const [scheduleOpen, setScheduleOpen] = React.useState(false);
+    const [scheduleSetup, setScheduleSetup] = React.useState<Readonly<{ openSettings: ((key: string) => void) | undefined }> | null>(null);
     const scheduleAnchor = React.useRef<View>(null);
     // The plugin Event catalog is read once a menu that lists it opens, or while a plugin trigger shows.
     const [catalogDemanded, setCatalogDemanded] = React.useState(false);
@@ -503,22 +503,29 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}
         </Text>
     );
-    const addStart = (id: string) => {
+    const usesAttachedScheduleSettings = props.presentation === 'sentence'
+        && lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    const addStart = (id: string, openSettings?: (key: string) => void) => {
         const when = createWorkflowTriggerStartWhen(id, null, props.startContext);
-        if (when?.kind === 'schedule' && lifetimeSessionId === undefined) {
-            setScheduleOpen(true);
+        if (when === null) return;
+        if (when.kind === 'schedule' && lifetimeSessionId === undefined
+            && (!usesAttachedScheduleSettings || runsOn === null)) {
+            setScheduleSetup({ openSettings });
             return;
         }
-        if (when !== null) addWorkflowTriggerWhen({ draft: props.draft, when, onChangeDraft: change, updateIncomplete,
+        const clientId = addWorkflowTriggerWhen({ draft: props.draft, when, onChangeDraft: change, updateIncomplete,
             sessionId: lifetimeSessionId });
+        openSettings?.(`new:${clientId}`);
     };
-    const scheduleEditor = scheduleOpen ? <React.Suspense fallback={null}>
+    const scheduleEditor = scheduleSetup !== null ? <React.Suspense fallback={null}>
         <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
-            initialProject={runsOn ?? undefined} onRequestClose={() => setScheduleOpen(false)}
+            initialProject={runsOn ?? undefined}
+            onRequestClose={() => setScheduleSetup(null)}
             onAddWorkflowSchedule={(when, project) => {
                 const draft = project === null || project === runsOn ? props.draft
                     : editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } });
-                addWorkflowTriggerWhen({ draft, when, onChangeDraft: change, updateIncomplete, sessionId: lifetimeSessionId });
+                const clientId = addWorkflowTriggerWhen({ draft, when, onChangeDraft: change, updateIncomplete, sessionId: lifetimeSessionId });
+                scheduleSetup.openSettings?.(`new:${clientId}`);
             }} />
     </React.Suspense> : null;
     const custodyProps: WorkflowTriggerCustodyProps = {
@@ -562,7 +569,12 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
-                    renderRows: () => blocks[index] };
+                    renderRows: () => when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings ? <>
+                            {blocks[index]}
+                            <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
+                                runsOn={runsOn} whereTarget={props.whereTarget}
+                                onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
+                        </> : blocks[index] };
             }),
             ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
