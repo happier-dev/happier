@@ -61,7 +61,7 @@ export function applyPlansOverrideValues(
 export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): PlansOverrideDocument | null {
     let value: unknown;
     try { value = JSON.parse(raw); } catch { return null; }
-    if (!isRecord(value) || value.v !== 1 || !onlyKeys(value, new Set(['v', 'active', 'scheduled', 'subscriberCaps']))) return null;
+    if (!isRecord(value) || value.v !== 1 || !onlyKeys(value, new Set(['v', 'active', 'scheduled']))) return null;
     const planIds = new Set(base.plans.map(plan => plan.id));
     const readCaps = (candidate: unknown): SubscriberCaps | null => {
         const parsed = SubscriberCapsSchema.safeParse(candidate);
@@ -69,9 +69,6 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
             || (parsed.data.team !== undefined && base.teams === null)) return null;
         return parsed.data;
     };
-    // Older deployments set a single intake policy for both snapshots. Normalize it at read time.
-    const legacyCaps = hasOwn(value, 'subscriberCaps') ? readCaps(value.subscriberCaps) : undefined;
-    if (legacyCaps === null) return null;
     const limitKeys = new Set(Object.keys(AccountLimitsV1Schema.shape).filter(key => key !== 'managedServers' && key !== 'serverMonitors'));
     const readValues = (candidate: unknown): PlansOverrideValues | null => {
         if (!isRecord(candidate) || !onlyKeys(candidate, new Set(['graceDays', 'plans', 'subscriberCaps']))) return null;
@@ -80,9 +77,8 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
         if (plans !== undefined && (!isRecord(plans) || !Object.entries(plans).every(([planId, fields]) =>
             planIds.has(planId) && isRecord(fields) && onlyKeys(fields, limitKeys)
             && Object.values(fields).every(field => field === null || typeof field === 'number' && Number.isInteger(field) && field >= 0)))) return null;
-        const configuredCaps = hasOwn(candidate, 'subscriberCaps') ? readCaps(candidate.subscriberCaps) : undefined;
-        if (configuredCaps === null || (configuredCaps && legacyCaps)) return null;
-        const subscriberCaps = configuredCaps ?? legacyCaps;
+        const subscriberCaps = hasOwn(candidate, 'subscriberCaps') ? readCaps(candidate.subscriberCaps) : undefined;
+        if (subscriberCaps === null) return null;
         return { ...(graceDays !== undefined && { graceDays }),
             ...(plans !== undefined && { plans: plans as PlansOverrideValues['plans'] }), ...(subscriberCaps && { subscriberCaps }) };
     };

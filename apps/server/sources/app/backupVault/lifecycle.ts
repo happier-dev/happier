@@ -125,9 +125,8 @@ export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Prom
 }
 
 async function clearLapseRecordsInTx(tx: Tx, accountId: string): Promise<void> {
-    // Pre-lease workers could leave this legacy marker indefinitely after exiting.
     await tx.simpleCache.deleteMany({
-        where: { key: { in: [deletingKey(accountId), lapseKey(accountId), lapsePurchaseKey(accountId)] } },
+        where: { key: { in: [lapseKey(accountId), lapsePurchaseKey(accountId)] } },
     });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
 }

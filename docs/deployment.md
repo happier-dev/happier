@@ -6315,7 +6315,7 @@ cannot edit this value.
   offering when it falls back to Happier's Supporter checkout. The client uses its
   bundled store key and the Home's saved Supporter code for the native purchase.
 - Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
-- Account and Team subscriber caps can be set in the Home Plans editor. The version 1 override stores `subscriberCaps` in the active and scheduled snapshots so a scheduled cap takes effect with its snapshot. A legacy top-level `subscriberCaps` applies to both snapshots.
+- Account and Team subscriber caps can be set in the Home Plans editor. The version 1 override stores `subscriberCaps` in the active and scheduled snapshots so a scheduled cap takes effect with its snapshot. Before upgrading an early 0.3 development Home that used top-level `subscriberCaps`, move it into `active` and copy it into `scheduled.values` if a schedule exists.
 
 An eligible Home can enable yearly Plus on the web by adding
 `{ "planId": "plus", "interval": "year", "productId": "<Polar UUID>" }` to
@@ -6341,8 +6341,7 @@ the monthly `planId: "lite"` entries from
 `HAPPIER_PLANS__PROVIDER_PRODUCTS.polar.planPrices` and, when configured,
 `HAPPIER_PLANS__PROVIDER_PRODUCTS.store.planPrices`. Keep the Plus and Pro
 product IDs. In `HAPPIER_PLANS__OVERRIDES`, remove `plans.lite` and
-`subscriberCaps.plans.lite` under both `active` and `scheduled.values`. Also
-remove `subscriberCaps.plans.lite` at the top level if it is present. The
+`subscriberCaps.plans.lite` under both `active` and `scheduled.values`. The
 catalog pairs USD 6.99 Plus with 20 monthly voice minutes, one concurrent
 Voice session and five uptime checks.
 

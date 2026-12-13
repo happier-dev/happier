@@ -992,7 +992,11 @@ describe('Backup Vault B2 admission', () => {
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` } })).toBeNull();
-        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
+        if (failure === 'process exit') {
+            // Obsolete cache data is neither a deletion lease nor part of lapse settlement.
+            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } }))
+                .toMatchObject({ value: 'interrupted-worker' });
+        }
     });
 
     it('rechecks Polar before resuming destructive cleanup after a process exit', async () => {

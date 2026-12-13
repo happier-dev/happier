@@ -42,15 +42,22 @@ it('refuses an override that changes a plan identity or price', () => {
     expect(result.ok).toBe(false);
 });
 
-it('hydrates the legacy intake policy into both snapshots and resets it with the other editable overrides', () => {
+it('rejects a root-level subscriber cap outside an override snapshot', () => {
+    expect(readPlansConfig({
+        HAPPIER_PLANS__CONFIG: 'cloud',
+        HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { plus: 0 } } }),
+    })).toEqual({ ok: false, error: 'HAPPIER_PLANS__OVERRIDES is invalid' });
+});
+
+it('resets the active and scheduled intake policies with the other editable overrides', () => {
     const now = new Date('2027-01-01T00:00:00.000Z');
     const effectiveAt = '2027-02-15T00:00:00.000Z';
     const subscriberCaps = { plans: { plus: 0, pro: null }, team: 18 };
     const env = {
         HAPPIER_PLANS__CONFIG: 'cloud',
         HAPPIER_PLANS__OVERRIDES: JSON.stringify({
-            v: 1, active: { graceDays: 2 },
-            scheduled: { effectiveAt, values: { graceDays: 1 } }, subscriberCaps,
+            v: 1, active: { graceDays: 2, subscriberCaps },
+            scheduled: { effectiveAt, values: { graceDays: 1, subscriberCaps } },
         }),
     };
     const read = readPlanEditorState(env, now);
@@ -82,7 +89,7 @@ it('inherits inline caps unless the sparse override supplies an explicit null', 
             plans: baseline.plans.map(plan => ({ ...plan, maxActiveSubscribers: 5 })),
             teams: { ...baseline.teams, maxActiveSubscribers: 6 },
         }),
-        HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { plus: null }, team: null } }),
+        HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: { subscriberCaps: { plans: { plus: null }, team: null } } }),
     };
     const read = readPlansConfig(env);
     expect(read).toMatchObject({ ok: true, config: { teams: { maxActiveSubscribers: null } } });
