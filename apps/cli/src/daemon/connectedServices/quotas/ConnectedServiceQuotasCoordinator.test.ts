@@ -15165,7 +15165,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       expect(replacedDuringHealthWrite).toBe(true);
       expect(persisted).toHaveLength(0);
 
-      // Next tick fetches with revB and settles status: 'ok' instead of revA's auth error.
+      // The listing still describes revA until its cache sees revB.
+      tickPhase = 2;
       now += 60_000;
       await coordinator.tickOnce();
       await accountUsagePersistence.flush(1_000);

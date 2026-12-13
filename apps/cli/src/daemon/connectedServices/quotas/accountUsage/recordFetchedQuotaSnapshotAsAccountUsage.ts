@@ -59,9 +59,7 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
     groupTargets?: ReadonlyArray<ActiveGroupQuotaSwitchTarget> | null;
     persistDurably?: boolean;
     refreshError?: ProviderAccountUsageDiagnosticV1;
-    onPersistenceAccepted?: () => void;
     onPersistenceSettled?: () => void;
-    confirmationSessionId?: string;
     forceFreshness?: boolean;
   }>,
 ): Promise<ProviderAccountUsageSnapshotV1 | null> {
@@ -180,35 +178,17 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
       }
     }
 
-    if (latest && (effectiveMutationRecorded || input.onPersistenceAccepted || input.onPersistenceSettled) && input.persistDurably !== false) {
+    if (latest && (effectiveMutationRecorded || input.onPersistenceSettled) && input.persistDurably !== false) {
       try {
         if (context.accountUsagePersistence) {
-          let settledInBand = false;
-          const sources = [...persistenceSourcesByKey.values()];
-          const baseOptions = {
-            sources,
-            forceFreshness: input.forceFreshness,
-          };
-          const inBandOptions = input.onPersistenceSettled && authorizedProfileObservation?.sources?.length
-            ? {
-              ...baseOptions,
-              confirmationSessionId: input.confirmationSessionId ?? `quota_coordinator:${input.serviceId}:${input.profileId}`,
-              onPersisted: () => {
-                settledInBand = true;
-                input.onPersistenceSettled?.();
-              },
-            }
-            : baseOptions;
-          const result = await context.accountUsagePersistence.recordInBandSnapshot(latest, inBandOptions);
-          // Only an authorized source write transfers source-repair ownership to persistence.
-          if (authorizedProfileObservation?.sources?.length) {
-            if (result.status === 'enqueued' || result.reason === 'unchanged') {
-              input.onPersistenceAccepted?.();
-            }
-            if (result.status === 'already_persisted' && result.reason === 'unchanged' && !settledInBand) {
-              input.onPersistenceSettled?.();
-            }
-          }
+          const confirmationSource = authorizedProfileObservation?.sources?.[0];
+          const options = { sources: [...persistenceSourcesByKey.values()], forceFreshness: input.forceFreshness };
+          await context.accountUsagePersistence.recordInBandSnapshot(latest, input.onPersistenceSettled && confirmationSource ? {
+            ...options,
+            confirmationKey: 'quota_refresh',
+            confirmationSource,
+            onPersisted: input.onPersistenceSettled,
+          } : options);
         } else if (input.accountMode === 'plain' || input.accountMode === 'e2ee') {
           await context.persistQuotaSnapshotWithServerWork({
             accountMode: input.accountMode,
@@ -220,7 +200,6 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
             materialFingerprint: computeProviderAccountUsageSnapshotFingerprint(latest, context.quotaFingerprintHmacKey),
           });
           if (authorizedProfileObservation?.sources?.length) {
-            input.onPersistenceAccepted?.();
             input.onPersistenceSettled?.();
           }
         }
