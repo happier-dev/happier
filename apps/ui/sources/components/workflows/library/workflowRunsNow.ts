@@ -20,7 +20,7 @@ export type WorkflowRunsNowCounted =
 export type WorkflowRunsNow = Readonly<{
   /** Runs waiting on the person, in the collection's order (the Runs "Needs you" hero). */
   needsYou: readonly WorkflowRunCollectionRow[];
-  /** Machines with a working or parked run, busiest first. */
+  /** Machines with a working run (with any asks parked beside it), busiest first. */
   machines: readonly WorkflowRunsNowMachine[];
   workingCount: number;
   counted: WorkflowRunsNowCounted;
@@ -62,7 +62,10 @@ export function projectWorkflowRunsNow(
     slot.working += 1;
     byMachine.set(machineId, slot);
   }
+  // A Machine is listed only while a run holds one of its slots: asks alone released theirs, and the Needs you
+  // section already shows them, so a Machine with only asks would read "0 working" at rest.
   const machines = [...byMachine]
+    .filter(([, slot]) => slot.working > 0)
     .map(([machineId, slot]) => ({ machineId, ...slot }))
     .sort(
       (a, b) =>

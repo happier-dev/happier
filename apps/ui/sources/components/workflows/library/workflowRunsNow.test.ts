@@ -80,6 +80,22 @@ describe('projectWorkflowRunsNow', () => {
     expect(now.workingCount).toBe(3);
   });
 
+  it('lists no Machine whose only runs wait on the person: an ask released its slot, so nothing is held (LAB-PARITY R1)', () => {
+    const asks = row(
+      createWorkflowRunSummaryFixture({
+        id: 'asks',
+        machineId: 'nl-1',
+        attentionRequired: true,
+        invocationAttentionRequired: true,
+      }),
+    );
+
+    const now = projectWorkflowRunsNow([asks], { complete: true });
+
+    expect(now.needsYou.map((r) => r.key)).toEqual(['asks']);
+    expect(now.machines).toEqual([]);
+  });
+
   it('keeps the same projection object when an unrelated settled row is added', () => {
     const working = row(
       createWorkflowRunSummaryFixture({ id: 'working', machineId: 'nl-1' }),
