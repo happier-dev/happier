@@ -8,7 +8,6 @@ import {
   TeamCredentialDirectMaterialUpsertRequestV1Schema,
   type TeamCredentialDirectMaterialUpsertRequestV1,
 } from '@happier-dev/protocol';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { materializeTeamCredentialDirectMaterialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 
@@ -16,6 +15,7 @@ import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCreden
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
 import { TeamCredentialDirectMaterialHttpContractError, upsertTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialHttp';
+import { createTeamCredentialDirectMaterialRecipientFixture } from './teamCredentialDirectMaterialRecipient.testkit';
 
 // Axios is the network boundary; producer, orchestration and wire admission stay real.
 vi.mock('axios', async importOriginal => {
@@ -60,9 +60,10 @@ function storedBatch({ items }: TeamCredentialDirectMaterialUpsertRequestV1) {
 
 describe('reconcileTeamCredentialDirectMaterial', () => {
   it.each(['current', 'rekeyed'] as const)('delivers one decryptable batch only while both recipients remain current (%s)', async state => {
-    const recipients = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)].map((seed, index) => ({
-      seed, recipientAccountId: `recipient-${index}`, publicKey: deriveBoxPublicKeyFromSeed(seed),
-    }));
+    const homeServerIdentityId = 'srv_team_direct';
+    const recipients = await Promise.all([7, 9].map((fixtureByte, index) =>
+      createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId: `recipient-${index}`, fixtureByte }),
+    ));
     let publishedSourceVersion: string | null = null;
     const delivered = new Map<string, unknown>();
     const put = vi.mocked(axios.put).mockReset();
@@ -75,13 +76,11 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       }) },
     }));
     const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+      homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
       source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId,
         connectionSecurityFingerprint: 'connection-security:v1:test', credentialSlotId: 'apiKey' },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion,
-      recipients: recipients.map(recipient => ({ recipientAccountId: recipient.recipientAccountId,
-        recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: `fingerprint-${recipient.recipientAccountId}`,
-        recipientContentPublicKey: Buffer.from(recipient.publicKey).toString('base64'),
+      recipients: recipients.map(({ census }) => ({ ...census,
         expectedStoredSourceVersion: null, storedTupleCurrent: false })), nextCursor: null,
     });
     let reads = 0;
@@ -107,13 +106,13 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       return;
     }
     expect(result).toEqual({ ok: true, prepared: 2 });
-    for (const recipient of recipients) {
-      const stored = delivered.get(recipient.recipientAccountId);
-      expect(stored).toMatchObject({ t: 'encrypted' });
+    for (const { census: { recipientAccountId }, other } of recipients) {
+      const stored = delivered.get(recipientAccountId);
+      expect(stored).toMatchObject({ t: 'encrypted-other' });
       expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee',
-        recipientSecretKeyOrSeed: recipient.seed, expected: {
+        other, expected: {
           homeServerIdentityId: page.homeServerIdentityId, teamId: page.teamId, resourceId: page.resourceId,
-          resourceRevision: page.resourceRevision, recipientAccountId: recipient.recipientAccountId,
+          resourceRevision: page.resourceRevision, recipientAccountId,
           sourceVersion: sourceSnapshot.currentness.sourceVersion, sourceMemberKey,
         } })).toMatchObject({ material: sourceSnapshot.material });
     }

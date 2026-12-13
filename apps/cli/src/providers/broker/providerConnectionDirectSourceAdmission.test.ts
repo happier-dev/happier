@@ -11,7 +11,6 @@ import {
   sealSavedSecretResourceStoredContentV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import {
   computeTeamCredentialSourceMemberKeyV1,
   materializeTeamCredentialDirectMaterialV1,
@@ -33,6 +32,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { reconcileTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial';
+import { createTeamCredentialDirectMaterialRecipientFixture } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialRecipient.testkit';
 import { createProviderConnectionTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
 import { prepareTeamCredentialNativeProviderSource, type TeamCredentialNativeProviderSourceAuthority } from './teamCredentialNativeProviderSource';
 
@@ -240,16 +240,15 @@ describe('Provider direct source admits its shared Saved Secret before preparati
         catalog: kind === 'custom without Machine grant' ? { ...catalog, machineGrants: [] } : catalog } });
     const custodianAccountId = 'custodian';
     const recipientAccountId = 'recipient';
-    const seed = new Uint8Array(32).fill(7);
+    const homeServerIdentityId = 'srv_team_provider';
+    const { census, other } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId });
     const sourceMember = { kind: 'provider_credential_slot' as const, connectionId, credentialSlotId: 'apiKey' };
     const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
     const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
-      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 0,
+      homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 0,
       source: { ...source, connectionSecurityFingerprint: observed.fingerprint },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: null,
-      recipients: [{ recipientAccountId, recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: 'recipient-key',
-        recipientContentPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(seed)).toString('base64'),
-        expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+      recipients: [{ ...census, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
       nextCursor: null,
     });
     const facts = { registry, dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot };
@@ -284,17 +283,17 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     expect(upsert).toHaveBeenCalledTimes(1);
     const [item] = upsert.mock.calls[0]![0].items;
     expect(item).toMatchObject({ recipientAccountId, sourceMemberKey, expectedPublishedSourceVersion: null,
-      stored: { t: 'encrypted' } });
+      stored: { t: 'encrypted-other' } });
     expect(item!.sourceVersion).toBeTruthy();
     const expected = { homeServerIdentityId: page.homeServerIdentityId, teamId: page.teamId, resourceId: page.resourceId,
       resourceRevision: page.resourceRevision, sourceMemberKey, sourceVersion: item!.sourceVersion, recipientAccountId };
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
-      recipientSecretKeyOrSeed: seed, expected })).toMatchObject({
+      other, expected })).toMatchObject({
       material: { kind: 'provider_api_key', value: 'shared-provider-value',
         runtimeBinding: { provider: kind === 'custom' ? null : { identity: contribution.identity, definitionRevision: 1 } } },
     });
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
-      recipientSecretKeyOrSeed: seed, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
+      other, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
   });
 
   it.each(['direct', 'native'] as const)('admits the selected shared key from a cold catalog for %s preparation', async (mode) => {
@@ -427,7 +426,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     vi.mocked(axios.get).mockRejectedValue(Object.assign(new Error('private source detail'), { failureCause }));
     await expect(resolve()).resolves.toMatchObject({ ok: false,
-      error: { code: 'provider_secret_missing', failureCause },
+      error: { code: 'provider_secret_unavailable', failureCause },
     });
   });
 

@@ -1,4 +1,3 @@
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import {
   computeTeamCredentialSourceMemberKeyV1,
@@ -11,6 +10,7 @@ import { createConnectedAccountTeamCredentialSourceSnapshot } from '@/providers/
 
 import { createTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
+import { createTeamCredentialDirectMaterialRecipientFixture } from './teamCredentialDirectMaterialRecipient.testkit';
 
 const account = {
   service: { pluginId: 'happier.agent.muse', localId: 'muse-account' },
@@ -31,8 +31,17 @@ describe('Muse access-only Team delivery', () => {
   it.each(['plain', 'e2ee'] as const)(
     'delivers only access material through %s recipient opening, rotates it, and refuses the next revoked open',
     async recipientMode => {
-      const secretKey = new Uint8Array(32).fill(19);
-      const publicKey = tweetnacl.box.keyPair.fromSecretKey(secretKey).publicKey;
+      const homeServerIdentityId = 'srv_team_muse';
+      const recipientAccountId = 'member-account';
+      const recipient = recipientMode === 'e2ee'
+        ? await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId })
+        : null;
+      const census = recipient?.census ?? {
+        recipientAccountId,
+        recipientMode: 'plain' as const,
+        recipientContentPublicKey: null,
+        recipientContentPublicKeyFingerprint: null,
+      };
       const expiresAtMs = String(Date.now() + 60_000);
       let persistedSourceCurrent = true;
       let currentCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -85,7 +94,7 @@ describe('Muse access-only Team delivery', () => {
           resourceId: 'muse-resource',
           sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),
           fetchPreparation: async () => ({
-            homeServerIdentityId: 'home-1',
+            homeServerIdentityId,
             teamId: 'team-1',
             resourceId: 'muse-resource',
             resourceRevision: 7,
@@ -94,10 +103,7 @@ describe('Muse access-only Team delivery', () => {
             sourceCredentialIncarnation: source.credentialIncarnation,
             publishedSourceVersion: published?.sourceVersion ?? null,
             recipients: [{
-              recipientAccountId: 'member-account',
-              recipientMode,
-              recipientContentPublicKeyFingerprint: recipientMode === 'e2ee' ? 'synthetic-recipient-key' : null,
-              recipientContentPublicKey: recipientMode === 'e2ee' ? Buffer.from(publicKey).toString('base64') : null,
+              ...census,
               expectedStoredSourceVersion: published?.sourceVersion ?? null,
               storedTupleCurrent: published !== undefined,
             }],
@@ -129,19 +135,21 @@ describe('Muse access-only Team delivery', () => {
             recipientMode,
             stored: published.stored,
             expected: {
-              homeServerIdentityId: 'home-1',
+              homeServerIdentityId,
               teamId: 'team-1',
               resourceId: 'muse-resource',
               resourceRevision: 7,
-              recipientAccountId: 'member-account',
+              recipientAccountId,
               sourceMemberKey: published.sourceMemberKey,
               sourceVersion: published.sourceVersion,
             },
           };
         },
-        readRecipientEncryptionMaterial: async () => recipientMode === 'plain'
-          ? { mode: 'plain' }
-          : { mode: 'e2ee', secretKeyOrSeed: secretKey },
+        readRecipientEncryptionMaterial: async () => recipient
+          ? { mode: 'e2ee', other: { ...recipient.other, recipient: {
+            ...recipient.other.recipient, secretKey: recipient.other.recipient.secretKey.slice(),
+          } } }
+          : { mode: 'plain' },
       });
       const openRequest = {
         teamId: 'team-1',
