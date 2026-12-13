@@ -10,13 +10,15 @@ import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
 import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
-import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine } from '../runtime/shared/source_bundle_record.mjs';
+import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine, readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
 import { prepareSourceTreeRuntimeComponents, prepareStackSourceRevisionTree, releaseStackSourceRevisionTree, releaseStackSourceTrees,
   recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, setSourceRevisionTreeWritable, sourceRevisionTreesRoot, sweepSourceRevisionBases,
   writeSourceRevisionArchive } from './source_revision_tree.mjs';
@@ -454,6 +456,49 @@ test('a cold source reload prepares one shared base for the server and daemon', 
   assert.equal(cold.server.sourceCapture.inputIdentity, cold.daemon.sourceCapture.inputIdentity);
   assert.equal(countBaseBuilds(cold), 1);
   assert.equal(countBaseBuilds(warm), 0);
+});
+
+test('a placed daemon reload selects its overlay on the same worker without building a new base', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+  await writeFile(join(repoDir, 'apps/stack/scripts/stack.mjs'), 'export {};');
+  const pluginReport = `apps/cli/${BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH}`;
+  await mkdir(dirname(join(repoDir, pluginReport)), { recursive: true });
+  await writeFile(join(repoDir, pluginReport), '[]\n');
+  await gitIn('add', '--force', '--', pluginReport);
+  await gitIn('commit', '--quiet', '-m', 'fixture daemon has no bundled plugins');
+  const launcher = 'apps/cli/src/index.ts';
+  const stackName = 'agent-qa-placed-fixture';
+  const stackBaseDir = fixture.path(`worker/stacks/${stackName}`);
+  const controllerTrees = fixture.path('controller/trees');
+  const env = { ...process.env, HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('worker/stacks'), HAPPIER_STACK_SOURCE_MIRROR: '1',
+    HAPPIER_STACK_DAEMON: '1', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+    HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+  const reload = async (label, overlay) => {
+    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: controllerTrees,
+      rev: 'HEAD', overlay, outputDir: fixture.path(`controller/${label}`) });
+    let daemonCapture;
+    await prepareSourceRuntimeReload({ repoDir, stackName, stackBaseDir, env, onHost: true,
+      args: ['--runtime=source', '--no-ui', '--no-server', '--server-url=http://127.0.0.1:3005',
+        `--source-revision=${revision.descriptorPath}`],
+      onPrepared: ({ sourceCaptures }) => { daemonCapture = sourceCaptures.daemon; } });
+    const { sourceTree } = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon' });
+    const { logPath } = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+    return { daemonCapture, treeDir: sourceTree.dir, log: await readFile(logPath, 'utf8') };
+  };
+  const cold = await reload('cold', []);
+  await recordSourceTreeBases({ treesRoot: controllerTrees, bases: [cold.daemonCapture.base] });
+  await writeFile(join(repoDir, 'docs/notes.md'), 'new committed notes');
+  await gitIn('commit', '--quiet', '-m', 'update notes', '--', 'docs/notes.md');
+  await writeFile(join(repoDir, launcher), 'export const marker = "declared overlay";');
+  const warm = await reload('warm', [launcher]);
+  assert.equal(warm.daemonCapture.base, cold.daemonCapture.base);
+  assert.match(cold.log, /component=daemon .*baseBuilt=true/u);
+  assert.match(warm.log, /component=daemon .*baseBuilt=false/u);
+  assert.doesNotMatch(cold.log + warm.log, /\[source-bundle\] phase=(?:esbuild-main|publication)\b/u);
+  assert.equal(await readFile(join(warm.treeDir, launcher), 'utf8'), 'export const marker = "declared overlay";');
+  assert.equal(await readFile(join(warm.treeDir, 'packages/shared/src/index.ts'), 'utf8'), COMMITTED_SHARED);
 });
 
 test('a daemon revision tree resolves runtime dependencies only within the tree and its declared install', async t => {
