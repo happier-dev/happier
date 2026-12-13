@@ -3648,9 +3648,7 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<ResolvedQuotaCredential> {
     let credential = await this.readCurrentCredentialForQuota(input);
     const currentRecord = credential.record;
-    if (input.skipCredentialRefresh) {
-      return credential;
-    }
+    const refreshAllowed = !input.skipCredentialRefresh;
     const readCanonicalOrUnavailable = async (): Promise<ResolvedQuotaCredential | null> => {
       try {
         return await this.readCurrentCredentialForQuota(input);
@@ -3725,7 +3723,8 @@ export class ConnectedServiceQuotasCoordinator {
       return { terminalReauth: false, credential };
     };
     if (
-      currentRecord?.kind === 'oauth'
+      refreshAllowed
+      && currentRecord?.kind === 'oauth'
       && typeof currentRecord.expiresAt === 'number'
       && Number.isFinite(currentRecord.expiresAt)
       && currentRecord.expiresAt - this.now() <= this.credentialRefreshWindowMs
@@ -3765,7 +3764,7 @@ export class ConnectedServiceQuotasCoordinator {
       return { ...credential, record: null };
     }
     if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return credential;
-    if (credential.record && !readCredentialAccountIdentity(credential.record)?.providerOrganizationId
+    if (refreshAllowed && credential.record && !readCredentialAccountIdentity(credential.record)?.providerOrganizationId
       && this.refreshConnectedServiceCredentialForQuota) {
       try {
         const refreshed = await awaitWithAbortSignal(

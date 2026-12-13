@@ -15059,7 +15059,12 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
-  it('retains manual settlement ownership when queued usage persistence pauses and avoids publishing stale auth errors across replacement', async () => {
+  it.each([
+    { replacementOrganization: 'org-backup', replacementFetchFails: false },
+    { replacementOrganization: 'org-replacement', replacementFetchFails: true },
+  ])('settles paused manual usage safely after credential replacement in $replacementOrganization', async ({
+    replacementOrganization, replacementFetchFails,
+  }) => {
     let now = 1_700_000_000_000;
     const credentials: Credentials = {
       token: 'happy-token',
@@ -15093,7 +15098,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         ...expiredARecord.oauth!,
         accessToken: 'access-healthy-b',
         refreshToken: 'refresh-healthy-b',
-        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+        raw: { claudeAiOauth: { organizationUuid: replacementOrganization } },
       },
     });
     const persisted: ProviderUsageRegisterPlainArgs[] = [];
@@ -15154,6 +15159,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } as unknown as QuotaApi;
 
     const accountUsageStore = createProviderAccountUsageStore();
+    const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
     const accountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
       api: { getAccountEncryptionMode, registerProviderAccountUsageSnapshotPlain },
       now: () => now,
@@ -15165,6 +15171,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           quotaFetchErrorCode: 'auth_failure',
           status: 403,
         });
+      }
+      if (replacementFetchFails) {
+        throw new ConnectedServiceQuotaFetchError('quota_unavailable', { quotaFetchErrorCode: 'network' });
       }
       return {
         v: 1 as const,
@@ -15191,6 +15200,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       api,
       credentials,
       accountUsageStore,
+      runtimeQuotaSnapshots,
       accountUsagePersistence,
       quotaFetchers: [fetcher],
       now: () => now,
@@ -15212,7 +15222,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       expect(await accountUsagePersistence.flush(1_000)).toMatchObject({ drained: false });
       expect(persisted).toHaveLength(0);
 
-      // Tick 2: health listing is now needs_reauth, usage write is now available, so coordinator enqueues revA's new error without flush().
+      // Tick 2: the relay recovers while health is needs_reauth. The coordinator resumes the original outcome.
       tickPhase = 2;
       allowUsageWrite = true;
       now += 60_000;
@@ -15255,7 +15265,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       await coordinator.tickOnce();
       await accountUsagePersistence.flush(1_000);
       expect(persisted).toHaveLength(1);
-      expect(persisted[0]!.metadata).toMatchObject({ status: 'ok' });
+      expect(persisted[0]!.metadata).toMatchObject({ status: replacementFetchFails ? 'error' : 'ok' });
+      expect(persisted[0]!.content.v.recordKey).toMatchObject({
+        quotaScope: 'organization',
+        quotaScopeId: replacementOrganization,
+      });
     } finally {
       accountUsagePersistence.dispose();
     }
