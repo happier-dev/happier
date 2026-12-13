@@ -1251,11 +1251,11 @@ describe('Environment → Database → Workbench', () => {
     });
     try {
       expect(await view.settle(`${page}.header`)).not.toBeNull();
-      // A database is named by its service; its engine and where it runs read under the name (lab dbEnv/ownServer).
+      // Titled by its engine, with its service and Machine under it (O-DEPLOY lab servers-deploy r3-database PG_CARD).
       const { PageHeader } = await import('@/components/ui/layout/PageHeader');
       const headers = view.screen.findAllByType(PageHeader);
-      expect(headers.some(header => header.props.title === 'postgres')).toBe(true);
-      expect(headers.some(header => (header.props.meta ?? []).some((fact: { text?: unknown }) => String(fact.text).startsWith('PostgreSQL')))).toBe(true);
+      expect(headers.some(header => String(header.props.title).startsWith('PostgreSQL'))).toBe(true);
+      expect(headers.some(header => (header.props.meta ?? []).some((fact: { text?: unknown }) => String(fact.text).startsWith('postgres')))).toBe(true);
       const pendingOpenButton = await view.settle(`${page}.query`);
       expect(pendingOpenButton).not.toBeNull();
       expect(pendingOpenButton?.props['aria-disabled']).toBe(true);

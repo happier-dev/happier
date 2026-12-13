@@ -294,10 +294,11 @@ export function DeploymentDatabasePage(
         ?? null;
     })() : null;
   const managedResource = dataLink ? readPlatformResourceName(dataLink.content) : null;
-  // A database on a Machine is named by its service ("billing-db"); its engine reads in the facts under it.
+  // A database on a Machine is titled by its engine, with its service and Machine under it (O-DEPLOY lab
+  // servers-deploy/deployments r3-database PG_CARD "Postgres 17.2 · postgres service on vps-2"; it supersedes DBW dbEnv).
   const title =
     database.kind === 'selfHosted'
-      ? database.data.service
+      ? databaseEngineTitle(database.data)
       : database.link.content.data ? databaseEngineTitle(database.link.content.data)
       : managedPlatform ?? t('projects.deployments.services.columnDatabase');
   // The removal owner decides which choices exist and where the review starts (created: Delete; linked: Unlink).
@@ -338,10 +339,10 @@ export function DeploymentDatabasePage(
             key: 'where',
             text: target
               ? t('projects.deployments.databaseWhere', {
-                  service: databaseEngineTitle(database.data),
+                  service: database.data.service,
                   machine: machineName(target.machineId),
                 })
-              : databaseEngineTitle(database.data),
+              : database.data.service,
           },
         ]
       // Where it lives, as the header's identity fact ("Railway · orders-service"): the platform, then its resource.
