@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactActionInputSchemasV1, openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { designActions } from '../../actions/designActions.js';
+import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
   createFillTemplate,
@@ -23,7 +26,7 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
-  render?: (id: typeof DESIGN_ACTION_IDS.lint | typeof DESIGN_ACTION_IDS.screenshot, input: JsonValue) => Promise<JsonValue>) {
+  actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -46,7 +49,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
         ],
       };
     }
-    if (render && (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot)) return render(id, input as JsonValue);
+    if (actions) return actions.dispatch(id, input as JsonValue);
     throw new Error(id);
   });
   const onCreatedWork = vi.fn(async () => {});
@@ -68,7 +71,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       serverId: 'home',
       chrome,
       canEdit: true,
-      hostApi: { openSideChat, ...(render ? { openSurface } : {}), publishCurrentUiContext() {} },
+      hostApi: { openSideChat, ...(actions?.social ? { openSurface } : {}), publishCurrentUiContext() {} },
       opened: {
         artifactId: 'kit',
         revision,
@@ -368,6 +371,52 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
   });
 
+  it('adds a format to the editable template through the frame Action', async () => {
+    let source = createFillTemplate();
+    let stored = JSON.stringify(source);
+    let persistedRevision = revision;
+    const header = { kind: source.kind, title: 'Launch kit' };
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', header, revision: persistedRevision, body: stored } };
+        if (id === 'artifact.update') {
+          const write = ArtifactActionInputSchemasV1[id].parse(value);
+          expect(write.expectedRevision).toEqual(revision);
+          if (typeof write.body !== 'string') throw new Error('Expected an inline Work');
+          stored = write.body;
+          persistedRevision = { ...persistedRevision, bodyVersion: revision.bodyVersion + 1 };
+          return { artifactId: 'kit', revision: persistedRevision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => {
+      work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+      work.assets = [];
+      source = work;
+      stored = JSON.stringify(work);
+    }, {
+      dispatch: async (id, value) => {
+        if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, context);
+        if (id === DESIGN_ACTION_IDS.read) return { header, revision: persistedRevision, work: JSON.parse(stored) };
+        throw new Error(id);
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Add a format');
+    await kit.press('Square carousel slide');
+    await act(async () => vi.waitFor(() => expect(kit.drawn()).toHaveLength(4)));
+    const saved = DesignWorkV1Schema.parse(JSON.parse(stored));
+    expect(saved.viewports).toEqual([...source.viewports,
+      { id: 'social-carousel-square', name: 'Square carousel slide', width: 1080, height: 1080 }]);
+    expect(Object.values(saved.frames).find(frame => frame.viewportId === 'social-carousel-square')?.layerTree)
+      .toEqual(source.frames.og?.layerTree);
+    expect(saved.parameters).toEqual(source.parameters);
+    expect(kit.applied).toEqual([]);
+  });
+
   it('downloads the filled Bulk scenes as one ordered PNG archive without saving a Work', async () => {
     const kit = await mountKit();
     const scenes: string[] = [];
@@ -441,7 +490,10 @@ describe('Design Fill', () => {
       work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
       work.assets = [];
       Object.assign(source, work);
-    }, (id, value) => runDesignRenderAction(id, value, effects));
+    }, { social: true, dispatch: (id, value) => {
+      if (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot) return runDesignRenderAction(id, value, effects);
+      throw new Error(id);
+    } });
     await kit.press('Fill');
     await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled launch week');
     await kit.press('Send to Social');

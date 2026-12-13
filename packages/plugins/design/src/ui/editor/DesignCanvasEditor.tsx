@@ -1506,7 +1506,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS} />
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId}
+        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       </div>
@@ -1800,7 +1800,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignProposalBanner proposal={reviewing} mode={review!.mode} onMode={(mode) => setReview((current) => (current ? { ...current, mode } : current))} onClose={() => setReview(null)} />
       ) : null}
       {filling ? (
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId}
+        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       ) : (

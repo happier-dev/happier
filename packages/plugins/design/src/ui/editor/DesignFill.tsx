@@ -12,7 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { designCaptureAltText } from '../designWorkIntents.js';
+import { designCaptureAltText, designFormatRows } from '../designWorkIntents.js';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -67,6 +67,7 @@ export type DesignFilledFormat = Readonly<{
 export type DesignFillControls = Readonly<{
   media?: DesignParameterMedia;
   canCreatePerRow?: boolean;
+  onAddFormat?(frameId: string, viewport: DesignWorkV1['viewports'][number]): Promise<void>;
   onSendToSocial?(formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']): Promise<string | undefined>;
   onAskAgent?(frameId: string): void;
   onCreate(request: DesignFillCreateRequest): Promise<void>;
@@ -1202,6 +1203,8 @@ export function DesignFill(props: {
   title: string;
   controls: DesignFillControls;
   chrome: 'studio' | 'touch';
+  /** Start a new format from the frame selected before opening Fill. */
+  sourceFrameId?: string | undefined;
   /** The editor's theme mode, for a frame whose row sets none. */
   modeId: string | null;
   resolveAsset?: (assetId: string) => string | null;
@@ -1220,6 +1223,7 @@ export function DesignFill(props: {
     {},
   );
   const [creating, setCreating] = useState(false);
+  const [addingFormat, setAddingFormat] = useState(false);
   const [sendingSocial, setSendingSocial] = useState(false);
   const [socialError, setSocialError] = useState<string>();
   const [downloading, setDownloading] = useState(false);
@@ -1412,6 +1416,25 @@ export function DesignFill(props: {
   const frames = shown?.frames ?? sourceFrames(work);
   const preview = shown ?? { work };
   const formats = Object.keys(work.frames);
+  const sourceFrameId = props.sourceFrameId ?? formats[0];
+  const availableFormats = useMemo(() => {
+    const fixed = new Set(Object.values(work.frames).map(frame => frame.viewportId));
+    return designFormatRows(work).filter(row => !fixed.has(row.id));
+  }, [work]);
+  const onAddFormat = controls.onAddFormat;
+  const addFormat = onAddFormat && sourceFrameId && availableFormats.length ? (
+    <DesignMenu label="Add a format" trigger="Add a format" triggerClassName="dce-btn secondary"
+      disabled={addingFormat}>
+      {close => availableFormats.map(({ id, name, width, height }) => (
+        <button key={id} type="button" role="menuitem" className="dce-mi2" onClick={() => {
+          close();
+          setAddingFormat(true);
+          const viewport = work.viewports.find(viewport => viewport.id === id) ?? { id, name, width, height };
+          void onAddFormat(sourceFrameId, viewport).finally(() => setAddingFormat(false));
+        }}>{name}</button>
+      ))}
+    </DesignMenu>
+  ) : null;
   const formatPicker =
     formats.length > 1 ? (
       <div className="dcf-fld">
@@ -1502,6 +1525,7 @@ export function DesignFill(props: {
                   </figcaption>
                 </figure>
               ))}
+              {addFormat}
             </div>
             <DesignSheet label="Fill parameters" detent="medium">
               <div className="dce-sheethead">
@@ -1650,6 +1674,7 @@ export function DesignFill(props: {
                 </figure>
               );
             })}
+            {addFormat}
           </div>
         </div>
       ) : bulk.bulk ? (

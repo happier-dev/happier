@@ -1400,12 +1400,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
     }
   }
+  async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
+    await enqueue(async snapshot => {
+      const source = snapshot.frames[sourceFrameId];
+      if (!source) throw new Error('The format to copy is unavailable.');
+      const frame = { ...source, frameId: globalThis.crypto.randomUUID(), viewportId: viewport.id };
+      const { frameRevision: _frameRevision, ...scene } = frame;
+      const parentId = Object.entries(snapshot.nodes).find(([, node]) => node.children.includes(sourceFrameId))?.[0] ?? null;
+      const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
+        ...mutationBasis(), frame: scene, viewport, title: viewport.name, parentId,
+      }, options);
+      if (!awaitingApproval(result, 'format')) acceptMutation(result);
+      if (!repo) await reopen();
+    });
+  }
   // One controls object per opened media, so Fill re-applies its rows only when the Work's media changes, not per render.
-  let fill: { media: typeof media; controls: DesignFillControls } | undefined;
+  let fill: { media: typeof media; addFormat: boolean; controls: DesignFillControls } | undefined;
   const fillControls = () => {
-    if (!fill || fill.media !== media) fill = { media, controls: {
+    const addFormat = editable() && canWrite();
+    if (!fill || fill.media !== media || fill.addFormat !== addFormat) fill = { media, addFormat, controls: {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       onCreate: createFromTemplate,
+      ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
         const issues = await sendFormatsToSocial(formats.map(({ altText, ...target }) => ({ target, altText })), values);
         return issues.find(({ issue }) => issue.severity === 'error')?.issue.message;

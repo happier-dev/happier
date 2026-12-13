@@ -38,6 +38,7 @@ import {
     projectDesignMarkdown, projectDesignTokensCss,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { designViewports } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
 // The SDK schema type permits draft extensions that this closed source descriptor does not use.
@@ -697,10 +698,24 @@ export const designActions = {
     }),
     [ids.frame]: action(ids.frame, 'Put Design frame', z.strictObject({
         ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
+            viewport: DesignViewportV1Schema.optional(),
         parentId: z.union([designId, z.null()]).optional(),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input);
         const work = structuredClone(basis.work);
+        if (input.viewport) {
+            if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
+            // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
+            if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
+                const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
+                work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
+            }
+            const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
+            if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
+                fail('design_invalid_edit', 'This viewport already has a different size or name.');
+            }
+            if (!previousViewport) work.viewports.push(input.viewport);
+        }
         const id = input.frame.frameId;
         const previous = work.nodes[id];
         if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
@@ -713,7 +728,7 @@ export const designActions = {
         work.frames[id] = { ...input.frame, frameRevision: Math.max(nextWorkRevision(basis),
             (work.frames[id]?.frameRevision ?? 0) + 1) };
         return save(context, basis, work);
-    }),
+    }, { settings: true }),
     [ids.layout]: action(ids.layout, 'Update frame layout', z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
     }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }])),
