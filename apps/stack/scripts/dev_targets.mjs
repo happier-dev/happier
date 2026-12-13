@@ -299,7 +299,22 @@ function setTargetCapacity(config, targetName, mode, kv) {
   };
 }
 
-async function writeConfig(path, config, repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')) {
+// The CLI writer is where an AUTO command pool gains members, so it refuses a floorless one here.
+// A hand-written floorless config still parses and reads as floor 0 until the CLI rewrites it.
+function assertCommandPoolDiskFloors(config) {
+  if (config.commandExecution?.mode !== 'auto') return;
+  for (const name of config.commandExecution.targets) {
+    if (config.targets.find((target) => target.name === name)?.hostDiskFloorBytes !== undefined) continue;
+    throw new Error(`[dev-targets] HSTACK_AUTO_TARGET_DISK_FLOOR_REQUIRED: commandExecution target ${name} has no hostDiskFloorBytes; set one with: hstack dev-targets disk-floor ${name} BYTES [--stack=NAME]`);
+  }
+}
+
+async function writeConfig(path, config, repoRoot) {
+  assertCommandPoolDiskFloors(config);
+  await persistConfig(path, config, repoRoot);
+}
+
+async function persistConfig(path, config, repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')) {
   const { writeNativeExecutionProjection } = await import('./utils/dev_targets/native_execution_projection.mjs');
   await writeDevTargetsConfigFile(path, config);
   await writeNativeExecutionProjection({
@@ -373,6 +388,9 @@ async function main() {
         '  hstack dev-targets add NAME --platform=posix|windows --ssh=ALIAS --repo-dir=PATH --cli-home-dir=PATH [--ssh-config-file=PATH] [--lima-instance=NAME --lima-home=PATH --lima-profile=worker-balanced] [--remote-server-port=PORT] [--stack=NAME]',
         '  hstack dev-targets add NAME --managed-wsl --outer-ssh=ALIAS --outer-ssh-config-file=PATH --dedicated-cpus=N --dedicated-memory-gib=N [--wsl-instance=NAME] [--wsl-user=happier] [--shared-cpus=N --shared-memory-gib=N] [--stack=NAME]',
         '  hstack dev-targets remove NAME [--stack=NAME]',
+        '  hstack dev-targets disk-floor NAME BYTES [--stack=NAME]',
+        '    Sets the free-space floor below which the target admits no command work; every AUTO command pool member needs one.',
+        '    add accepts --host-disk-floor-bytes=BYTES; re-adding a target keeps its floor.',
         '',
         '  hstack dev-targets power no-sleep NAME|auto [--stack=NAME]',
         '',
@@ -388,6 +406,20 @@ async function main() {
       rootDir: executorRepoRoot, cdpHttpUrl: kv.get('--cdp'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'disk-floor') {
+    // Repairs one member at a time, so it skips the writer's whole-pool floor check.
+    const name = String(positionals[1] ?? '').trim().toLowerCase();
+    const raw = JSON.parse(await readFile(path, 'utf8'));
+    const entry = Array.isArray(raw.targets) ? raw.targets.find((target) => String(target?.name ?? '').toLowerCase() === name) : null;
+    if (!entry) throw new Error(`[dev-targets] target not found: ${name}`);
+    entry.hostDiskFloorBytes = positionals[2] ? Number(positionals[2]) : Number.NaN;
+    const config = parseDevTargetsConfig(raw);
+    await persistConfig(path, config);
+    printResult({ json, data: { path, stackName, target: config.targets.find((target) => target.name === name) },
+      text: `[dev-targets] ${name} host disk floor ${entry.hostDiskFloorBytes} bytes for stack ${stackName}` });
     return;
   }
 
@@ -1035,6 +1067,11 @@ async function main() {
     const remaining = loaded.config.targets.filter(
       (target) => target.name.toLowerCase() !== name.toLowerCase(),
     );
+    const floorOption = kv.get('--host-disk-floor-bytes');
+    const hostDiskFloorBytes = floorOption != null
+      ? (floorOption ? Number(floorOption) : Number.NaN)
+      : loaded.config.targets.find((target) => target.name === name.toLowerCase())?.hostDiskFloorBytes;
+    if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
     const config = withTargets(loaded.config, [...remaining, candidate]);
     await writeConfig(path, config);
     const target = config.targets.find((entry) => entry.name === name.toLowerCase());

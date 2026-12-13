@@ -65,7 +65,7 @@ async function createConfigPathFixture(t) {
   const overridePath = join(root, 'scratch', 'dev-targets.json');
   const config = { version: 3, commandExecution: { mode: 'local' },
     targets: ['nl1', 'nl3'].map(name => ({ name, platform: 'posix', ssh: name,
-      repoDir: `/repo/${name}`, cliHomeDir: `/state/${name}` })) };
+      repoDir: `/repo/${name}`, cliHomeDir: `/state/${name}`, hostDiskFloorBytes: 20_000_000_000 })) };
   await mkdir(join(root, 'repo-test'), { recursive: true });
   await mkdir(join(root, 'scratch'), { recursive: true });
   await writeFile(stackPath, JSON.stringify(config));
@@ -76,6 +76,33 @@ async function createConfigPathFixture(t) {
   return { root, stackPath, overridePath, env: { HAPPIER_STACK_STACK: 'repo-test',
     HAPPIER_EXEC_CONFIG_PATH: overridePath, PATH: `${binDir}:${process.env.PATH}` } };
 }
+
+test('an AUTO command pool member needs a host disk floor, set through add or disk-floor', async t => {
+  // mac-host sat in repo-dev's pool with no floor and fell to 15.5 GiB free (2026-12-13).
+  const root = await mkdtemp(join(tmpdir(), 'hstack-disk-floor-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { binDir } = writeFakeBin({ root, name: 'ssh', content: '#!/bin/sh\nprintf \'__HAPPIER_WORKER_POWER__={"ok":true}\\n\'\n' });
+  const env = { PATH: `${binDir}:${process.env.PATH}` };
+  const path = join(root, 'floor-test', 'dev-targets.json');
+  const add = name => ['add', name, '--stack=floor-test', '--platform=posix', `--ssh=${name}`, `--repo-dir=/repo/${name}`, `--cli-home-dir=/state/${name}`];
+  await run([...add('floored'), '--host-disk-floor-bytes=20000000000'], root, env);
+  await run(add('bare'), root, env);
+  const refused = await runRaw(['placement', 'set', 'commands', 'auto', '--targets=floored,bare', '--stack=floor-test'], root, env);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /HSTACK_AUTO_TARGET_DISK_FLOOR_REQUIRED: commandExecution target bare .*hstack dev-targets disk-floor bare BYTES/);
+  // A hand-written floorless pool still loads; the writer refuses it until disk-floor repairs the member.
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  await writeFile(path, JSON.stringify({ ...saved, commandExecution: { mode: 'auto', targets: ['floored', 'bare'] } }));
+  await run(['list', '--stack=floor-test'], root, env);
+  assert.equal((await runRaw([...add('floored')], root, env)).code, 1);
+  await run(['disk-floor', 'bare', '10000000000', '--stack=floor-test'], root, env);
+  await run(['placement', 'set', 'commands', 'auto', '--targets=floored,bare', '--stack=floor-test'], root, env);
+  await run(add('floored'), root, env);
+  const persisted = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual([...persisted.commandExecution.targets].sort(), ['bare', 'floored']);
+  assert.deepEqual(Object.fromEntries(persisted.targets.map(target => [target.name, target.hostDiskFloorBytes])),
+    { floored: 20000000000, bare: 10000000000 }, 're-adding a target keeps its floor');
+});
 
 test('config path override isolates command placement writes from the default stack', async t => {
   const { root, stackPath, overridePath, env } = await createConfigPathFixture(t);
@@ -368,7 +395,7 @@ test('QA placement setter keeps build placement independent and supports auto, o
 test('command placement preserves target preparation completed during the power preflight', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-placement-refresh-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await run(['add', 'worker', '--stack=prepare-test', '--platform=posix', '--ssh=worker', '--repo-dir=/root/repo', '--cli-home-dir=/root/cli'], root);
+  await run(['add', 'worker', '--stack=prepare-test', '--platform=posix', '--ssh=worker', '--repo-dir=/root/repo', '--cli-home-dir=/root/cli', '--host-disk-floor-bytes=20000000000'], root);
   const path = join(root, 'prepare-test/dev-targets.json');
   const { binDir } = writeFakeBin({ root, name: 'ssh', content: `#!/usr/bin/env node
 const fs=require('node:fs'); const path=process.env.PREPARATION_CONFIG;
@@ -526,6 +553,7 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
       '--ssh=mac',
       '--repo-dir=/repo',
       '--cli-home-dir=/home',
+      '--host-disk-floor-bytes=20000000000',
     ], root);
 
     const placed = await run(
@@ -583,6 +611,7 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
       '--ssh=linux',
       '--repo-dir=/repo-linux',
       '--cli-home-dir=/home-linux',
+      '--host-disk-floor-bytes=20000000000',
     ], root);
     const shown = await run(['placement', 'show', '--stack=repo-test'], root);
     assert.equal(shown.config.version, 3, 'adding a target must not downgrade placement config');
@@ -1189,7 +1218,7 @@ const result=spawnSync('/bin/bash',['-c',args.at(-1)],{stdio:'inherit',env:proce
   const env = { PATH: `${binDir}:${process.env.PATH}`, TEST_SSH_LOG: log, TEST_SUDO_LOG: join(root, 'sudo.log'),
     TEST_EXTENTS: extents, TEST_LVM_LOG: join(root, 'lvm.log'), TEST_GROWTH_LOG: growth, TEST_POWER_LOG: join(root, 'power.log'), TEST_POWER_STATE: join(root, 'power.state'), TEST_SUDOERS: join(root, 'sudoers') };
   for (const name of ['worker', 'manual']) await run(['add', name, '--stack=prepare-test', '--platform=posix', '--ssh=' + name,
-    '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli'], root, env);
+    '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli', '--host-disk-floor-bytes=20000000000'], root, env);
   const unspecified = await runRaw(['host', 'prepare', 'worker', '--stack=prepare-test'], root, env);
   assert.equal(unspecified.code, 1);
   await assert.rejects(readFile(log), { code: 'ENOENT' });
@@ -1299,7 +1328,7 @@ const result=spawnSync('/bin/bash',['-c',script],{stdio:'inherit',env:process.en
   await writeFile(env.TEST_INSTANCES + '.watches', '1048576\n');
   await writeFile(env.TEST_INSTANCES + '.queue', '16384\n');
   await run(['add', 'worker', '--stack=prepare-test', '--platform=posix', '--ssh=worker',
-    '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli'], root, env);
+    '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli', '--host-disk-floor-bytes=20000000000'], root, env);
   const args = ['host', 'prepare', 'worker', '--fleet-ssh', '--disk-tmp', '--inotify', '--stack=prepare-test'];
   const first = await runRaw(args, root, env);
   assert.equal(first.code, 0, first.stderr);
@@ -1332,7 +1361,7 @@ test('automatic worker power setup excludes manual targets and exposes OS permis
     await writeFile(join(bin, 'ssh'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$POWER_CONNECTIONS"\nexit 0\n');
     await chmod(join(bin, 'ssh'), 0o755);
     const env = { PATH: bin + ':' + process.env.PATH, POWER_CONNECTIONS: log };
-    for (const name of ['worker', 'manual']) await run(['add', name, '--stack=power-test', '--platform=posix', '--ssh=' + name, '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli'], root, env);
+    for (const name of ['worker', 'manual']) await run(['add', name, '--stack=power-test', '--platform=posix', '--ssh=' + name, '--repo-dir=/home/dev/repo', '--cli-home-dir=/home/dev/cli', '--host-disk-floor-bytes=20000000000'], root, env);
     await run(['placement', 'set', 'commands', 'auto', '--targets=worker', '--stack=power-test'], root, env);
     const configured = await run(['power', 'no-sleep', 'auto', '--stack=power-test'], root, env);
     assert.deepEqual(configured.results.map((entry) => entry.name), ['worker']);
