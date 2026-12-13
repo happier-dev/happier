@@ -127,7 +127,7 @@
   "agents.AGENTS.kimi.faq.3.q": "Можно ли добавить собственные MCP-серверы?",
   "agents.AGENTS.kimi.faq.3.a": "Да. MCP-серверы описываются в Happier один раз и переиспользуются между агентами, машинами и сессиями, с предпросмотром итоговой поверхности инструментов до старта сессии.",
   "agents.AGENTS.kimi.faq.4.q": "Есть ли здесь что-то за платной стеной?",
-  "agents.AGENTS.kimi.faq.4.a": "Нет. Все клиенты Happier и релей распространяются под лицензией MIT и бесплатны, без счёта по местам и без функций за замком. Единственный счёт — тот, который вам и так присылает Moonshot.",
+  "agents.AGENTS.kimi.faq.4.a": "Все клиенты Happier и релей бесплатны и распространяются по лицензии MIT. Счёт за Kimi выставляет Moonshot.",
 
   "agents.AGENTS.kilo.h1": "Kilo CLI на телефоне, ноутбуке и в браузере",
   "agents.AGENTS.kilo.standfirst": "Одно приложение с открытым исходным кодом для Kilo и {agentCount-1} других агентов программирования в командной строке, которые у вас могут быть установлены.",
@@ -236,7 +236,7 @@
   "agents.AGENT_META.kimi.title": "Kimi CLI с телефона, из браузера или с десктопа",
   "agents.AGENT_META.kimi.description": "Терминальный агент Moonshot остаётся на вашем компьютере, а вы читаете и направляете его откуда угодно. Бесплатно, MIT, сквозное шифрование.",
   "agents.AGENT_META.kilo.title": "Kilo CLI на телефоне, ноутбуке и в браузере",
-  "agents.AGENT_META.kilo.description": "Одно open-source приложение для Kilo CLI и {agentCount-1} других агентов командной строки, на ваших компьютерах и аккаунтах. Без мест и платных функций.",
+  "agents.AGENT_META.kilo.description": "Одно приложение с открытым кодом для Kilo CLI и {agentCount-1} других агентов командной строки, на ваших компьютерах. Приложение бесплатное.",
   "agents.AGENT_META.kiro.title": "Запускайте Kiro CLI откуда угодно — Happier",
   "agents.AGENT_META.kiro.description": "Агентный CLI от AWS на вашем компьютере или машине EC2, под вашей учётной записью AWS, сессия читается с телефона. Open-source, свой релей.",
   "agents.AGENT_META.auggie.title": "Auggie на телефоне и десктопе — Happier",

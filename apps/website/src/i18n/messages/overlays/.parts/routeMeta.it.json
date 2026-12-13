@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI su telefono, laptop e browser",
-    "description": "Un’app open source per Kilo CLI e altri {agentCount-1} agenti di coding da riga di comando, sui tuoi computer e con i tuoi account. Senza postazioni né paywall.",
+    "description": "Un’app open source per Kilo CLI e altri {agentCount-1} agenti di coding da riga di comando, sui tuoi computer e con i tuoi account. L’app è gratuita.",
     "ogTitle": "Kilo CLI su telefono, laptop e browser",
     "ogDescription": "Un’unica app open source per Kilo e gli altri {agentCount-1} agenti di coding da riga di comando che potresti avere installati.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."

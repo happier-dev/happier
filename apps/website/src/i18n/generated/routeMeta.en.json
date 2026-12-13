@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI on your phone, laptop and browser",
-    "description": "One open-source app for Kilo CLI and 19 other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.",
+    "description": "One open-source app for Kilo CLI and 18 other command-line coding agents, on your own computers with your own accounts. The app is free.",
     "ogTitle": "Kilo CLI on your phone, laptop and browser",
     "ogDescription": "One open-source app for Kilo and the twelve other command-line coding agents you might have installed.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."

@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI auf Handy, Laptop und im Browser",
-    "description": "Eine Open-Source-App für Kilo CLI und {agentCount-1} weitere Kommandozeilen-Coding-Agents, auf deinen Rechnern mit deinen Konten. Keine Plätze, kein Gate.",
+    "description": "Eine Open-Source-App für Kilo CLI und {agentCount-1} weitere Kommandozeilen-Coding-Agents, auf deinen Rechnern mit deinen Konten. Die App ist kostenlos.",
     "ogTitle": "Kilo CLI auf Handy, Laptop und im Browser",
     "ogDescription": "Eine Open-Source-App für Kilo und die {agentCount-1} anderen Kommandozeilen-Coding-Agents, die du installiert haben könntest.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."

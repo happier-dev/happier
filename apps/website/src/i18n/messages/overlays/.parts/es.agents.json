@@ -127,7 +127,7 @@
   "agents.AGENTS.kimi.faq.3.q": "¿Puedo añadir mis propios servidores MCP?",
   "agents.AGENTS.kimi.faq.3.a": "Sí. Los servidores MCP se definen una vez en Happier y se reutilizan entre agentes, máquinas y sesiones, con una vista previa de la superficie de herramientas efectiva antes de que arranque una sesión.",
   "agents.AGENTS.kimi.faq.4.q": "¿Hay algo de esto detrás de un muro de pago?",
-  "agents.AGENTS.kimi.faq.4.a": "No. Todos los clientes de Happier y el relay tienen licencia MIT y son gratuitos, sin recuento de asientos y sin funciones bloqueadas. La única factura es la que Moonshot ya te manda.",
+  "agents.AGENTS.kimi.faq.4.a": "Todos los clientes de Happier y el relay tienen licencia MIT y son gratuitos. Moonshot te cobra por Kimi.",
 
   "agents.AGENTS.kilo.h1": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
   "agents.AGENTS.kilo.standfirst": "Una app de código abierto para Kilo y los otros {agentCount-1} agentes de programación de línea de comandos que puedas tener instalados.",
@@ -236,7 +236,7 @@
   "agents.AGENT_META.kimi.title": "Kimi CLI desde el teléfono, el navegador o el escritorio",
   "agents.AGENT_META.kimi.description": "El agente de terminal de Moonshot se queda en tu ordenador y tú lo lees y diriges desde donde estés. Gratis, licencia MIT y cifrado de extremo a extremo.",
   "agents.AGENT_META.kilo.title": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
-  "agents.AGENT_META.kilo.description": "Una app de código abierto para Kilo CLI y otros {agentCount-1} agentes de terminal, en tus propios ordenadores y con tus cuentas. Sin asientos y sin funciones de pago.",
+  "agents.AGENT_META.kilo.description": "Una app de código abierto para Kilo CLI y otros {agentCount-1} agentes de terminal, en tus propios ordenadores y con tus cuentas. La app es gratuita.",
   "agents.AGENT_META.kiro.title": "Ejecuta Kiro CLI desde donde estés — Happier",
   "agents.AGENT_META.kiro.description": "La CLI agéntica de AWS en tu ordenador o tu máquina EC2, con tu identidad de AWS y la sesión legible desde el teléfono. Código abierto, relay autoalojable.",
   "agents.AGENT_META.auggie.title": "Auggie en tu teléfono y tu escritorio — Happier",

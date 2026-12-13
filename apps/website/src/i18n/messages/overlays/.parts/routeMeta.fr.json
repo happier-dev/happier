@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI sur ton téléphone, ton portable et le web",
-    "description": "Une app open-source pour Kilo CLI et {agentCount-1} autres agents de code en ligne de commande, sur tes machines et tes comptes. Sans sièges, sans option payante.",
+    "description": "Une app open-source pour Kilo CLI et {agentCount-1} autres agents de code en ligne de commande, sur tes machines et tes comptes. L’app est gratuite.",
     "ogTitle": "Kilo CLI sur ton téléphone, ton portable et ton navigateur",
     "ogDescription": "Une seule app open-source pour Kilo et les {agentCount-1} autres agents de code en ligne de commande que tu as peut-être installés.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."

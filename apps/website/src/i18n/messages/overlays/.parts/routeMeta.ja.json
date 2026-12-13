@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI をスマートフォンとノートパソコンで",
-    "description": "Kilo CLI と他の {agentCount-1} のコマンドライン型エージェントのための一つのオープンソースアプリ。シート制限も機能制限もありません。",
+    "description": "Kilo CLI と他の {agentCount-1} のコマンドライン型エージェントのための一つのオープンソースアプリ。アプリは無料で使えます。",
     "ogTitle": "スマートフォン、ノートパソコン、ブラウザーで Kilo CLI を",
     "ogDescription": "Kilo と、インストールしているかもしれない他の {agentCount-1} のコマンドライン型コーディングエージェントのための、一つのオープンソースアプリ。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"

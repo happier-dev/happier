@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI al telèfon, al portàtil i al navegador",
-    "description": "Una aplicació de codi obert per a Kilo CLI i {agentCount-1} agents de línia d’ordres més, als teus ordinadors i amb els teus comptes. Sense places ni restriccions.",
+    "description": "Una aplicació de codi obert per a Kilo CLI i {agentCount-1} agents de línia d’ordres més, als teus ordinadors i amb els teus comptes. L’aplicació és gratuïta.",
     "ogTitle": "Kilo CLI al telèfon, al portàtil i al navegador",
     "ogDescription": "Una sola aplicació de codi obert per a Kilo i els altres {agentCount-1} agents de programació de línia d’ordres que puguis tenir instal·lats.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."

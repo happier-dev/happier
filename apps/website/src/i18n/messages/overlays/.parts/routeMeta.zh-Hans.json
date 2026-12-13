@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI，在手机、笔记本和浏览器上",
-    "description": "一个开源应用，用于 Kilo CLI 和另外 {agentCount-1} 个命令行编码智能体，在你自己的电脑上用你自己的账户。没有席位，没有功能门槛。",
+    "description": "一个开源应用，用于 Kilo CLI 和另外 {agentCount-1} 个命令行编码智能体，在你自己的电脑上用你自己的账户。此应用可免费使用，可连接你自己的电脑。",
     "ogTitle": "在手机、笔记本和浏览器上使用 Kilo CLI",
     "ogDescription": "一个开源应用，用于 Kilo 以及你可能装了的另外 {agentCount-1} 个命令行编码智能体。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"

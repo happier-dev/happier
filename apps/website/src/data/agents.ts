@@ -822,7 +822,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is any of this behind a paywall?',
-                a: 'No. Every Happier client and the relay are MIT-licensed and free, with no seat count and no feature gate. The only bill is the one Moonshot already sends you.',
+                a: 'Every Happier client and the relay are MIT-licensed and free. Moonshot bills you for Kimi.',
             },
         ],
     },
@@ -1199,7 +1199,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     kilo: {
         title: 'Kilo CLI on your phone, laptop and browser',
         description:
-            `One open-source app for Kilo CLI and ${NAMED_AGENTS.length - 1} other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.`,
+            `One open-source app for Kilo CLI and ${NAMED_AGENTS.length - 1} other command-line coding agents, on your own computers with your own accounts. The app is free.`,
     },
     kiro: {
         title: 'Run Kiro CLI from anywhere — Happier',

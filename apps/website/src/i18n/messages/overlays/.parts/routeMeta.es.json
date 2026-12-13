@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
-    "description": "Una app de código abierto para Kilo CLI y otros {agentCount-1} agentes de terminal, en tus propios ordenadores y con tus cuentas. Sin asientos y sin funciones de pago.",
+    "description": "Una app de código abierto para Kilo CLI y otros {agentCount-1} agentes de terminal, en tus propios ordenadores y con tus cuentas. La app es gratuita.",
     "ogTitle": "Kilo CLI en tu teléfono, tu portátil y tu navegador",
     "ogDescription": "Una app de código abierto para Kilo y los otros {agentCount-1} agentes de programación de línea de comandos que puedas tener instalados.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."

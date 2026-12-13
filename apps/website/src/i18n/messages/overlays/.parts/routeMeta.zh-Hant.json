@@ -64,7 +64,7 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI 上手機、筆電與瀏覽器",
-    "description": "Kilo CLI 和另外 {agentCount-1} 個命令列代理程式共用一個開源應用程式，跑在你自己的電腦上、用你自己的帳號。沒有席次，沒有功能鎖。",
+    "description": "Kilo CLI 和另外 {agentCount-1} 個命令列代理程式共用一個開源應用程式，跑在你自己的電腦上、用你自己的帳號。此應用程式可免費使用，可連線至你自己的電腦。",
     "ogTitle": "在手機、筆電和瀏覽器上使用 Kilo CLI",
     "ogDescription": "一個開源應用程式，管 Kilo 和你可能裝了的另外 {agentCount-1} 個命令列程式設計代理程式。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
