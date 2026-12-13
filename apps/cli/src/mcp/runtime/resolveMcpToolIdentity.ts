@@ -59,7 +59,7 @@ export function isPreparedMcpToolApprovalCurrent(input: Readonly<{
   if (!Object.hasOwn(settings, tool.server)) return false;
   const current = readCatalogApprovalSettings(snapshot, identity);
   if (!current) return false;
-  const decide = (source: Pick<NonNullable<typeof current>, 'policy' | 'tools'>) =>
+  const decide = (source: z.infer<typeof approvalSettings>) =>
     resolveMcpToolDecisionV1({ policy: source.policy, toolName: tool.tool, permissionMode: 'default',
       annotations: source.tools.find(candidate => candidate.name === tool.tool)?.annotations });
   const before = decide(settings[tool.server]!);
