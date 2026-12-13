@@ -28,6 +28,8 @@ import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deploymen
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { ArtifactEditProposalReview } from '@/components/artifacts/ArtifactEditProposal';
 import { renderDeploymentCreationDefaultsRows } from '@/components/projects/deployments/DeploymentCreationDefaultsRows';
+import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentEnvironmentTitles } from '@/components/projects/deployments/useDeploymentReads';
 import { MACHINE_DEPLOYMENT_ROLES, machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
 import { deployersLabel } from '@/components/projects/deployments/DeploymentDeployerFields';
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
@@ -39,9 +41,11 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
@@ -500,13 +504,21 @@ function PreparedMachineRebootFacts(props: Readonly<{ review: Readonly<Record<st
     () => MachineServicesListResultV1Schema.safeParse(review.services),
     [review.services],
   );
+  const environmentIds = React.useMemo(() => references.success
+    ? references.data.references.filter(reference => !reference.name).map(reference => reference.id) : [], [references]);
+  const { binding } = useServerCredentialAccountScopeBinding(environmentIds.length > 0 ? props.serverId : null);
+  const presented = useLayoutPresentationActive();
+  const demand = React.useMemo(() => ({ mounted: true, visible: presented, focused: presented }), [presented]);
+  const deploymentController = useDeploymentAccountController(binding, environmentIds.length > 0, demand);
+  const environmentTitles = useDeploymentEnvironmentTitles(deploymentController, environmentIds, demand);
   const machine = useServerScopedMachineLabel(props.serverId,
     typeof review.machineId === 'string' ? review.machineId : null) ?? t('common.unknown');
   return <>
     <ItemGroup title={t('machineServices.roles.title')}>
       {!references.success || references.data.coverage === 'partial' ? <AttentionBanner testID={`${props.testID}.roles-unavailable`}
         title={t('machineServices.roles.unavailable', { machine })} /> : null}
-      {references.success ? references.data.references.map(reference => <Item key={reference.id} mode="info" title={reference.name || t('common.unknown')}
+      {references.success ? references.data.references.map(reference => <Item key={reference.id} mode="info"
+        title={reference.name || environmentTitles.get(reference.id) || t('common.unknown')}
         subtitle={MACHINE_DEPLOYMENT_ROLES.filter(role => reference.deploymentRoles?.includes(role)).map(role => t(`machineServices.roles.role.${role}`)).join(' · ')} />) : null}
     </ItemGroup>
     <ItemGroup title={t('projects.deployments.review.servicesTitle')}>
