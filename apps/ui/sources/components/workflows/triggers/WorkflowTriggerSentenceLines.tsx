@@ -197,29 +197,27 @@ export function WorkflowTriggerSentenceLines(
                 />
               )}
             </WorkflowSentenceUnit>
-            {line.detail === null && line.outcome === undefined && !line.incomplete ? null : (
-              <WorkflowSentenceUnit word={line.incomplete ? undefined : line.detailWord} rowLabel={t('workflows.sentence.rows.details')}>
-                <WorkflowSentenceRowsChip
-                  testID={`${props.testIDPrefix}-sentence-trigger:${line.key}-detail`}
-                  label={
-                    line.incomplete
-                      ? t('workflows.triggers.card.setUp')
-                      : line.outcome ?? lowerStart(line.detail ?? '')
-                  }
-                  placeholder={line.incomplete}
-                  struck={!line.enabled}
-                  title={line.startTitle}
-                  glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
-                  renderRows={line.renderRows}
-                  open={openLineKey === line.key}
-                  onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
-                  compact={rows}
-                  payloadless={line.payloadless}
-                  readInputSchema={line.readInputSchema}
-                  renderOutput={line.renderOutput}
-                />
-              </WorkflowSentenceUnit>
-            )}
+            <WorkflowSentenceUnit word={line.incomplete ? undefined : line.detailWord} rowLabel={t('workflows.sentence.rows.details')}>
+              <WorkflowSentenceRowsChip
+                testID={`${props.testIDPrefix}-sentence-trigger:${line.key}-detail`}
+                label={
+                  line.incomplete
+                    ? t('workflows.triggers.card.setUp')
+                    : line.outcome ?? lowerStart(line.detail ?? t('workflows.page.inspector.options'))
+                }
+                placeholder={line.incomplete}
+                struck={!line.enabled}
+                title={line.startTitle}
+                glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
+                renderRows={line.renderRows}
+                open={openLineKey === line.key}
+                onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
+                compact={rows}
+                payloadless={line.payloadless}
+                readInputSchema={line.readInputSchema}
+                renderOutput={line.renderOutput}
+              />
+            </WorkflowSentenceUnit>
             {line.historyHref ? (
               <WorkflowSentenceUnit>
                 <Link href={line.historyHref} testID={`${props.testIDPrefix}-sentence-trigger:${line.key}-open-history`}>

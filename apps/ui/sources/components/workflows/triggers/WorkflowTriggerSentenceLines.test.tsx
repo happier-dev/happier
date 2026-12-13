@@ -113,6 +113,28 @@ it('shows the fixed Workflow destination in a trigger’s Settings without an ac
   } finally { await screen.unmount(); }
 });
 
+it('opens a Run-origin trigger without an editable start in the shared inspector', async () => {
+  const when: TriggerWhenValue = { kind: 'runLifecycle', source: { kind: 'workflow_run', runId: 'source-run' }, condition: 'terminal' };
+  const setEnabled = vi.fn();
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable
+    lines={[{ key: 'run', startId: null, startTitle: 'When the run ends', detail: null, enabled: true,
+      incomplete: false, onSelectStart: () => {}, onRemove: () => {},
+      renderRows: () => <WorkflowTriggerBlock testID="run" title="When the run ends" when={when} enabled incomplete={false}
+        startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}} onToggleEnabled={setEnabled}
+        machineId={null} serverId={null} /> }]} />);
+  const trigger = 'p-sentence-trigger:run-detail';
+  try {
+    await screen.pressByTestIdAsync(trigger);
+    expect(screen.findHostByTestId(`${trigger}-step-io`)).not.toBeNull();
+    expect(screen.findByTestId('run-title')).toBeNull();
+    const toggle = screen.findByTestId('run-toggle');
+    expect(toggle).not.toBeNull();
+    await act(async () => toggle?.props.onValueChange(false));
+    expect(setEnabled).toHaveBeenCalledOnce();
+  } finally { await screen.unmount(); }
+});
+
 it('names a trigger once and shows no Input until its event declares fields', async () => {
   const when: TriggerWhenValue = { kind: 'turnEnds' };
   const Line = ({ fields }: Readonly<{ fields: boolean }>) => <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
