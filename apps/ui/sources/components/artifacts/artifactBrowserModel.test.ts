@@ -17,6 +17,7 @@ import {
     projectArtifactBrowserTree,
     readArtifactPreview,
     readArtifactProvenance,
+    resolveArtifactEditRedirect,
     resolveArtifactOpenRoute,
 } from './artifactBrowserModel';
 
@@ -29,6 +30,14 @@ function artifact(id: string, header: Record<string, unknown> | null, extra: Par
 }
 
 describe('artifactBrowserModel', () => {
+    it.each([
+        ['prompt_doc.v2', '/settings/prompts/docs'],
+        ['prompt_bundle.v2', '/settings/prompts/skills'],
+    ])('forwards the opened Home to the native editor for %s', (kind, route) => {
+        const row = artifact('same-id', { kind }, { sourceServerId: 'selected-home' });
+        expect(resolveArtifactEditRedirect(row)).toBe(`${route}/same-id?serverId=selected-home`);
+        expect(resolveArtifactOpenRoute(row)).toBe(`${route}/same-id?serverId=selected-home`);
+    });
     it('sorts measured stored bytes largest first and keeps older unknown sizes last', () => {
         const rows = [
             { ...artifact('unknown', { title: 'First' }) },

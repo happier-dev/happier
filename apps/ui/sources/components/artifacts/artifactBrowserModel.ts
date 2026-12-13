@@ -116,8 +116,8 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
             const route = createInboxItemRoute({ kind: 'approval', id: artifact.id, serverId: readInboxApprovalServerId(header) });
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
-        case 'prompt_doc': return promptCollectionItemHref('doc', artifact.id);
-        case 'prompt_bundle': return promptCollectionItemHref('bundle', artifact.id);
+        case 'prompt_doc': return promptCollectionItemHref('doc', artifact.id, { serverId: artifact.sourceServerId });
+        case 'prompt_bundle': return promptCollectionItemHref('bundle', artifact.id, { serverId: artifact.sourceServerId });
         case 'memory': return memoryDocumentHref({ artifactId: artifact.id });
         // The Boards owner names its own route.
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
