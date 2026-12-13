@@ -14,6 +14,8 @@ import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInput
 import { readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
@@ -367,6 +369,14 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const onOpenMachineSettings = useEventCallback(() => {
     onClose();
     props.onOpenMachineSettings();
+  });
+  const onOpenMachineAdminAccess = useEventCallback(() => {
+    onClose();
+    router.push(
+      (sourceMachineId
+        ? machinePageHref({ door: 'rail', target: { machineId: sourceMachineId, serverId }, tab: { id: 'security' } })
+        : SETTINGS_ROUTES.machines) as never,
+    );
   });
 
   // D1/D2/D7: publish Back through the card chrome's `back` slot; footer holds one primary per step (or none when blocked without remedy).
