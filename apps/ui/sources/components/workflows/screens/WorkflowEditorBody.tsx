@@ -1646,6 +1646,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
                 ...(props.composerScope === undefined ? {} : { composerScope: props.composerScope }),
                 ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
+                ...(props.highlightedBlockIds === undefined ? {} : { highlightedBlockIds: props.highlightedBlockIds }),
                 triggers: props.triggersSentence ?? null,
                 result: canvasResult,
                 runId: stepIoRunId,

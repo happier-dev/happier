@@ -106,6 +106,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   renderStatus?: (node: TNode) => ReactNode;
   /** The node's mark (an Agent mark, an avatar, a glyph), leading the card. */
   renderLeading?: (node: TNode) => ReactNode;
+  /** An inset decoration behind the contents of the row. It does not participate in row layout. */
+  renderRowDecoration?: (node: TNode) => ReactNode;
   /** One quiet line under the label (engine · machine, "round 1 of up to 3"). */
   renderSubtitle?: (node: TNode) => ReactNode;
   /** The producer's grammar for this node; omitted means a card with its children down a rail. */
@@ -247,6 +249,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     },
     // A header of two lines fills its height, so it keeps its own room before the frame's first content.
     headerRowDetailed: { paddingBottom: theme.spacing.small },
+    rowDecorated: { overflow: 'hidden' },
     laneCaption: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -333,7 +336,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 export type WorkMapStyles = Record<
   | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
   | 'mark' | 'glyph' | 'copy' | 'rowWrap' | 'subtitle' | 'stackedStatus'
-  | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'cardMuted'
+  | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'rowDecorated' | 'cardMuted'
   | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
   | 'tick' | 'laneStack' | 'spine' | 'lanes' | 'lane' | 'leadStub' | 'bus' | 'laneStub'
   | 'lanesJoined' | 'laneJoinRail' | 'laneJoinRailLine' | 'laneJoinRailLineLast' | 'joinBus' | 'join' | 'joinRail'
@@ -511,6 +514,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         frameStyle={placement.frameStyle}
         labelColor={placement.labelColor}
         leading={props.renderLeading?.(node) ?? null}
+        rowDecoration={props.renderRowDecoration?.(node)}
         labelEditor={editing ? props.renderLabel?.(node) : undefined}
         onNodeKeyDown={editing ? props.onNodeKeyDown : undefined}
         // On the spine a card or frame holds its fact on a second line (lab `canvas-authoring`); a caption at a bus keeps one line.

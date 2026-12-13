@@ -53,6 +53,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
+import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import {
   createWorkflowEditorReadable,
@@ -98,6 +99,7 @@ type Props = Readonly<{
   ) => void;
   onCommitChange?: () => void;
   selectedBlockId: string | null;
+  highlightedBlockIds?: readonly string[];
   onSelectBlock: (blockId: string | null) => void;
   onEditStep: (target: WorkflowFlowEditTarget) => void;
   composerScope?: AuthoringComposerScope;
@@ -201,6 +203,15 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         : null,
     [blocksById],
   );
+  const highlightedIds = React.useMemo(
+    () => props.highlightedBlockIds?.length ? new Set(props.highlightedBlockIds) : null,
+    [props.highlightedBlockIds],
+  );
+  const renderRowDecoration = React.useCallback((node: WorkflowFlowNode) => (
+    highlightedIds?.has(node.blockId) && ownBlock(node) !== null
+      ? <WorkflowAgentChangeTint blockId={node.blockId} />
+      : null
+  ), [highlightedIds, ownBlock]);
   const handleRequestPromptFocus = useEventCallback((blockId: string) =>
     onEditStep({ kind: 'prompt', blockId }),
   );
@@ -336,6 +347,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       holdsList,
       onNodeKeyDown,
       renderLabel,
+      ...(highlightedIds === null ? {} : { renderRowDecoration }),
       renderSlot,
       renderFact,
       bindLeading,
@@ -346,10 +358,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       bindLeading,
       canvasHeader,
       holdsList,
+      highlightedIds,
       props.result,
       onNodeKeyDown,
       renderFact,
       renderLabel,
+      renderRowDecoration,
       renderSlot,
     ],
   );

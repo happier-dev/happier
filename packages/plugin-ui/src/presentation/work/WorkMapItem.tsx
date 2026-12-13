@@ -1,5 +1,5 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
-import { Pressable, View, type ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import type { HappierWorkMapNode } from './workMap.js';
 import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
@@ -61,6 +61,7 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   scale: number;
   rootSequencePosition: number | undefined;
   leading: ReactNode;
+  rowDecoration?: ReactNode;
   /** The producer's title in place (a rename field); the card does not open while it is shown. */
   labelEditor?: ReactNode;
   onNodeKeyDown?: (node: TNode, key: string) => boolean;
@@ -148,8 +149,14 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
+        props.rowDecoration ? styles.rowDecorated : null,
       ]}
     >
+      {props.rowDecoration ? (
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          {props.rowDecoration}
+        </View>
+      ) : null}
       {leading ? (
         <View
           accessibilityElementsHidden

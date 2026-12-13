@@ -44,7 +44,11 @@ const definition = createWorkflowDefinitionFixture({
 
 const dragScope = { serverId: 'home-a', accountId: 'account-a' } as const;
 
-async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>) {
+async function renderCanvas(
+  selectedBlockId: string | null,
+  inspectedRun?: NonNullable<React.ComponentProps<typeof WorkflowEditorCanvas>['runId']>,
+  highlightedBlockIds?: readonly string[],
+) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition }),
   );
@@ -59,6 +63,7 @@ async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNu
   const onEditStep = vi.fn();
   const screen = await renderScreen(
     <WorkflowEditorCanvas
+      highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
       projection={projectWorkflowFlow(draftDefinition)}
       definition={draftDefinition}
@@ -99,6 +104,15 @@ async function renderCanvas(selectedBlockId: string | null, inspectedRun?: NonNu
 }
 
 describe('workflow canvas authoring', () => {
+  it('marks only the Canvas card changed by the Agent', async () => {
+    const { screen } = await renderCanvas(null, undefined, ['fetch']);
+    const changed = screen.findHostByTestId('canvas-node-fetch');
+    expect(changed).not.toBeNull();
+    expect(screen.findHostByTestId('canvas-node-post')).not.toBeNull();
+    expect(changed!.findAll((node) => node.props.testID === 'workflow-agent-change:fetch').length).toBeGreaterThan(0);
+    expect(screen.findHostByTestId('workflow-agent-change:post')).toBeNull();
+  });
+
   it('keeps accepted Run statuses on their step IDs after the draft order changes', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const previous = storage.getState();

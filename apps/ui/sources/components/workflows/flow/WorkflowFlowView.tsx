@@ -49,6 +49,7 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     holdsList: (node: WorkflowFlowNode) => boolean;
     renderSlot: (slot: HappierWorkMapSlot) => React.ReactNode;
     renderLabel: (node: WorkflowFlowNode) => React.ReactNode | undefined;
+    renderRowDecoration?: (node: WorkflowFlowNode) => React.ReactNode;
     onNodeKeyDown: (node: WorkflowFlowNode, key: string) => boolean;
     /** An authored fact read beside the node's run state (a configured retry), never in its place. */
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
@@ -270,6 +271,7 @@ export function WorkflowFlowView(props: Readonly<{
             {...(props.density === undefined ? {} : { density: props.density })}
             {...(canvasEdit === undefined ? {} : {
                 renderSlot: canvasEdit.renderSlot, renderLabel: canvasEdit.renderLabel, onNodeKeyDown: canvasEdit.onNodeKeyDown,
+                ...(canvasEdit.renderRowDecoration === undefined ? {} : { renderRowDecoration: canvasEdit.renderRowDecoration }),
             })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (
                 <Text testID={`${testIDPrefix}-observed-note`} style={styles.incomplete}>
