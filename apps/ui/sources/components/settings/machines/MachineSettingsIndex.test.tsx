@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferred, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createPlainManagedMachinePresetFixture, seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installMachinesSettingsCommonModuleMocks } from './machinesSettingsTestHelpers';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -37,6 +37,7 @@ type Group = {
 };
 
 const routerPushSpy = vi.fn();
+const routerNavigateSpy = vi.fn();
 const routerReplaceSpy = vi.fn();
 const desktopState = vi.hoisted(() => ({ value: false }));
 const routeState = vi.hoisted(() => ({ pathname: '/settings/machines' }));
@@ -76,7 +77,7 @@ installMachinesSettingsCommonModuleMocks({
   router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
-      router: { push: routerPushSpy, replace: routerReplaceSpy },
+      router: { push: routerPushSpy, navigate: routerNavigateSpy, replace: routerReplaceSpy },
       pathname: () => routeState.pathname,
       params: () => routeState.pathname.endsWith('/machine-a1') ? { serverId: 'srv_a' } : {},
     }).module;
@@ -168,6 +169,9 @@ vi.mock('@/components/ui/lists/AttentionBanner', () => ({
 }));
 
 // Keep cold module collection outside an individual behavior test's runtime budget.
+// Match the app entry: publish the real Sync engine before mounting any reader.
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
 const { AllMachinesIndex: MachinesSettingsView } =
   await import('@/components/machines/index/AllMachinesIndex');
 const { MachinesRelayDriftBanner } = await import('./MachinesRelayDriftBanner');
@@ -377,7 +381,7 @@ it.each(['rail', 'settings'] as const)('opens fleet Updates and Activity in the 
     const row = tree.findAll(node => node.props.testID === testID && typeof node.props.onPress === 'function')[0]!;
     await act(async () => { await pressTestInstanceAsync(row); });
   };
-  const opened = () => [...routerPushSpy.mock.calls, ...routerReplaceSpy.mock.calls].map(call => call[0]);
+  const opened = () => [...routerPushSpy.mock.calls, ...routerNavigateSpy.mock.calls, ...routerReplaceSpy.mock.calls].map(call => call[0]);
   await press('settings.machines.updates');
   await press('settings.machines.activity');
   expect(opened()).toEqual(expect.arrayContaining(['/machines/updates', '/machines/activity']));
@@ -1887,6 +1891,49 @@ describe('Presets in the Machines collection', () => {
     expect(row()).toBeDefined();
     await act(async () => refreshReply.resolve());
     await screen.unmount();
+  });
+
+  it('explains Duplicate save refusals and Archive revision conflicts from the Home', async () => {
+    const { MachinePresetsIndex } = await import('./presets/MachinePresetsIndex');
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert');
+    onTestFinished(() => alert.mockRestore());
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [] }]);
+    const profileId = homeProfiles.get('srv_a')!;
+    const preset = createPlainManagedMachinePresetFixture({
+      id: 'build', homeId: 'srv_a', revision: 1, name: 'Build recipe',
+      owner: { kind: 'account', accountId: 'account-a' },
+      launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
+    });
+    onTestFinished(await seedMachinePresetProvisionerFixture({
+      serverId: profileId, accountId: 'account-a', contribution: preset.opened.launch!.provider,
+    }));
+    // Archive reads the stored preset to decide whether its prepared image needs cleanup.
+    home.answer(profileId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+    home.answer(profileId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'preset_limit_reached' } });
+    // Duplicate seals a new private body through the Home's recipient admission before Create.
+    const { ManagedMachinePresetRecipientCensusResultV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    home.answer(profileId, '/v1/machines/presets/recipient-census', { body:
+      ManagedMachinePresetRecipientCensusResultV1Schema.parse({ kind: 'ready', contentEncryptionMode: 'plain', recipients: [] }),
+    });
+    home.answer(profileId, '/v1/machines/presets/archive', { body: { kind: 'conflict', currentRevision: 2 } });
+    const screen = await renderScreen(<MachinePresetsIndex />);
+    try {
+      const actions = () => screen.tree.findAll(node => Array.isArray(node.props.secondaryActions)
+        && node.props.secondaryActions.some((action: { id: string }) => action.id === 'duplicate'))[0];
+      await waitForHomeGovernance(() => expect(actions()).toBeDefined());
+      await act(async () => actions()!.props.onSecondaryAction('duplicate'));
+      await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledWith(
+        'common.error', 'machinePresets.limitWaits', expect.any(Array),
+      ));
+      await act(async () => actions()!.props.onSecondaryAction('archive'));
+      await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledWith(
+        'common.error', 'approvals.conflictFailure', expect.any(Array),
+      ));
+    } finally {
+      await screen.unmount();
+    }
   });
 });
 

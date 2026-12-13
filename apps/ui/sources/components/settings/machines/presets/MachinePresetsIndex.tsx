@@ -9,7 +9,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { Item } from '@/components/ui/lists/Item';
-import { Modal } from '@/modal';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -53,7 +53,14 @@ const NO_MANAGED: readonly ManagedMachineV1[] = Object.freeze([]);
 function presentPresetWriteFailure(result: MachinePresetCollectionSettledResult<OpenedMachinePresetActionOutputV1<'machines.presets.archive'>>) {
   const failure = result.kind === 'failed' ? { ...result.failure, code: result.code }
     : result.value.kind === 'conflict' ? { code: 'revision_conflict' } : result.value;
-  return Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('errors.tryAgain')));
+  return alertActionFailure({
+    reason: resolveActionExecutionErrorMessage(failure, t('errors.tryAgain')),
+    code: 'code' in failure ? failure.code : null,
+    ...(result.kind === 'failed' && result.failure ? {
+      context: readSafeFailureDetails(result.failure.details),
+      failureCause: result.failure.failureCause,
+    } : {}),
+  });
 }
 
 /**
