@@ -212,6 +212,22 @@ function isRetainedObservation(params: Readonly<{ method: string; callParams: un
     return request.success && request.data.observation !== undefined;
 }
 
+function projectSocketRpcMachineAdmissionContext(
+    admission: SocketRpcMachineAdmissionContextV1,
+): SocketRpcMachineAdmissionContextV1 {
+    return {
+        actorAccountId: admission.actorAccountId,
+        custodianAccountId: admission.custodianAccountId,
+        machineId: admission.machineId,
+        installationId: admission.installationId,
+        role: admission.role,
+        encryptionMode: admission.encryptionMode,
+        ...(admission.structuredMessageRouting !== undefined
+            ? { structuredMessageRouting: admission.structuredMessageRouting }
+            : {}),
+    };
+}
+
 async function executeRpcForwardCall(params: Readonly<{
     io: Server;
     targetUserId: string;
@@ -539,8 +555,8 @@ async function executeRpcForwardCall(params: Readonly<{
             ...(params.cancellation?.ackSignal ? { waitForResultOnCancel: true } : {}),
             ...(params.traceId ? { traceId: params.traceId } : {}),
             ...(params.authorization ? { authorization: params.authorization } : {}),
-            ...(params.machineAdmission ? { machineAdmission: params.machineAdmission } : {}),
-            ...(params.receivingMachineAdmission ? { receivingMachineAdmission: params.receivingMachineAdmission } : {}),
+            ...(params.machineAdmission ? { machineAdmission: projectSocketRpcMachineAdmissionContext(params.machineAdmission) } : {}),
+            ...(params.receivingMachineAdmission ? { receivingMachineAdmission: projectSocketRpcMachineAdmissionContext(params.receivingMachineAdmission) } : {}),
             ...(params.responseContentVersion === 1 ? { responseContentVersion: 1 as const } : {}),
             ...(params.transportResponseEnvelopeVersion === 1
                 ? { transportResponseEnvelopeVersion: 1 as const }

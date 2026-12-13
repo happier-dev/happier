@@ -985,4 +985,59 @@ describe('forwardRpcCall', () => {
         expect(onSubmittedUnknown).toHaveBeenCalledTimes(1);
     });
 
+    it('projects machineAdmission and receivingMachineAdmission to strict wire schema (strips server-internal accessClass)', async () => {
+        const { SocketRpcMachineAdmissionContextV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const emitWithAck = vi.fn().mockResolvedValue({ ok: true });
+        const target = {
+            id: 'daemon-socket',
+            timeout: vi.fn(() => ({ emitWithAck })),
+        };
+        const fetchSockets = vi.fn().mockResolvedValue([target]);
+        const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } },
+            in: vi.fn(() => ({
+                timeout: vi.fn(() => ({ fetchSockets })),
+                fetchSockets,
+            })),
+        } as unknown as Server;
+
+        await expect(forwardRpcCall({
+            io,
+            targetUserId: 'owner-account',
+            method: 'lima-guest:daemon.sessionHandoff.capability.v3.get',
+            callParams: { request: 'opaque' },
+            machineAdmission: {
+                actorAccountId: 'broker-account',
+                custodianAccountId: 'owner-account',
+                machineId: 'lima-guest',
+                installationId: 'inst-guest',
+                role: 'use',
+                encryptionMode: 'e2ee',
+                accessClass: 'full',
+                selectedInstallationPublicKey: new Uint8Array(32).fill(7),
+                deploymentReadCarrierLinkGrant: true,
+            } as never,
+            receivingMachineAdmission: {
+                actorAccountId: 'broker-account',
+                custodianAccountId: 'owner-account',
+                machineId: 'lima-guest',
+                installationId: 'inst-guest',
+                role: 'use',
+                encryptionMode: 'e2ee',
+                accessClass: 'restricted',
+            } as never,
+        })).resolves.toEqual({ ok: true, result: { ok: true } });
+
+        expect(emitWithAck).toHaveBeenCalledTimes(1);
+        const emittedPayload = emitWithAck.mock.calls[0]?.[1] as Record<string, unknown>;
+        const parsedMain = SocketRpcMachineAdmissionContextV1Schema.safeParse(emittedPayload.machineAdmission);
+        expect(parsedMain.success, parsedMain.success ? undefined : JSON.stringify(parsedMain.error.issues)).toBe(true);
+        expect(emittedPayload.machineAdmission).not.toHaveProperty('accessClass');
+        expect(emittedPayload.machineAdmission).not.toHaveProperty('selectedInstallationPublicKey');
+        expect(emittedPayload.machineAdmission).not.toHaveProperty('deploymentReadCarrierLinkGrant');
+
+        const parsedReceiving = SocketRpcMachineAdmissionContextV1Schema.safeParse(emittedPayload.receivingMachineAdmission);
+        expect(parsedReceiving.success, parsedReceiving.success ? undefined : JSON.stringify(parsedReceiving.error.issues)).toBe(true);
+        expect(emittedPayload.receivingMachineAdmission).not.toHaveProperty('accessClass');
+    });
+
 });
