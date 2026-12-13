@@ -321,7 +321,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Most requests the hosted relay remembers for duplicate detection.',
     },
 
-    // Voice (ElevenLabs) and billing.
+    // Legacy Voice settings and billing.
     ELEVENLABS_API_KEY: {
         type: 'string',
         sensitivity: 'secret',
@@ -329,7 +329,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'ElevenLabs API key for hosted voice. Voice is unavailable without it.',
+        description: 'Legacy server-wide ElevenLabs key. For ElevenLabs BYOK, select a saved credential in Voice settings.',
         docs: 'self-hosting/env#voice',
     },
     ELEVENLABS_AGENT_ID: {
@@ -339,7 +339,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'ElevenLabs agent id used for voice (outside production, preferred over the production agent).',
+        description: 'Legacy server-wide ElevenLabs agent ID. Select the agent in the ElevenLabs Voice settings.',
         docs: 'self-hosting/env#voice',
     },
     ELEVENLABS_AGENT_ID_PROD: {
@@ -349,7 +349,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'ElevenLabs agent id preferred when NODE_ENV is production.',
+        description: 'Legacy production ElevenLabs agent ID. Select the agent in the ElevenLabs Voice settings.',
         docs: 'self-hosting/env#voice',
     },
     ELEVENLABS_API_BASE_URL: {
@@ -360,7 +360,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Base address of the ElevenLabs API.',
+        description: 'Legacy server-wide endpoint for the retired ElevenLabs hosted provider.',
     },
     REVENUECAT_SECRET_KEY: {
         type: 'string',

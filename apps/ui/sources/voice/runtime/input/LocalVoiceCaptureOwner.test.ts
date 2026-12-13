@@ -174,7 +174,7 @@ function installBrowserCaptureBoundary() {
         captureEntered.resolve();
         return await captureAcquire();
     });
-    vi.stubGlobal('window', { AudioContext: vi.fn(() => audioContext) });
+    vi.stubGlobal('window', { AudioContext: function AudioContext() { return audioContext; } });
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
     return { micStream: capture.stream, micTrack: capture.track,
         audioContext, captureAcquire, captureEntered: captureEntered.promise, trackStopped: trackStopped.promise,

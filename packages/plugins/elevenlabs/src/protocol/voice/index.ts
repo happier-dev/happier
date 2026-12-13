@@ -331,8 +331,8 @@ const PROVISION_ERROR_CODES: ReadonlySet<string> = new Set([
 function parseProvisionTool(value: unknown): ElevenLabsProvisionTool | null {
   if (!isObjectRecord(value) || !hasOnlyAllowedKeys(value, PROVISION_TOOL_KEYS)) return null;
   const name = parseTrimmedString(value.name, 1, 128);
-  const description = parseTrimmedString(value.description, 1, 2_000);
-  if (name === null || description === null) return null;
+  const description = typeof value.description === 'string' ? value.description.trim() : '';
+  if (name === null || description.length === 0) return null;
   const parameters = parsePlainJsonRecord(value.parameters);
   if (parameters === null) return null;
   return Object.freeze({ name, description, parameters });

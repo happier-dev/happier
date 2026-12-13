@@ -13,6 +13,7 @@ import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/pr
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { pendingDeliveryStatusV1ToPersistedFields, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
@@ -24,11 +25,14 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { CanonicalVoiceTranscriptAttempt } from '@/voice/transcript/canonicalProjector';
@@ -56,6 +60,9 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storage');
 const { sync } = await import('@/sync/sync');
 const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+const { applySettings } = await import('@/sync/domains/settings/settings');
+const { answerElevenLabsProviderApi, createElevenLabsByoServerSettings } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
 const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
 const { writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
@@ -105,30 +112,48 @@ it.each([
     const artifact = createHomeHubArtifactHttpBoundary('completion-account');
     const metadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     const prompts = createPromptLibraryCatalogBoundary({ settingsVersion: 1 });
+    const purposes = createConnectedPurposeCatalogHttpBoundary();
     const features = createRootLayoutFeaturesResponse();
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
     features.features.voice.enabled = true;
     features.features.voice.happierVoice.enabled = true;
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'completion-account' });
-    const settings = voiceSettingsParse({ providerId, executionMachine: { mode: 'fixed', machineId: machine.id },
-        providers: { [providerId]: { schemaVersion: 1, config: { billingMode: 'happier' } } } });
+    const voice = voiceSettingsParse({
+        providerId,
+        executionMachine: { mode: 'fixed', machineId: machine.id },
+        privacy: { hostedProcessingAcceptedV1: true },
+    });
+    const hydrated = applySettings(initial.settings, normalizeVoiceSettingsLocalDelta({ voice }, initial.settings));
+    let settings: Awaited<ReturnType<typeof createElevenLabsByoServerSettings>>;
     let pending: z.infer<typeof pendingPostSchema> | null = null;
     let deliveryStatus: PendingDeliveryStatusV1 | null = null;
     let messageSequence = 10;
     const transcriptWrites: z.infer<typeof messagePostSchema>[] = [];
     const httpEvents: string[] = [];
     const connection = await restoreServerAccountForTest({ serverUrl: `https://voice-completion-${++homeSequence}.example.test`,
-        accountId: 'completion-account', credentialScope: 'restored-home', request: createSessionReadBatchFetchBoundary(async (input, init) => {
+        accountId: 'completion-account', credentialScope: 'restored-home',
+        credentials: { token: createAccountTokenForTests('completion-account', { currentAccount: true }) },
+        prepareHome: async (home) => {
+            settings = await createElevenLabsByoServerSettings({ serverId: home.id, accountId: 'completion-account',
+                hydrated, settingsVersion: 1 });
+        },
+        request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const path = new URL(String(input)).pathname;
+            const purposeResponse = await purposes.handle(input, init);
+            if (purposeResponse) return purposeResponse;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain',
-                v: normalizeVoiceSettingsServerDelta({ voice: settings }) }, version: 1 });
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'completion-account' }));
+            if (path === '/v1/account/encryption/currentness') {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
+            }
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 1 });
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` && init?.method === 'POST') return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/machines') return Response.json([machine]);
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);
+            }
             if (path === '/v1/machines/machine-1') return Response.json({ machine });
-            if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'completion-token', leaseId: 'completion-lease',
-                bindingNonce: 'completion-binding', expiresAtMs: Date.now() + 60_000 } satisfies import('@/sync/api/voice/apiVoice').VoiceTokenResponse);
-            if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ success: true });
             if (path.endsWith('/messages')) {
                 if (init?.method === 'POST') {
                     const message = messagePostSchema.parse(JSON.parse(String(init.body)));
@@ -167,6 +192,8 @@ it.each([
             return response.status === 404 ? await metadata.handle(input, init)
                 ?? createEmptyAccountBootstrapHttpResponse(path, init) : response;
         }) });
+    const restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) =>
+        await answerElevenLabsProviderApi(input, init) ?? await next(input, init));
     const scope = { serverId: connection.home.id, accountId: 'completion-account' };
     const conversation = { serverId: connection.home.id, sessionId: 'conversation' };
     const binding = { adapterId: 'local_conversation', controlSessionId: 'control', conversationSessionId: conversation.sessionId,
@@ -211,7 +238,10 @@ it.each([
                 { ...session.metadata, ...buildVoiceTranscriptHistorySessionMetadata() }, { kind: 'voice_home' }) } } });
         publish([]);
         if (source === 'canonical') canonicalAttempt = beginCanonicalVoiceTranscriptAttempt({ conversationSessionId: conversation.sessionId });
-        else await sync.refreshAccountSettingsFromServer(1, scope);
+        else {
+            await sync.refreshAccountSettingsFromServer(1, scope);
+            await sync.refreshMachines();
+        }
         setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
         screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><Scene /></InjectedAuthProvider>);
         let starting: Promise<void> | undefined;
@@ -276,22 +306,28 @@ it.each([
         await act(async () => {
             if (source === 'canonical') {
                 if (!canonicalAttempt) throw new Error('Expected canonical attempt');
-                messages = messages.map((message) => ({ ...message, localId: deriveCanonicalVoiceTranscriptEntryId({
-                    attemptIdentity: canonicalAttempt!.attemptIdentity, role: message.kind === 'user-text' ? 'user' : 'assistant',
-                    itemId: message.kind === 'user-text' ? 'input' : 'reply',
-                }) }));
                 expect(projectCanonicalVoiceTranscriptEvent({ conversationSessionId: conversation.sessionId,
                     event: { v: 1, type: 'voice.transcript.updated', epoch: canonicalAttempt.epoch, sequence: 1,
                         revision: 1, eventId: 'input-live', itemId: 'input', role: 'user', text: 'hello', provenance: 'live' } })?.status).toBe('applied');
-            } else {
+                const attempt = canonicalAttempt.attemptIdentity;
+                const spokenAt = Date.now();
                 messages = messages.map((message) => ({ ...message,
+                    createdAt: message.kind === 'user-text' ? spokenAt : spokenAt + 1,
+                    localId: deriveCanonicalVoiceTranscriptEntryId({ attemptIdentity: attempt,
+                        role: message.kind === 'user-text' ? 'user' : 'assistant',
+                        itemId: message.kind === 'user-text' ? 'input' : 'reply' }),
+                }));
+            } else {
+                const spokenAt = Date.now();
+                messages = messages.map((message) => ({ ...message,
+                    createdAt: message.kind === 'user-text' ? spokenAt : spokenAt + 1,
                     seq: message.kind === 'user-text' ? messageSequence + (replyBeforeInput ? 2 : 1) : messageSequence + (replyBeforeInput ? 1 : 2),
                     localId: message.kind === 'user-text' ? 'durable-current-input' : 'durable-current-reply',
                     // Local capture's retained input and the daemon reply have
                     // different envelopes, as observed in the composed ship journey.
                     meta: message.kind === 'user-text' ? meta : { happier: { kind: 'voice_agent_turn.v1',
                         payload: VoiceAgentTurnV1Schema.parse({ v: 1, epoch: 1, voiceAgentId: 'current-agent',
-                            role: 'assistant', ts: message.createdAt }) } },
+                            role: 'assistant', ts: spokenAt + 1 }) } },
                 }));
                 expect(await sendVoiceSessionComposerText({ conversationSessionId: conversation.sessionId, text: 'hello',
                     localId: 'durable-current-input', getAdapter: getVoiceAdapterRegistry().get,
@@ -332,7 +368,6 @@ it.each([
         expect(screen.findByType(VoiceSetupPanel).props.model.facts.firstTurnComplete).toBe(true);
         if (liveTry) {
             expect(screen.getTextContent()).toContain('Hi');
-            expect(screen.getTextContent()).toContain('Thinking…');
         }
         const completed = events();
         expect(completed).toEqual([{ kind: 'gather', id: `${attemptId}:first-success` }, { kind: 'gather', id: `${attemptId}:first-success` }]);
@@ -385,6 +420,7 @@ it.each([
         voiceSessionBindingStore.getState().unbind('next-conversation');
         carrierDelivery.restore();
         await resetVoiceSessionRuntimeStateForTests();
+        restoreRuntimeFetch();
         await connection.dispose();
         locks.restore();
         storage.setState(initial, true);
