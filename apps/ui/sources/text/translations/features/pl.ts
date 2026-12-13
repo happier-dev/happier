@@ -596,7 +596,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     waitingBody: 'Otwórz aplikację, aby zobaczyć tutaj jej żądania w miarę ich napływania.',
     faultFailedTitle: ({ service }) => `${service} nie działa`,
     faultUnhealthyTitle: ({ service }) => `${service} nie odpowiada`,
-    faultBody: 'Żądania pojawią się tutaj, gdy usługa znów zadziała. Szczegóły pokazują, co zgłosiła.',
+    faultBody: 'Rejestrowanie wznowi się, gdy usługa znów zadziała. Szczegóły pokazują, co zgłosiła.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

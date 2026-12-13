@@ -590,7 +590,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     waitingBody: 'Öffne die App. Ihre Anfragen erscheinen hier, sobald sie eingehen.',
     faultFailedTitle: ({ service }) => `${service} läuft nicht`,
     faultUnhealthyTitle: ({ service }) => `${service} antwortet nicht`,
-    faultBody: 'Anfragen erscheinen hier, sobald der Dienst wieder läuft. Die Details zeigen, was er gemeldet hat.',
+    faultBody: 'Die Aufzeichnung setzt wieder ein, sobald der Dienst läuft. Die Details zeigen, was er gemeldet hat.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

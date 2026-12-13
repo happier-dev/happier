@@ -51,6 +51,7 @@ import { alertActionFailure, formatActionFailureDetails, showActionFailureDetail
 import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
+import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
 
 function alertCaptureFailure(error: unknown, reason: string): void {
   alertActionFailure({ ...telemetryCaptureFailure(error), reason });
@@ -402,9 +403,10 @@ export function LocalServiceCaptureView(
         title={fault.state === 'failed'
           ? t('deploymentTelemetry.local.faultFailedTitle', { service: fault.serviceName })
           : t('deploymentTelemetry.local.faultUnhealthyTitle', { service: fault.serviceName })}
-        // What the server reported is read here, not only under Technical details.
-        reason={[t('deploymentTelemetry.local.faultBody'), ...(fault.recovery?.lines ?? [])].join('\n')}
+        reason={t('deploymentTelemetry.local.faultBody')}
         diagnosticCode={fault.diagnosticCode}
+        // What the server printed is output: the same "Review output" line a Servers row draws, never body prose.
+        body={fault.recovery ? <ServiceOutputDisclosure output={fault.recovery} align="center" testID={`${testID}-fault`} /> : undefined}
         {...(selected ? { action: {
           label: t('localServices.actions.restartTitle'),
           busy: restarting,

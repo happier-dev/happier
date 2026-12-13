@@ -746,6 +746,9 @@ describe('LocalServiceCaptureView', () => {
         expect(screen.findByTestId('capture-window:hour')).toBeNull();
         await screen.pressByTestIdAsync('capture-fault-details-toggle');
         expect(screen.getTextContent()).toContain('process_exit');
+        // What the server printed is output: the existing "Review output" disclosure, closed until asked for, never body prose.
+        expect(screen.getTextContent()).not.toContain('Error: Cannot find module ./config/billing.json');
+        await screen.pressByTestIdAsync('capture-fault-output-toggle');
         expect(screen.getTextContent()).toContain('Error: Cannot find module ./config/billing.json');
       } finally { await screen.unmount(); }
     });
@@ -756,7 +759,9 @@ describe('LocalServiceCaptureView', () => {
       const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }, undefined, fault('failed')));
       try {
         await settle();
-        // The reported line is read without opening Technical details.
+        // The reported line is the card's own "Review output" disclosure, one press away, not under Technical details.
+        expect(screen.getTextContent()).toContain('Review output');
+        await screen.pressByTestIdAsync('capture-fault-output-toggle');
         expect(screen.getTextContent()).toContain('Error: Cannot find module ./config/billing.json');
         await screen.pressByTestIdAsync('capture-fault-restart');
         expect(run).toHaveBeenCalledOnce();

@@ -596,7 +596,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     waitingBody: 'Obre l’aplicació per veure com hi apareixen les sol·licituds a mesura que arriben.',
     faultFailedTitle: ({ service }) => `${service} no s’està executant`,
     faultUnhealthyTitle: ({ service }) => `${service} no respon`,
-    faultBody: 'Les sol·licituds apareixeran aquí quan torni a funcionar. Els detalls mostren què ha informat.',
+    faultBody: 'La captura es reprendrà quan torni a funcionar. Els detalls mostren què ha informat.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

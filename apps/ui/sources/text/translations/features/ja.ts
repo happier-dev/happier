@@ -596,7 +596,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     waitingBody: 'アプリを開くと、リクエストが届くたびにここに表示されます。',
     faultFailedTitle: ({ service }) => `${service} は実行されていません`,
     faultUnhealthyTitle: ({ service }) => `${service} が応答していません`,
-    faultBody: '復旧すると、リクエストがここに表示されます。詳細には、報告された内容が表示されます。',
+    faultBody: '復旧するとキャプチャが再開されます。詳細には、報告された内容が表示されます。',
     window: { quarter: '15分', hour: '1時間', day: '24時間' },
   },
   measurement: {

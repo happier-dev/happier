@@ -713,7 +713,7 @@ const en: Copy = {
     waitingBody: 'Open the app and its requests appear here as they happen.',
     faultFailedTitle: ({ service }) => `${service} isn’t running`,
     faultUnhealthyTitle: ({ service }) => `${service} isn’t responding`,
-    faultBody: 'Requests appear here once it’s back. The details show what it reported.',
+    faultBody: 'Capture picks up again once it’s running. The details show what it reported.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

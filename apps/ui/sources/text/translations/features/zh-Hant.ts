@@ -616,7 +616,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     waitingBody: '開啟應用程式，要求抵達時就會顯示在這裡。',
     faultFailedTitle: ({ service }) => `${service} 未在執行`,
     faultUnhealthyTitle: ({ service }) => `${service} 沒有回應`,
-    faultBody: '恢復執行後，要求會顯示在這裡。詳細資料會顯示它回報的內容。',
+    faultBody: '恢復執行後將繼續擷取。詳細資料會顯示它回報的內容。',
     window: { quarter: '15 分鐘', hour: '1 小時', day: '24 小時' },
   },
   measurement: {
