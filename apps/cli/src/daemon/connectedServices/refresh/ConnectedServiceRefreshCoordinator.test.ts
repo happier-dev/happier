@@ -7322,9 +7322,9 @@ afterEach(() => {
       token_type: 'Bearer',
     }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
 
-    // Block session materialization root with a file so resolveConnectedServicePreviousStateRoot throws ENOTDIR
-    await writeFile(join(baseDir, normalizeMaterializationKeyForPath('sess-dist-reject')), 'busy');
-
+    const onAuthUpdated = vi.fn(async () => {
+      throw new Error('distribution_rejected');
+    });
     const coordinator = new ConnectedServiceRefreshCoordinator({
       api,
       credentials,
@@ -7334,6 +7334,7 @@ afterEach(() => {
       refreshWindowMs: 10 * 60_000,
       refreshLeaseMs: 30_000,
       now: () => now,
+      onAuthUpdated,
     });
     coordinator.registerSpawnTarget({
       pid: 998,
@@ -7346,16 +7347,39 @@ afterEach(() => {
       materializationKey: 'sess-dist-reject',
     });
 
-    const outcome = await coordinator.refreshConnectedServiceCredentialForQuota({
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      force: false,
-      reason: 'near_expiry',
-    });
+    const [quotaOutcome1, quotaOutcome2, runtimeOutcome] = await Promise.allSettled([
+      coordinator.refreshConnectedServiceCredentialForQuota({
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        force: false,
+        reason: 'near_expiry',
+      }),
+      coordinator.refreshConnectedServiceCredentialForQuota({
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        force: false,
+        reason: 'near_expiry',
+      }),
+      coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+        serviceId: 'openai-codex',
+        profileId: 'work',
+        sessionId: 'sess-dist-reject',
+      }),
+    ]);
 
-    expect(outcome.reauthRequired).toBe(false);
-    expect(outcome.credentialRevision).toBe('csr_rejectbbbbbbbbbbbb0002');
-    expect(outcome.record?.kind === 'oauth' ? outcome.record.oauth.accessToken : null).toBe('new-access-after-reject');
+    expect(onAuthUpdated).toHaveBeenCalledTimes(1);
+
+    expect(quotaOutcome1.status).toBe('fulfilled');
+    expect(quotaOutcome2.status).toBe('fulfilled');
+    if (quotaOutcome1.status === 'fulfilled' && quotaOutcome2.status === 'fulfilled') {
+      expect(quotaOutcome1.value.reauthRequired).toBe(false);
+      expect(quotaOutcome1.value.credentialRevision).toBe('csr_rejectbbbbbbbbbbbb0002');
+      expect(quotaOutcome1.value.record?.kind === 'oauth' ? quotaOutcome1.value.record.oauth.accessToken : null).toBe('new-access-after-reject');
+      expect(quotaOutcome2.value.reauthRequired).toBe(false);
+      expect(quotaOutcome2.value.credentialRevision).toBe('csr_rejectbbbbbbbbbbbb0002');
+      expect(quotaOutcome2.value.record?.kind === 'oauth' ? quotaOutcome2.value.record.oauth.accessToken : null).toBe('new-access-after-reject');
+    }
+    expect(runtimeOutcome.status).toBe('rejected');
   });
 });
 

@@ -264,6 +264,10 @@ export class ConnectedServiceRefreshCoordinator {
     credential: ConnectedServiceCredentialRecordV1;
     credentialRevision: string;
   }>>();
+  private readonly rejectedDistributionQuotaCredentialByError = new WeakMap<object, Readonly<{
+    credential: ConnectedServiceCredentialRecordV1;
+    credentialRevision: string;
+  }>>();
   private readonly rejectedDistributionQuotaCredentialByKey = new Map<string, Readonly<{
     credential: ConnectedServiceCredentialRecordV1;
     credentialRevision: string;
@@ -683,10 +687,19 @@ export class ConnectedServiceRefreshCoordinator {
         },
       );
     } catch (error) {
+      if (typeof error === 'object' && error !== null) {
+        const rejectedByError = this.rejectedDistributionQuotaCredentialByError.get(error);
+        if (rejectedByError) {
+          return {
+            record: rejectedByError.credential,
+            reauthRequired: false,
+            credentialRevision: rejectedByError.credentialRevision,
+          };
+        }
+      }
       const key = bindingKey({ serviceId: input.serviceId, profileId: input.profileId });
       const rejectedDistribution = this.rejectedDistributionQuotaCredentialByKey.get(key);
       if (rejectedDistribution && rejectedDistribution.error === error) {
-        this.rejectedDistributionQuotaCredentialByKey.delete(key);
         return {
           record: rejectedDistribution.credential,
           reauthRequired: false,
@@ -1165,20 +1178,27 @@ export class ConnectedServiceRefreshCoordinator {
       if (!this.distributingRefreshedBindings.has(distributionKey)) {
         this.distributingRefreshedBindings.add(distributionKey);
         try {
+          this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
           let distribution: RefreshedBindingDistributionResult;
           try {
             distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
           } catch (distError) {
             if (result.credential) {
-              this.rejectedDistributionQuotaCredentialByKey.set(distributionKey, {
-                credential: result.credential,
-                credentialRevision,
-                error: distError,
-              });
+              if (typeof distError === 'object' && distError !== null) {
+                this.rejectedDistributionQuotaCredentialByError.set(distError, {
+                  credential: result.credential,
+                  credentialRevision,
+                });
+              } else {
+                this.rejectedDistributionQuotaCredentialByKey.set(distributionKey, {
+                  credential: result.credential,
+                  credentialRevision,
+                  error: distError,
+                });
+              }
             }
             throw distError;
           }
-          this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
           this.lastRefreshedDistributionByKey.set(distributionKey, distribution);
           const appliedRuntimeIdentityKeys = distribution.appliedRuntimeIdentityKeys;
           if (appliedRuntimeIdentityKeys.size > 0) {

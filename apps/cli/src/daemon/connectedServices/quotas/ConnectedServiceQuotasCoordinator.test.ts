@@ -14902,4 +14902,138 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       accountUsagePersistence.dispose();
     }
   });
+
+  it('recovers and settles a pending manual refreshRequestedAt for a discovery-only standby profile after discovery refreshes needs_reauth', async () => {
+    let now = 1_700_000_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const expiredARecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'access-expired-a',
+        refreshToken: 'refresh-revoked-a',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+
+    const persisted: ProviderUsageRegisterPlainArgs[] = [];
+    const registerProviderAccountUsageSnapshotPlain = vi.fn(async (args: ProviderUsageRegisterPlainArgs) => {
+      persisted.push(args);
+    });
+    let tickPhase = 1;
+    let plainReadCount = 0;
+    const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+    const api = {
+      getAccountEncryptionMode,
+      listConnectedServiceProfiles: vi.fn(async () => ({
+        serviceId: 'claude-subscription' as const,
+        profiles: [{
+          profileId: 'backup',
+          status: tickPhase === 1 ? ('connected' as const) : ('needs_reauth' as const),
+        }],
+      })),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => ({
+        content: {
+          t: 'plain' as const,
+          v: {
+            v: 1,
+            serviceId: 'claude-subscription',
+            profileId: 'backup',
+            fetchedAt: now - 10_000,
+            staleAfterMs: 300_000,
+            planLabel: 'Max',
+            accountLabel: 'backup@example.com',
+            activeAccountId: 'acct-backup',
+            providerOrganizationId: 'org-backup',
+            meters: [],
+          },
+        },
+        metadata: {
+          fetchedAt: now - 10_000,
+          staleAfterMs: 300_000,
+          status: 'ok' as const,
+          refreshRequestedAt: now - 500,
+        },
+      })),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialPlain: vi.fn(async () => {
+        plainReadCount += 1;
+        if (tickPhase === 1 && plainReadCount === 2) {
+          throw new Error('transient plain read failure');
+        }
+        return {
+          revisionSemantics: 'revisioned' as const,
+          credentialRevision: 'csr_verifyaaaaaaaaaaaa0001',
+          content: { t: 'plain' as const, v: expiredARecord },
+        };
+      }),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      registerProviderAccountUsageSnapshotPlain,
+    } as unknown as QuotaApi;
+
+    const accountUsageStore = createProviderAccountUsageStore();
+    const accountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
+      api: { getAccountEncryptionMode, registerProviderAccountUsageSnapshotPlain },
+      now: () => now,
+      fingerprintKey: new Uint8Array(32).fill(1),
+    });
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: vi.fn(async () => null),
+    };
+    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
+      record: null,
+      reauthRequired: true,
+      reauthCredentialRevision: 'csr_verifyaaaaaaaaaaaa0001',
+    }));
+
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      accountUsageStore,
+      accountUsagePersistence,
+      quotaFetchers: [fetcher],
+      discoveryEnabled: true,
+      discoveryIntervalMs: 60_000,
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+      refreshConnectedServiceCredentialForQuota,
+    });
+
+    try {
+      // No registered spawn target — discovered strictly via listConnectedServiceProfiles
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(fetcher.fetch).not.toHaveBeenCalled();
+      expect(persisted).toHaveLength(0);
+
+      // Advance past discoveryIntervalMs so discovery runs again and sees needs_reauth (excluded from usableProfileIds)
+      tickPhase = 2;
+      now += 120_000;
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(fetcher.fetch).not.toHaveBeenCalled();
+      expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0]!.metadata).toMatchObject({ status: 'error' });
+      expect(persisted[0]!.content.v).toMatchObject({
+        state: 'error_last_known_good',
+        diagnostics: [expect.objectContaining({ kind: 'provider_http', code: 'auth_failure', status: 401 })],
+      });
+    } finally {
+      accountUsagePersistence.dispose();
+    }
+  });
 });

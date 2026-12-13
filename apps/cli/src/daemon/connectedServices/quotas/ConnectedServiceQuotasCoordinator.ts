@@ -370,7 +370,10 @@ export class ConnectedServiceQuotasCoordinator {
     consecutiveFailures: number;
     nextAllowedAt: number;
   }>>();
-  private readonly pendingManualUsageSettlementKeys = new Set<string>();
+  private readonly pendingManualUsageSettlementBindings = new Map<string, Readonly<{
+    serviceId: ConnectedServiceId;
+    profileId: string;
+  }>>();
   /** Enabled pool members per pool-consent service, re-read on the discovery cadence. */
   private readonly poolMemberProfileIdsByServiceId = new Map<ConnectedServiceId, ReadonlySet<string>>();
   private lastPoolMembershipLoadAt = 0;
@@ -3602,7 +3605,10 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<ResolvedExistingQuotaSnapshot> {
     const admit = async (resolved: ResolvedExistingQuotaSnapshot): Promise<ResolvedExistingQuotaSnapshot> => {
       if (this.shouldForceQuotaRefresh(resolved.existing, resolved.preopenedSnapshot)) {
-        this.pendingManualUsageSettlementKeys.add(this.makeBindingKey(input));
+        this.pendingManualUsageSettlementBindings.set(this.makeBindingKey(input), {
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+        });
       }
       if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return resolved;
       const credential = await this.readCredentialForQuota({
@@ -4915,6 +4921,16 @@ export class ConnectedServiceQuotasCoordinator {
           bindingsByServiceId.set(serviceId, new Set(profileIds));
         }
       }
+      // Discovery filters out needs_reauth profiles; retain any standby profile with an unsettled
+      // manual refresh request so the next tick can still finish settling its usage error.
+      for (const pending of this.pendingManualUsageSettlementBindings.values()) {
+        const existing = bindingsByServiceId.get(pending.serviceId);
+        if (existing) {
+          existing.add(pending.profileId);
+        } else {
+          bindingsByServiceId.set(pending.serviceId, new Set([pending.profileId]));
+        }
+      }
     }
 
     await this.retainConsentedProfiles({ now, bindingsByServiceId, poolBoundBindingKeys });
@@ -4928,7 +4944,7 @@ export class ConnectedServiceQuotasCoordinator {
       for (const profileId of profileIds) {
         const bindingKey = this.makeBindingKey({ serviceId, profileId });
         const profileMarkedNeedsReauth = profileHealthByProfileId.get(profileId) === 'needs_reauth';
-        if (profileMarkedNeedsReauth && !this.pendingManualUsageSettlementKeys.has(bindingKey)) continue;
+        if (profileMarkedNeedsReauth && !this.pendingManualUsageSettlementBindings.has(bindingKey)) continue;
         // X8: capture any stale snapshot found during read so the catch path can
         // surface it with a stale_quota annotation instead of discarding it.
         let staleSnapshotForFallback: ConnectedServiceQuotaSnapshotV1 | null = null;
@@ -4964,7 +4980,7 @@ export class ConnectedServiceQuotasCoordinator {
           failureStorageMode = existing.storageMode;
           if (profileMarkedNeedsReauth) {
             if (!forcedRefresh) {
-              this.pendingManualUsageSettlementKeys.delete(bindingKey);
+              this.pendingManualUsageSettlementBindings.delete(bindingKey);
               continue;
             }
             const verified = await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId }).catch(() => null);
@@ -4992,11 +5008,11 @@ export class ConnectedServiceQuotasCoordinator {
               status: 401,
               completeScheduledRefresh,
             });
-            this.pendingManualUsageSettlementKeys.delete(bindingKey);
+            this.pendingManualUsageSettlementBindings.delete(bindingKey);
             continue;
           }
           if (forcedRefresh) {
-            this.pendingManualUsageSettlementKeys.add(bindingKey);
+            this.pendingManualUsageSettlementBindings.set(bindingKey, { serviceId, profileId });
           }
           if (existing.credential?.reauthRequired) {
             await this.persistReauthHealthFallbackIfNeeded({
@@ -5022,7 +5038,7 @@ export class ConnectedServiceQuotasCoordinator {
           if (quotaFresh) {
             this.failureStateByBindingKey.delete(bindingKey);
             this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes);
-            this.pendingManualUsageSettlementKeys.delete(bindingKey);
+            this.pendingManualUsageSettlementBindings.delete(bindingKey);
           }
           if (!quotaDue && !subscriptionDue) continue;
 
@@ -5116,7 +5132,7 @@ export class ConnectedServiceQuotasCoordinator {
                   status: 401,
                   completeScheduledRefresh,
                 });
-                this.pendingManualUsageSettlementKeys.delete(bindingKey);
+                this.pendingManualUsageSettlementBindings.delete(bindingKey);
               }
             }
             continue;
@@ -5181,7 +5197,7 @@ export class ConnectedServiceQuotasCoordinator {
           pendingSoftSwitchTargets.push(...directGroupTargets);
           void recordedAccountUsage;
           this.failureStateByBindingKey.delete(bindingKey);
-          this.pendingManualUsageSettlementKeys.delete(bindingKey);
+          this.pendingManualUsageSettlementBindings.delete(bindingKey);
         } catch (error) {
           const bindingKey = this.makeBindingKey({ serviceId, profileId });
           const credentialExpired = failureCredential?.kind === 'oauth'
