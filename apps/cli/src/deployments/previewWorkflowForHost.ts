@@ -220,7 +220,13 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         const { displayName: _displayName, ...parentBranchRef } = selection.parentBranchRef;
         blocks.push({ id: branchId, kind: 'action', actionId: branch.create.actionId, input: {
             ...operands, ...fields({ v: 1, serverId: input.templateRef.serverId,
-                credentialRef: principal.target.account, ...linked.provider, parentBranchRef }),
+                credentialRef: principal.target.account,
+                credentialPrincipal: principal,
+                providerIdentity: linked.provider.providerIdentity,
+                providerEnvironment: linked.provider.providerEnvironment,
+                ...(linked.provider.repositoryAccess ? { repositoryAccess: linked.provider.repositoryAccess } : {}),
+                ...(linked.provider.preparedNative ? { preparedNative: linked.provider.preparedNative } : {}),
+                parentBranchRef }),
             environmentId: result(createId, 'environmentId'), expectedRevision: revision,
             targetLinkId: targetLink, expectedTargetLinkRevision: targetLinkRevision,
         } });
@@ -233,7 +239,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             provider: { kind: 'object', fields: { credentialPrincipal: literal(principal),
                 providerIdentity: result(branchId, 'providerIdentity'), providerEnvironment: result(branchId, 'providerEnvironment'),
                 ...(linked.provider.repositoryAccess ? { repositoryAccess: literal(linked.provider.repositoryAccess) } : {}),
-                ...(linked.provider.preparedNative ? { preparedNative: literal(linked.provider.preparedNative) } : {}) } },
+                ...(linked.provider.preparedNative ? { preparedNative: literal(linked.provider.preparedNative) } : {}),
+                ...(linked.provider.data ? { data: literal(linked.provider.data) } : {}) } },
         } });
         revision = result(linkId, 'revision');
         const saveConnection = target.dataV1?.connectionSecret?.save;

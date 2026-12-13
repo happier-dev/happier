@@ -94,6 +94,7 @@ function fixture(manifest: typeof neon | typeof supabase) {
         providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'project-1', providerEnvironment: 'parent-1' },
         providerEnvironment: { kind: 'native', selection: { branchId: 'parent-1' } },
         repositoryAccess: { status: 'ready', repository }, preparedNative: { projectName: 'widgets' },
+        data: { engine: 'postgresql', version: '16', providerConsole: { url: 'https://console.neon.tech/app/projects/project-1', label: 'Neon' } },
     });
     const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Staging', bindings: [], retainPreviousDeployments: 1,
         definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'app' } },
