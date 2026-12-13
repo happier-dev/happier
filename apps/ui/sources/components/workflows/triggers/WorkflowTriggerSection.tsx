@@ -649,6 +649,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             id: option.id,
                             testID: `${props.testIDPrefix}-triggers-add:${option.id}`,
                             title: option.title,
+                            subtitle: option.description,
                             category: option.group,
                             icon: <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />,
                         }))}

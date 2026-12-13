@@ -253,6 +253,7 @@ export function WorkflowTriggerBlock(
       props.startOptions.map((option) => ({
         id: option.id,
         title: option.title,
+        subtitle: option.description,
         category: option.group,
         icon: (
           <Icon

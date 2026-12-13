@@ -36,6 +36,7 @@ export const WORKFLOW_SESSION_EVENT_KINDS: readonly SessionEventKind[] = Object.
 export type WorkflowTriggerEventOption = Readonly<{
     eventRef: Readonly<{ pluginId: string; localId: string }>;
     title: string;
+    description?: string;
     /** The plugin's name, when the catalog supplies one. */
     pluginName: string | null;
     /** The public Event declaration owns which resource kinds it can observe. */
@@ -147,6 +148,7 @@ export type WorkflowTriggerStartOption = Readonly<{
      */
     section: 'resource' | 'builtin' | 'plugins';
     title: string;
+    description?: string;
     glyph: IconName;
 }>;
 
@@ -244,7 +246,7 @@ export function buildWorkflowTriggerStartOptions(
             }
             return;
         }
-        options.push({ id: eventId(event.eventRef), group, section, title: event.title, glyph: 'lightning' });
+        options.push({ id: eventId(event.eventRef), group, section, title: event.title, description: event.description, glyph: 'lightning' });
     };
     const grouped = events.map(event => ({ event, group: readNativeEventGroup(event) }));
     for (const group of NATIVE_EVENT_GROUPS) {

@@ -76,7 +76,8 @@ function releaseEventProjection(nativePresence = false, deploymentFailure = fals
         protocolVersion: 1, projection, projectionDigest: 'c'.repeat(64), automationEligibleEvents: [{
             event: { id: `${pluginId}/${localId}`, identity: { pluginId, localId }, occurrenceId: 'occurrence-a',
                 sourceCustody: { kind: 'development', registeredRootId: 'catalog-root' },
-                title: deploymentFailure ? 'Deployment failed (catalog title)' : 'A release ships', description: null,
+                title: deploymentFailure ? 'Deployment failed (catalog title)' : 'A release ships',
+                description: deploymentFailure ? null : 'Starts when the release is available to its audience.',
                 ...(nativePresence ? { payloadSchema: { type: 'object', properties: { machineId: { type: 'string' } } } } : {}),
                 automation: { v: 1, eligible: true, subjectKinds: ['environment'],
                     ...(deploymentFailure ? { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], completionOutcome: 'failed' } : {}),
@@ -222,6 +223,22 @@ describe('useWorkflowActionCatalog', () => {
             expect(hook.getCurrent().choices).toEqual([]);
             expect(subscriptions).toBe(0);
         } finally { await hook.unmount(); runtime.dispose(); }
+    });
+
+    it.each([undefined, 'sentence'] as const)('shows the declared Event description in its mounted Trigger chooser (%s)', async (presentation) => {
+        deferred = releaseEventProjection();
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the authoring Account');
+        const view = await renderScreen(<WorkflowTriggerSection accountLifetime={lifetime} presentation={presentation}
+            testIDPrefix="chooser" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={vi.fn()} status="ready"
+            onRetry={vi.fn()} whereSummary={null} whereTarget={{ machineId: 'machine-1', directory: '/repo' }} inputs={[]} />);
+        try {
+            await view.pressByTestIdAsync(presentation === 'sentence' ? 'chooser-sentence-add-trigger' : 'chooser-triggers-add');
+            await vi.waitFor(() => expect(view.getTextContent()).toContain('A release ships'));
+            expect(view.getTextContent()).toContain('Starts when the release is available to its audience.');
+        } finally { await view.unmount(); }
     });
 
     it('opens a cold offline Machine fact as native intent without demanding its catalog', async () => {

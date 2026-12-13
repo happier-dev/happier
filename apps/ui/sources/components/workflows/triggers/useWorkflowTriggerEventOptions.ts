@@ -81,19 +81,20 @@ export function useProjectedWorkflowTriggerEventOptions(
   const events = React.useMemo(() => {
     const eligible = admitted?.events;
     if (!eligible || eligible.length === 0) return NO_EVENTS;
-    return eligible.map((entry) => ({
-      eventRef: {
-        pluginId: entry.event.identity.pluginId,
-        localId: entry.event.identity.localId,
-      },
-      title: readEligibleEventPresentation(entry, localize).title,
-      automation: entry.event.automation,
-      payloadSchema: entry.event.payloadSchema,
-      pluginName: readEligibleEventPluginName(
-        ready,
-        entry.event.identity.pluginId,
-      ),
-    }));
+    return eligible.map((entry) => {
+      const { title, description } = readEligibleEventPresentation(entry, localize);
+      return {
+        eventRef: {
+          pluginId: entry.event.identity.pluginId,
+          localId: entry.event.identity.localId,
+        },
+        title,
+        description: description ?? undefined,
+        automation: entry.event.automation,
+        payloadSchema: entry.event.payloadSchema,
+        pluginName: readEligibleEventPluginName(ready, entry.event.identity.pluginId),
+      };
+    });
   }, [localize, ready, admitted]);
   const status =
     !params.enabled || params.machineId === null
