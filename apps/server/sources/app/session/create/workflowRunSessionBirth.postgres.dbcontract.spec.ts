@@ -6,12 +6,15 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { fetchAutomationAccountCurrentnessWitnessTx } from "@/app/automations/automationAccountCurrentness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { admitWorkflowRun } from "@/app/workflows/workflowRunService";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
+import { resolveArtifactAccessInTx, setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
+import { resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
 import { createOrRejoinLayout1SessionByTag } from "./createOrRejoinLayout1SessionByTag";
 import { prepareLayout1SessionCreate } from "./prepareLayout1SessionCreate";
 
@@ -36,11 +39,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("W
             body: new Uint8Array(decodeBase64(encodePlainArtifactStoredContent({}))),
             dataEncryptionKey: new Uint8Array(decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
         } });
-        const grantWorkflowView = () => db.artifactGrant.create({ data: {
-            principalKind: "account", artifactId: artifact.id, accountId: reader.id,
-            accessLevel: "view", createdByAccountId: owner.id,
-        } });
-        if (audience === "shared") await grantWorkflowView();
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const grantWorkflowView = () => inTx(tx => setArtifactAccessGrantInTx(tx, {
+            artifactId: artifact.id, actorAccountId: owner.id,
+            principal: { kind: "account", accountId: reader.id }, accessLevel: "view",
+        }));
+        if (audience === "shared") expect(await grantWorkflowView()).toMatchObject({ ok: true, value: { changed: true } });
         const definition = { version: 1, inputs: [],
             defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.test", localId: "test" } } },
             blocks: [{ kind: "step", id: "review", document: { text: "Review", references: [], attachments: [] },
@@ -83,30 +87,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("W
         const counted = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
         onDbClientQuery(counted, ({ query }) => statements.push(query));
         const transaction = db.$transaction;
-        let grantedDuringBirth = false;
         db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args: unknown[]) {
-            const callback = args[0];
-            if (audience !== "growing" || typeof callback !== "function") {
-                return Reflect.apply(counted.$transaction, counted, args);
-            }
-            return Reflect.apply(counted.$transaction, counted, [async (tx: Tx) => callback(new Proxy(tx, {
-                get(client, property, receiver) {
-                    const delegate = Reflect.get(client, property, receiver);
-                    if (property !== "automationRun") return delegate;
-                    return new Proxy(tx.automationRun, { get(model, method, modelReceiver) {
-                        if (method !== "updateMany") return Reflect.get(model, method, modelReceiver);
-                        return async (input: Parameters<Tx["automationRun"]["updateMany"]>[0]) => {
-                            const updated = await model.updateMany(input);
-                            if (!grantedDuringBirth && input?.data.producedSessionId && updated.count === 1) {
-                                // A separate transaction changes the Workflow audience after the Run update.
-                                await grantWorkflowView();
-                                grantedDuringBirth = true;
-                            }
-                            return updated;
-                        };
-                    } });
-                },
-            })), ...args.slice(1)]);
+            return Reflect.apply(counted.$transaction, counted, args);
         } });
         let child: Awaited<ReturnType<typeof createOrRejoinLayout1SessionByTag>>;
         try {
@@ -124,22 +106,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("W
         const rejoined = await createOrRejoinLayout1SessionByTag(input.prepared, authentication);
         expect(rejoined).toMatchObject({ kind: "rejoined", session: { id: child.session.id } });
         const sessionInserts = statements.filter(sql => sql.startsWith('INSERT INTO "public"."Session" (')).length;
+        expect(sessionInserts).toBe(1);
         if (audience === "growing") {
-            expect(grantedDuringBirth).toBe(true);
-            expect(sessionInserts).toBe(2);
+            // Grant admission publishes the newly reachable Workflow definition;
+            // the already admitted private Run and its Session stay private.
+            expect(await inTx(tx => resolveWorkflowRunAccessInTx(tx, { actorAccountId: reader.id, runId }))).toBeNull();
+            const beforeGrant = await db.account.findUniqueOrThrow({ where: { id: reader.id }, select: { seq: true } });
+            expect(await grantWorkflowView()).toMatchObject({ ok: true, value: { changed: true } });
+            const published = await db.accountChange.findUniqueOrThrow({ where: {
+                accountId_kind_entityId: { accountId: reader.id, kind: "artifact", entityId: artifact.id },
+            }, select: { cursor: true } });
+            expect(published.cursor).toBe(beforeGrant.seq + 1);
+            expect(await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: reader.id, artifactId: artifact.id })))
+                .toMatchObject({ level: "view" });
+            expect(await inTx(tx => resolveWorkflowRunAccessInTx(tx, { actorAccountId: reader.id, runId }))).toBeNull();
+            expect(await grantWorkflowView()).toMatchObject({ ok: true, value: { changed: false } });
+            expect(await db.accountChange.findUniqueOrThrow({ where: {
+                accountId_kind_entityId: { accountId: reader.id, kind: "artifact", entityId: artifact.id },
+            }, select: { cursor: true } })).toEqual(published);
+            expect(await db.sessionGrant.count({ where: { sessionId: child.session.id, accountId: reader.id } })).toBe(0);
             expect(await db.session.count({ where: { accountId: owner.id, tag: input.prepared.tag } })).toBe(1);
         } else {
-            expect(sessionInserts).toBe(1);
             const costs = {
                 parentAudienceReads: statements.filter(sql => sql.startsWith("SELECT") && sql.includes('"AutomationRun"')
-                    && sql.includes('"executionInputEnvelope"') && sql.includes('"producedSessionId"') && sql.includes('"sourceArtifactId"')).length,
+                    && sql.includes('"producedSessionId"') && sql.includes('"sourceArtifactId"')).length,
                 watchers: statements.filter(sql => sql.includes('"AutomationTrigger"') && sql.includes('"sourceRunId"')).length,
                 followers: statements.filter(sql => sql.includes('"SessionFollowEdge"') && sql.includes('"sourceWorkflowRunId"')).length,
                 insertedChildLookups: statements.filter(sql => sql.includes('FROM "public"."Session"')
                     && sql.split(' WHERE ')[1]?.includes('"originRunId"')).length,
             };
             console.info("WORKFLOW_CHILD_BIRTH_SQL", audience, costs);
-            expect(costs).toEqual({ parentAudienceReads: 5, watchers: 5, followers: 5, insertedChildLookups: 0 });
+            expect(costs).toEqual({ parentAudienceReads: 3, watchers: 3, followers: 3, insertedChildLookups: 0 });
         }
     });
 });

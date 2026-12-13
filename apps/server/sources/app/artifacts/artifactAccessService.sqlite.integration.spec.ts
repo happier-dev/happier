@@ -32,6 +32,7 @@ import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 describe("Artifact document grants (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -73,6 +74,111 @@ describe("Artifact document grants (real SQLite)", () => {
                 && typeof args.query === 'string' && /\bCOUNT\(\*\) AS n FROM "Artifact"/i.test(args.query)) await after();
         } });
     }
+
+    it.each(['workflow-definition.v1', 'bot_template.v1'])('returns the admitted %s grant roster without a response access reload', async kind => {
+        const owner = await plainAccount();
+        const manager = await plainAccount();
+        const reader = await plainAccount();
+        await makeShareEligibleForTest(owner.id, [manager.id, reader.id]);
+        await makeShareEligibleForTest(manager.id, reader.id);
+        const artifact = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: {
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: kind }),
+        } });
+        const principal = { kind: 'account' as const, accountId: manager.id };
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, artifactId: artifact.id, principal, accessLevel: 'admin',
+        }))).toMatchObject({ ok: true });
+
+        let wroteGrant = false;
+        let writeTransactionId: string | undefined;
+        let artifactReadsAfterWrite = 0;
+        const stop = observeSqliteRequests({ after: ({ model, action, transactionId }) => {
+            if (model === 'ArtifactGrant' && action === 'upsertOne') {
+                wroteGrant = true;
+                writeTransactionId = transactionId;
+            }
+            if (wroteGrant && transactionId === writeTransactionId && model === 'Artifact' && action.startsWith('find')) artifactReadsAfterWrite++;
+        } });
+        let changed: Awaited<ReturnType<typeof setArtifactAccessGrantInTx>>;
+        try {
+            changed = await inTx(tx => setArtifactAccessGrantInTx(tx, {
+                actorAccountId: manager.id, artifactId: artifact.id,
+                principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view',
+            }));
+        } finally { stop(); }
+        expect(changed).toMatchObject({ ok: true, value: { artifactId: artifact.id,
+            ownerAccountId: owner.id, access: 'admin', changed: true } });
+        if (!changed.ok) throw new Error(changed.error);
+        expect(changed.value.grants.map(grant => grant.principal)).toEqual(expect.arrayContaining([principal]));
+        expect(changed.value.grants.some(grant => grant.principal.kind === 'account' && grant.principal.accountId === reader.id))
+            .toBe(kind === 'workflow-definition.v1');
+        ArtifactAccessGrantMutationResponseV1Schema.parse(changed.value);
+        expect(wroteGrant).toBe(true);
+        expect(writeTransactionId).toBeTypeOf('string');
+        // Audience publication and its existing publication-fence predicate
+        // remain. The response must reuse admission instead of loading it again.
+        console.info('ARTIFACT_GRANT_RESPONSE_COST', { kind, artifactReadsAfterWrite });
+
+        // The owner can downgrade and restore the manager before self-revocation.
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, artifactId: artifact.id, principal, accessLevel: 'view',
+        }))).toMatchObject({ ok: true, value: { access: 'owner', changed: true } });
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, artifactId: artifact.id, principal, accessLevel: 'admin',
+        }))).toMatchObject({ ok: true });
+        let removedGrant = false;
+        let removalTransactionId: string | undefined;
+        let artifactReadsAfterRemoval = 0;
+        const stopRemoval = observeSqliteRequests({ after: ({ model, action, transactionId }) => {
+            if (model === 'ArtifactGrant' && action === 'deleteMany') {
+                removedGrant = true;
+                removalTransactionId = transactionId;
+            }
+            if (removedGrant && transactionId === removalTransactionId && model === 'Artifact' && action.startsWith('find')) artifactReadsAfterRemoval++;
+        } });
+        try {
+            expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, {
+                actorAccountId: manager.id, artifactId: artifact.id, principal,
+            }))).toMatchObject({ ok: true, value: { access: null, grants: [], changed: true } });
+        } finally { stopRemoval(); }
+        expect(removedGrant).toBe(true);
+        expect(removalTransactionId).toBeTypeOf('string');
+        console.info('ARTIFACT_GRANT_REMOVAL_RESPONSE_COST', { kind, artifactReadsAfterRemoval });
+        expect({ artifactReadsAfterWrite, artifactReadsAfterRemoval }).toEqual({ artifactReadsAfterWrite: 2, artifactReadsAfterRemoval: 2 });
+    });
+
+    it.each(['team', 'group'] as const)('projects a manager downgrading and removing their own %s grant through HTTP', async kind => {
+        const owner = await plainAccount();
+        const manager = await plainAccount();
+        const artifact = await plainArtifact(owner.id);
+        const team = await db.team.create({ data: { name: 'Manager audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Managers') } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: membership.id, nativeContribution: true } });
+        const principal = kind === 'team' ? { kind, teamId: team.id } : { kind, teamId: team.id, groupId: group.id };
+        const restore = () => inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, artifactId: artifact.id, principal, accessLevel: 'admin',
+        }));
+        expect(await restore()).toMatchObject({ ok: true });
+        await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
+            const url = `/v1/artifacts/${artifact.id}/access/grants`;
+            const headers = { 'x-test-user-id': manager.id };
+            const downgraded = await app.inject({ method: 'PUT', url, headers,
+                payload: { artifactId: artifact.id, principal, accessLevel: 'view' } });
+            expect(downgraded.statusCode, downgraded.body).toBe(200);
+            expect(ArtifactAccessGrantMutationResponseV1Schema.parse(downgraded.json()))
+                .toMatchObject({ access: 'view', changed: true });
+            expect(await restore()).toMatchObject({ ok: true });
+            const removed = await app.inject({ method: 'DELETE', url, headers, payload: { artifactId: artifact.id, principal } });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(ArtifactAccessGrantMutationResponseV1Schema.parse(removed.json()))
+                .toEqual({ artifactId: artifact.id, ownerAccountId: owner.id, access: null, grants: [], changed: true });
+            expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(404);
+        });
+    });
 
     it('keeps required Review Team grants while ordinary Team grants remain removable', async () => {
         const owner = await plainAccount();

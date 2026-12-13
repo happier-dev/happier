@@ -1321,23 +1321,33 @@ export async function listOwedArtifactRecipientCensusesForCaller(input: Readonly
     }
 }
 
+/** Retain the grant admission facts for both read responses and mutation projection. */
+async function readArtifactGrantAdmissionInTx(tx: Tx, input: Readonly<{ artifactId: string; actorAccountId: string }>,
+    membershipAccountId: string | undefined, includeInheritedAudience = false) {
+    const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
+        select: { ...artifactAccessFactsSelect(membershipAccountId), kind: true, writtenByOthers: true } });
+    if (!row) return null;
+    const ownerWithFolder = row.accountId === input.actorAccountId && row.sharedFolderId !== null;
+    // Only the list's inherited-audience projection needs every folder member;
+    // mutation admission retains the caller-scoped membership read.
+    const admittedRow = (await withArtifactAccessFactsInTx(tx, [row], ownerWithFolder && includeInheritedAudience ? undefined : membershipAccountId))[0]!;
+    const access = resolveArtifactAccessFromFacts(admittedRow, input.actorAccountId);
+    return access ? { row, ownerWithFolder, admittedRow, access } : null;
+}
+
 /** Kind-owned inspection scope is selected before loading any grant display profile. */
 export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccessGrantsListInputV1 & Readonly<{
     actorAccountId: string;
 }>): Promise<AccessResult<ArtifactAccessGrantsListResponseV1>> {
-    const membershipAccountId = input.requestedAudience === undefined ? input.actorAccountId : undefined;
-    const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
-        select: { ...artifactAccessFactsSelect(membershipAccountId), kind: true, writtenByOthers: true } });
-    if (!row) return { ok: false, error: "artifact_not_found" };
-    const ownerWithFolder = row.accountId === input.actorAccountId && row.sharedFolderId !== null;
-    const admittedRow = (await withArtifactAccessFactsInTx(tx, [row], ownerWithFolder ? undefined : membershipAccountId))[0]!;
-    const access = resolveArtifactAccessFromFacts(admittedRow, input.actorAccountId);
-    if (!access) return { ok: false, error: "artifact_not_found" };
+    const admission = await readArtifactGrantAdmissionInTx(tx, input,
+        input.requestedAudience === undefined ? input.actorAccountId : undefined, true);
+    if (!admission) return { ok: false, error: "artifact_not_found" };
+    const { row, ownerWithFolder, admittedRow, access } = admission;
     if (input.requestedAudience !== undefined && !mayManageResourceGrants(access)) {
         return { ok: false, error: 'artifact_access_forbidden' };
     }
     const selfAccountId = input.requestedAudience !== undefined || mayInspectArtifactAudience(row.kind, access) ? undefined : input.actorAccountId;
-    const grants = await readArtifactAccessGrantsForAdmittedCustodyInTx(tx, input.artifactId, selfAccountId, input.actorAccountId);
+    const grants = await readArtifactGrantRosterInTx(tx, { ...input, kind: row.kind, selfAccountId });
     if (input.requestedAudience !== undefined) {
         const requested = input.requestedAudience.filter(principal => principal.kind !== 'account' || principal.accountId !== access.ownerAccountId);
         const stored = requested.filter(principal => grants.some(grant => isDeepStrictEqual(grant.principal, principal)));
@@ -1357,8 +1367,37 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
         writtenByOthers: row.writtenByOthers,
         ...(inheritedAudienceAccess === undefined ? {} : { inheritedAudienceAccess }),
         ...(missingAudience === undefined ? {} : { missingAudience }),
-        grants: selfAccountId === undefined && decodeArtifactKindV1(row.kind).kindHint === 'bot_template.v1'
-            ? await projectAdmittedTemplateAcceptedVersionsInTx(tx, input.artifactId, grants) : grants } };
+        grants } };
+}
+
+async function readArtifactGrantRosterInTx(tx: Tx, input: Readonly<{
+    artifactId: string; actorAccountId: string; kind: string | null; selfAccountId?: string;
+}>) {
+    const grants = await readArtifactAccessGrantsForAdmittedCustodyInTx(tx, input.artifactId, input.selfAccountId, input.actorAccountId);
+    return input.selfAccountId === undefined && decodeArtifactKindV1(input.kind).kindHint === 'bot_template.v1'
+        ? projectAdmittedTemplateAcceptedVersionsInTx(tx, input.artifactId, grants) : grants;
+}
+
+/** Apply only this transaction's grant delta to admitted facts; no response re-admission. */
+async function readArtifactGrantMutationSnapshotInTx(tx: Tx,
+    admission: NonNullable<Awaited<ReturnType<typeof readArtifactGrantAdmissionInTx>>>,
+    input: ArtifactAccessGrantRemoveInputV1 & Readonly<{ actorAccountId: string }>,
+    accessLevel: ArtifactAccessGrantSetStorageInputV1['accessLevel'] | null,
+): Promise<Omit<ArtifactAccessGrantMutationResponseV1, 'changed'>> {
+    const principal = input.principal;
+    const grants = admission.admittedRow.grants.flatMap(grant => {
+        const matches = principal.kind === 'account' ? grant.principalKind === 'account' && grant.accountId === principal.accountId
+            : principal.kind === 'team' ? grant.principalKind === 'team' && grant.teamId === principal.teamId
+                : grant.principalKind === 'group' && grant.teamGroupId === principal.groupId;
+        return matches ? accessLevel === null ? [] : [{ ...grant, accessLevel }] : [grant];
+    });
+    // A new grant cannot raise the admitted manager's admin access; only an
+    // owner can assign admin. Existing grants can lower it, including via Team.
+    const access = resolveArtifactAccessFromFacts({ ...admission.admittedRow, grants }, input.actorAccountId);
+    if (!access) return { artifactId: input.artifactId, ownerAccountId: admission.access.ownerAccountId, access: null, grants: [] };
+    return { artifactId: input.artifactId, ownerAccountId: access.ownerAccountId, access: access.level,
+        grants: await readArtifactGrantRosterInTx(tx, { ...input, kind: admission.row.kind,
+            selfAccountId: mayInspectArtifactAudience(admission.row.kind, access) ? undefined : input.actorAccountId }) };
 }
 
 /** A report attributes only the authenticated Account with current effective Artifact access. */
@@ -1402,8 +1441,9 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     if (!await admitArtifactMutationInTx(tx, input, mutationGuard, {
         intent: "content", additionalGrantPrincipal: input.principal,
     })) return { ok: false, error: 'artifact_access_forbidden' };
-    const access = await resolveArtifactAccessInTx(tx, input);
-    if (!access) return { ok: false, error: "artifact_not_found" };
+    const admission = await readArtifactGrantAdmissionInTx(tx, input, input.actorAccountId);
+    if (!admission) return { ok: false, error: "artifact_not_found" };
+    const { access } = admission;
     if (!mayManageResourceGrants(access, input.accessLevel)) return { ok: false, error: "artifact_access_forbidden" };
     if (!await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: "artifact_access_forbidden" };
     const mutation = await readArtifactGrantMutationInTx(tx, input);
@@ -1426,8 +1466,8 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
         await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients,
             admittedAccountIds: audience, previousAccountIds: previousAudience });
     }
-    const listed = await listArtifactAccessGrantsInTx(tx, input);
-    return listed.ok ? { ok: true, value: { ...grantMutationSnapshot(listed.value), changed } } : listed;
+    const snapshot = await readArtifactGrantMutationSnapshotInTx(tx, admission, input, input.accessLevel);
+    return { ok: true, value: { ...snapshot, changed } };
 }
 
 /** A deployment Link's grants are decided by its Environment owner (loaded lazily: deployments import this module). */
@@ -1447,12 +1487,6 @@ async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Rea
             },
         } : {}),
     });
-}
-
-/** A grant mutation answers with the roster only; the authorship mark belongs to the list read. */
-function grantMutationSnapshot({ writtenByOthers: _writtenByOthers, inheritedAudienceAccess: _inheritedAudienceAccess,
-    ...snapshot }: ArtifactAccessGrantsListResponseV1) {
-    return snapshot;
 }
 
 /** The caller has admitted and locked these exact principals before any write. */
@@ -1569,8 +1603,9 @@ async function readArtifactGrantMutationInTx(tx: Tx, input: ArtifactAccessGrantS
 /** Revocation removes unreachable envelopes and reports success without a roster when the caller loses access. */
 export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGrantRemoveInputV1 & { actorAccountId: string; authentication?: SessionAccessAuthentication }): Promise<AccessResult<ArtifactAccessGrantMutationResponseV1>> {
     await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId], { intent: "content" });
-    const access = await resolveArtifactAccessInTx(tx, input);
-    if (!access) return { ok: false, error: "artifact_not_found" };
+    const admission = await readArtifactGrantAdmissionInTx(tx, input, input.actorAccountId);
+    if (!admission) return { ok: false, error: "artifact_not_found" };
+    const { access } = admission;
     if (!mayManageResourceGrants(access)) return { ok: false, error: "artifact_access_forbidden" };
     if (!await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, input)) return { ok: false, error: "artifact_access_forbidden" };
     const principal = input.principal;
@@ -1594,11 +1629,8 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
         await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients,
             admittedAccountIds: audience, previousAccountIds: previousAudience });
     }
-    const listed = await listArtifactAccessGrantsInTx(tx, input);
-    return { ok: true, value: listed.ok
-        ? { ...grantMutationSnapshot(listed.value), changed: deleted.count > 0 }
-        : { artifactId: input.artifactId, ownerAccountId: access.ownerAccountId,
-            access: null, grants: [], changed: deleted.count > 0 } };
+    const snapshot = await readArtifactGrantMutationSnapshotInTx(tx, admission, input, null);
+    return { ok: true, value: { ...snapshot, changed: deleted.count > 0 } };
 }
 
 /** Current audience plus verified binding and envelope state for a key-holding host. */
