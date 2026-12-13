@@ -36,7 +36,7 @@ import {
   WorkflowBlockActionsMenu,
   type WorkflowBlockAction,
 } from '@/components/workflows/editor/WorkflowBlockActionsMenu';
-import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
 import { useWorkflowExistingSessionOptions } from '@/components/workflows/screens/useWorkflowExistingSessionOptions';
 import {
@@ -765,6 +765,7 @@ function ScheduleTrackRows(
   const { when } = props;
   const schedule = when.schedule;
   const commands = useTriggerScheduleCommands(props);
+  const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const trigger = buildTriggerDefinition({
     when,
     enabled: true,
@@ -810,7 +811,7 @@ function ScheduleTrackRows(
         label={t('workflows.triggers.popover.repeat')}
         trackKey={`${props.testID}-repeat`}
       >
-        {commands.useRepeatSelect ? (
+        {commands.useRepeatSelect || stacked ? (
           <View style={styles.selectBox}>
             <ValueFieldSelect
               testID={`${props.testID}-repeat`}

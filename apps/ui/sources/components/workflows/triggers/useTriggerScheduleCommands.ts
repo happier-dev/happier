@@ -34,7 +34,7 @@ export function useTriggerScheduleCommands(props: Readonly<{
         { id: 'once', label: t('workflows.triggers.once.label') },
         { id: 'interval', label: t('workflows.triggers.popover.interval.mode') },
         ...SIMPLE_SCHEDULE_REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
-        { id: 'custom', label: t('automationChip.cron') },
+        { id: 'custom', label: t('newSession.automationChip.cron') },
     ];
     const retainedRepeat = repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : null;
     const repeatOptions = retainedRepeat === null ? authoredRepeats : [{ id: repeatValue, label: retainedRepeat }, ...authoredRepeats];
