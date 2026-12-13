@@ -62,7 +62,6 @@ import {
   readDeployOutcomeSelection,
   formatNextScheduledRunTime,
   formatSessionLifecycleScope,
-  formatTriggerInterval,
   formatTriggerSummary,
   readActionTriggerSummaryFacts,
   readNextScheduledRunRefreshAtMs,
@@ -75,14 +74,13 @@ import {
   type SessionLifecycleWhen,
   type TriggerWhenValue,
 } from './sessionTriggerForm';
-import { REPEAT_LABEL_KEYS, useStoredSessionItem } from './TriggerPopover';
+import { useStoredSessionItem } from './TriggerPopover';
 import { TriggerEventStepContext, TriggerPluginEventRows, type TriggerEventStep } from './TriggerPluginEventRows';
 import { useSessionPullRequestChoices } from './SessionTriggerPullRequestPicker';
 import {
   formatScheduleTimeInput,
   readOnceDateTimeBound,
   resolveOnceSchedule,
-  SIMPLE_SCHEDULE_REPEATS,
   type SpentOnceSchedulePresentation,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
@@ -765,22 +763,6 @@ function ScheduleTrackRows(
   const { when } = props;
   const schedule = when.schedule;
   const commands = useTriggerScheduleCommands(props);
-  const repeatValue = when.once
-    ? 'once'
-    : (schedule?.repeat ??
-      (when.everyMs === undefined ? 'custom' : 'interval'));
-  const repeatTabs = [
-    { id: 'once', label: t('workflows.triggers.once.label') },
-    ...SIMPLE_SCHEDULE_REPEATS.map((repeat) => ({
-      id: repeat,
-      label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`),
-    })),
-  ];
-  // A saved repeat a person doesn't pick here (an interval, every hour, an expression) leads a select of the picked ones.
-  const unpicked =
-    when.everyMs !== undefined ||
-    repeatValue === 'custom' ||
-    repeatValue === 'hourly';
   const trigger = buildTriggerDefinition({
     when,
     enabled: true,
@@ -826,31 +808,20 @@ function ScheduleTrackRows(
         label={t('workflows.triggers.popover.repeat')}
         trackKey={`${props.testID}-repeat`}
       >
-        {unpicked ? (
+        {commands.useRepeatSelect ? (
           <View style={styles.selectBox}>
             <ValueFieldSelect
               testID={`${props.testID}-repeat`}
               label={t('workflows.triggers.popover.repeat')}
-              items={[
-                {
-                  id: repeatValue,
-                  title:
-                    when.everyMs !== undefined
-                      ? formatTriggerInterval(when.everyMs)
-                      : repeatValue === 'hourly'
-                        ? t('workflows.triggers.popover.everyHour')
-                        : t('workflows.triggers.popover.expression'),
-                },
-                ...repeatTabs.map((tab) => ({ id: tab.id, title: tab.label })),
-              ]}
-              selectedId={repeatValue}
+              items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
+              selectedId={commands.repeatValue}
               onSelect={commands.changeRepeat}
             />
           </View>
         ) : (
           <SegmentedTabBar<string>
-            tabs={repeatTabs}
-            activeTabId={repeatValue}
+            tabs={commands.repeatOptions}
+            activeTabId={commands.repeatValue}
             onSelectTab={commands.changeRepeat}
             segmentSizing="content"
             role="radiogroup"

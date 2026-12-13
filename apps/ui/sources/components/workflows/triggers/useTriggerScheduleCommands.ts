@@ -2,8 +2,11 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { t } from '@/text';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { formatTriggerInterval } from './formatTriggerSummary';
 import { readDeviceTimeZone, type TriggerWhenValue } from './sessionTriggerForm';
 import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, SIMPLE_SCHEDULE_REPEATS } from './triggerSchedule';
+
+const REPEAT_LABEL_KEYS = { daily: 'everyDay', weekdays: 'weekdays', weekly: 'weekly' } as const;
 
 /** The controlled schedule draft is shared by its visible fields and mounted commands. */
 export function useTriggerScheduleCommands(props: Readonly<{
@@ -12,12 +15,25 @@ export function useTriggerScheduleCommands(props: Readonly<{
     onChange: (next: TriggerWhenValue) => void;
 }>) {
     const { when, currentUiContextCommandScope: scope } = props;
+    const repeatValue = when.once ? 'once' : when.schedule?.repeat ?? (when.everyMs === undefined ? 'custom' : 'interval');
+    const authoredRepeats = [
+        { id: 'once', label: t('workflows.triggers.once.label') },
+        ...SIMPLE_SCHEDULE_REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
+        { id: 'custom', label: t('automationChip.cron') },
+    ];
+    const retainedRepeat = when.everyMs !== undefined ? formatTriggerInterval(when.everyMs)
+        : repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : null;
+    const repeatOptions = retainedRepeat === null ? authoredRepeats : [{ id: repeatValue, label: retainedRepeat }, ...authoredRepeats];
     const readValue = (input?: PluginUiJsonValueV1) => isRecord(input)
         && typeof input.value === 'string' ? input.value : null;
     const changeRepeat = (repeat: string) => {
         if (repeat === 'once') {
             props.onChange({ kind: 'schedule', schedule: null, expression: '', timezone: readDeviceTimeZone(),
                 once: when.once ?? { date: '', time: '09:00', relative: '' } });
+            return true;
+        }
+        if (repeat === 'custom') {
+            props.onChange({ kind: 'schedule', schedule: null, expression: when.expression, timezone: when.timezone });
             return true;
         }
         const selected = SIMPLE_SCHEDULE_REPEATS.find(candidate => candidate === repeat);
@@ -51,8 +67,8 @@ export function useTriggerScheduleCommands(props: Readonly<{
     };
     const commands = useCurrentUiContextLocalCommands(scope === undefined ? [] : [
         { key: 'repeat', title: t('workflows.triggers.popover.repeat'),
-            description: JSON.stringify({ control: `${scope}.schedule.repeat`, value: when.once ? 'once' : when.schedule?.repeat ?? (when.everyMs === undefined ? 'custom' : 'interval'),
-                input: { value: ['once', ...SIMPLE_SCHEDULE_REPEATS] } }),
+            description: JSON.stringify({ control: `${scope}.schedule.repeat`, value: repeatValue,
+                input: { value: authoredRepeats.map(option => option.id) } }),
             invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeRepeat(value); } },
         ...(when.once === undefined ? [] : [
             { key: 'dateTime', title: t('workflows.triggers.popover.at'),
@@ -74,6 +90,9 @@ export function useTriggerScheduleCommands(props: Readonly<{
     ], { foregroundOverlay: true, contextKey: scope });
 
     return {
+        repeatValue,
+        repeatOptions,
+        useRepeatSelect: retainedRepeat !== null,
         changeRepeat: (repeat: string) => { if (scope === undefined) changeRepeat(repeat); else void commands.invoke('repeat', { value: repeat }); },
         changeOnceDateTime: (value: Readonly<{ date: string; time: string }>) => {
             if (scope === undefined) changeOnceDateTime(value.date, value.time);

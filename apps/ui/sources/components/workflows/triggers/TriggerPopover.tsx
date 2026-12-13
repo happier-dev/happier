@@ -58,7 +58,7 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 }));
 
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
-import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerInterval, formatTriggerSummary, weekdayName } from './formatTriggerSummary';
+import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary, weekdayName } from './formatTriggerSummary';
 import {
     NOTIFY_ME_ACTION_ID,
     TRIGGER_THEN_KINDS,
@@ -81,7 +81,7 @@ import {
     type TriggerWhenValue,
 } from './sessionTriggerForm';
 import { createWorkflowTriggerStartWhen, readWorkflowTriggerStartId } from './workflowTriggerStarts';
-import { buildSimpleScheduleCron, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule, SIMPLE_SCHEDULE_REPEATS as REPEATS } from './triggerSchedule';
+import { buildSimpleScheduleCron, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
@@ -295,7 +295,6 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 
-export const REPEAT_LABEL_KEYS = { daily: 'everyDay', weekdays: 'weekdays', weekly: 'weekly' } as const;
 
 // The form is narrow even on desktop. Its layout follows the window, not the list's page breakpoint.
 /**
@@ -885,22 +884,14 @@ export function ScheduleRows(props: Readonly<{
     const schedule = when.schedule;
     const everyMs = when.everyMs;
     const commands = useTriggerScheduleCommands(props);
-    const repeatValue = when.once ? 'once' : schedule?.repeat ?? (everyMs === undefined ? 'custom' : 'interval');
-    const repeatOptions = [
-        { id: 'once', label: t('workflows.triggers.once.label') },
-        ...REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
-    ];
-    // A saved repeat a person doesn't pick here (an interval, every hour, an expression) leads a field select of the picked ones.
-    const repeatRow = everyMs !== undefined || repeatValue === 'custom' || repeatValue === 'hourly' ? <FieldSelect
+    const repeatRow = commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')}
-        items={[{ id: repeatValue, title: everyMs !== undefined ? formatTriggerInterval(everyMs)
-            : repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : t('workflows.triggers.popover.expression') },
-            ...repeatOptions.map(option => ({ id: option.id, title: option.label }))]}
-        selectedId={repeatValue} onSelect={commands.changeRepeat} /> : <SegmentedChoiceItem
+        items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
+        selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : <SegmentedChoiceItem
         accessoryLayout="stacked" labelSize="field" testIDPrefix={`${props.testID}-repeat`}
-        title={t('workflows.triggers.popover.repeat')} value={repeatValue}
-        onChange={commands.changeRepeat} options={repeatOptions} />;
+        title={t('workflows.triggers.popover.repeat')} value={commands.repeatValue}
+        onChange={commands.changeRepeat} options={commands.repeatOptions} />;
     if (when.once !== undefined) {
         // A retained occurrence may already be done; only edited fields must choose a future instant.
         return <>

@@ -251,6 +251,46 @@ describe('Run a workflow trigger inputs', () => {
         expect(submit.mock.calls[1]?.[2]).toMatchObject({ surface: 'ui' });
         expect(close).toHaveBeenCalledOnce();
     });
+    it.each(['account', 'attached'] as const)('authors a new Cron schedule in the %s trigger form', async surface => {
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, createDefaultWhen } = await import('./sessionTriggerForm');
+        const initial = createDefaultWhen('schedule');
+        if (initial.kind !== 'schedule') throw new Error('Expected the schedule draft');
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const expression = '15 8 1 * *';
+        const baseline = { ...initial, timezone: 'Europe/Zurich' };
+        let attached = buildTriggerDefinition({ when: baseline, enabled: true, sessionId: null });
+        function AttachedTrigger() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(baseline);
+            return <WorkflowTriggerBlock testID="new-cron" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedTrigger />
+            : <TriggerPopover testID="new-cron" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: baseline, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        expect(screen.findHostByTestId('new-cron-repeat:custom')).not.toBeNull();
+        await screen.pressByTestIdAsync('new-cron-repeat:custom');
+        if (surface === 'attached') {
+            const field = () => screen.findByProps({ accessibilityLabel: 'workflows.triggers.popover.expression' });
+            await act(async () => field().props.onChangeText(expression));
+            await act(async () => field().props.onBlur());
+        } else {
+            const field = screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'new-cron-expression');
+            expect(field).toBeDefined();
+            await act(async () => field!.props.onCommit(expression));
+            await screen.pressByTestIdAsync('new-cron-submit');
+        }
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: 'Europe/Zurich' },
+        });
+    });
     it.each(['expression', 'interval'] as const)('edits a retained %s schedule through its mounted control', async kind => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
