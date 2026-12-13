@@ -74,7 +74,7 @@ function createHarness(params?: Readonly<{
   const schedulePendingOutboxRetry = vi.fn();
   const subject = createServerScopedSessionSendMessage({
     getSession: () => params?.session === undefined ? activeSession() : params.session,
-    resolveContext: async () => ({ scope: 'active', assertCurrent: () => {}, timeoutMs: 1_000 }),
+    resolveContext: async () => ({ scope: 'active', accountScope: null, isCurrent: () => true, timeoutMs: 1_000 }),
     getScopedSessionEncryption: vi.fn(async () => ({ encryptRawRecord: vi.fn(async () => 'cipher') })),
     enqueuePendingMessageActive,
     schedulePendingOutboxRetry,

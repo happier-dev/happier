@@ -1066,6 +1066,40 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessions[sessionId]?.metadata).toEqual(implicitTarget ? updated : active.metadata);
     });
 
+    it('refreshes the active Home metadata instead of serializing a same-ID row from another Home', async () => {
+        const sessionId = 'same-id-foreign-metadata';
+        const activeServer = upsertServerProfile({ serverUrl: 'https://metadata-active.example', name: 'Active' });
+        const otherServer = upsertServerProfile({ serverUrl: 'https://metadata-other.example', name: 'Other' });
+        setActiveServerId(activeServer.id, { scope: 'device' });
+        storage.getState().applySessions([{
+            ...createSession(sessionId), serverId: otherServer.id, encryptionMode: 'plain', metadataVersion: 2,
+            metadata: { path: '/foreign', host: 'other-host' },
+        } as Session]);
+        const metadata = { path: '/active', host: 'active-host' };
+        const summary = { text: 'My title', updatedAt: 123 };
+        requestMock.mockResolvedValueOnce(Response.json({ session: {
+            id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 6,
+            metadata: JSON.stringify(metadata), agentStateVersion: 1, agentState: null, share: null,
+        } }));
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(async ({ metadata }) => ({
+            result: 'success', version: 7, metadata,
+        }));
+        const { sync } = await import('./sync');
+        const internals = sync as unknown as SyncMetadataPatchTestAccess;
+        internals.credentials = { token: 'active-token', secret: 'active-secret' };
+        internals.encryption = Encryption.createWithoutKeyMaterial();
+
+        await sync.patchSessionMetadataWithRetry(
+            sessionId, (current) => ({ ...current, summary }), { serverId: activeServer.id },
+        );
+
+        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            expectedVersion: 6, metadata: JSON.stringify({ ...metadata, summary }),
+        }));
+        expect(storage.getState().sessions[sessionId]?.metadata).toEqual({ ...metadata, summary });
+    });
+
     it('opens and updates an encrypted Session on its own Home', async () => {
         const sessionId = 'encrypted-metadata';
         const activeServer = upsertServerProfile({ serverUrl: 'https://encrypted-active.example', name: 'Active' });

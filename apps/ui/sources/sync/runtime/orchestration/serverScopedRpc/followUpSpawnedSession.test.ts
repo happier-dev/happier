@@ -39,12 +39,14 @@ describe('followUpSpawnedSessionWithServerScope', () => {
 
     it('hydrates a fresh session before assigning its explicit title and admits only the message body', async () => {
         let session: Session | null = null;
-        const patchSessionMetadata = vi.fn(async () => {
+        const baseMetadata = { path: '/repo', host: 'runner' };
+        const patchSessionMetadata = vi.fn(async (_id: string, update: (metadata: typeof baseMetadata) => unknown) => {
             if (!session) throw new Error('Session is not yet visible');
+            session.metadata = update(baseMetadata) as Session['metadata'];
         });
         const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
-            resolveContext: async () => ({ scope: 'active', assertCurrent: () => {}, timeoutMs: 5_000 }),
+            resolveContext: async () => ({ scope: 'active', accountScope: null, isCurrent: () => true, timeoutMs: 5_000 }),
             activeSync: { refreshSessions: async () => {}, patchSessionMetadata },
             getStoredSession: () => session,
             ensureSessionVisibleForMessageRoute: async () => { session = { id: 'new-session' } as Session; },
@@ -54,7 +56,9 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         await followUpSpawnedSessionWithServerScope({
             sessionId: 'new-session', targetServerId: 'home', initialMessageText: 'TITLE: My session\nDo work',
         });
-        expect(patchSessionMetadata).toHaveBeenCalledOnce();
+        expect((session as Session | null)?.metadata).toEqual({
+            ...baseMetadata, summary: { text: 'My session', updatedAt: expect.any(Number) },
+        });
         expect(sendSessionMessageWithServerScope).toHaveBeenCalledWith(expect.objectContaining({ message: 'Do work' }));
     });
 
@@ -126,7 +130,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -205,7 +209,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -584,7 +588,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -630,7 +634,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 500,
             }),
             activeSync: {
@@ -696,7 +700,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const factoryDeps = {
             resolveContext: async () => ({
                 scope: 'active' as const,
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -753,7 +757,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             activeSync: {
@@ -806,7 +810,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
             resolveContext: async () => ({
                 scope: 'active',
-                assertCurrent: () => {},
+                accountScope: null, isCurrent: () => true,
                 timeoutMs: 5_000,
             }),
             ensureSessionVisibleForMessageRoute: async (sessionId: string, options?: Readonly<{ forceRefresh?: boolean }>) => {

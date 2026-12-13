@@ -58,7 +58,8 @@ describe('resolveServerScopedSessionContext', () => {
 
     expect(context).toEqual({
       scope: 'active',
-      assertCurrent: expect.any(Function),
+      accountScope: null,
+      isCurrent: expect.any(Function),
       timeoutMs: 30000,
     });
   });
@@ -84,7 +85,8 @@ describe('resolveServerScopedSessionContext', () => {
 
     expect(context).toEqual({
       scope: 'active',
-      assertCurrent: expect.any(Function),
+      accountScope: null,
+      isCurrent: expect.any(Function),
       timeoutMs: 30000,
     });
     expect(getCredentialsSpy).not.toHaveBeenCalled();

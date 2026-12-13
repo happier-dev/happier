@@ -736,6 +736,9 @@ describe('runClaude startup metadata ordering', () => {
             expect(getOrCreateSessionMock).toHaveBeenCalledWith(expect.objectContaining({
                 metadata: expect.objectContaining({ summary: expect.objectContaining({ text: 'Claude startup' }) }),
             }));
+            expect(applyStartupMetadataUpdateToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+                next: expect.not.objectContaining({ summary: expect.anything() }),
+            }));
             expect(enqueueSessionUserMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 text: 'Commit this first turn before launch.',
                 localId: 'spawn-first:claude-direct',

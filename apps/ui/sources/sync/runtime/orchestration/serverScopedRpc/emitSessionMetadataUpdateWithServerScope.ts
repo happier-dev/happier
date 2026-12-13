@@ -1,6 +1,7 @@
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import type { UpdateMetadataAck } from '@/sync/domains/session/metadata/updateSessionMetadataWithRetry';
 import { raceSocketIoAckTimeout } from '@/sync/runtime/socketIoAckTimeout';
+import { StaleServerGenerationError } from '@/sync/http/client';
 
 import { createEphemeralServerSocketClient } from './createEphemeralServerSocketClient';
 import { resolvePreferredServerIdForSessionId } from './resolvePreferredServerIdForSessionId';
@@ -14,7 +15,7 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
     timeoutMs?: number;
     context?: ResolvedServerSessionRpcContext;
 }>): Promise<UpdateMetadataAck> {
-    const context = params.context ?? await resolveServerScopedSessionContext({
+    let context = params.context ?? await resolveServerScopedSessionContext({
         serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0
             ? params.serverId.trim()
             : resolvePreferredServerIdForSessionId(params.sessionId),
@@ -27,10 +28,20 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
     };
 
     if (context.scope === 'active') {
-        context.assertCurrent();
-        const ack = await apiSocket.emitWithAck<UpdateMetadataAck>('update-metadata', payload, { timeoutMs: context.timeoutMs });
-        context.assertCurrent();
-        return ack;
+        if (context.isCurrent()) {
+            return await apiSocket.emitWithAck<UpdateMetadataAck>('update-metadata', payload, { timeoutMs: context.timeoutMs });
+        }
+        // An explicit destination can keep using its original Home after a foreground Home switch.
+        const initiatingScope = context.accountScope;
+        if (!params.serverId?.trim() || !initiatingScope) throw new StaleServerGenerationError();
+        context = await resolveServerScopedSessionContext({
+            serverId: initiatingScope.serverId,
+            timeoutMs: context.timeoutMs,
+            preferScoped: true,
+        });
+        if (context.scope !== 'scoped' || context.targetAccountId !== initiatingScope.accountId) {
+            throw new StaleServerGenerationError();
+        }
     }
 
     const socket = await createEphemeralServerSocketClient({

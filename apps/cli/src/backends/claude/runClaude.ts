@@ -557,7 +557,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         } else {
             await applyStartupMetadataUpdateToSession({
                 session,
-                next: metadata,
+                next: baseMetadata,
                 nowMs: Date.now(),
                 permissionModeOverride: buildPermissionModeOverride({
                     permissionMode: explicitPermissionMode,
@@ -574,7 +574,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     } else {
         await applyStartupMetadataUpdateToSession({
             session,
-            next: metadata,
+            next: baseMetadata,
             nowMs: Date.now(),
             permissionModeOverride: buildPermissionModeOverride({
                 permissionMode: explicitPermissionMode,

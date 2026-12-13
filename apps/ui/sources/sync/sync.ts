@@ -448,7 +448,7 @@ import {
     materializeExactSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { migrateLegacySessionDrafts } from '@/sync/domains/input/drafts/sessionDraftLegacyMigration';
-import { abortServerFetches, serverFetch, type ServerReadRequestInit } from './http/client';
+import { abortServerFetches, serverFetch, StaleServerGenerationError, type ServerReadRequestInit } from './http/client';
 import { logNativeUpdateFetchFailure } from '@/sync/runtime/nativeUpdate/logNativeUpdateFetchFailure';
 import {
     buildUpdatedSessionFromSocketUpdate,
@@ -3457,13 +3457,18 @@ class Sync {
         const preferredServerId = options?.serverId?.trim() || resolvePreferredServerIdForSessionId(sessionId);
         const context = options?.context ?? await resolveServerScopedSessionContext({ serverId: preferredServerId });
         const scoped = context.scope === 'scoped' ? context : null;
-        const serverId = scoped?.targetServerId ?? preferredServerId;
+        const serverId = scoped?.targetServerId ?? getActiveServerSnapshot().serverId;
+        const getActiveSession = (id: string) => {
+            const session = storage.getState().sessions[id];
+            if (session?.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) return null;
+            return session ?? null;
+        };
         let scopedSession: Pick<Session, 'metadata' | 'metadataVersion' | 'encryptionMode'> | null = null;
         const fetchLatestSession = async () => {
             const credentials = this.credentials;
             const fetchCredentials = scoped ? { token: scoped.token, secret: '' } : credentials;
             if (!fetchCredentials) throw new Error('Sync credentials not available');
-            if (context.scope === 'active') context.assertCurrent();
+            if (context.scope === 'active' && !context.isCurrent()) throw new StaleServerGenerationError();
             const hydrationResult = await fetchSessionByIdWithServerScope({
                 sessionId,
                 serverId,
@@ -3475,10 +3480,10 @@ class Sync {
                 sessionDataKeyEnvelopes: scoped ? undefined : this.sessionDataKeyEnvelopes,
                 activeRequest: (path, init) => apiSocket.request(path, init),
                 applySessions: context.scope === 'active' ? (sessions) => {
-                    context.assertCurrent();
+                    if (!context.isCurrent()) throw new StaleServerGenerationError();
                     this.applySessions(sessions);
                 } : undefined,
-                getExistingSession: scoped ? undefined : (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
+                getExistingSession: scoped ? undefined : getActiveSession,
                 log,
             });
             if (!scoped && !hydrationResult.ok && hydrationResult.errorCode === 'not_found'
@@ -3489,7 +3494,11 @@ class Sync {
             if (scoped) scopedSession = hydrationResult.session;
         };
 
-        const getSession = () => scoped ? scopedSession : storage.getState().sessions[sessionId] ?? null;
+        const getSession = () => {
+            if (context.scope === 'scoped') return scopedSession;
+            if (!context.isCurrent()) throw new StaleServerGenerationError();
+            return getActiveSession(sessionId);
+        };
         const resolvePatchContext = () => {
             const session = getSession();
             const sessionEncryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
@@ -3546,6 +3555,7 @@ class Sync {
             emitUpdateMetadata: async (payload) => await emitSessionMetadataUpdateWithServerScope({
                 sessionId,
                 context,
+                serverId: options?.serverId,
                 expectedVersion: payload.expectedVersion,
                 metadata: payload.metadata,
             }),
@@ -3557,9 +3567,9 @@ class Sync {
                     if (!currentSession?.serverId
                         || !areServerProfileIdentifiersEquivalent(currentSession.serverId, scoped.targetServerId)) return;
                     state.applySessions([{ ...currentSession, metadataVersion, metadata }]);
-                } else if (context.scope === 'active' && currentSession) {
-                    context.assertCurrent();
-                    this.applySessions([{ ...currentSession, metadataVersion, metadata }]);
+                } else if (context.scope === 'active' && context.isCurrent()) {
+                    const activeSession = getActiveSession(sessionId);
+                    if (activeSession) this.applySessions([{ ...activeSession, metadataVersion, metadata }]);
                 }
             },
             updater,
