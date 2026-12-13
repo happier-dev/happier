@@ -727,6 +727,7 @@ export const DeploymentReceiptDetail = React.memo(
               descriptionLines={2}
               meta={meta}
               actions={headerActions}
+              menu={menu}
               // A phone's lone ⋯ hangs from the title line (lab d3p); a wider Roll back still wraps beneath.
               actionsLayout={phone && !rollbackButton && !noticeRecovery ? 'hang' : undefined}
               actionsPlacement="page"
