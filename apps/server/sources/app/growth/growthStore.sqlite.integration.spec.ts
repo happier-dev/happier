@@ -5,6 +5,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createHostedGrowthStore } from './growthStore';
 
 let harness: LightSqliteHarness;
@@ -177,7 +178,9 @@ it('resumes a Cloud export with the same move revision after the Machine import 
     expect(await store.writeSiteRows(siteId, 1, [history])).toMatchObject({ ok: false });
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([history]);
     const acknowledged = { ...request, transfer: { kind: 'machine', revision: 2 } } as const;
-    expect(await store.moveSitePlacement(acknowledged)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    const finished = await captureSqliteTransactionModes('UserKVStore', () => store.moveSitePlacement(acknowledged));
+    expect(finished.result).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(finished.writeTransactions).toBe(1);
     expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
     expect(await store.moveSitePlacement({ siteId, revision: 3, destination: cloud })).toMatchObject({
         ok: true, revision: 4, placement: { kind: 'moving' },

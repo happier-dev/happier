@@ -302,19 +302,25 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
     ): Promise<PlacementResult> {
         return inTx(async tx => {
-            const key = placementKey(siteId);
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision) return conflict;
             const placement = await next(current.placement, tx);
             if ('error' in placement) return placement;
-            const updated = await tx.userKVStore.updateMany({
-                where: { accountId, key, version: revision },
-                data: { value: placementBytes(placement), version: { increment: 1 } },
-            });
-            if (!updated.count) return conflict;
-            await afterTransition?.(tx, current.placement);
-            return { ok: true, placement, revision: revision + 1 };
+            return transitionPlacement(tx, siteId, current, placement, afterTransition);
         });
+    }
+
+    async function transitionPlacement(tx: Tx, siteId: string,
+        current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
+        afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
+    ): Promise<PlacementResult> {
+        const updated = await tx.userKVStore.updateMany({
+            where: { accountId, key: placementKey(siteId), version: current.revision },
+            data: { value: placementBytes(placement), version: { increment: 1 } },
+        });
+        if (!updated.count) return conflict;
+        await afterTransition?.(tx, current.placement);
+        return { ok: true, placement, revision: current.revision + 1 };
     }
 
     async function listInTx(tx: Tx, prefix: string, page: Page): Promise<GrowthRow[]> {
@@ -354,20 +360,22 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         } : undefined);
     }
 
+    async function withdrawCloudHistory(tx: Tx, siteId: string, previous: GrowthPlacement) {
+        if (previous.kind === 'moving' && previous.from.kind === 'cloud' && previous.to.kind === 'machine') {
+            const cloudCrawls = { accountId, cloudSiteId: siteId, cloudJobKind: 'seo_crawl' as const };
+            const withdrawTarget = { cloudGrowthTarget: prismaRuntime.DbNull };
+            await tx.automation.updateMany({ where: cloudCrawls, data: withdrawTarget });
+            await tx.automationRun.updateMany({ where: cloudCrawls, data: withdrawTarget });
+            await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+        }
+    }
+
     function finishMove(siteId: string, revision: number) {
         return move(siteId, revision, current => {
             if (current.kind !== 'moving') return conflict;
             if (!current.imported) return { ok: false, error: 'import_required' };
             return current.to;
-        }, async (tx, previous) => {
-            if (previous.kind === 'moving' && previous.from.kind === 'cloud' && previous.to.kind === 'machine') {
-                const cloudCrawls = { accountId, cloudSiteId: siteId, cloudJobKind: 'seo_crawl' as const };
-                const withdrawTarget = { cloudGrowthTarget: prismaRuntime.DbNull };
-                await tx.automation.updateMany({ where: cloudCrawls, data: withdrawTarget });
-                await tx.automationRun.updateMany({ where: cloudCrawls, data: withdrawTarget });
-                await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
-            }
-        });
+        }, (tx, previous) => withdrawCloudHistory(tx, siteId, previous));
     }
 
     function markMoveImported(siteId: string, revision: number, targetKind: GrowthPlacementDestination['kind']): Promise<WriteResult> {
@@ -511,23 +519,31 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         finishCloudImport: (siteId, revision) => markMoveImported(siteId, revision, 'cloud'),
         finishMove,
         async moveSitePlacement({ siteId, revision, destination, transfer, termsAcceptance }) {
-            if (transfer && (transfer.revision !== revision + 1 || transfer.kind !== destination.kind)) return conflict;
+            if (transfer) {
+                if (transfer.revision !== revision + 1 || transfer.kind !== destination.kind) return conflict;
+                return inTx(async tx => {
+                    const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+                    if (!current) return conflict;
+                    if (current.revision === revision + 2 && sameDestination(current.placement, destination)) return { ok: true, ...current };
+                    if (current.revision !== transfer.revision || current.placement.kind !== 'moving'
+                        || !sameDestination(current.placement.to, destination)) return conflict;
+                    if (!current.placement.imported && transfer.kind !== 'machine') return conflict;
+                    return transitionPlacement(tx, siteId, current, current.placement.to,
+                        (transaction, previous) => withdrawCloudHistory(transaction, siteId, previous));
+                });
+            }
             const current = await readPlacement(siteId);
             if (!current) return conflict;
             if (current.revision === revision + 2 && sameDestination(current.placement, destination)) {
                 return { ok: true, ...current };
             }
-            const moving = current.revision === revision && !transfer
+            const moving = current.revision === revision
                 ? await beginMove(siteId, revision, destination, termsAcceptance)
                 : { ok: true as const, ...current };
             if (!moving.ok) return moving;
             if (moving.revision !== revision + 1 || moving.placement.kind !== 'moving'
                 || !sameDestination(moving.placement.to, destination)) return conflict;
-            if (!moving.placement.imported) {
-                if (!transfer) return moving;
-                const imported = await markMoveImported(siteId, moving.revision, 'machine');
-                if (!imported.ok) return imported;
-            }
+            if (!moving.placement.imported) return moving;
             return finishMove(siteId, moving.revision);
         },
         writeSiteRows: (siteId, revision, rows) => inTx(async tx => {
