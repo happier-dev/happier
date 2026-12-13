@@ -598,6 +598,7 @@ async function main() {
         formatSyncStatus(target, status),
         `[dev-targets] ${target.name} admission\t${admission.state}${admission.state === 'observed' ? '\t' + `${admission.activeCount} active, ${admission.waitingCount} waiting; ${admission.unreservedMemoryKiB} KiB unreserved` : admission.error ? '\t' + admission.error : ''}`,
         ...(admission.disk ? [`[dev-targets] ${target.name} disk\t${admission.disk.state}\t${admission.disk.state === 'observed' ? `${admission.disk.reason}; ${admission.disk.commandClass}; ${admission.disk.filesystems.map(fs => `free=${fs.availableBytes}/${fs.totalBytes}`).join('; ')}` : admission.disk.error}`] : []),
+        ...(admission.maintenance ? [`[dev-targets] ${target.name} maintenance\t${admission.maintenance.state}${admission.maintenance.finishedAt ? `\t${admission.maintenance.finishedAt}` : ''}${admission.maintenance.failures?.length ? `\t${admission.maintenance.failures.join('; ')}` : admission.maintenance.error ? `\t${admission.maintenance.error}` : ''}`] : []),
         ...powerPolicy.results.map(result => `[dev-targets] ${target.name} ${result.role} power\t${result.ok ? 'ok' : 'failed'}${result.detail ? '\t' + result.detail : ''}`),
         ...(managedRuntime
           ? [`[dev-targets] ${target.name} managed ${target.managedRuntime.kind}\t${managedRuntime.status}\t${managedRuntime.ok ? 'ok' : 'failed'}`]

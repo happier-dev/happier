@@ -531,6 +531,11 @@ project-root cache partition remains required because Router transforms embed it
 
 The Stack unit runner isolates product state and caches without dropping its executor placement or authenticated admission identity. Tests simulating a different worker isolate that worker's OS admission state and package-manager executable paths through the canonical boundary fixtures instead of sharing the real host's reservations.
 
+A dependency or tooling upgrade that adds a persistent cache (a module, compile,
+browser or tool cache) names that cache's location and lifecycle owner in the same
+change. On workers the owner is `scripts/workspaces/reclaimToolCaches.mjs`, which
+applies the size or age bound; a per-worktree cache is never acceptable.
+
 In 0.3 development, `dependency_refresh.mjs` owns dependency readiness for remote
 bootstrap, Stack startup, development reload and local validation. A mismatch
 runs `pnpm install --frozen-lockfile` in place under one exclusive writer lock,
@@ -1709,8 +1714,15 @@ Explicit maintenance can run that retention policy independently.
 For the development fleet, `run_worker_maintenance.mjs` runs disk maintenance even
 above the floor, then runs the host tool-cache reclaimer. The host's systemd user
 timer runs the entry from its checkout or Mutagen mirror with its own worker cache
-path. It records both owners' results in the service log. The user manager needs
-lingering enabled to run after logout.
+path. It records both owners' results in the service log and writes one summary
+to `~/.happier-stack/state/worker-maintenance.json`. The summary holds the
+bytes each owner reclaimed, the free space the disk owner measured, and every
+reason a sweep could not decide. Any such reason fails the unit. It adds no
+walk of its own: a whole-home `du` on nl1 ran over 37 minutes under IO pressure.
+`dev-targets status` shows the summary beside disk health as `maintenance`
+`ok`, `failed` (with its reasons), `stale` (no run for two days, shown even
+when the last run failed) or `never`.
+The user manager needs lingering enabled to run after logout.
 On the Linux controller checkout, the same maintenance entry also retires
 disposable lane evidence older than seven days under `.project/tmp`,
 `.happier/design-lab`, and `.happier/qa`. A lane is active when it posted to the

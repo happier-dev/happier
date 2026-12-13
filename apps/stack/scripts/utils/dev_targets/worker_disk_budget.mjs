@@ -267,9 +267,11 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
       // entering admission. Status/diagnostic callers retain their JSON API.
       if (args.includes('--check')) process.exitCode = result.admitted ? 0 : 76;
     }
+    return result;
   } catch (error) {
     process.stderr.write(`[preferred-execution] worker disk observation unavailable: ${error.message}\n`);
     process.exitCode = 76;
+    return { observationUnavailable: error.message };
   }
 }
 

@@ -19,7 +19,7 @@ test('scheduled maintenance applies tool-cache retention even when disk maintena
 
   const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', sourceRuntime, maintenance], {
     cwd: root,
-    env: { ...process.env, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+    env: { ...process.env, HOME: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
       HAPPIER_STACK_STORAGE_DIR: path('stacks'), HAPPIER_HOME_DIR: path('cli'), TMPDIR: root },
     encoding: 'utf8',
   });
@@ -27,6 +27,25 @@ test('scheduled maintenance applies tool-cache retention even when disk maintena
   assert.equal(result.status, 76, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).typechecks.removed, [expiredResult]);
   await assert.rejects(lstat(expiredResult), { code: 'ENOENT' });
+});
+
+test('scheduled maintenance records reclaimed bytes and a visible failure; a stopped timer shows stale', async t => {
+  const { root, path } = await createTempFixture(t);
+  const env = { ...process.env, HOME: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+    HAPPIER_STACK_STORAGE_DIR: path('stacks'), HAPPIER_HOME_DIR: path('cli'), TMPDIR: root };
+  const { readWorkerMaintenanceStatus } = await import('./worker_maintenance_record.mjs');
+  assert.equal(readWorkerMaintenanceStatus({ env }).state, 'never');
+
+  const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', sourceRuntime, maintenance], { cwd: root, env, encoding: 'utf8' });
+  assert.notEqual(result.status, 0, 'an incomplete run fails its unit');
+
+  const status = readWorkerMaintenanceStatus({ env });
+  assert.equal(status.state, 'failed');
+  assert.ok(status.failures.some(failure => failure.startsWith('disk: ') && failure.includes('worker cache owner unavailable')), JSON.stringify(status.failures));
+  assert.ok(Number.isSafeInteger(status.reclaimedBytes.typechecks), JSON.stringify(status.reclaimedBytes));
+  // Two missed daily runs outrank the last failure.
+  const later = Date.parse(status.finishedAt) + 3 * 24 * 60 * 60 * 1000;
+  assert.equal(readWorkerMaintenanceStatus({ env, now: later }).state, 'stale');
 });
 
 test('scheduled controller maintenance retires only inactive old evidence and preserves custody', {
@@ -155,7 +174,7 @@ test('scheduled controller maintenance retires only inactive old evidence and pr
 
   const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', sourceRuntime, maintenance], {
     cwd: root,
-    env: { ...process.env, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+    env: { ...process.env, HOME: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
       HAPPIER_STACK_STORAGE_DIR: path('stacks'), HAPPIER_HOME_DIR: path('cli'), TMPDIR: root },
     encoding: 'utf8',
   });

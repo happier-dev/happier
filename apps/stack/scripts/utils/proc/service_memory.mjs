@@ -241,7 +241,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
             disk = { state: 'observed', ...await inspectWorkerDiskBudget({ repoDir: process.cwd(), cacheBaseDir: process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR }) };
           } catch (error) { disk = { state: 'unavailable', error: error.message }; }
         }
-        process.stdout.write(JSON.stringify({ state: 'observed', ...sample, ...(disk ? { disk } : {}) }) + '\n');
+        let maintenance;
+        try {
+          const { readWorkerMaintenanceStatus } = await import('../dev_targets/worker_maintenance_record.mjs');
+          maintenance = readWorkerMaintenanceStatus();
+        } catch (error) { maintenance = { state: 'unavailable', error: error.message }; }
+        process.stdout.write(JSON.stringify({ state: 'observed', ...sample, ...(disk ? { disk } : {}), maintenance }) + '\n');
       }
     }
   } else {
