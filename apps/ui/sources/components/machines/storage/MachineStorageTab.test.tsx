@@ -272,9 +272,10 @@ describe('MachineStorageTab', () => {
     });
 
     it.each([
-        { inventory: 'available', unavailable: false },
-        { inventory: 'unavailable', unavailable: true },
-    ])('sets Never for writable native history when inventory is $inventory', async ({ unavailable }) => {
+        { inventory: 'available', unavailable: false, sizing: false },
+        { inventory: 'unavailable', unavailable: true, sizing: false },
+        { inventory: 'unavailable during first sizing', unavailable: true, sizing: true },
+    ])('sets Never for writable native history when inventory is $inventory', async ({ unavailable, sizing }) => {
         const claude = { agentId: 'claude', sourceKey: 'native' };
         const opencode = { agentId: 'opencode', sourceKey: 'native' };
         const status: LocalHistoryStatusResultV1 = {
@@ -294,7 +295,10 @@ describe('MachineStorageTab', () => {
             leavesAtMs: null, kept: false, ref: null, item: null, externalSource: { kind: 'opencodeServer' },
         };
         const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                return { ...SUMMARY, agentSessionsAvailable: true,
+                    ...(sizing ? { measurement: { status: 'measuring', hasMeasured: false } } : {}) };
+            }
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) {
                 if (unavailable) throw new RpcError('Inventory unavailable', 'agent_unavailable');
@@ -304,6 +308,11 @@ describe('MachineStorageTab', () => {
                 return { currentDays: 36500, never: true };
             }
         });
+        if (sizing) {
+            await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([rpc]) =>
+                rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH && rpc.payload?.sinceRevision === SUMMARY.revision)).toBe(true));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'), { timeout: 1000 });
+        }
         const inventoryLabel = unavailable ? t('machineStorage.localHistory.failed') : 'Native OpenCode log';
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(inventoryLabel));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'));

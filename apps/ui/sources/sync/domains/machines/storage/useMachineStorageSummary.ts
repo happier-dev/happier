@@ -10,6 +10,8 @@ import { useMachineResourceLiveDemand } from '../resources/useMachineResourceLiv
 export type MachineStorageSummaryHookResult = MachineStorageState & Readonly<{
     enabled: boolean;
     offline: boolean;
+    agentSessionsAvailable: boolean | null;
+    itemsRevision: number | null;
     retry: () => void;
     sizeAgain: () => Promise<MachineStorageState>;
 }>;
@@ -44,6 +46,8 @@ export function useMachineStorageSummary(input: MachineStorageHookInput): Machin
     const storedStatus = useMachineStorageSelection(key, selectStorageStatus);
     const storedSummary = useMachineStorageSelection(key, selectStorageSummary);
     const storedFailure = useMachineStorageSelection(key, selectStorageFailure);
+    const agentSessionsAvailable = storedSummary === null ? null : storedSummary.agentSessionsAvailable === true;
+    const itemsRevision = storedSummary?.itemsRevision ?? storedSummary?.revision ?? null;
     const measurement = storedSummary?.measurement;
     // Retain the raw progress cursor in the store so its ordinary watch stays
     // subscribed, while presentation never mistakes a cold result for zero.
@@ -65,5 +69,6 @@ export function useMachineStorageSummary(input: MachineStorageHookInput): Machin
         else machineStorageStore.retry(key);
     }, [key, measurement?.status]);
     const sizeAgain = React.useCallback(() => machineStorageStore.sizeAgain(key), [key]);
-    return React.useMemo(() => ({ status, summary, failure, enabled, offline, retry, sizeAgain }), [status, summary, failure, enabled, offline, retry, sizeAgain]);
+    return React.useMemo(() => ({ status, summary, failure, enabled, offline, agentSessionsAvailable, itemsRevision, retry, sizeAgain }),
+        [status, summary, failure, enabled, offline, agentSessionsAvailable, itemsRevision, retry, sizeAgain]);
 }
