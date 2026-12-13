@@ -18,6 +18,7 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
@@ -87,6 +88,12 @@ export const DeploymentServingReceipt = React.memo(
         attention: React.ReactNode;
         actions: React.ReactNode;
       }> | null;
+      /**
+       * Serving on a Machine with no address yet (f-e15): the card says where it answers and offers Add address. One
+       * presentation for the deploy result and the Environment Overview (UI-FIDELITY-R3 R3-9). Ignored when `address`
+       * is set.
+       */
+      noAddress?: Readonly<{ machine: string; onAddAddress: () => void; testIDPrefix: string }> | null;
       /** Secondary pending custom address row (f-e16 DNS pending: second URL box + CNAME hint + Check again). */
       pendingAddress?: Readonly<{
         text: string;
@@ -114,6 +121,22 @@ export const DeploymentServingReceipt = React.memo(
     const { theme } = useUnistyles();
     const { receipt } = props;
     const run = props.run ?? null;
+    const noAddress = props.noAddress ?? null;
+    const address: typeof props.address = props.address ?? (noAddress ? {
+      text: t('newApp.deploy.liveNoAddress', { machine: noAddress.machine }),
+      muted: true,
+      attention: null,
+      actions: (
+        <RoundButton
+          testID={`${noAddress.testIDPrefix}.addAddress`}
+          size="small"
+          display="secondary"
+          title={t('newApp.deploy.liveAddAddress')}
+          leading={<Icon name="globe" size={14} color={theme.colors.text.secondary} />}
+          onPress={noAddress.onAddAddress}
+        />
+      ),
+    } : null);
     const timing = resolveInPlaceMorphTiming(useReducedMotionPreference());
     // Only a change of state moves anything: what the card shows at its first paint simply shows.
     const phase = run ? run.kind : 'serving';
@@ -132,39 +155,39 @@ export const DeploymentServingReceipt = React.memo(
     const hasLog = (receipt?.facts.logs.length ?? 0) > 0;
     const disclosure = built?.railpack ? undefined : props.logDisclosure;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
-    const runLeads = run !== null && !props.address;
+    const runLeads = run !== null && !address;
     if (framed && !run) {
       return (
         <View
           style={styles.framedServing}
           testID="project-deployments.environment.serving.card"
         >
-          {props.address ? (
+          {address ? (
             <View style={styles.framedAddressBox}>
               <View style={styles.framedAddressRow}>
                 <View style={styles.addressLeading}>
-                  {props.address.leading ?? <StatusDot color={theme.colors.state.success.foreground} size={6} />}
+                  {address.leading ?? <StatusDot color={theme.colors.state.success.foreground} size={6} />}
                 </View>
                 <Text
-                  variant={props.address.muted ? 'body' : 'label'}
-                  style={[props.address.muted ? styles.secondary : styles.primary, styles.framedAddressText]}
+                  variant={address.muted ? 'body' : 'label'}
+                  style={[address.muted ? styles.secondary : styles.primary, styles.framedAddressText]}
                   numberOfLines={1}
                   testID="project-deployments.environment.live"
                 >
-                  {props.address.text}
+                  {address.text}
                 </Text>
-                {props.address.statusNote ? (
+                {address.statusNote ? (
                   <Text
                     variant="meta"
                     style={styles.addressStatusNote}
                     testID="project-deployments.environment.live.statusNote"
                   >
-                    {props.address.statusNote}
+                    {address.statusNote}
                   </Text>
                 ) : null}
-                {props.address.actions}
+                {address.actions}
               </View>
-              {props.address.attention}
+              {address.attention}
             </View>
           ) : null}
           {props.pendingAddress ? (
@@ -233,7 +256,7 @@ export const DeploymentServingReceipt = React.memo(
           <View style={styles.top}>
             {/* What leads the card changes in place with one cross-fade: the deploy while it is the news, then the
                 address it went live at (lab siaR3 Q8: the address takes the title). */}
-            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `serving:${props.address?.text ?? ''}`}
+            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `serving:${address?.text ?? ''}`}
               durationMs={motionTokens.durationMs.base} style={styles.topText}>
               {runLeads ? <RunTitle run={run} variant="heading" /> : (
                 <>
@@ -242,26 +265,26 @@ export const DeploymentServingReceipt = React.memo(
                       ? t('projects.deployments.overviewStatus.stillServing')
                       : t('projects.deployments.servingNow')}
                   </Text>
-                  {props.address ? (
+                  {address ? (
                     <>
-                      {props.address.leading || props.address.statusNote || props.address.muted ? (
+                      {address.leading || address.statusNote || address.muted ? (
                         <View style={styles.addressRow}>
-                          {props.address.leading ? <View style={styles.addressLeading}>{props.address.leading}</View> : null}
+                          {address.leading ? <View style={styles.addressLeading}>{address.leading}</View> : null}
                           <Text
-                            variant={props.address.muted ? 'body' : 'heading'}
-                            style={[props.address.muted ? styles.secondary : styles.primary, styles.addressRowText]}
+                            variant={address.muted ? 'body' : 'heading'}
+                            style={[address.muted ? styles.secondary : styles.primary, styles.addressRowText]}
                             numberOfLines={1}
                             testID="project-deployments.environment.live"
                           >
-                            {props.address.text}
+                            {address.text}
                           </Text>
-                          {props.address.statusNote ? (
+                          {address.statusNote ? (
                             <Text
                               variant="meta"
                               style={styles.addressStatusNote}
                               testID="project-deployments.environment.live.statusNote"
                             >
-                              {props.address.statusNote}
+                              {address.statusNote}
                             </Text>
                           ) : null}
                         </View>
@@ -271,22 +294,22 @@ export const DeploymentServingReceipt = React.memo(
                           numberOfLines={1}
                           testID="project-deployments.environment.live"
                         >
-                          {props.address.text}
+                          {address.text}
                         </Text>
                       )}
                       {/* When it went live is the Deployed cell's; the address line adds only what needs the person. */}
-                      {props.address.attention}
+                      {address.attention}
                     </>
                   ) : null}
                 </>
               )}
             </WordCrossFade>
             {runLeads && !props.phone ? <RunActions run={run} /> : null}
-            {props.address && !props.phone ? props.address.actions : null}
+            {address && !props.phone ? address.actions : null}
           </View>
         )}
-        {props.address && props.phone ? (
-          <View style={styles.phoneActions}>{props.address.actions}</View>
+        {address && props.phone ? (
+          <View style={styles.phoneActions}>{address.actions}</View>
         ) : !omitRunHeader && runLeads && props.phone && hasRunActions(run) ? (
           <View style={styles.phoneActions}><RunActions run={run} /></View>
         ) : null}
@@ -363,7 +386,7 @@ export const DeploymentServingReceipt = React.memo(
               onPress={props.onOpenReceipt}
               // Without an address (a database) the facts are what serves: they follow the label directly, never a rule
               // under an empty heading (PAGE-ACCEPT-176 R3-D9).
-              style={props.address ? styles.part : styles.firstPart}
+              style={address ? styles.part : styles.firstPart}
             >
               <HappierFactStrip
                 testID="project-deployments.environment.serving.cells"

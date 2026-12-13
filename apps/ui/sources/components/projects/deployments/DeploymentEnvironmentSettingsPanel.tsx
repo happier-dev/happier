@@ -743,7 +743,10 @@ function ChecksRows(props: SectionProps) {
         const failing = reportable.filter(service => service.observedAt !== null
           && (service.state === 'down' || service.state === 'degraded'));
         const checkCount = passing.length + failing.length;
-        const summary = failing.length > 0
+        // No service on this Machine has a check: there is no first check to wait for, so the row names the Machine
+        // where checks are set up and nothing else (UI-FIDELITY-R3 R3-10).
+        const summary = reportable.length === 0 && !backingUp ? null
+          : failing.length > 0
           ? t('projects.deployments.checksFailing', { names: failing.map(service => service.name ?? service.serviceId).join(', ') })
           : backingUp ? t('projects.deployments.checksBackingUp')
           : member.status === 'ready' && passing.length > 0 && reportable.length === passing.length
@@ -756,7 +759,8 @@ function ChecksRows(props: SectionProps) {
             title={checkCount > 0
               ? t('projects.deployments.checksServices', { count: checkCount })
               : t('projects.deployments.checksNoServices')}
-            subtitle={t('projects.deployments.checksOnMachine', { summary, machine: props.machineName(member.machineId) })}
+            subtitle={summary === null ? props.machineName(member.machineId)
+              : t('projects.deployments.checksOnMachine', { summary, machine: props.machineName(member.machineId) })}
             // The checks are the Machine's own services (lab r7 `Health checks` →): they are set up there.
             {...(props.onOpenMachineServices
               ? { showChevron: true, onPress: () => props.onOpenMachineServices!(member.machineId) }

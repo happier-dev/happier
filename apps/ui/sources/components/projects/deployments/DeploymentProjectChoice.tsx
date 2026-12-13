@@ -4,6 +4,11 @@ import type { DeploymentNewProjectV1 } from '@happier-dev/protocol/deployments/s
 import { useProjectSource, useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
+import { HappierField, HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
@@ -85,6 +90,13 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
   testIDPrefix: string;
   description: string;
   newProjectHint: string;
+  /**
+   * `flow`: a flow sheet's stacked fields (Deploy an app's Setup), never a titled section with a label-left row
+   * (UI-FIDELITY-R3 R3-1). Project and a new Project's name pair; its owner follows.
+   */
+  presentation?: 'item' | 'flow';
+  /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6). */
+  disabled?: boolean;
 }>) {
   const { model, testIDPrefix } = props;
   const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
@@ -103,6 +115,9 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
       .map((row): DropdownMenuItem => ({ id: `team:${row.team.id}`, title: row.team.name, checked: model.ownerId === `team:${row.team.id}` })),
   ], [model.ownerId, model.serverId, model.teams]);
   const selectedId = model.newProject ? DEPLOYMENT_NEW_PROJECT_CHOICE_ID : model.sourceId ?? '';
+  if (props.presentation === 'flow') return <DeploymentProjectChoiceFields model={model} testIDPrefix={testIDPrefix}
+    projectItems={projectItems} ownerItems={ownerItems} selectedId={selectedId} offerOwner={teamsFeatureEnabled || ownerItems.length > 1}
+    disabled={props.disabled === true} />;
   if (model.fixed) return (
     <ItemGroup testID={`${testIDPrefix}.group`}>
       <Item testID={testIDPrefix} mode="info" title={t('capabilities.store.appPage.projectTitle')}
@@ -165,4 +180,56 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
       ) : null}
     </ItemGroup>
   );
+}
+
+function DeploymentProjectChoiceFields(props: Readonly<{
+  model: DeploymentProjectChoiceModel;
+  testIDPrefix: string;
+  projectItems: readonly DropdownMenuItem[];
+  ownerItems: readonly DropdownMenuItem[];
+  selectedId: string;
+  offerOwner: boolean;
+  disabled: boolean;
+}>) {
+  const { model, testIDPrefix } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+  const label = t('capabilities.store.appPage.projectTitle');
+  if (model.fixed) return (
+    <HappierField testID={testIDPrefix} label={label} theme={pluginTheme}>
+      <Text variant="body" numberOfLines={1}>{model.fixedProject?.name ?? model.missing ?? ''}</Text>
+    </HappierField>
+  );
+  const chosen = props.projectItems.find(item => item.id === props.selectedId) ?? null;
+  const project = (
+    <FlowSelectField key="project" testID={testIDPrefix} label={label} items={props.projectItems} selectedId={props.selectedId}
+      search={props.projectItems.length > SEARCH_FROM} disabled={props.disabled}
+      value={chosen?.title ?? (model.sources.status === 'loading' && model.sources.rows.length === 0
+        ? t('capabilities.store.appPage.projectsLoading') : t('capabilities.store.appPage.projectPlaceholder'))}
+      prompt={chosen === null}
+      onSelect={(id) => {
+        if (id === DEPLOYMENT_NEW_PROJECT_CHOICE_ID) { model.setNewProject(true); model.setSourceId(null); }
+        else { model.setNewProject(false); model.setSourceId(id); }
+      }} />
+  );
+  const owner = model.newProject && props.offerOwner ? (
+    <FlowSelectField testID={`${testIDPrefix}.owner`} label={t('capabilities.store.appPage.projectOwnerLabel')}
+      items={props.ownerItems} selectedId={model.ownerId} disabled={props.disabled}
+      value={props.ownerItems.find(item => item.id === model.ownerId)?.title ?? t('capabilities.store.appPage.projectOwnerYou')}
+      onOpen={model.demandTeams} onSelect={model.setOwnerId} />
+  ) : null;
+  if (!model.newProject) return project;
+  return <>
+    <HappierFieldRow testID={`${testIDPrefix}.pair`} stack="narrow">
+      {[project, (
+        <HappierField key="name" testID={`${testIDPrefix}.newNameField`} label={t('capabilities.store.appPage.projectNameLabel')}
+          disabled={props.disabled} theme={pluginTheme}>
+          <FieldTextInput testID={`${testIDPrefix}.newName`} value={model.newProjectName} onChangeText={model.setNewProjectName}
+            editable={!props.disabled}
+            accessibilityLabel={t('capabilities.store.appPage.projectNameLabel')} />
+        </HappierField>
+      )]}
+    </HappierFieldRow>
+    {owner}
+  </>;
 }

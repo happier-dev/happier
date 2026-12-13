@@ -903,7 +903,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
     // A press that cannot happen yet is never named as the next step (R6 D7): the field that holds it says why.
     deployStep === 'configure' && deployFrame && !deployFrame.created
-      ? deployFrame.primary.disabled ? null : t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
+      ? deployFrame.primary.disabled ? null
+        // A Machine's own review (services, risks, ports) can only be read once the Environment exists, so the press
+        // saves it first and asks before anything runs; it never claims nothing changes (UI-FIDELITY-R3 R3-6).
+        : deployFrame.runsOn?.kind === 'machine' ? t('newApp.deploy.savesThenAsks', { action: deployFrame.primary.title })
+        : t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
     making ? t('newApp.keepsGoing') :
     // Step B footer note matches lab f-b1 at both wide and phone widths ("Nothing is created yet").
     step === 'start'
@@ -1128,7 +1132,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const heroDescription = deployStep === 'configure' ? (deployFrame?.runsOn?.lead ?? '') : [description, repositoryProject].filter(Boolean).join(' ');
     // After the press the deploy card is the step and says it serves, once ("Serving now"); the band keeps the dialog's
     // title and the folded route line under it says what went where, so nothing repeats it (R5 owner note).
-    const bandTitle = t('newApp.title');
+    // Once it serves, the sheet's title is the result ("storefront is live", lab f-e15; UI-FIDELITY-R3 R3-7); while it runs,
+    // the card already says it deploys.
+    const bandTitle = deployFrame?.handoff?.phase === 'live' && name ? t('newApp.deploy.liveTitle', { name }) : t('newApp.title');
     body = (
       <View testID="newApp.deploy">
         {header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}

@@ -1586,6 +1586,12 @@ export const DeploymentEnvironmentDetail = React.memo(
                         attention: liveAddress?.attention ? <DomainStateLine state={liveAddress.attention} route={null} /> : null,
                         actions: liveActions(liveUrl),
                       } : null}
+                      // Serving on its Machine with no address: the same line and Add address the deploy result shows.
+                      noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
+                        machine: machineLabel,
+                        onAddAddress: () => openTab('domains'),
+                        testIDPrefix: 'project-deployments.environment.serving',
+                      } : null}
                       byYou={activeReceipt ? deploymentActorIsViewer(activeReceipt.facts.actor, props.accountId) : false}
                       phone={props.phone}
                       run={cardRun}

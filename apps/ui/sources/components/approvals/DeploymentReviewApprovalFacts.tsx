@@ -4,7 +4,8 @@ import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE
 import { DeploymentPreviewProvenanceV1Schema } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
-import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, joinHappierFacts, type HappierDecisionBlockItem } from '@happier-dev/plugin-ui/presentation';
+import { Icon } from '@/components/ui/icons/Icon';
 import { areDeploymentSourceLabelsEqualV1, DeploymentApprovalReviewV1Schema, DeploymentRemovalApprovalReviewV1Schema, type DeploymentRemovalReviewV1, type DeploymentApprovalReviewV1, type DeploymentFolderReviewRevisionV1, type DeploymentPlatformCreateReviewV1, type DeploymentMachineReviewV1, type DeploymentReviewRevisionV1, type DeploymentReviewRiskKindV1, type DeploymentReviewServiceV1, type DeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isLiteralLoopbackHostname} from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -657,6 +658,40 @@ function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | n
       ]}
     />
   );
+}
+
+type ReviewGlyph = 'shield' | 'globe' | 'hard-drives' | 'cube';
+const reviewGlyph = (name: ReviewGlyph): HappierDecisionBlockItem['glyph'] =>
+  (ink) => <Icon name={name} size={ink.size} color={ink.color} />;
+
+/**
+ * A Machine's inspected review as the items of an in-place ask (lab f-d12 "Deploy with these?"): what needs the person's
+ * OK first, in the warning ink (the same points `MachineRisks` says), then each service that starts with its copies,
+ * ports and missing health check. The full record stays one press away under Technical details.
+ */
+export function describeDeploymentMachineReviewItems(approval: DeploymentReviewApproval): readonly HappierDecisionBlockItem[] {
+  const machines = readMachines(approval.review);
+  return machines.flatMap(({ id, review }, index) => {
+    const key = id ?? String(index);
+    const risks = RISK_KINDS.flatMap((kind): HappierDecisionBlockItem[] => {
+      const services = [...new Set(review.risks.filter(risk => risk.kind === kind).map(risk => risk.service))];
+      if (services.length === 0 && !(kind === 'inspection_unknown' && review.inspection === 'unknown')) return [];
+      const what = t(`projects.deployments.review.risk.${kind}`);
+      return [{ id: `${key}.risk.${kind}`, tone: 'warning', glyph: reviewGlyph(kind === 'non_loopback_publish' ? 'globe' : 'shield'),
+        title: services.length > 0 ? joinHappierFacts(services.join(', '), what) : what }];
+    });
+    const storage = (review.storage?.warnings ?? []).map((warning, warningIndex): HappierDecisionBlockItem => ({
+      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'),
+      title: warning.kind === 'writable_source'
+        ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
+        : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
+    }));
+    const services = review.services.map((service): HappierDecisionBlockItem => {
+      const detail = describeService(service);
+      return { id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'), title: service.name, ...(detail ? { detail } : {}) };
+    });
+    return [...risks, ...storage, ...services];
+  });
 }
 
 /**

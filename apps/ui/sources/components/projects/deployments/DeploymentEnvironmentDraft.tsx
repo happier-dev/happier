@@ -16,6 +16,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { DeploymentCreationReviewFacts, type DeploymentCreationReviewPlan } from '@/components/approvals/ApprovalReviewFacts';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
+import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval } from '@/components/approvals/DeploymentReviewApprovalFacts';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { DeploymentPartialProgress } from './DeploymentPartialProgress';
@@ -27,6 +28,7 @@ import type { DeploymentEnvironmentCopyChoicesV1 } from '@happier-dev/protocol/d
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { randomUUID } from '@/platform/randomUUID';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
@@ -79,6 +81,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -101,6 +104,7 @@ import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
 import { findWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
+import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -259,8 +263,17 @@ function shortImagePin(pin: string): string {
   return pin.replace(/sha256:([0-9a-f]{12})[0-9a-f]{20,}/u, 'sha256:$1…');
 }
 
+/** Whether the Project's loaded Environments already hold a production one (read from what the page loaded, no request). */
+function projectHasProductionEnvironment(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string): boolean {
+  return readLoadedProjectEnvironmentCollection(lifetime, projectSourceId)?.items.some(({ environment }) =>
+    environment.projectSourceId === projectSourceId && environment.deletedAtMs === undefined
+    && environment.purpose === 'standard' && environment.protection === 'production') ?? false;
+}
+
 function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly<{
   platform: string | null; account: string | null; branch: string | null; machineName: (machineId: string) => string;
+  /** The Machine it runs on, for a Machine review's lead ("What starts on vps-ams, and what needs your OK", f-d11). */
+  machine: string | null;
 }>): Readonly<{ title: string; reason: string | null }> {
   const named = facts.flatMap((fact): string[] => {
     switch (fact.kind) {
@@ -277,7 +290,8 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
       }
       case 'productionBranch': return [context.branch ? t('newApp.deploy.askBranch', { branch: context.branch })
         : t('newApp.deploy.askBranchUnconfirmed')];
-      case 'machineReview': return [t('newApp.deploy.askMachineReview')];
+      case 'machineReview': return [context.machine ? t('newApp.deploy.askMachineLead', { machine: context.machine })
+        : t('newApp.deploy.askMachineReview')];
       case 'providerNotice': case 'other': return [];
     }
   });
@@ -422,10 +436,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       [allMachines],
     );
     const stepped = props.steps !== undefined;
-    // A stepped draft starts named and marked as production (journey-deploy cfgx); both stay one press away.
+    // A stepped draft starts named and marked as production (journey-deploy cfgx); both stay one press away. A Project
+    // that already has a production Environment gets a second, non-production one by default (UI-FIDELITY-R3 R3-16).
     const [name, setName] = React.useState(() => props.copyFrom
       ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
-      : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
+      : !stepped ? ''
+      : sourceId && projectHasProductionEnvironment(props.lifetime ?? null, sourceId)
+        ? t('newApp.deploy.secondEnvironmentName') : t('newApp.deploy.defaultEnvironmentName'));
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>(props.initialStep ?? 'where');
     const [nameConflict, setNameConflict] = React.useState<Readonly<{
       environment: WizardEnvironmentMatch['environment'];
@@ -437,7 +454,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // When Deploy's carried review must ask (R7 #2): every fact Setup did not show, named in one line (SEC-BATCH-7 L1/L2);
     // Use <Environment> asks because that Environment's own settings were never on Setup.
     const [deployAsk, setDeployAsk] = React.useState<Readonly<{ facts: readonly DeployReviewFact[]; existing: boolean;
-      environmentId: string }> | null>(null);
+      environmentId: string; revision?: number }> | null>(null);
     const [deployAskOpen, setDeployAskOpen] = React.useState(false);
     // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
     const [placeStop, setPlaceStop] = React.useState<string | null>(null);
@@ -539,6 +556,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const reviewingCheckout = isProjectWorkspaceSyncOpenActionV1(stepReview?.actionId);
     // After Create, Deploy's own review: the environment exists, so the press now only deploys.
     const reviewingDeploy = stepReview?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+    // Once the press saved the Environment and its deploy asks, Setup reads back what was saved: the ask answers it,
+    // and nothing on Setup can change what is about to run (UI-FIDELITY-R3 R3-6 ruling).
+    const setupReadOnly = stepped && reviewingDeploy;
     // Stepped fresh Compose pre-publishes its contentArtifactId in mode: 'preview', so the committed confirmation's
     // preview omits deploymentReview. Carry the preview's review into the confirmation so creation facts and live
     // port/container_name collision checks stay intact.
@@ -1000,6 +1020,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ...(preparedProviderAccountId ? { providerAccountId: preparedProviderAccountId } : {}),
               },
             } : {}) };
+          const createdProjectSourceId = createdEnvironment.projectSourceId;
+          const createdRevision = createdEnvironment.revision;
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy,
             resolveSource: () => resolvedPastedSource ? Promise.resolve(resolvedPastedSource) : resolveSource(),
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
@@ -1013,9 +1035,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               const facts = readDeployReviewNews({ actionId, input, preview }, { ...setupFacts,
                 ...(reviewedProviderNotice ? { renderedProviderNotice: reviewedProviderNotice } : {}) });
               if (facts.length === 0) return Promise.resolve(true);
-              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId });
-              // A Machine's inspected review (services, risks, ports) is what the press answers: it stands open.
-              setDeployAskOpen(facts.some(fact => fact.kind === 'machineReview'));
+              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId, revision: createdRevision });
+              // A Machine's inspected review (services, risks, ports) stands as the ask's items; its full record and the
+              // other asks' facts wait behind Technical details (lab f-d12).
+              setDeployAskOpen(false);
               return confirmFromPress(request);
             },
             onDispatch: () => {
@@ -1310,6 +1333,21 @@ export const DeploymentEnvironmentDraft = React.memo(
       else if (stepReview) answerStepConfirmation(false);
       else setPrepared(null);
     });
+    // The press saved this Environment on a Machine before its review asked: Discard deletes it through the Environment's
+    // own delete Action, so a person who backs out is not left with it (UI-FIDELITY-R3 R3-6 ruling). Back only declines.
+    const discardable = stepped && reviewingDeploy && deployAsk !== null && !deployAsk.existing && !onPlatform
+      && deployAsk.revision !== undefined;
+    const discardTitle = discardable ? t('newApp.deploy.askDiscard', { name: name.trim() }) : null;
+    const discardSaved = useEventCallback(async () => {
+      const ask = deployAsk;
+      if (!discardable || !ask || ask.revision === undefined || !actions) return;
+      answerStepConfirmation(false);
+      const result = await actions.deleteEnvironment({ environmentId: ask.environmentId, expectedRevision: ask.revision,
+        requestKey: randomUUID(), teardownDeploymentIds: [] }, { confirmed: true })
+        .catch((error: unknown) => readDeploymentActionError(error));
+      // Deleted, nothing the declined deploy left (its refusal naming the saved Environment) still stands.
+      setRefusal(!('ok' in result) ? result : result.ok ? null : readDeploymentActionResult(result, 'refused'));
+    });
     const toWhere = useEventCallback(() => {
       if (createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
       if (checkoutLocation.request) { checkoutLocation.answer(null); return; }
@@ -1380,14 +1418,31 @@ export const DeploymentEnvironmentDraft = React.memo(
         account: onPlatform ? platformAccountDisplayName ?? platformAccountRef?.accountId ?? null : null,
         branch: branch ?? null,
         machineName,
+        machine: onPlatform ? null : runsOnTitle,
       }) : null;
-    const footerStatus = deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
+    // A Machine review asks with its own items (risks, then services, f-d12), read from the carried review itself.
+    const askMachineItems = React.useMemo(() => {
+      if (!reviewingDeploy || !stepReview || !deployAsk?.facts.some(fact => fact.kind === 'machineReview')) return null;
+      const approval = readDeploymentReviewApproval(stepReview);
+      const items = approval ? describeDeploymentMachineReviewItems(approval) : [];
+      return items.length > 0 ? items : null;
+    }, [reviewingDeploy, stepReview, deployAsk]);
+    // The Environment is saved before a Machine can say what it runs (R3-6): the ask says so once, under its items.
+    const askSavedNote = askMachineItems && !deployAsk?.existing ? t('newApp.deploy.askSaved', { name: name.trim() }) : null;
+    // A Machine review's ask stands whole in the sheet (lead, items, saved note): the footer repeats none of it (R3-5).
+    const footerStatus = askMachineItems ? null
+      : deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
       : draftStep !== 'configure' ? null
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
         t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name })].join(' · ')
       : placeStop;
-    const setupHeading = platformSetup?.heading ?? (railpack ? t('newApp.deploy.setupTitleRailpack') : null);
-    const setupLead = railpack ? t('newApp.deploy.setupLeadRailpack') : null;
+    // Setup asks its question with a lead under it (lab f-d1, f-d11): Railpack builds, a Machine runs Compose or an image
+    // as it is (UI-FIDELITY-R3 R3-3). A platform names its own question, or the step names what it makes.
+    const runsAsItIs = !onPlatform && !railpack && (definitionKind === 'compose' || definitionKind === 'image' || hasCatalogApp);
+    const setupHeading = platformSetup?.heading ?? (railpack ? t('newApp.deploy.setupTitleRailpack')
+      : runsAsItIs ? t('newApp.deploy.setupTitleRun') : null);
+    const setupLead = railpack ? t('newApp.deploy.setupLeadRailpack')
+      : runsAsItIs ? definitionKind === 'image' ? t('newApp.deploy.setupLeadImage') : t('newApp.deploy.setupLeadCompose') : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
       runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}),
@@ -1409,10 +1464,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       // primary itself (R6 D13), so it is not said twice.
       // While Deploy's review asks in place, the ask is the step: its press and Back answer it, nothing beside them.
       secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
-        testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
+        testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
+        : discardTitle ? { title: discardTitle,
+          testID: 'project-deployments.draft.deployAsk.discard', press: () => { void discardSaved(); } } : null,
       press: pressStep, back: backStep, toWhere,
     }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
-      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview]);
+      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview,
+      discardTitle, discardSaved]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
@@ -1630,15 +1688,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     const projectChoiceGroups = props.projectChoice ? <DeploymentProjectChoiceGroups model={props.projectChoice}
             testIDPrefix="project-deployments.draft.project"
             description={t('capabilities.store.appPage.projectDescription')}
-            newProjectHint={t('capabilities.store.appPage.projectNewHint')} /> : null;
-    const retentionChoice = onPlatform ? null : (
+            newProjectHint={t('capabilities.store.appPage.projectNewHint')}
+            presentation={stepped ? 'flow' : 'item'} disabled={setupReadOnly} /> : null;
+    // Stepped Setup pairs the choice with Production in its place section; the full draft gives it its own row.
+    const retentionChoice = onPlatform || stepped ? null : (
               <DeploymentRetentionChoice
                 testID="project-deployments.draft.retention"
                 serverId={props.lifetime?.scope.serverId ?? null}
                 machineId={chosen?.id ?? null}
                 value={retention}
                 onChange={setRetention}
-                presentation={stepped ? 'flow' : 'item'}
               />
             );
     const noMachine = machines.length === 0 && machineId === null;
@@ -1686,6 +1745,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {...(onPlatform ? { subtitle: t('projects.deployments.platformLink.deploysFromBody') }
           : soleTarget?.subtitle ? { subtitle: soleTarget.subtitle } : {})}
         awayMachinesChoosable={!stepped}
+        disabled={setupReadOnly}
         presentation={stepped ? 'flow' : 'field'}
         onSelectMachine={(machine) => setMachineId(machine.id)}
       />
@@ -1713,7 +1773,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             {controllerField}
             {/* Stepped, how long it keeps running is one of More settings (journey-deploy cfgM). */}
             {stepped ? null : machineAwayNotice}
-            {stepped ? null : retentionChoice}
+            {retentionChoice}
           </ItemGroup>
           {/* On the page column like every other section, not across the whole pane (PAGE-ACCEPT-176 round 14). */}
           {/* Only for a platform that is chosen: a refusal of an option the page doesn't draw is a stray line (R11-D7). */}
@@ -1900,24 +1960,25 @@ export const DeploymentEnvironmentDraft = React.memo(
                 accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imageName"
                   accessibilityLabel={t('managedMachines.config.image')} value={imageName}
-                  onChangeText={setImageName} monospace autoCapitalize="none" autoComplete="off" />}
+                  onChangeText={setImageName} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
               />
               <Item title={t('projects.deployments.domainFieldPort')} subtitle={t('newApp.deploy.imagePortDescription')}
                 accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imagePort"
                   accessibilityLabel={t('projects.deployments.domainFieldPort')} value={imagePort}
-                  onChangeText={setImagePort} monospace autoCapitalize="none" autoComplete="off" />}
+                  onChangeText={setImagePort} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
               />
             </> : definitionKind === 'folder' ? <>
               {/* The folder is a destination on the chosen Machine: its value and a chevron, its browser one press away. */}
               <Item testID="project-deployments.draft.folder" title={t('newApp.deploy.folder')}
                 detail={folderPath !== null ? folderLabel(folderPath) : t('newApp.deploy.folderChoose')}
-                disabled={chosen === null} onPress={() => { void pickFolder(); }} />
+                disabled={chosen === null || setupReadOnly} onPress={() => { void pickFolder(); }} />
               <FieldValueItem
                 testID="project-deployments.draft.compose"
                 title={t('projects.deployments.composeFile')}
                 value={composePath}
                 placeholder={DEFAULT_COMPOSE_PATH}
+                disabled={setupReadOnly}
                 monospace
                 autoCapitalize="none"
                 autoComplete="off"
@@ -1928,15 +1989,16 @@ export const DeploymentEnvironmentDraft = React.memo(
               />
               <Item title={t('newApp.deploy.folderEnvFiles')}
                 subtitle={t(folderEnvFiles ? 'newApp.deploy.folderEnvFilesOn' : 'newApp.deploy.folderEnvFilesOff')}
-                rightElement={<Switch testID="project-deployments.draft.folderEnvFiles" value={folderEnvFiles} onValueChange={setFolderEnvFiles} />}
-                onPress={() => setFolderEnvFiles(current => !current)} showChevron={false} />
+                rightElement={<Switch testID="project-deployments.draft.folderEnvFiles" value={folderEnvFiles} disabled={setupReadOnly}
+                  onValueChange={setFolderEnvFiles} />}
+                onPress={setupReadOnly ? undefined : () => setFolderEnvFiles(current => !current)} showChevron={false} />
             </> : storedDefinition ? (
               <Item title={t('projects.deployments.composeFile')} accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.composeDocument"
                   accessibilityLabel={t('projects.deployments.composeFile')} value={composeDocument}
                   // The file's shape, so an empty field says what goes in it.
                   placeholder={COMPOSE_PLACEHOLDER}
-                  onChangeText={setComposeDocument} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
+                  onChangeText={setComposeDocument} editable={!setupReadOnly} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
               />
             ) : steppedRailpack ? <>
             {/* Stepped Railpack Setup (deploy-flow-final-1203 f-d1): compact 2-column Branch|Build with and Start|Port,
@@ -2320,8 +2382,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               const targetControl = placeMachine ? controllerField : onPlatform ? platformEditor : null;
               const alwaysOnSlot = props.alwaysOnSlot ?? alwaysOn.field;
               if (targetControl && alwaysOnSlot) {
+                // A Machine's or platform's name needs the room: below the stack width the pair stacks rather than cut
+                // the name ("NLD…", UI-FIDELITY-R3 R3-4); even short pairs keep their line (owner ruling 2026-12-03).
                 return (
-                  <HappierFieldRow testID="project-deployments.draft.pair.target">
+                  <HappierFieldRow testID="project-deployments.draft.pair.target" stack="narrow">
                     {[targetControl, alwaysOnSlot]}
                   </HappierFieldRow>
                 );
@@ -2341,6 +2405,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   key="env"
                   testID="project-deployments.draft.name"
                   label={t('projects.deployments.services.columnEnvironment')}
+                  disabled={setupReadOnly}
                   theme={pluginTheme}
                 >
                   <FieldTextInput
@@ -2348,6 +2413,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                     accessibilityLabel={t('projects.deployments.services.columnEnvironment')}
                     value={name}
                     onChangeText={setName}
+                    editable={!setupReadOnly}
                     placeholder={t('projects.deployments.newEnvironment')}
                   />
                 </HappierField>,
@@ -2361,28 +2427,35 @@ export const DeploymentEnvironmentDraft = React.memo(
                   testID="project-deployments.draft.productionField"
                   label={t('projects.deployments.production')}
                   hint={t('newApp.deploy.productionHint')}
-                  disabled={props.createProduction}
+                  disabled={props.createProduction || setupReadOnly}
                   theme={pluginTheme}
                 >
                   <HappierToggle
                     testID="project-deployments.draft.production"
                     label={t('projects.deployments.production')}
                     value={production}
-                    disabled={props.createProduction}
+                    disabled={props.createProduction || setupReadOnly}
                     onChange={setProductionChoice}
                     theme={pluginTheme}
                   />
                 </HappierField>
               );
-              if (retentionChoice) {
-                return (
-                  <HappierFieldRow testID="project-deployments.draft.pair.restarts">
-                    {[retentionChoice, setupProductionField]}
-                  </HappierFieldRow>
-                );
-              }
-              return setupProductionField;
+              // The retention choice pairs itself with Production when it shows (R3-2).
+              return onPlatform ? setupProductionField : (
+                <DeploymentRetentionChoice
+                  testID="project-deployments.draft.retention"
+                  serverId={props.lifetime?.scope.serverId ?? null}
+                  machineId={chosen?.id ?? null}
+                  value={retention}
+                  onChange={setRetention}
+                  presentation="flow"
+                  disabled={setupReadOnly}
+                  pairWith={{ field: setupProductionField, testID: 'project-deployments.draft.pair.restarts' }}
+                />
+              );
             })()}
+            {/* Where it is kept: a field like the rest, never a titled section of its own (R3-1). */}
+            {projectChoiceGroups}
             {/* What the Home costs once it looks after the Machine (lab f-d3 Pro · Always-On, f-d5 one more server). */}
             {alwaysOn.billing}
             {moreSettings}
@@ -2417,7 +2490,6 @@ export const DeploymentEnvironmentDraft = React.memo(
         {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
-        {projectChoiceGroups}
         {stepResult}
         {platformNotice}
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
@@ -2430,19 +2502,27 @@ export const DeploymentEnvironmentDraft = React.memo(
               <HappierDecisionBlock
                 theme={pluginTheme}
                 divided
-                frame={deployAsk?.machineReview ? 'none' : 'card'}
                 title={t('newApp.deploy.deployWithThese')}
-                lead={deployAskLine.title}
+                // A Machine review leads with what starts and what needs an OK, then lists exactly that (f-d12): the
+                // line is said once, never again as a banner or the footer (UI-FIDELITY-R3 R3-5).
+                lead={askMachineItems ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ') : deployAskLine.title}
+                {...(askMachineItems ? { items: askMachineItems } : {})}
+                {...(askSavedNote ? { footnote: askSavedNote } : {})}
                 testID="project-deployments.draft.deployAsk"
               >
-                <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line" kind="warning"
-                  title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})}
-                  action={{ label: t('approvals.technicalDetails'),
-                    testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
-                {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
-                  <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
-                </ItemGroup> : null}</> : null}
+                {askMachineItems ? null : <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line" kind="warning"
+                  title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})} />}
               </HappierDecisionBlock>
+              {/* The full record (Environment, Machine, every field) stays one quiet press away. */}
+              <BareSectionContent>
+                <View style={styles.askDetails}>
+                  <TextLinkButton testID="project-deployments.draft.deployAsk.details" label={t('approvals.technicalDetails')}
+                    tone="quiet" size="meta" expanded={deployAskOpen} onPress={() => setDeployAskOpen(open => !open)} />
+                </View>
+              </BareSectionContent>
+              {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
+                <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
+              </ItemGroup> : null}</> : null}
             </ItemGroup>
           )
           : stepReview ? reviewFacts : null}
@@ -2737,6 +2817,7 @@ const styles = StyleSheet.create((theme) => ({
   moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s14, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
+  askDetails: { flexDirection: 'row', paddingTop: theme.space.s8 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
   // Each card is as tall as what it holds: a short Machine card beside a long code card is not stretched into an
   // empty box (DESIGN-ACCEPT-OWNED-1202 §2 Q8).

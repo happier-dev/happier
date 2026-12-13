@@ -33,6 +33,9 @@ const routerMock = await vi.hoisted(async () => {
 });
 vi.mock('expo-router', () => routerMock.module);
 
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentEnvironmentDraft } =
@@ -950,10 +953,12 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const shownBefore = modalShow.mock.calls.length;
       await act(async () => { void frame().press(); });
       // Deploy's review asks on Setup in one line naming what is new; its facts wait behind Details, and the footer
-      // carries the same line where a phone's press is (R7 #2). Its primary is the deploy itself, with nothing beside it.
+      // carries the same line where a phone's press is (R7 #2). Its primary is the deploy itself; beside it only Discard,
+      // for the Environment the press already saved (UI-FIDELITY-R3 R3-6 ruling).
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
       expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
-      expect(frame()).toMatchObject({ step: 'configure', handedOff: false, status: translate('newApp.deploy.askOther'), secondary: null,
+      expect(frame()).toMatchObject({ step: 'configure', handedOff: false, status: translate('newApp.deploy.askOther'),
+        secondary: { testID: 'project-deployments.draft.deployAsk.discard' },
         primary: { title: 'Deploy', disabled: false, loading: false } });
       await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
       await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
@@ -1036,9 +1041,22 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => { void frame().press(); });
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
       if (variant === 'machineReview') {
-        // What the press answers (services, risks, ports) stands open under the line, without a press on Technical details.
-        expect(frame().status).toBe(translate('newApp.deploy.askMachineReview'));
-        expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId)).toEqual(['deployments.deploy']);
+        // What the press answers (risks, then the services that start) stands as the ask's items without a press on
+        // Technical details (f-d12). It is said once: no banner, no footer repeat, and it says the Environment is already
+        // saved, so nothing claims the press has not changed anything (UI-FIDELITY-R3 R3-5, R3-6).
+        const { HappierDecisionBlock, joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+        const ask = screen.findAllByType(HappierDecisionBlock).find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
+        expect(ask.props.items.map((item: { title: string; tone?: string }) => [item.title, item.tone ?? null])).toEqual([
+          [joinHappierFacts('web', translate('projects.deployments.review.risk.privileged')), 'warning'],
+          ['web', null],
+        ]);
+        expect(ask.props.footnote).toBe(translate('newApp.deploy.askSaved', { name: 'Production' }));
+        expect(frame().status).toBeNull();
+        expect(screen.findByTestId('project-deployments.draft.deployAsk.summary')).toBeNull();
+        expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
+        await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
+        await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
+          .toEqual(['deployments.deploy']));
       } else {
         // Each fact by name, never the generic line.
         const status = frame().status ?? '';
@@ -1055,6 +1073,103 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(modalShow.mock.calls.length).toBe(shownBefore);
       await screen.unmount();
     } finally { modalShow.mockRestore(); standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('while the Machine review asks, Setup reads back what was saved and Discard <name> deletes the saved Environment (UI-FIDELITY-R3 R3-6 ruling)', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy discard', serverUrl: 'https://draft-steps-deploy-discard.test',
+      accountId: 'alice', serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const deployed: unknown[] = [];
+    const deleted: unknown[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    const { Modal } = await import('@/modal');
+    const modalShow = vi.spyOn(Modal, 'show');
+    const modalConfirm = vi.spyOn(Modal, 'confirm');
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+              DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      // Discard runs the Environment's own delete Action, as its page's Delete does; that Action reads the saved record.
+      const saved = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+        id: 'created-environment', revision: 1, serverId: `srv_${'f'.repeat(32)}`, controllerMachineId: 'runtime' }) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: {
+        ok: true, environment: saved.environment, targetLinks: saved.targetLinks.map(item => item.targetLink) } });
+      homes.answer(serverId, 'POST /v1/deployments/environments/created-environment/delete', { select: body => {
+        deleted.push(body);
+        return { body: { ok: true, environmentId: 'created-environment', revision: 2, detached: false } };
+      } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      const actions = { ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { actionId: 'deployments.deploy', actionArgs: input,
+              deploymentReview: DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+                environment: { id: 'created-environment', name: 'Production' },
+                revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: 'runtime',
+                services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
+                  healthcheck: 'configured', ports: [], mounts: [] }],
+                risks: [{ kind: 'privileged', service: 'web' }],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          // The front door throws a declined review, as the real executor does.
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
+          deployed.push(input);
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        },
+      } as typeof real;
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
+      await act(async () => { void frame().press(); });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+
+      // Saved and asking: Setup reads back what was saved, so nothing on it can change what is about to run.
+      for (const id of ['project-deployments.draft.nameField', 'project-deployments.draft.composeDocument',
+        'project-deployments.draft.project.newName']) expect(field(screen, id).props.editable).toBe(false);
+      // Beside Back (which only declines), the ask offers to discard the Environment the press saved.
+      expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard', { name: 'Production' }),
+        testID: 'project-deployments.draft.deployAsk.discard' });
+      await act(async () => frame().secondary!.press());
+      await settle(() => expect(deleted).toHaveLength(1));
+      // The Environment's own delete Action ran, without a second dialog over the sheet.
+      expect([modalShow.mock.calls.length, modalConfirm.mock.calls.length]).toEqual([0, 0]);
+      expect(deleted[0]).toMatchObject({ environmentId: 'created-environment', expectedRevision: 1 });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).toBeNull());
+      expect(deployed).toEqual([]);
+      expect(frame().step).toBe('configure');
+      expect(frame().secondary).toBeNull();
+      // Nothing is left saved: the footer no longer says the press made something.
+      expect(frame().created).toBe(false);
+      expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
+      await screen.unmount();
+    } finally { modalShow.mockRestore(); modalConfirm.mockRestore(); standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
   it('Setup is the review: when Deploy’s carried review names only what Setup showed, Setup’s one press creates and deploys (R6 D4)', async () => {
@@ -1475,6 +1590,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
       await act(async () => frame().press());
       const { DeploymentAddPortsFacts } = await import('@/components/approvals/DeploymentAddPortsFacts');
+      // A Machine deploy's ask leads with what starts; the full confirmation sits behind Technical details (R3-5).
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk.details')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
       await settle(() => {
         expect(screen.findByTestId('project-deployments.draft.confirmation.deployment-review')).not.toBeNull();
         expect(screen.findByTestId('project-deployments.draft.confirmation.ports')).not.toBeNull();
@@ -1636,7 +1754,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().runsOn?.lead).toBe('Set from what Railpack found. Change what you need.');
       await screen.unmount();
 
-      // Non-Railpack (Compose) keeps existing setup title behavior (no Railpack heading/lead override).
+      // A Compose file on a Machine runs as it is: its own Setup question, never the Railpack one (UI-FIDELITY-R3 R3-3).
       frames.length = 0;
       const composeActions = createDeploymentActions(account.accountLifetime);
       function ComposeSteppedDraft() {
@@ -1662,8 +1780,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
 
-      expect(frame().runsOn?.heading).toBeUndefined();
-      expect(frame().runsOn?.lead).toBeUndefined();
+      expect(frame().runsOn?.heading).toBe(translate('newApp.deploy.setupTitleRun'));
+      expect(frame().runsOn?.lead).toBe(translate('newApp.deploy.setupLeadCompose'));
       await composeScreen.unmount();
     } finally {
       standardCleanup();
@@ -1733,6 +1851,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
             'project-deployments.draft.pair.target',
             'project-deployments.draft.pair.environment',
             'project-deployments.draft.pair.restarts',
+            // A new Project is a field pair like the rest (Project | Project name), never a section of its own (R3-1).
+            'project-deployments.draft.project.pair',
           ]);
           expect(hasTestId(rows[0]!, 'project-deployments.draft.machine')).toBe(true);
           expect(hasTestId(rows[0]!, 'test.alwaysOnSlot')).toBe(true);
@@ -1741,6 +1861,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           expect(rowIds).toEqual([
             'project-deployments.draft.pair.environment',
             'project-deployments.draft.pair.restarts',
+            'project-deployments.draft.project.pair',
           ]);
           expect(hasTestId(placeSection!, 'project-deployments.draft.machine')).toBe(true);
         }
@@ -1749,7 +1870,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         expect(hasTestId(envRow, 'project-deployments.draft.name')).toBe(true);
 
         const restartsRow = rows.find(row => row.props.testID === 'project-deployments.draft.pair.restarts')!;
-        expect(hasTestId(restartsRow, 'project-deployments.draft.retention')).toBe(true);
+        // An unmanaged Machine has no restart choice: Production takes the pair's first half, never the right half beside
+        // an empty cell (UI-FIDELITY-R3 R3-2).
+        expect((restartsRow.props.children as readonly React.ReactElement[])[0]!.key).toBe('production');
         const productionField = restartsRow.findAllByType(HappierField)
           .find(node => node.props.testID === 'project-deployments.draft.productionField');
         expect(productionField).toBeDefined();

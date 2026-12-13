@@ -20921,6 +20921,7 @@ settingsSession: {
             emptyTitle: "Bring dieses Projekt ins Internet",
             autoSectionTitle: "App-Setups vorschlagen",
             autoAgentTitle: "Agent für App-Vorschläge",
+            autoSectionDescription: "Wenn du eine App beschreibst, liest dieser Agent ihr Repository und schlägt vor, wie sie bereitgestellt wird.",
             emptyBody: "Eine Umgebung ist ein Ort, an dem dieses Projekt läuft, etwa Staging auf einer deiner Maschinen. Stelle eine App bereit, um die erste hinzuzufügen; du genehmigst, bevor etwas bereitgestellt wird.",
             noSourceTitle: "Speichere dieses Projekt als Quelle, um es bereitzustellen",
             noSourceBody: "Umgebungen gehören zur Projektquelle, damit jeder Checkout und jedes Teammitglied dieselben sieht.",

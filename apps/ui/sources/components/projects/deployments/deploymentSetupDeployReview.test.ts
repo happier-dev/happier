@@ -245,27 +245,14 @@ describe('setupShowedDeployReview (Deploy an app: Setup is the review, R6 D4)', 
     expect(ask({ kind: 'deployment-steps', facts: ['Upload the reviewed compiled Worker'] })).toBe(false);
   });
 
-  it('a Machine’s inspected review (services, risks) asks unless Setup rendered the exact same review; another Action never counts', () => {
+  it('a Machine’s inspected review (services, risks) always asks: it exists only once the Environment is saved; another Action never counts', () => {
     expect(
       ask({ deploymentReview: machineReview() }),
     ).toBe(false);
-    // When Setup visibly rendered the exact Compose inspection (f-d11), Setup's press answers it.
-    const inspected = machineReview();
-    expect(
-      setupShowedDeployReview(
-        { actionId: 'deployments.deploy', input, preview: { deploymentReview: inspected } },
-        { ...SHOWN, renderedMachineReview: inspected },
-      ),
-    ).toBe(true);
-    // Any new risk or changed service in the carried review still asks.
-    const withExtraRisk = {
-      ...inspected,
-      risks: [...inspected.risks, { kind: 'host_network' as const, service: 'web' }],
-    };
     expect(
       readDeployReviewNews(
-        { actionId: 'deployments.deploy', input, preview: { deploymentReview: withExtraRisk } },
-        { ...SHOWN, renderedMachineReview: inspected },
+        { actionId: 'deployments.deploy', input, preview: { deploymentReview: machineReview() } },
+        SHOWN,
       ),
     ).toEqual([{ kind: 'machineReview' }]);
     expect(

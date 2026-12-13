@@ -1,22 +1,14 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
-import {
-  HappierField,
-  HappierFieldBoxChevron,
-  HappierFieldBoxTrigger,
-  HappierPressable,
-} from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 
-import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { describeRetention } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
 import {
   SegmentedChoiceItem,
   type SegmentedChoiceOption,
 } from '@/components/ui/lists/SegmentedChoiceItem';
-import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 /** `alwaysOn` is the target-enable offer (sent as omission, reviewed as an included step); `keep` declines it. */
@@ -43,12 +35,17 @@ export const DeploymentRetentionChoice = React.memo(
       onChange: (value: DeploymentRetentionChoiceValue) => void;
       testID: string;
       presentation?: 'item' | 'flow';
+      /**
+       * A flow pairs this field with a short partner (f-d1 "Restarts | Production"). The choice owns the pair because
+       * only it knows whether it shows: without a choice the partner keeps the left half and its place in the grid,
+       * never an empty half beside it (UI-FIDELITY-R3 R3-2).
+       */
+      pairWith?: Readonly<{ field: React.ReactElement; testID: string }>;
+      /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6). */
+      disabled?: boolean;
     }>,
   ) {
     const { serverId, machineId } = props;
-    const { theme } = useUnistyles();
-    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const [open, setOpen] = React.useState(false);
     const managed = useManagedMachineInventory(
       serverId && machineId ? [serverId] : [],
       undefined,
@@ -91,59 +88,30 @@ export const DeploymentRetentionChoice = React.memo(
             ],
       [policy],
     );
-    if (policy === null) return null;
+    const pairWith = props.pairWith;
+    if (policy === null) {
+      return pairWith ? <HappierFieldRow testID={pairWith.testID}>{[pairWith.field, <View key="rest" />]}</HappierFieldRow> : null;
+    }
     if (props.presentation === 'flow') {
       const selectedOption = options.find((option) => option.id === props.value) ?? options[0]!;
-      const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
-      const items: DropdownMenuItem[] = options.map((option) => ({
-        id: option.id,
-        title: option.label,
-        subtitle: option.description,
-        checked: option.id === props.value,
-      }));
-      return (
-        <HappierField
+      const field = (
+        <FlowSelectField
+          key="retention"
           testID={props.testID}
           label={t('projects.deployments.retentionTitle')}
-          theme={pluginTheme}
-        >
-          <DropdownMenu
-            testID={`${props.testID}.menu`}
-            open={open}
-            onOpenChange={setOpen}
-            items={items}
-            selectedId={props.value}
-            onSelect={(id) => {
-              setOpen(false);
-              if (id === 'alwaysOn' || id === 'keep') props.onChange(id);
-            }}
-            matchTriggerWidth
-            trigger={({ toggle }) => (
-              <HappierPressable
-                testID={`${props.testID}.trigger`}
-                accessibilityRole="button"
-                accessibilityLabel={t('projects.deployments.retentionTitle')}
-                expanded={open}
-                onPress={toggle}
-              >
-                <HappierFieldBoxTrigger
-                  colors={fieldColors}
-                  trailing={<HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />}
-                  span="row"
-                >
-                  <Text
-                    variant="body"
-                    numberOfLines={1}
-                    style={{ flex: 1, minWidth: 0, color: theme.colors.text.primary }}
-                  >
-                    {selectedOption.label}
-                  </Text>
-                </HappierFieldBoxTrigger>
-              </HappierPressable>
-            )}
-          />
-        </HappierField>
+          items={options.map((option) => ({
+            id: option.id,
+            title: option.label,
+            subtitle: option.description,
+            checked: option.id === props.value,
+          }))}
+          selectedId={props.value}
+          value={selectedOption.label}
+          disabled={props.disabled}
+          onSelect={(id) => { if (id === 'alwaysOn' || id === 'keep') props.onChange(id); }}
+        />
       );
+      return pairWith ? <HappierFieldRow testID={pairWith.testID}>{[field, pairWith.field]}</HappierFieldRow> : field;
     }
     return (
       <SegmentedChoiceItem<DeploymentRetentionChoiceValue>

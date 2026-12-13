@@ -101,7 +101,7 @@ describe('Environment draft Machine Home', () => {
     } finally { account.dispose(); storage.setState(previous); }
   });
 
-  it('keeps the Machine name together in the New app Setup heading', async () => {
+  it('asks the New app Setup question for an image on a Machine and says its press saves before it asks (R3-3, R3-6)', async () => {
     const serverId = await homes.addHome({ name: 'New app', serverUrl: 'https://draft-review-machine-name.test',
       accountId: 'alice', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -133,9 +133,15 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.changeTextByTestId(`${draft}.imageName`, 'nginx:stable'));
         await act(async () => screen.changeTextByTestId(`${draft}.imagePort`, '80'));
         await act(async () => screen.changeTextByTestId(`${draft}.project.newName`, 'Operations'));
-        // Setup's heading names what deploys where, the Machine's name kept on one line (no Review step follows).
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
-          t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' })));
+        // Setup asks its question with a lead (lab f-d1/f-d11), not a statement of what goes where (UI-FIDELITY-R3 R3-3).
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.setupTitleRun')));
+        const text = screen.getTextContent();
+        expect(text).toContain(t('newApp.deploy.setupLeadImage'));
+        expect(text).not.toContain(t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' }));
+        // A Machine can only say what it runs once the Environment exists: the footer says the press saves it first and
+        // asks before anything starts, never that nothing changes until the press (R3-6).
+        expect(text).toContain(t('newApp.deploy.savesThenAsks', { action: t('newApp.deploy.deploy') }));
+        expect(text).not.toContain(t('newApp.deploy.nothingChangesUntil', { action: t('newApp.deploy.deploy') }));
       } finally { await screen.unmount(); }
     } finally { account.dispose(); storage.setState(previous); }
   });

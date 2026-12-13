@@ -13,7 +13,6 @@ import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployme
 import { t } from '@/text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -419,23 +418,6 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
         ),
       };
     }
-    if (serving && !activeReceipt?.content.platform) {
-      return {
-        text: t('newApp.deploy.liveNoAddress', { machine: servingMachineName }),
-        muted: true,
-        attention: null,
-        actions: (
-          <RoundButton
-            testID="newApp.deploy.live.addAddress"
-            size="small"
-            display="secondary"
-            title={t('newApp.deploy.liveAddAddress')}
-            leading={<Icon name="globe" size={14} color={theme.colors.text.secondary} />}
-            onPress={props.onAddAddress ?? props.onOpenEnvironment}
-          />
-        ),
-      };
-    }
     return null;
   })();
   const receiptCard = (
@@ -443,6 +425,11 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       receipt={activeReceipt}
       still={false}
       address={cardAddress}
+      noAddress={serving && !activeReceipt?.content.platform ? {
+        machine: servingMachineName,
+        onAddAddress: props.onAddAddress ?? props.onOpenEnvironment,
+        testIDPrefix: 'newApp.deploy.live',
+      } : null}
       pendingAddress={pendingAddress}
       byYou={
         activeReceipt

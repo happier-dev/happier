@@ -20931,6 +20931,7 @@ settingsSession: {
         emptyTitle: "Coloque este projeto na internet",
         autoSectionTitle: "Sugestões de configuração",
         autoAgentTitle: "Agente para sugestões de app",
+        autoSectionDescription: "Quando descreve uma app, este agente lê o repositório e sugere como implementá-la.",
         emptyBody: "Um ambiente é um lugar onde este projeto roda, como Staging em uma das suas Máquinas. Implante um app para adicionar o primeiro; você aprova antes de qualquer implantação.",
         noSourceTitle: "Salve este projeto como fonte para implantá-lo",
         noSourceBody: "Os ambientes pertencem à fonte do projeto, então cada checkout e cada colega vê os mesmos.",

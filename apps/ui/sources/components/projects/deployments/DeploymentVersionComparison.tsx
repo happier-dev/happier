@@ -8,6 +8,7 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -79,13 +80,15 @@ function StoredDefinitionHistory(props: Readonly<{
 }
 
 function DeployedDocument({ source }: Readonly<{ source: Extract<DeploymentSourceIntentV1, { kind: 'stored' }> }>) {
-  return <>
+  // The document belongs to its Compose file row: it stands on that row's text edge, never on the sheet's edge past
+  // the column (UI-FIDELITY-R3 R3-11).
+  return <SectionContentRow continuesRow showDivider={false}>
     {/* Code scrolls sideways, never wraps mid-token (D24: "postgres-⏎data:" read as two keys on a phone). */}
     <CodeBlockView code={storedComposeDocumentText(source.document)} language="yaml" showHeaderRow={false} showCopyButton />
     {source.publicFiles?.map(file => <ItemGroup key={file.path} title={file.path} surface="none">
       <CodeBlockView code={file.content} showHeaderRow={false} showCopyButton />
     </ItemGroup>)}
-  </>;
+  </SectionContentRow>;
 }
 
 function DefinitionSelectors({ definition }: Readonly<{ definition: Extract<DeploymentSourceIntentV1, { kind: 'stored' }> }>) {

@@ -1,7 +1,6 @@
 import { z } from 'zod/mini';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentApprovalReviewV1Schema, type DeploymentApprovalReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import {
   DeploymentPlatformSourceIntentV1Schema,
   DeploymentSourceMethodV1Schema,
@@ -39,11 +38,6 @@ export type DeploySetupFacts = Readonly<{
    * when a notice exists). Never set when hidden inside a closed disclosure.
    */
   renderedProviderNotice?: string;
-  /**
-   * The exact Machine/Compose inspection review (`DeploymentApprovalReviewV1`) visibly rendered
-   * on Setup (services, risks, storage, ports). When omitted or differing in any field, Setup asks.
-   */
-  renderedMachineReview?: DeploymentApprovalReviewV1;
 }>;
 
 /**
@@ -144,14 +138,9 @@ export function readDeployReviewNews(
   const elsewhere = [...new Set(steps.flatMap(step => step.machineIds ?? []).filter(id => id !== shown.machineId))];
   if (elsewhere.length > 0) facts.push({ kind: 'otherMachine', machineIds: elsewhere });
   if (preview.deploymentReview === undefined) return facts;
-  // A Machine's own review (services, risks, storage, ports) asks unless Setup visibly rendered the exact same review.
-  const machineReview = DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview);
-  if (machineReview.success) {
-    if (shown.renderedMachineReview && sameStrictJsonValue(machineReview.data, shown.renderedMachineReview)) {
-      return facts;
-    }
-    return [...facts, { kind: 'machineReview' }];
-  }
+  // A Machine's own review (services, risks, storage, ports) exists only once the Environment is saved, so Setup never
+  // showed it: it always asks (UI-FIDELITY-R3 R3-6 ruling, no pre-create review).
+  if (DeploymentApprovalReviewV1Schema.safeParse(preview.deploymentReview).success) return [...facts, { kind: 'machineReview' }];
   const platform = PlatformDeployReviewSchema.safeParse(preview.deploymentReview);
   if (!platform.success) return [...facts, { kind: 'other' }];
   const review = platform.data;

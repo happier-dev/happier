@@ -20653,6 +20653,7 @@ settingsSession: {
         emptyTitle: "Udostępnij ten projekt w internecie",
         autoSectionTitle: "Propozycje konfiguracji",
         autoAgentTitle: "Agent do propozycji aplikacji",
+        autoSectionDescription: "Gdy opiszesz aplikację, ten agent czyta jej repozytorium i proponuje, jak ją wdrożyć.",
         emptyBody: "Środowisko to miejsce, w którym działa ten projekt, na przykład Staging na jednej z Twoich Maszyn. Wdróż aplikację, aby dodać pierwsze; zatwierdzasz, zanim cokolwiek zostanie wdrożone.",
         noSourceTitle: "Zapisz ten projekt jako źródło, aby go wdrożyć",
         noSourceBody: "Środowiska należą do źródła projektu, więc każdy checkout i każdy członek zespołu widzi te same.",
