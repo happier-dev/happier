@@ -14,6 +14,7 @@ import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } fr
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
+import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
@@ -226,6 +227,7 @@ export async function changePublicReviewDiscussionMessageInTx(tx: Tx, input: Rea
         if (orphanIds.length > 0) {
             await tx.discussionMessage.updateMany({ where: { id: { in: orphanIds } }, data: { replyTargetV1: dbNull } });
         }
+        await deleteDiscussionMessageReactionsInTx(tx, { messageIds: [...deletedIds] });
         await tx.discussionMessage.deleteMany({ where: { id: { in: [...deletedIds] } } });
         await publishChangedInTx(tx, discussionId);
         return discussionSuccess({ success: true as const });

@@ -6,10 +6,12 @@ import {
     sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0,
     StoredContentPublicShareCreateResponseV1Schema,
+    PublicShareReviewMutationResultV1Schema,
 } from '@happier-dev/protocol';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { changePublicReviewDiscussionMessageInTx } from '@/app/discussions/mutations';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
@@ -114,6 +116,72 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect((await app.inject({ method: 'DELETE', url: `/v1/public-shares/${publicShare.id}`,
                 headers: { 'x-test-user-id': owner.id } })).statusCode).toBe(200);
             expect(await client.list()).toEqual({ ok: false, failure: 'unavailable' });
+        });
+    });
+
+    it.each(['guest', 'owner'] as const)('erases only the deleted comment reactions through %s deletion, atomically', async actor => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const { artifactId, lookupId, publicShare, viewerOrigin } = await createPlainReviewLink(app, owner.id);
+            const url = `/v1/public-shares/${lookupId}`;
+            const guest = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'F'.repeat(43) };
+            const ownerHeaders = { 'x-test-user-id': owner.id };
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guest })).statusCode).toBe(200);
+            const guestActorId: string = (await app.inject({ method: 'GET', url: `${url}/comments`, headers: guest })).json().guestActorId;
+            const targets: string[] = [];
+            for (const text of ['Delete me', 'Sibling', 'Hidden']) {
+                const posted = await app.inject({ method: 'POST', url: `${url}/comments`, headers: guest,
+                    payload: { localId: crypto.randomUUID(), content: { t: 'plain', v: {
+                        v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Guest' },
+                    } } } });
+                expect(posted.statusCode, posted.body).toBe(200);
+                const targetId: string = posted.json().comment.id;
+                targets.push(targetId);
+                const share = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
+                const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+                const equalityToken = (actorId: string) => deriveMessageReactionEqualityTokenV1({
+                    targetKind: 'discussion_message', targetId, actorId,
+                }, reaction, null);
+                expect(await setDiscussionMessageReaction({ discussionId: share.reviewDiscussionId!, messageId: targetId,
+                    actorAccountId: owner.id, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
+                    request: { operation: 'add', equalityToken: equalityToken(owner.id), encryptedPayload: { t: 'plain', v: reaction } },
+                })).toMatchObject({ ok: true });
+                const reacted = await app.inject({ method: 'PUT', url: `${url}/comments/${targetId}/reactions`, headers: guest,
+                    payload: { operation: 'add', equalityToken: equalityToken(guestActorId), encryptedPayload: { t: 'plain', v: reaction } } });
+                expect(reacted.statusCode, reacted.body).toBe(200);
+            }
+            const [deletedId, siblingId, hiddenId] = targets as [string, string, string];
+            const hidden = await app.inject({ method: 'PATCH',
+                url: `/v1/public-shares/${publicShare.id}/review-comments/${hiddenId}`, headers: ownerHeaders,
+                payload: { artifactId, hidden: true } });
+            expect(hidden.statusCode, hidden.body).toBe(200);
+            const reactionTargets = async () => ({
+                account: (await db.messageReaction.findMany({ where: { targetKind: 'discussion_message', targetId: { in: targets } },
+                    select: { targetId: true }, orderBy: { targetId: 'asc' } })).map(row => row.targetId),
+                guest: (await db.publicShareGuestReaction.findMany({ where: { targetId: { in: targets } },
+                    select: { targetId: true }, orderBy: { targetId: 'asc' } })).map(row => row.targetId),
+            });
+            const allTargets = [...targets].sort();
+            expect(await reactionTargets()).toEqual({ account: allTargets, guest: allTargets });
+            const share = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
+            await expect(inTx(async tx => {
+                expect(await changePublicReviewDiscussionMessageInTx(tx, {
+                    discussionId: share.reviewDiscussionId!, where: { id: deletedId }, change: { kind: 'delete' },
+                })).toMatchObject({ ok: true });
+                throw new Error('test deletion rollback');
+            })).rejects.toThrow('test deletion rollback');
+            expect(await db.discussionMessage.findUnique({ where: { id: deletedId } })).not.toBeNull();
+            expect(await reactionTargets()).toEqual({ account: allTargets, guest: allTargets });
+
+            const deleted = await app.inject(actor === 'guest'
+                ? { method: 'DELETE', url: `${url}/comments/${deletedId}`, headers: guest }
+                : { method: 'DELETE', url: `/v1/public-shares/${publicShare.id}/review-comments/${deletedId}`,
+                    headers: ownerHeaders, payload: { artifactId } });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(PublicShareReviewMutationResultV1Schema.parse(deleted.json())).toEqual({ success: true });
+            expect(await db.discussionMessage.findUnique({ where: { id: deletedId } })).toBeNull();
+            const retained = [siblingId, hiddenId].sort();
+            expect(await reactionTargets()).toEqual({ account: retained, guest: retained });
         });
     });
 

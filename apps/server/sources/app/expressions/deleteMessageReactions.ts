@@ -4,7 +4,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
-/** Whole-parent deletion uses the target-prefix key without collecting an entire transcript. */
+/** Erases both actor kinds at the target owner; parent queries avoid collecting an entire transcript. */
 async function deleteMessageReactionsForTargetQueryInTx(
     tx: Tx,
     targetKind: 'session_message' | 'discussion_message',
@@ -15,6 +15,12 @@ async function deleteMessageReactionsForTargetQueryInTx(
         DELETE FROM ${id('MessageReaction')}
         WHERE ${id('targetKind')} = ${targetKind} AND ${id('targetId')} IN (${targetIds})
     `);
+    if (targetKind === 'discussion_message') {
+        await tx.$executeRaw(sql.sql`
+            DELETE FROM ${id('PublicShareGuestReaction')}
+            WHERE ${id('targetId')} IN (${targetIds})
+        `);
+    }
 }
 
 export async function deleteSessionMessageReactionsForSessionsInTx(tx: Tx, sessionIds: readonly string[]): Promise<void> {
@@ -28,9 +34,15 @@ export async function deleteSessionMessageReactionsForSessionsInTx(tx: Tx, sessi
 
 export async function deleteDiscussionMessageReactionsInTx(
     tx: Tx,
-    scope: Readonly<{ discussionId: string } | { ownerAccountId: string }>,
+    scope: Readonly<{ discussionId: string } | { ownerAccountId: string } | { messageIds: readonly string[] }>,
 ): Promise<void> {
     const { sql, identifier: id } = storageSql();
+    if ('messageIds' in scope) {
+        for (const ids of portableQueryChunks({ values: scope.messageIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await deleteMessageReactionsForTargetQueryInTx(tx, 'discussion_message', sql.join(ids));
+        }
+        return;
+    }
     const targetIds = 'discussionId' in scope
         ? sql.sql`
             SELECT ${id('id')} FROM ${id('DiscussionMessage')} WHERE ${id('discussionId')} = ${scope.discussionId}
