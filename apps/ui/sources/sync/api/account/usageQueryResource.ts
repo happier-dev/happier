@@ -1216,7 +1216,9 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             const extend: string[] = [];
             const missingWork: string[] = [];
             for (const id of sessionIds) {
-                if (priorWork.get(id)?.session.usageWorkFactsV1) extend.push(id);
+                const prior = priorWork.get(id);
+                if (prior?.session.usageWorkFactsV1
+                    || prior?.session.sessionTurns && prior.workFactRevisions?.coach === null) extend.push(id);
                 else missingWork.push(id);
             }
             if (!extend.length) {
@@ -1226,10 +1228,16 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
 
             const coachKinds = factKinds.filter(kind => kind !== 'work');
             const extended = new Map<string, SelectedInput>();
-            const coach = readProjected(query, extend, ownerSignal, async row => {
+            // Work already opened the turns. Re-admit the exact Session for
+            // its Coach facts without fetching those turns a second time.
+            const coachQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: false });
+            const coach = readProjected(coachQuery, extend, ownerSignal, async row => {
                 await openAuthority();
                 try {
-                    const value = row.workFacts ? await openCompact(row, coachKinds, priorWork.get(row.sessionId)!) : await openDetail(row);
+                    const prior = priorWork.get(row.sessionId)!;
+                    const savedWork = prior.session.usageWorkFactsV1 ? prior : undefined;
+                    const value = row.workFacts ? await openCompact(row, coachKinds, savedWork, savedWork ? undefined : prior)
+                        : await openDetail(row);
                     if (value) extended.set(row.sessionId, { value });
                 } catch (error) {
                     extended.set(row.sessionId, { error });

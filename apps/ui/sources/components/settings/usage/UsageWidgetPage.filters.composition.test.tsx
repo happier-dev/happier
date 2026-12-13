@@ -2908,7 +2908,11 @@ describe('mounted Usage page scope commands', () => {
         return { session, turns, facts };
     }
 
-    it.each([false, true])('settles Work before Coach through the cold Today Overview entry (quota arrival: %s)', async connected => {
+    it.each([
+        { connected: false, savedFacts: true },
+        { connected: true, savedFacts: true },
+        { connected: false, savedFacts: false },
+    ])('settles Work before Coach through the cold Today Overview entry (quota arrival: $connected, saved facts: $savedFacts)', async ({ connected, savedFacts }) => {
         const nowMs = 1_710_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
         const releaseCoach = createDeferred<void>();
@@ -2958,11 +2962,12 @@ describe('mounted Usage page scope commands', () => {
                     const demand = input.requests[0]!;
                     if (demand.sessionIds !== undefined) await releaseCoach.promise;
                     const records = facts.filter(fact => input.workFactKinds?.includes(fact.kind))
-                        .map(fact => ({ kind: fact.kind, content: { t: 'plain' as const, v: projectNativeJsonValueForTransport(fact) } }));
+                        .map(fact => ({ kind: fact.kind, content: savedFacts ? { t: 'plain' as const, v: projectNativeJsonValueForTransport(fact) } : null }));
                     return Response.json({
                         requests: [{ query: demand.query, sessionIds: [session.id] }],
                         results: [{ sessionId: session.id, workFacts: { session, records },
-                            ...(demand.sessionIds === undefined ? { turns } : {}) }],
+                            ...(!savedFacts ? { workFactRevisions: { work: null, coach: null } } : {}),
+                            ...(demand.sessionIds === undefined || !savedFacts && input.workFactKinds?.includes('work') ? { turns } : {}) }],
                     } satisfies UsageSessionEvidenceResponse);
                 }
                 return artifacts.handle(request.url.toString(), { method: request.method })
@@ -3009,10 +3014,12 @@ describe('mounted Usage page scope commands', () => {
             .toMatchObject({ selected: 1, admitted: 1 }));
         expect(evidenceReads().map(input => ({
             kinds: input.workFactKinds,
-            demands: input.requests.map(demand => ({ ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence })),
+            demands: input.requests.map(demand => ({
+                ids: demand.sessionIds, turns: demand.query.includeSessionEvidence, transcript: demand.query.includeTranscriptEvidence,
+            })),
         }))).toEqual([
-            { kinds: ['work'], demands: [{ ids: undefined, transcript: false }] },
-            { kinds: ['coach'], demands: [{ ids: [session.id], transcript: false }] },
+            { kinds: ['work'], demands: [{ ids: undefined, turns: true, transcript: false }] },
+            { kinds: ['coach'], demands: [{ ids: [session.id], turns: false, transcript: false }] },
         ]);
     });
 
