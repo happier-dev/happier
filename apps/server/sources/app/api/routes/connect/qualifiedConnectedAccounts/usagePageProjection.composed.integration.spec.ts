@@ -4,6 +4,9 @@ import { Session } from 'node:inspector/promises';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { db } from '@/storage/db';
+import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
+import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { seedSqliteUsageHistory } from '@/testkit/seedSqliteUsageHistory';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
@@ -21,6 +24,7 @@ import { retireActiveServerAccountScopeLifetime } from '../../../../../../../ui/
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, readUiUsageQueryBatch } from '../../../../../../../ui/sources/sync/api/account/usageQueryResource';
 import { TokenStorage } from '../../../../../../../ui/sources/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot } from '../../../../../../../ui/sources/sync/api/capabilities/serverFeaturesClient';
+import { createAccountKvHttpFixture } from '../../../../../../../ui/sources/dev/testkit/fixtures/accountKvHttpFixture';
 import { createRootLayoutFeaturesResponse } from '../../../../../../../ui/sources/dev/testkit/fixtures/featureFixtures';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -100,6 +104,63 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-projection-', initAuth: true, initEncrypt: true }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('reuses opened turns in a mixed Work and Coach read when Home witnesses no Coach record', async ({ onTestFinished }) => {
+        onTestFinished(resetSessionSystemRecordsProtocolV1ActivationForTests);
+        await expect(initializeSessionSystemRecordsProtocolV1Activation(db)).resolves.toBe(true);
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'turn-only-coach', encryptionMode: 'plain', metadata: '{}',
+        }, select: { id: true } });
+        const now = Date.now();
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'native', agentId: 'codex',
+            status: 'completed', startedAt: now - 900, terminalAt: now - 600, updatedAt: now - 500 } });
+        const demands: (readonly string[] | undefined)[] = [];
+        const kv = createAccountKvHttpFixture();
+        await withAuthenticatedTestApp(registerSessionEvidenceRoute, async app => {
+            const home = await serveAccountHomes({
+                homes: [{ key: 'a', serverUrl: 'https://work-coach.test', accountId: account.id }],
+                route: async received => {
+                    if (received.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                    if (received.path === '/v2/usage/query') return Response.json({ v: 1, totals: { eventCount: 0,
+                        tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                        cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+                    if (received.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
+                        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+                    if (received.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
+                    if (received.path !== USAGE_SESSION_EVIDENCE_PATH) return await kv.handleFetch(received.url, { method: received.method,
+                        ...(received.body === undefined ? {} : { body: JSON.stringify(received.body) }) }) ?? new Response(null, { status: 404 });
+                    const demand = UsageSessionEvidenceRequestSchema.parse(received.body);
+                    demands.push(demand.workFactKinds);
+                    const reply = await app.inject({ method: 'POST', url: received.path, payload: demand,
+                        headers: { ...Object.fromEntries(received.headers), 'x-test-user-id': account.id } });
+                    expect(reply.statusCode).toBe(200);
+                    return new Response(new Uint8Array(reply.rawPayload), { status: reply.statusCode,
+                        headers: { 'Content-Type': String(reply.headers['content-type']) } });
+                },
+            });
+            try {
+                const { id: serverId, serverUrl } = home.homes.a!;
+                publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 0 });
+                const credentials = (await TokenStorage.getCredentialsForServerUrl(serverUrl))!;
+                const captured = captureUiUsageQueryAccountContext(credentials)!;
+                storage.setState({ profileScope: captured.accountLifetime.scope, profile: AccountProfileSchema.parse({ id: account.id }) });
+                await getServerFeaturesSnapshot({ serverId, force: true });
+                const work = normalizeUsageQuery({ period: { relative: '90days' }, includeQuota: false, includeComparison: false,
+                    includeCoach: false, includeWorkEvidence: false, includeTranscriptEvidence: false });
+                const coach = normalizeUsageQuery({ ...work, includeCoach: true });
+                const result = await readUiUsageQueryBatch(captured, { queries: [work, coach] }, undefined, undefined,
+                    { materializeFinishedFacts: () => {} });
+                for (const slice of result.results) {
+                    expect(slice.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 0 });
+                }
+                expect(demands).toEqual([['work']]);
+            } finally {
+                retireActiveServerAccountScopeLifetime();
+                await home.dispose();
+            }
+        });
+    });
 
     it.each(['plain', 'e2ee'] as const)('revalidates a %s demand and recovers when another reader replaces its accepted prefix', async accountMode => {
         const account = await db.account.create({ data: accountMode === 'plain'

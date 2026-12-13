@@ -1215,34 +1215,28 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             }
             const extend: string[] = [];
             const missingWork: string[] = [];
+            const extended = new Map<string, SelectedInput>();
             for (const id of sessionIds) {
                 const prior = priorWork.get(id);
-                if (prior?.session.usageWorkFactsV1
-                    || prior?.session.sessionTurns && prior.workFactRevisions?.coach === null) extend.push(id);
-                else missingWork.push(id);
-            }
-            if (!extend.length) {
-                const summary = await openSummaries(sessionIds);
-                return { ids: sessionIds, inputs: summary.inputs };
+                if (prior?.session.usageWorkFactsV1) extend.push(id);
+                else if (prior?.session.sessionTurns && prior.workFactRevisions?.coach === null) {
+                    // The Work read already opened the turns and Home witnessed no stored Coach fact.
+                    extended.set(id, { value: prior });
+                } else missingWork.push(id);
             }
 
             const coachKinds = factKinds.filter(kind => kind !== 'work');
-            const extended = new Map<string, SelectedInput>();
-            // Work already opened the turns. Re-admit the exact Session for
-            // its Coach facts without fetching those turns a second time.
-            const coachQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: false });
-            const coach = readProjected(coachQuery, extend, ownerSignal, async row => {
-                await openAuthority();
-                try {
-                    const prior = priorWork.get(row.sessionId)!;
-                    const savedWork = prior.session.usageWorkFactsV1 ? prior : undefined;
-                    const value = row.workFacts ? await openCompact(row, coachKinds, savedWork, savedWork ? undefined : prior)
-                        : await openDetail(row);
-                    if (value) extended.set(row.sessionId, { value });
-                } catch (error) {
-                    extended.set(row.sessionId, { error });
-                }
-            }, undefined, coachKinds);
+            const coach = extend.length ? readProjected(normalizeUsageQuery({ ...query, includeSessionEvidence: false }),
+                extend, ownerSignal, async row => {
+                    await openAuthority();
+                    try {
+                        const value = row.workFacts ? await openCompact(row, coachKinds, priorWork.get(row.sessionId)!)
+                            : await openDetail(row);
+                        if (value) extended.set(row.sessionId, { value });
+                    } catch (error) {
+                        extended.set(row.sessionId, { error });
+                    }
+                }, undefined, coachKinds) : undefined;
             const full = missingWork.length ? openSummaries(missingWork) : undefined;
             // Both reads borrow this summary's authority until their row opening finishes.
             const [coachResult, fullResult] = await Promise.allSettled([coach, full]);
