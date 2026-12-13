@@ -10,6 +10,13 @@ import {
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  DATABASE_EDITS_APPLY_ACTION_ID_V1,
+  DATABASE_PLUGIN_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DatabaseEditsApplyInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -44,6 +51,68 @@ const requestSurface: PluginUiSurfaceContextV1 = {
  * The physical host button still owns the gesture; only its place changes.
  */
 describe('host Action control placement in a same-realm author tree', () => {
+  it.each(['exact', 'changed'] as const)('uses the Production Workbench mounted Review with a cold catalog (%s)', async (variant) => {
+    const surface = { ...requestSurface, pluginId: DATABASE_PLUGIN_ID_V1 };
+    const environment = { serverId: 'home', projectSourceId: 'sales', environmentId: 'production' };
+    const change = (value: string) => ({ kind: 'insert', values: [{ column: 'status', value: { kind: 'value', cell: { type: 'text', value } } }] });
+    const reviewed = DatabaseEditsApplyInputV1Schema.parse({
+      operation: 'edits.apply',
+      target: { kind: 'deployment_service', environment, deploymentId: 'deployed-sales', targetLinkId: 'postgres', serviceId: 'postgres', database: 'sales' },
+      relation: { schema: 'public', name: 'orders' },
+      changes: [change('paid')],
+    });
+    const prepared = variant === 'exact' ? reviewed : DatabaseEditsApplyInputV1Schema.parse({ ...reviewed, changes: [change('canceled')] });
+    const action = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1)!;
+    const outcome = { ok: true as const, result: { applied: true } };
+    // The host transport is the boundary here. The physical button, preparation exchange,
+    // Workbench carrier and exact-input admission all run through their real owners.
+    const requestOrdinaryExecution = vi.fn(async () => ({ ok: false as const, error: 'action_interactive_review_required', errorCode: 'action_interactive_review_required' }));
+    const requestReviewedExecution = vi.fn(async () => outcome);
+    const lifetime = new AbortController();
+    const controls = createPluginSurfaceActionControls({
+      pluginId: surface.pluginId, surfaceId: surface.surfaceId,
+      hostAction: { execute: Object.assign(requestOrdinaryExecution, { confirmed: requestReviewedExecution }), context: { serverId: environment.serverId } },
+      environmentDatabaseTarget: { kind: 'deploymentEnvironment', ...environment, controllerMachineId: 'production-controller' },
+      resolveContributedAction: () => null,
+      signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+    });
+    const host = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: { actionControl: controls.handleRequest } });
+    const context = createPluginSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: surface.pluginId,
+      localId: surface.contributionId }, container: 'rightPane' } });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: context, requestSurface: surface,
+      handleRequest: host.handleRequest, installedMethods: [...host.admissionMethods], isCurrent: () => true });
+    const onSettled = vi.fn();
+    const screen = await renderScreen(
+      <PluginHostApiProvider hostApi={adapter.api} surfaceActivity={{ active: true }}>
+        <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context)}
+          presentationHost={createPluginUiPrivatePresentationHost(undefined, { actionControls: controls })}>
+          <Action.Control action={action} title="Apply to Production" reviewedInput={reviewed}
+            controller={{ prepare: () => ({ input: prepared }), onSettled }} />
+        </PluginUiHostPresentationScope>
+      </PluginHostApiProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(controls.getSnapshot()).toHaveLength(1));
+      await screen.pressByTestIdAsync(`plugin-surface-action-control:${controls.getSnapshot()[0]!.id}`);
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      if (variant === 'exact') {
+        expect(onSettled).toHaveBeenCalledWith(outcome);
+        expect(requestReviewedExecution).toHaveBeenCalledExactlyOnceWith(ACTION_INVOKE_ACTION_ID_V1, { action, input: reviewed },
+          expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'production-controller' } }));
+      } else {
+        expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: 'approval_stale', effectAttempted: false }));
+        expect(requestReviewedExecution).not.toHaveBeenCalled();
+      }
+      expect(requestOrdinaryExecution).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      lifetime.abort();
+      adapter.dispose?.();
+      host.dispose?.();
+      controls.dispose();
+    }
+  });
+
   it('renders the host control inside the presentation that hosts its declaration, and its press prepares', async () => {
     // The Action executor's Project transport is the boundary; the control registry, Host API
     // handler and the native carrier stay real.

@@ -14,6 +14,7 @@ import {
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -293,8 +294,11 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 bypassApprovals: false,
                 ...(foreignContribution ? { executionRunTargetMachineId: machineId, externalActionTarget: undefined } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
-            // An exact review belongs to the plugin that declares the Action and draws the control.
-            const isReview = !foreignContribution && reviewedInput !== undefined && declaration?.confirmation?.mountedReview === 'exact_input';
+            // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
+            const qualifiedId = carrierTarget && contributed ? formatQualifiedPluginActionId(contributed) : undefined;
+            const confirmation = declaration ? declaration.confirmation
+                : qualifiedId && isDatabaseActionIdV1(qualifiedId) ? databaseActionMetadata[qualifiedId].confirmation : undefined;
+            const isReview = !foreignContribution && reviewedInput !== undefined && confirmation?.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
             }
