@@ -14,10 +14,12 @@ import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactA
 import { storePlainArtifactDbBytes } from './artifactStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 describe('Artifact private provenance (real SQLite and HTTP)', () => {
     let harness: LightSqliteHarness;
@@ -27,6 +29,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'server_sealed',
+            HAPPIER_SQL_TELEMETRY: '1',
+            HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
         } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -73,16 +77,16 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
     });
 
     it('converts private head and retained metadata with independent transition keys and exact replay matching', async () => {
-        const binding = createSignedAccountContentBinding();
         const rotated = await createRotatedE2eeAccount({ seed: 32 });
-        const proof = rotated ? await inTx(tx => readCurrentAccountPqBindingInTx(tx, rotated.accountId)) : null;
-        const owner = rotated ? await db.account.update({ where: { id: rotated.accountId }, data: { encryptionMode: 'plain' } })
-            : await db.account.create({ data: { encryptionMode: 'plain', ...binding } });
+        const proof = await inTx(tx => readCurrentAccountPqBindingInTx(tx, rotated.accountId));
+        const owner = await db.account.update({ where: { id: rotated.accountId }, data: { encryptionMode: 'plain' } });
         const target = proof ? await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, proof.proof)) : null;
         const targetRecipient = target ? projectVerifiedOtherResourceRecipientV1(target.binding) : undefined;
         if (!targetRecipient) throw new Error('Missing admitted target Account');
         const peer = await createRotatedE2eeAccount({ seed: 33 });
-        const peerRecipient = peer ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [peer.accountId]))).get(peer.accountId)?.recipient : undefined;
+        const peerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [peer.accountId]))).get(peer.accountId)?.recipient;
+        if (!peerRecipient) throw new Error('Missing admitted recipient Account');
+        await makeShareEligibleForTest(owner.id, peer.accountId);
         const id = crypto.randomUUID();
         const metadata = (bodyVersion: number) => ({ v: 1, artifactId: id, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } } });
         const plainHeader = encodePlainArtifactStoredContent({ title: 'Transition' });
@@ -98,34 +102,31 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers, payload: {
                 expectedBodyVersion: 1, body: plainBody2, provenance: plainPrivate2,
             } })).statusCode).toBe(200);
+            const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${id}/access/grants`, headers,
+                payload: { artifactId: id, principal: { kind: 'account', accountId: peer.accountId }, accessLevel: 'view' } });
+            expect(granted.statusCode, granted.body).toBe(200);
         });
-        if (peer) await db.artifactGrant.create({ data: { artifactId: id, principalKind: 'account', accountId: peer.accountId,
-            accessLevel: 'view', createdByAccountId: owner.id } });
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
-        const seal = (recipient: NonNullable<typeof targetRecipient>, dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+        const seal = (recipient: typeof targetRecipient, dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
             sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose, dataKey, randomBytes: tweetnacl.randomBytes });
-        const wrap = async (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') => targetRecipient
-            ? (await seal(targetRecipient, dataKey, purpose)).encryptedDataKey
-            : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose, suite: 'legacy',
-                dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes }));
-        const peerEnvelope = peerRecipient ? { ...await seal(peerRecipient, contentKey, 'artifact'),
-            encryptedProvenanceDataKey: (await seal(peerRecipient, privateKey, 'artifact-provenance')).encryptedDataKey } : undefined;
+        const wrap = async (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+            (await seal(targetRecipient, dataKey, purpose)).encryptedDataKey;
+        const peerEnvelope = { ...await seal(peerRecipient, contentKey, 'artifact'),
+            encryptedProvenanceDataKey: (await seal(peerRecipient, privateKey, 'artifact-provenance')).encryptedDataKey };
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
         const item = { artifactId: id, expectedHeaderVersion: 1, expectedBodyVersion: 2, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             expectedProvenance: plainPrivate2, expectedProvenanceDataEncryptionKey: null,
             header: await encode({ title: 'Transition' }, contentKey), body: await encode({ body: 'Second' }, contentKey),
             dataEncryptionKey: await wrap(contentKey, 'artifact'), provenance: await encode(metadata(3), privateKey), provenanceDataEncryptionKey: await wrap(privateKey, 'artifact-provenance'),
             revisions: [{ bodyVersion: 1, expectedBody: plainBody1, body: await encode({ body: 'First' }, contentKey),
-                expectedProvenance: plainPrivate1, provenance: await encode(metadata(1), privateKey) }], recipientKeyEnvelopes: peerEnvelope ? [peerEnvelope] : [], blobs: [] };
+                expectedProvenance: plainPrivate1, provenance: await encode(metadata(1), privateKey) }], recipientKeyEnvelopes: [peerEnvelope], blobs: [] };
         const directive = { action: 'migrate', items: [item] } satisfies AccountEncryptionMigrateArtifactsDirective;
-        if (peerEnvelope && targetRecipient) {
-            const stale = { ...directive, items: [{ ...item, recipientKeyEnvelopes: [{ ...peerEnvelope,
-                recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }] }] };
-            expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
-                fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
-            expect(await db.artifactKeyEnvelope.count({ where: { artifactId: id } })).toBe(0);
-        }
+        const stale = { ...directive, items: [{ ...item, recipientKeyEnvelopes: [{ ...peerEnvelope,
+            recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }] }] };
+        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
+            fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
+        expect(await db.artifactKeyEnvelope.count({ where: { artifactId: id } })).toBe(0);
         expect(await inTx(async tx => {
             const result = await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'plain', toMode: 'e2ee', directive, targetRecipient });
             if (result.status === 'applied') await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
@@ -135,13 +136,23 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const converted = await db.artifact.findUniqueOrThrow({ where: { id } });
         expect(privacyKit.encodeBase64(new Uint8Array(converted.provenance!))).toBe(item.provenance);
         expect(privacyKit.encodeBase64(new Uint8Array(converted.provenanceDataEncryptionKey!))).toBe(item.provenanceDataEncryptionKey);
-        if (peerEnvelope) {
-            const stored = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: { artifactId_recipientAccountId: {
-                artifactId: id, recipientAccountId: peerEnvelope.recipientAccountId,
-            } } });
-            expect(privacyKit.encodeBase64(stored.encryptedDataKey)).toBe(peerEnvelope.encryptedDataKey);
-            expect(privacyKit.encodeBase64(stored.encryptedProvenanceDataKey!)).toBe(peerEnvelope.encryptedProvenanceDataKey);
-        }
+        const stored = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: { artifactId_recipientAccountId: {
+            artifactId: id, recipientAccountId: peerEnvelope.recipientAccountId,
+        } } });
+        expect(privacyKit.encodeBase64(stored.encryptedDataKey)).toBe(peerEnvelope.encryptedDataKey);
+        expect(privacyKit.encodeBase64(stored.encryptedProvenanceDataKey!)).toBe(peerEnvelope.encryptedProvenanceDataKey);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const url = `/v1/artifacts/${id}/access/recipients`;
+            const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'GET', url,
+                headers: { 'x-test-user-id': peer.accountId } }));
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ artifactId: id, access: 'view',
+                callerDataEncryptionKey: peerEnvelope.encryptedDataKey,
+                callerProvenanceDataEncryptionKey: peerEnvelope.encryptedProvenanceDataKey });
+            if (!summary?.sqlFingerprints) throw new Error('Expected request SQL telemetry');
+            expect(summary.sqlFingerprints.filter(query => query.verb === 'SELECT' && query.table === 'ArtifactKeyEnvelope')
+                .reduce((count, query) => count + query.count, 0)).toBe(1);
+        });
         await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } }, data: { provenance: privacyKit.decodeBase64(item.provenance) } });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, toMode: 'e2ee', directive }))).toEqual({ status: 'mismatch' });
     });

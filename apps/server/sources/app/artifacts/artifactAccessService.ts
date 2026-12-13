@@ -509,18 +509,6 @@ function projectArtifactBody(header: ArtifactHeaderForCaller,
         : { ok: false, error: "artifact_content_unavailable", ownerAccountId: header.ownerAccountId };
 }
 
-async function recipientEnvelopesInTx(tx: Tx, artifactId: string, actorAccountId: string) {
-    const [account, envelope] = await Promise.all([
-        tx.account.findUnique({ where: { id: actorAccountId }, select: RECIPIENT_READINESS_SELECT }),
-        tx.artifactKeyEnvelope.findUnique({ where: { artifactId_recipientAccountId: { artifactId, recipientAccountId: actorAccountId } } }),
-    ]);
-    if (!account || !envelope) return { content: null, provenance: null };
-    const current = artifactEnvelopeUsesAccountRecipient(envelope) ? (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId) : undefined;
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-    return { content: projectRecipientEnvelope(account, envelope, readiness, current), provenance: envelope.encryptedProvenanceDataKey
-        ? projectRecipientEnvelope(account, { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, current) : null };
-}
-
 /** Header lists and exact reads share access, mode and the caller's envelope projection. */
 export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string; projectSourceId?: string; bodyVersion?: number;
@@ -1724,17 +1712,30 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
         tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId,
             ...(inspectAudience ? {} : { recipientAccountId: input.actorAccountId }) } }),
     ]);
-    const plain = access.encryptionMode === "plain";
-    const callerEnvelopes = !plain && access.level !== 'owner' ? await recipientEnvelopesInTx(tx, input.artifactId, input.actorAccountId) : null;
-    return projectArtifactRecipientCensus(input.artifactId, access, row,
-        accounts.map(({ account, currentRecipient }) => ({ account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) })), envelopes, callerEnvelopes);
+    const censusAccounts = accounts.map(({ account, currentRecipient }) => ({
+        account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
+    }));
+    let callerEnvelopes = null;
+    if (access.encryptionMode === 'e2ee' && access.level !== 'owner') {
+        const caller = censusAccounts.find(({ account }) => account.id === input.actorAccountId);
+        const envelope = envelopes.find(({ recipientAccountId }) => recipientAccountId === input.actorAccountId);
+        if (caller && envelope) {
+            const { account, readiness, currentRecipient } = caller;
+            callerEnvelopes = {
+                content: projectRecipientEnvelope(account, envelope, readiness, currentRecipient),
+                provenance: envelope.encryptedProvenanceDataKey ? projectRecipientEnvelope(account,
+                    { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, currentRecipient) : null,
+            };
+        }
+    }
+    return projectArtifactRecipientCensus(input.artifactId, access, row, censusAccounts, envelopes, callerEnvelopes);
 }
 
 function projectArtifactRecipientCensus(artifactId: string, access: ArtifactAccess,
     row: Pick<StoredArtifactHeader, 'dataEncryptionKey' | 'provenanceDataEncryptionKey'>,
     accounts: readonly ArtifactCensusAccount[],
     envelopes: readonly (StoredRecipientEnvelope & Readonly<{ recipientAccountId: string; encryptedProvenanceDataKey: Uint8Array | null }>)[],
-    callerEnvelopes: Awaited<ReturnType<typeof recipientEnvelopesInTx>> | null): AccessResult<ArtifactAccessRecipientCensusResponseV1> {
+    callerEnvelopes: Readonly<{ content: Uint8Array | null; provenance: Uint8Array | null }> | null): AccessResult<ArtifactAccessRecipientCensusResponseV1> {
     if (!access.encryptionMode || !artifactStoredProvenanceMatchesAccountMode({ mode: access.encryptionMode, artifactId, bodyVersion: 0,
         provenance: null, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { ok: false, error: 'artifact_content_unavailable' };
     const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
