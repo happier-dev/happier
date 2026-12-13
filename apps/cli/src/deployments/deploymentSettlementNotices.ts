@@ -68,10 +68,8 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
     const recovered = input.outcome === 'succeeded' && !degradedWriters;
     try {
-      const source = degradedWriters
-        ? { kind: 'host' as const, topic: 'backup_vault' as const }
-        : { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
-            environmentId: environment.environment.id, check: input.check } };
+      const source = { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
+        environmentId: environment.environment.id, check: degradedWriters ? 'writer_restart' as const : input.check } };
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
         accountId, source,
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,

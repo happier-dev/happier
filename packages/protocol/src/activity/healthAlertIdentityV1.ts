@@ -11,7 +11,7 @@ export const HealthAlertIdentityV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('platformTarget'), environmentId: id, targetLinkId: id }),
   z.strictObject({ kind: z.literal('environment'), environmentId: id, targetLinkId: id,
     condition: z.enum(['deployment_failed', 'health']) }),
-  z.strictObject({ kind: z.literal('backup'), environmentId: id, check: z.enum(['run', 'verify', 'prune', 'restore']) }),
+  z.strictObject({ kind: z.literal('backup'), environmentId: id, check: z.enum(['run', 'verify', 'prune', 'restore', 'writer_restart']) }),
   z.strictObject({ kind: z.literal('healthCheck'), subject: HealthCheckSubjectV1Schema, checkId: id }),
   z.strictObject({ kind: z.literal('domain'), environmentId: id, targetLinkId: id, domainId: id,
     condition: z.enum(['domain_probe_failed', 'certificate_renewal_failed']) }),

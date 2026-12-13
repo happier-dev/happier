@@ -866,7 +866,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             dispatchSettlementNotice('succeeded', degradedWriters.size ? [...degradedWriters] : undefined);
             return result;
         } catch (error) {
-            dispatchSettlementNotice(backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)));
+            dispatchSettlementNotice(
+                backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)),
+                degradedWriters.size ? [...degradedWriters] : undefined,
+            );
             throw error;
         }
     }

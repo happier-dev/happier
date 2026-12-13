@@ -512,13 +512,20 @@ describe('nested deploy cleanup never replaces primary result', () => {
 
         expect(writeNotice).toHaveBeenCalledWith(expect.objectContaining({
             healthPhase: 'open',
-            source: { kind: 'host', topic: 'backup_vault' },
+            source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup', environmentId: 'env-1', check: 'writer_restart' } },
             title: expect.stringContaining('writer restart'),
             body: expect.stringContaining('worker-a'),
         }));
+        const firstNotice = writeNotice.mock.calls[0]![0];
+        const { AccountNoticeArtifactHeaderV1Schema } = await import('@happier-dev/protocol/activity/usageNoticeArtifactV1');
+        expect(() => AccountNoticeArtifactHeaderV1Schema.parse({
+            v: 1, kind: 'account_notice.v1', status: 'open', source: firstNotice.source,
+            page: firstNotice.page, title: firstNotice.title, body: firstNotice.body,
+            type: firstNotice.type, healthPhase: firstNotice.healthPhase, resolved: firstNotice.resolved,
+        })).not.toThrow();
 
-        // A later healthy backup writes to the backup subject and cannot overwrite the open backup_vault writer warning,
-        // and the degraded-writer warning never shares the environment/health aggregate outage key.
+        // A later healthy backup writes to the backup/run subject and cannot overwrite the open backup/writer_restart warning,
+        // and backup/writer_restart never shares the environment/health aggregate outage key or another Environment's key.
         writeNotice.mockClear();
         await publish({
             environment: {
