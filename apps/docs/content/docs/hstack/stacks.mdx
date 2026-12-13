@@ -280,7 +280,7 @@ In 0.3 development, `hstack stack dev <name> --restart` queues for the source-bu
 
 ## Controlled stacks for agent QA
 
-A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, new `--qa` and `agent-qa-*` stacks run direct source bundles without watchers. A start or restart without a revision or overlay selects the latest proven QA cut when available. Stacks on the same runtime host share its read-only bundle for matching source and tool inputs. Use `--rev=HEAD` to test the current commit explicitly. Starting again while preparation is pending supersedes that stack's earlier pending start. `--runtime=built` remains an explicit option for existing built outputs.
+A controlled stack is an ordinary named stack with an explicit reload boundary. In 0.3 development, managed `qa-*` and `agent-qa-*` stacks default to authored source without watchers. Stacks on the same runtime host share a read-only revision base. Each stack runs from its own clone with its declared overlay applied. A reload without a revision or overlay selects the latest proven QA cut when available. Use `--rev=HEAD` to test the current commit explicitly. Starting again while preparation is pending supersedes that stack's earlier pending start. `--runtime=built` remains an explicit option for existing built outputs.
 
 A development stack can also run in **committed mode** (`HAPPIER_STACK_RUNTIME_MODE=committed`, with `HAPPIER_STACK_REPO_DIR` pointing at a `git worktree add --detach` worktree of your checkout): it is the same hot-reloading `stack dev`, but it loads only committed code, moving to the newest commit after each commit. `hstack stack info <stack> --json` shows `runtime.sourceMode` (`live` or `committed`) and `runtime.committedHead`. It is a 0.3 development mode for shared stacks.
 
@@ -304,7 +304,7 @@ node ./apps/stack/scripts/repo_local.mjs stack auth <approved-auth-source> -- st
 # Only then seed this fresh stack's auth.
 node ./apps/stack/scripts/repo_local.mjs stack auth agent-qa-17 -- copy-from <approved-auth-source>
 
-# Bundle and start on the actual runtime hosts; borrow the existing Expo endpoint.
+# Start the selected source on the runtime hosts and borrow the existing Expo endpoint.
 node ./apps/stack/scripts/repo_local.mjs tui stack start agent-qa-17 --runtime=source --ui=borrowed --mobile
 ```
 
@@ -320,7 +320,7 @@ node ./apps/stack/scripts/repo_local.mjs stack auth agent-qa-17 -- copy-from <ap
 
 `--force` is not a broad recovery mechanism: it replaces target auth only after Account seeding proves the target data compatible, and it rejects conflicting target Account rows before replacing the target secret, credentials, or settings. It does not copy or reconcile the source stack's database or SQLite migration ledger.
 
-Source bundles resolve first-party source exports without workspace dist preparation or typecheck. Each runtime host reuses its own installed dependencies and native support. Configure QA hosts on the [dev-targets page](/hstack/dev-targets#choose-where-work-runs): retained local data stays local and a remote server stays on its authoritative data host. Moving local data requires the explicit `dev-targets move-server` handoff, not a placement write alone.
+The authored runtime resolves first-party source exports without compiling service bundles. Each runtime host reuses matching installed dependencies and native support. Configure QA hosts on the [dev-targets page](/hstack/dev-targets#choose-where-work-runs): retained local data stays local and a remote server stays on its authoritative data host. Moving local data requires the explicit `dev-targets move-server` handoff, not a placement write alone.
 
 To refresh the server or the complete source stack, restart only the remembered QA stack:
 
@@ -329,7 +329,7 @@ node ./apps/stack/scripts/repo_local.mjs stack start agent-qa-17 --background --
 node ./apps/stack/scripts/repo_local.mjs stack info agent-qa-17 --json
 ```
 
-Require each requested role's nonempty `runtime.sourceRuntimeIdentities.<role>.selected` to equal `.loaded`, and verify that role is actually running on its configured host. Moving source edits do not change the already emitted code. `stack happier agent-qa-17 --runtime=source -- <args>` uses the retained source CLI bundle rather than requesting publication.
+Require each requested role's nonempty `runtime.sourceRuntimeIdentities.<role>.selected` to equal `.loaded`, and verify that role is actually running on its configured host. Reload after editing an overlay file so the stack picks up the new bytes. `stack happier agent-qa-17 --runtime=source -- <args>` uses the selected source CLI runtime.
 
 For source-built guest QA in 0.3 development, source preparation selects a native guest payload from the daemon's captured sources. Revision-tree reloads on the same host reuse a completed native payload when the revision and build inputs match and the stack has no local overlay. The daemon uses the retained payload. Reload READY includes both identities in `identities.daemon`, with the payload under `guestPayload`. The original payload directory is preserved. A failed guest build leaves the incumbent running. Custom interpreter-script roots without canonical target metadata remain manual overrides without a source-build identity.
 
@@ -476,7 +476,7 @@ node ./apps/stack/scripts/repo_local.mjs stack doctor agent-qa-17
 
 ### QA beds: a seeded, signed-in stack with a fake Claude (0.3 development)
 
-`stack qa-bed` turns the controlled QA stack above into a ready bed in one command. It uses the same lifecycle (`stack new --qa`, `stack start --runtime=source`), so the server and daemon adopt the repository producer's built revision and nothing is compiled for the bed.
+`stack qa-bed` turns the controlled QA stack above into a ready bed in one command. It uses the same lifecycle (`stack new --qa`, `stack start --runtime=source`), so the server and daemon use the bed's selected source revision.
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs stack qa-bed create agent-qa-<lane>-bed --profile=small   # or --profile=large

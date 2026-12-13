@@ -294,18 +294,15 @@ while a build queues. Edits to the shared checkout's lockfile do not queue unrel
 revision reloads. Compiled server and daemon builds share matching component
 inputs and can build distinct inputs independently within worker capacity.
 
-QA source Stacks run Server Light, the daemon and its Session Hosts from the
-shared compiled development publication. The publication contains the selected
-commit and only that Stack's declared overlay. Repo-dev's existing producer
-prepares the newest HEAD when HEAD or the installed dependencies change. Reloads
-adopt the completed publication on their execution hosts. An absent publication
-is prepared once by that same producer under its existing locks. A plain reload
-uses the verified ref described above, retaining the previous selection only
+Managed QA source Stacks run Server Light, the daemon and its Session Hosts from
+authored source. Each Stack selects a commit and runs from its own clone of the
+host's read-only revision base with only its declared overlay applied. A plain
+reload uses the verified ref described above, retaining the previous selection
 while that ref is absent.
 
 ```bash
 hstack stack start exp1 --runtime=source --restart --verify                 # verified QA revision
-hstack stack start exp1 --runtime=source --restart --verify --rev=HEAD      # exactly HEAD (built once if needed)
+hstack stack start exp1 --runtime=source --restart --verify --rev=HEAD      # exactly HEAD
 hstack stack start exp1 --runtime=source --restart --verify --overlay=apps/cli/src/foo.ts,packages/protocol/src/bar
 ```
 
