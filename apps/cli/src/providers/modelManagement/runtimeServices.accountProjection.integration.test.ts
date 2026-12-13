@@ -114,7 +114,13 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
     let catalogReads = 0;
     const transport = vi.fn(async (request: import('@/providers/probe/client').ProviderProbeTransportRequest) => {
       expect(request.headers.authorization).toBe('Bearer a-private-probe');
-      if (new URL(request.url).pathname.endsWith('/models')) catalogReads++;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/presets') {
+        return { status: 200, headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ data: [], total_count: 0 })) };
+      }
+      expect(path).toBe('/api/v1/models/user');
+      catalogReads++;
       return { status: 200, headers: { 'content-type': 'application/json' },
         body: Buffer.from(JSON.stringify({ data: [{ id: `refreshed-${catalogReads}` }] })) };
     });
@@ -340,7 +346,9 @@ it('explicit requester Refresh probes A managed source on B without B Account re
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1,
         catalog: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog } };
     setActiveAccountSettingsSnapshot(ambient);
-    const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'worker-b', encryption: null });
+    // The managed fixture already used this spy during registry setup.
+    const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials')
+      .mockClear().mockResolvedValue({ token: 'worker-b', encryption: null });
     let ambientReads = 0;
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected requester mutation'); };
     const requesterCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -411,7 +419,8 @@ it('explicit requester Refresh probes A managed source on B without B Account re
     retireAtCredentialRead = true;
     await expect(services.projectModelsForAccount({ ...request, forceRefresh: true }, context))
       .resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
-    await expect(access(join(gateway.directory, 'gateway-started'))).resolves.toBeUndefined();
+    expect(current).toBe(false);
+    await expect(access(join(gateway.directory, 'gateway-started'))).rejects.toMatchObject({ code: 'ENOENT' });
     retireAtCredentialRead = false;
     current = true;
     const refreshed = await services.projectModelsForAccount({ ...request, forceRefresh: true }, context);
@@ -619,7 +628,9 @@ it.each(['issued', 'missing'] as const)('projects requester A personal hub throu
     let accountSnapshot = snapshot;
     const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('worker-b') };
     setActiveAccountSettingsSnapshot(ambient);
-    const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'worker-b', encryption: null });
+    // The managed fixture already used this spy during registry setup.
+    const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials')
+      .mockClear().mockResolvedValue({ token: 'worker-b', encryption: null });
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected model mutation'); };
     let ambientReads = 0;
     const createServices = (machineId: string) => createRuntimeProviderModelManagementServices({ machineId,
