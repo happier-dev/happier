@@ -75,8 +75,8 @@ export type ExecutionRunHostRuntime = Readonly<{
     permissionCapability?: ExecutionRunPermissionCapability;
     /**
      * Present only when this exact runtime is the retained Agent Session adapter.
-     * It is the actual adapter choice plus the selected generation's declared
-     * Session capabilities — never inferred from status, intent, or run class.
+     * Capabilities come from the selected generation's declaration and any
+     * restrictions reported by the opened runtime.
      */
     interaction?: ExecutionRunInteractionV1;
     readResumeSupport: (opts?: Readonly<{ captureReplay?: boolean }>) => Promise<boolean>;

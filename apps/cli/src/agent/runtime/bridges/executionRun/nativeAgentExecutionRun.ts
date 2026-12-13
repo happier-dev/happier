@@ -2582,6 +2582,73 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         );
     };
 
+    // A runtime may narrow the declaration when it opens (for example, an
+    // Agent version without native Steer). Legacy runtimes omit that override.
+    const declaredInteraction = Object.freeze({
+        kind: 'retained_agent_session.v1' as const,
+        capabilities: params.sessionCapabilities,
+    });
+    const interactionWithoutSteer = Object.freeze({
+        kind: declaredInteraction.kind,
+        capabilities: Object.freeze({
+            ...params.sessionCapabilities,
+            delivery: params.sessionCapabilities.delivery.filter(mode => mode !== 'steer'),
+        }),
+    });
+    const readInteraction = () => sourceSession?.inFlightSteerSupported === false
+        ? interactionWithoutSteer
+        : declaredInteraction;
+
+    const steerInput: NonNullable<ExecutionRunHostRuntime['steerInput']> = async (runtimeId, input, meta) => {
+        assertUsable();
+        if (!provisionPromise || runtimeId !== runId || !operations) {
+            throw new Error(`Native Agent Session interaction '${runId}' is not provisioned for runtime '${runtimeId}'`);
+        }
+        await provisionPromise;
+        const inputOrdinal = ++turnOrdinal;
+        const localId = meta?.localId ?? `${runId}-input-${inputOrdinal}`;
+        let resolvedInput: AgentSessionInput;
+        try {
+            resolvedInput = params.createSessionContext.resolveStructuredInputForDispatch
+                ? await params.createSessionContext.resolveStructuredInputForDispatch({ input, localId, signal })
+                : input;
+        } catch (error) {
+            return rejectStructuredInputBeforeProviderEffect(error);
+        }
+        resolvedInput = withSupportedNativeOutputSchema(resolvedInput, params.options.selectedModelSupportsStructuredOutput);
+        const observed: { outcome?: SessionProviderInputOutcome } = {};
+        const observe = (outcome: SessionProviderInputOutcome) => {
+            if (outcome.localId === localId) observed.outcome = outcome;
+        };
+        inputOutcomeListeners.add(observe);
+        try {
+            await operations.steerInFlightTurn(resolvedInput.text, {
+                ...meta,
+                localId,
+                ...(resolvedInput.structuredInput === undefined ? {} : { structuredInput: resolvedInput.structuredInput }),
+                ...(resolvedInput.outputSchema === undefined ? {} : { outputSchema: resolvedInput.outputSchema }),
+                ...(meta?.userMessageSeq !== undefined ? { userMessageSeq: meta.userMessageSeq } : {}),
+                ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
+                ...(meta?.causalPermissionAuthority ? { causalPermissionAuthority: meta.causalPermissionAuthority } : {}),
+            });
+        } catch (error) {
+            const outcome = observed.outcome;
+            if (outcome?.kind === 'rejected_before_effect') {
+                return { status: 'rejected' as const, retryable: outcome.retryable,
+                    diagnostic: sanitizeNativeProviderDiagnostic(outcome.diagnostic, sanitize) };
+            }
+            if (outcome?.kind === 'effect_may_have_occurred') {
+                throw createExecutionRunDiagnosticError(
+                    sanitizeNativeProviderDiagnostic(outcome.issue, sanitize), Date.now(), params.lease.agentId,
+                );
+            }
+            throw error;
+        } finally {
+            inputOutcomeListeners.delete(observe);
+        }
+        return { status: 'admitted' as const };
+    };
+
     return Object.freeze({
         async executeAction(actionId: string, input: unknown, actionRequestId: string) {
             const { sessionMcpContext } = await prepareSessionContext();
@@ -2612,13 +2679,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             if (waiting) handler(waiting);
             return () => runtimeEventListeners.delete(handler);
         },
-        // The exact adapter choice is the projection. A finite or native Execution
-        // Run adapter never carries it, so a transcript-only or reconstructed run
-        // cannot appear interactive.
-        interaction: Object.freeze({
-            kind: 'retained_agent_session.v1' as const,
-            capabilities: params.sessionCapabilities,
-        }),
+        get interaction() {
+            return readInteraction();
+        },
         async readResumeSupport() {
             return supportsResume;
         },
@@ -2728,57 +2791,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             }
             return { status: 'admitted' as const };
         },
-        ...(params.sessionCapabilities.delivery.includes('steer') ? {
-            async steerInput(runtimeId: string, input: AgentSessionInput, meta?: Parameters<ExecutionRunHostRuntime['deliverInput']>[2]) {
-                assertUsable();
-                if (!provisionPromise || runtimeId !== runId || !operations) {
-                    throw new Error(`Native Agent Session interaction '${runId}' is not provisioned for runtime '${runtimeId}'`);
-                }
-                await provisionPromise;
-                const inputOrdinal = ++turnOrdinal;
-                const localId = meta?.localId ?? `${runId}-input-${inputOrdinal}`;
-                let resolvedInput: AgentSessionInput;
-                try {
-                    resolvedInput = params.createSessionContext.resolveStructuredInputForDispatch
-                        ? await params.createSessionContext.resolveStructuredInputForDispatch({ input, localId, signal })
-                        : input;
-                } catch (error) {
-                    return rejectStructuredInputBeforeProviderEffect(error);
-                }
-                resolvedInput = withSupportedNativeOutputSchema(resolvedInput, params.options.selectedModelSupportsStructuredOutput);
-                const observed: { outcome?: SessionProviderInputOutcome } = {};
-                const observe = (outcome: SessionProviderInputOutcome) => {
-                    if (outcome.localId === localId) observed.outcome = outcome;
-                };
-                inputOutcomeListeners.add(observe);
-                try {
-                    await operations.steerInFlightTurn(resolvedInput.text, {
-                        ...meta,
-                        localId,
-                        ...(resolvedInput.structuredInput === undefined ? {} : { structuredInput: resolvedInput.structuredInput }),
-                        ...(resolvedInput.outputSchema === undefined ? {} : { outputSchema: resolvedInput.outputSchema }),
-                        ...(meta?.userMessageSeq !== undefined ? { userMessageSeq: meta.userMessageSeq } : {}),
-                        ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
-                        ...(meta?.causalPermissionAuthority ? { causalPermissionAuthority: meta.causalPermissionAuthority } : {}),
-                    });
-                } catch (error) {
-                    const outcome = observed.outcome;
-                    if (outcome?.kind === 'rejected_before_effect') {
-                        return { status: 'rejected' as const, retryable: outcome.retryable,
-                            diagnostic: sanitizeNativeProviderDiagnostic(outcome.diagnostic, sanitize) };
-                    }
-                    if (outcome?.kind === 'effect_may_have_occurred') {
-                        throw createExecutionRunDiagnosticError(
-                            sanitizeNativeProviderDiagnostic(outcome.issue, sanitize), Date.now(), params.lease.agentId,
-                        );
-                    }
-                    throw error;
-                } finally {
-                    inputOutcomeListeners.delete(observe);
-                }
-                return { status: 'admitted' as const };
-            },
-        } : {}),
+        get steerInput() {
+            return readInteraction().capabilities.delivery.includes('steer') ? steerInput : undefined;
+        },
         async cancel(runtimeId) {
             assertUsable();
             if (!provisionPromise || runtimeId !== runId || !operations) return;

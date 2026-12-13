@@ -972,7 +972,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!host || typeof bindPendingInput !== 'function') return null;
     const { controller, runId, sidechainId } = params;
     const profileCatalog = controller.profileCatalog ?? this.executionRunProfileCatalog;
-    const supportsSteer = controller.backend.interaction?.capabilities.delivery.includes('steer') === true;
     const isCurrent = (): boolean => isExecutionRunControllerCurrent({
       runId,
       controller,
@@ -1105,7 +1104,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
       readRuntimeActivity: () => ({
         turnInFlight: controller.turnInFlight,
-        supportsSteer: supportsSteer && !controller.delegatedTurn,
+        supportsSteer: !controller.delegatedTurn
+          && controller.backend.interaction?.capabilities.delivery.includes('steer') === true,
       }),
       isCurrent,
       onInputRejectedBeforeEffect: async (outcome) => {

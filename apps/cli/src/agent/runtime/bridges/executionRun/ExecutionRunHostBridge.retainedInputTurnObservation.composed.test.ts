@@ -35,7 +35,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import type { AgentSessionRuntimeEvent, AgentExecutionRunConversationEventV1, AgentSessionExecutionRunRuntimeFactoryV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
-import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
+import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
@@ -360,6 +360,53 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 expect(accepted.has('fresh-targeted')).toBe(true);
             } finally { releaseClaims(); await fixture.attachment.release(); await backend.dispose(); }
         });
+    });
+
+    it.each([
+        { runtimeSteerSupport: false, foreground: 'active_unsteerable' },
+        { runtimeSteerSupport: true, foreground: 'active_steerable' },
+        { runtimeSteerSupport: undefined, foreground: 'active_steerable' },
+    ] as const)('uses the opened retained runtime’s Steer support ($runtimeSteerSupport)', async ({ runtimeSteerSupport, foreground }) => {
+        const boundary = createNativeSessionBoundary();
+        const native = createNativeAgentSessionInteractionHostRuntime({
+            runtime: { sessions: { open: async request => ({
+                ...await boundary.open(request),
+                ...(runtimeSteerSupport === undefined ? {} : { inFlightSteerSupported: runtimeSteerSupport }),
+            }) } },
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'retained-native-input', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'run-1', scope: 'session_owned', backendId: TEST_BACKEND_ID, permissionMode: 'read_only' },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => native });
+        await backend.provisionRuntime();
+        let binding!: ExecutionRunPendingInputBinding;
+        const fixture = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend, false, {
+            bindExecutionRunPendingInput: inputBinding => {
+                binding = inputBinding;
+                return {
+                    getMetadataSnapshot: () => createTestMetadata(),
+                    waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+                    shouldAttemptPendingMaterialization: () => false,
+                    reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+                    materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+                    observeProviderInputSettlement: async () => true,
+                    readDurableProviderInputAcceptanceV1: async () => 'unknown',
+                    dispose() {},
+                };
+            },
+        });
+        try {
+            await backend.deliverInput('run-1', { text: 'Incumbent' }, { localId: 'incumbent', turnId: 'incumbent-turn' });
+            await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active'));
+            expect(binding.foregroundState()).toBe(foreground);
+            expect(typeof backend.steerInput === 'function').toBe(foreground === 'active_steerable');
+
+            boundary.complete();
+            await vi.waitFor(() => expect(binding.foregroundState()).toBe('ready'));
+            expect(boundary.inputs.map(input => input.delivery.kind)).toEqual(['newTurn']);
+        } finally { await fixture.attachment.release(); await backend.dispose(); }
     });
 
     it('preserves the typed terminal cause of a Pending refusal without native prose', async () => {

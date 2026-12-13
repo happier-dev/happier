@@ -1424,8 +1424,10 @@ follow-ups at the next turn boundary.
 
 The OpenCode V2 server adapter declares no active-turn steering because its
 prompt endpoint admits input to the Session inbox, which can run after the
-incumbent execution ends. The native host uses its existing queue and
-conditional-steer refusal.
+incumbent execution ends. Sessions use the existing queue and conditional-Steer
+refusal. The retained Execution Run host also omits Steer from its interaction
+capabilities and Pending admission when the opened runtime reports it unavailable.
+Conditional input can then proceed as an ordinary turn after the incumbent ends.
 
 When an ACP extension acknowledges a queue, the composer waits for the receipt
 that matches the submitted input within the active turn. The Agent supplies the
