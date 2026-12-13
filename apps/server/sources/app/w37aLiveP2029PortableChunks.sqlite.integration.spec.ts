@@ -16,7 +16,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/pl
 import { resolveCurrentPluginDeclarationsTx, currentPluginDeclarationKeyV1 } from "@/app/plugins/availability/currentDeclaration";
 import { readCollectionRecipientCensusInTx } from "@/app/plugins/data/collections/sharingAccessService";
 import { fetchLinkedProvidersForAccounts } from "@/app/auth/providers/linkedProviders";
-import { countTeamSharedArtifactsInTx, resolveTeamArtifactQueryInTx } from "@/app/artifacts/artifactTeamResourceQuery";
+import { countTeamSharedArtifactsInTx, listArtifactHeadersForCallerInTx } from "@/app/artifacts/artifactAccessService";
 import { kvBulkGet } from "@/app/kv/kvBulkGet";
 import { computeAccountActivityBadgeCountsInTx } from "@/app/activity/accountActivityBadge";
 import { backgroundDeliveryAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -490,59 +490,36 @@ describe("W37-A Live P2029 Database Crash & Portable Chunks Regression Suite (re
 
         await withObservedSqliteClient(async (client, observed) => {
             const started = performance.now();
-            const memberResult = await client.$transaction(async (tx) => {
-                const resolved = await resolveTeamArtifactQueryInTx(tx, {
-                    actorAccountId: member.id,
-                    sharedWithTeamId: team.id,
-                    fixedBindings: 2,
-                });
-                expect(resolved.ok).toBe(true);
-                if (!resolved.ok) throw new Error(resolved.error);
-                const armPages = await Promise.all(resolved.received.map((where) =>
-                    tx.artifact.findMany({
-                        where,
-                        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-                        take: 20,
-                        select: { id: true, updatedAt: true },
-                    }),
-                ));
-                const page = armPages
-                    .flat()
-                    .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || b.id.localeCompare(a.id))
-                    .slice(0, 20);
-                const total = (await Promise.all(resolved.received.map((where) => tx.artifact.count({ where })))).reduce((a, b) => a + b, 0);
-                const counted = await countTeamSharedArtifactsInTx(tx, {
-                    actorAccountId: member.id,
-                    sharedWithTeamId: team.id,
-                });
-                return { resolved, page, total, counted };
-            });
-            const wallMs = performance.now() - started;
-
-            expect(memberResult.page).toHaveLength(20);
-            expect(memberResult.page[0]!.id).toBe(groupWithDirectAdmin.id);
-            expect(memberResult.page[1]!.id).toBe(groupOnly.id);
-            expect(memberResult.page[2]!.id).toBe(teamArtifacts[1_049]!.id);
-            expect(memberResult.total).toBe(1_052);
-            expect(memberResult.counted).toEqual({
+            const list = (actorAccountId: string, cursor: { id: string; updatedAt: Date } | null = null) =>
+                client.$transaction((tx) => listArtifactHeadersForCallerInTx(tx, {
+                    actorAccountId, sharedWithTeamId: team.id, limit: 20, cursor,
+                }));
+            const count = (actorAccountId: string) => client.$transaction((tx) => countTeamSharedArtifactsInTx(tx, {
+                actorAccountId, sharedWithTeamId: team.id,
+            }));
+            const latestTeamIds = [...teamArtifacts].reverse().map(artifact => artifact.id);
+            const memberIds = [groupWithDirectAdmin.id, groupOnly.id, ...latestTeamIds];
+            const memberPage = await list(member.id);
+            expect(memberPage.map(item => item.id)).toEqual(memberIds.slice(0, 20));
+            const nextPage = await list(member.id, memberPage[19]!);
+            expect(nextPage.map(item => item.id)).toEqual(memberIds.slice(20, 40));
+            expect(await count(member.id)).toEqual({
                 ok: true,
                 counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 2 },
             });
 
-            // Admin must see 1,051 (excludes groupOnly, includes groupWithDirectAdmin); outsider must see 0.
-            const adminTotal = await client.$transaction(async (tx) => {
-                const resolved = await resolveTeamArtifactQueryInTx(tx, { actorAccountId: admin.id, sharedWithTeamId: team.id, fixedBindings: 2 });
-                if (!resolved.ok) throw new Error(resolved.error);
-                return (await Promise.all(resolved.received.map((where) => tx.artifact.count({ where })))).reduce((a, b) => a + b, 0);
+            const adminPage = await list(admin.id);
+            expect(adminPage.map(item => item.id)).toEqual([groupWithDirectAdmin.id, ...latestTeamIds.slice(0, 19)]);
+            expect(await count(admin.id)).toEqual({
+                ok: true,
+                counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 1 },
             });
-            expect(adminTotal).toBe(1_051);
-
-            const outsiderTotal = await client.$transaction(async (tx) => {
-                const resolved = await resolveTeamArtifactQueryInTx(tx, { actorAccountId: outsider.id, sharedWithTeamId: team.id, fixedBindings: 2 });
-                if (!resolved.ok) throw new Error(resolved.error);
-                return (await Promise.all(resolved.received.map((where) => tx.artifact.count({ where })))).reduce((a, b) => a + b, 0);
+            expect(await list(outsider.id)).toEqual([]);
+            expect(await count(outsider.id)).toEqual({
+                ok: true,
+                counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 },
             });
-            expect(outsiderTotal).toBe(0);
+            const wallMs = performance.now() - started;
 
             const maxBinds = Math.max(0, ...observed.map((o) => o.bindCount));
             console.info("W37A_TEAM_ARTIFACTS_1050", JSON.stringify({ sql: observed.length, maxBinds, wallMs: Number(wallMs.toFixed(2)) }));
