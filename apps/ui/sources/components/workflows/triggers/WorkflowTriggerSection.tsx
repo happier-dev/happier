@@ -267,8 +267,6 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const { theme } = useUnistyles();
 
     const change = props.onChangeDraft;
-    const toggleEnabled = useEventCallback((row: WorkflowTriggerRowModel) => {
-        if (props.accountLifetime?.isCurrent() === false || !rows.includes(row) || edits[row.key] !== undefined) return;
     const removeRow = (row: WorkflowTriggerRowModel) => {
         if (props.onRemoveRow) {
             props.onRemoveRow(rowRef(row), row.key, formatTriggerSummary(row.trigger, { form: 'name' }));
@@ -277,6 +275,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         setEdits(({ [row.key]: _dropped, ...rest }) => rest);
         change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
     };
+    const toggleEnabled = useEventCallback((row: WorkflowTriggerRowModel) => {
+        if (props.accountLifetime?.isCurrent() === false || !rows.includes(row) || edits[row.key] !== undefined) return;
         if (row.kind === 'saved') {
             change(editWorkflowTriggerDraft(props.draft, { kind: 'update', triggerId: row.triggerId, enabled: !row.enabled }));
             return;
