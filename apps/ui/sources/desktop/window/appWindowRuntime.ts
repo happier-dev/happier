@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { flushSync } from 'react-dom';
 import { getActionSpec, type DesktopWindowsOpenInput, type DesktopWindowsOpenResult } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
 import { reduceWorkspaceState, sameDestinationRef } from '@/components/appShell/workspace/workspaceState';
@@ -20,6 +21,7 @@ import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachin
 import { desktopSessionTargetForDestination, type AppWindowRecord } from './appWindowBoot';
 import { resolveWindowPlacement, type WindowRect } from './windowPlacement';
 import { emitDesktopWindowActionResult, executeDesktopWindowActionWithResult, listenDesktopWindowAction, type DesktopWindowActionRequest } from '@/utils/platform/desktopWindowActionBridge';
+import { emitSettledExecution, readSettledExecution } from '@/utils/platform/desktopWindowActionSettlement';
 import { getDesktopAppWindowMountedSurfaces, getFocusedDesktopAppWindowSurface } from './appWindowSurface';
 import { currentUiContextCommandClientRpcMethod, currentUiContextReadClientRpcMethod,
     mountedWorkReadClientRpcMethod, sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -585,7 +587,7 @@ async function answerOpenInMain(request: DesktopWindowActionRequest): Promise<vo
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const result = await createFrontDoorActionExecute()('session.open', { sessionId, serverId, presentation: 'main' },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId });
-        await emitDesktopWindowActionResult({ ...address, phase: 'settled', ...result });
+        await emitSettledExecution(address, result);
     } catch {
         await emitDesktopWindowActionResult({ ...address, phase: 'settled', ok: false, errorCode: 'action_failed', error: 'action_failed' });
     }
@@ -597,14 +599,15 @@ async function answerOpenInMain(request: DesktopWindowActionRequest): Promise<vo
  * as a main tab), and a Session window asks main to do this. Null leaves the ordinary open to the caller.
  */
 export async function presentDesktopSessionInMain(session: Readonly<{ sessionId: string; serverId: string }>,
-    signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }> | null> {
+    signal?: AbortSignal): Promise<Readonly<{ ok: true }> | Extract<ActionExecuteResult, { ok: false }> | null> {
     if ((await getDesktopHostAvailability()).windows.kind !== 'available') return null;
     const label = getDesktopHostWindowLabel();
     if (label?.startsWith('destination_')) {
         const result = await executeDesktopWindowActionWithResult({ windowLabel: label as `destination_${string}`,
             actionIdentifier: OPEN_IN_MAIN_ACTION, data: { ...session } }, signal ? { signal } : {});
-        return result.ok ? { ok: true }
-            : { ok: false, errorCode: result.errorCode ?? 'action_failed', error: result.error ?? result.errorCode ?? 'action_failed' };
+        if (result.ok) return { ok: true };
+        const settled = readSettledExecution('session.open', result);
+        return settled.ok ? { ok: true } : settled;
     }
     if (label !== 'main') return null;
     await initialization;

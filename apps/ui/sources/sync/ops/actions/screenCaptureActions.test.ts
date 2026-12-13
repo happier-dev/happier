@@ -202,7 +202,8 @@ describe('capture delivery disclosure', () => {
         expect(emitted).toEqual([
             { windowLabel: 'capture', requestId: 'request', phase: 'admitted', ok: true },
             { windowLabel: 'capture', requestId: 'request', phase: 'settled', ok: true,
-                result: { captureRef: record.captureRef, status: 'opened' } },
+                result: { captureRef: record.captureRef, status: 'opened' },
+                execution: { ok: true, result: { captureRef: record.captureRef, status: 'opened' } } },
         ]);
         expect(JSON.stringify(emitted)).not.toContain('excluded window text');
     });
@@ -310,7 +311,8 @@ describe('native recording Action continuation', () => {
                 expect(emitted).toEqual([
                     { windowLabel: 'capture', requestId: 'pause', phase: 'admitted', ok: true },
                     { windowLabel: 'capture', requestId: 'pause', phase: 'settled', ok: true,
-                        result: { phase: 'paused', timing: { ...timing, activeSinceMs: null }, sourceRef: 'movie', result: null, error: null } },
+                        result: { phase: 'paused', timing: { ...timing, activeSinceMs: null }, sourceRef: 'movie', result: null, error: null },
+                        execution: { ok: true, result: { phase: 'paused', timing: { ...timing, activeSinceMs: null }, sourceRef: 'movie', result: null, error: null } } },
                 ]);
                 continue;
             }

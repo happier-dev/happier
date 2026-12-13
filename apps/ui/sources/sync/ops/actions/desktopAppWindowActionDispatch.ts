@@ -1,7 +1,6 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { UiActionDispatchRequestV1Schema, buildUiActionDispatchRequestV1, parseClientActionDispatchResult } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { UiActionDispatchRequestV1Schema, buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ComposerTransactionApplyInputV1Schema, type ComposerTransactionApplyInputV1 } from '@happier-dev/protocol/actions/composerIngressAction';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { ComposerSnapshotV1Schema, type ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
@@ -16,8 +15,8 @@ import {
     listenDesktopWindowAction,
     emitDesktopWindowAction,
     listenDesktopWindowActionResult,
-    type DesktopWindowActionResult,
 } from '@/utils/platform/desktopWindowActionBridge';
+import { emitSettledExecution, readSettledExecution } from '@/utils/platform/desktopWindowActionSettlement';
 
 /** Private continuation of an Action already admitted by its originating data realm. */
 const ADMITTED_CLIENT_ACTION = 'desktop.clientAction.execute.admitted';
@@ -64,21 +63,6 @@ async function resumePresentation(): Promise<boolean> {
     if (!resume) return false;
     await resume();
     return true;
-}
-
-/** The destination's Action settlement crosses native IPC whole, so the caller receives the producer's typed refusal. */
-function emitSettledExecution(address: Readonly<{ windowLabel: DesktopWindowActionResult['windowLabel']; requestId: string }>,
-    execution: ActionExecuteResult): Promise<void> {
-    return emitDesktopWindowActionResult({ ...address, phase: 'settled', ok: execution.ok, execution });
-}
-
-/** A settlement without `execution` is a bridge-local refusal (cancelled, ack_timeout, emit failure). */
-function readSettledExecution(actionId: ActionId, result: DesktopWindowActionResult): ActionExecuteResult {
-    const execution = result.execution !== undefined ? result.execution
-        : result.ok ? { ok: true, result: result.result }
-            : { ok: false, errorCode: result.errorCode ?? 'target_unavailable', error: result.error ?? 'target_unavailable' };
-    return parseClientActionDispatchResult(actionId, { v: 1, execution })
-        ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
 }
 
 export type DesktopAppWindowActionOptions = Readonly<{

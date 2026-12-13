@@ -3,6 +3,12 @@
   "requestId": "bridge-request-1",
   "phase": "settled",
   "ok": false,
+  "errorCode": "client_ambiguous",
+  "error": "client_ambiguous",
+  "details": {
+    "clients": [],
+    "recovery": { "kind": "choose_client", "inputField": "clientId" }
+  },
   "execution": {
     "ok": false,
     "errorCode": "client_ambiguous",
