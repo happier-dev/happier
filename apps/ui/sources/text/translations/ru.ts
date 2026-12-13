@@ -9262,7 +9262,7 @@ export const ru: TranslationStructure = {
     folderNamePlaceholder: 'Название папки',
     renameFolder: 'Переименовать папку',
     renameFolderPromptTitle: 'Переименовать папку',
-    moveFolder: 'Переместить папку',
+    moveFolder: 'Переместить в…',
     deleteFolder: 'Удалить папку',
     deleteFolderPromptTitle: 'Удалить папку',
     deleteFolderPromptDescription: 'Сессии в этой папке останутся в рабочей области.',

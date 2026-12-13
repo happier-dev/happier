@@ -55,7 +55,7 @@ export function useSessionSectionMenu(
   const hasNewSession = Boolean(props.onNewSession);
   const hasNewFolder = Boolean(props.onNewFolder);
   const hasArchiveAll = Boolean(props.onArchiveAll);
-  const canChooseDestination = Boolean(props.onMove);
+  const canChooseDestination = folder && Boolean(props.onMove);
   const hasMoveUp = Boolean(props.onMoveUp);
   const hasMoveDown = Boolean(props.onMoveDown);
   const items = React.useMemo(

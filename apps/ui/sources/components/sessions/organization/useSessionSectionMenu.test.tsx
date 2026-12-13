@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit';
 
 import { useSessionSectionMenu } from './useSessionSectionMenu';
@@ -28,6 +28,25 @@ async function readMenu(kind: 'section' | 'folder') {
 }
 
 describe('a Section’s and a folder’s "…" menu (lab fFolders-secmenu, fFolders-folmenu)', () => {
+  it('opens Move to only for a folder, even when a Section receives the same callback', async () => {
+    const onMove = vi.fn();
+    const mount = (kind: 'section' | 'folder') => renderHook(() => useSessionSectionMenu({
+      kind, icon: null, displayLocked: false,
+      onRename: noop, onChangeIcon: noop, onRemove: noop, onMove,
+    }));
+
+    const section = await mount('section');
+    expect(section.getCurrent().items.find(item => item.id === 'move-to')).toBeUndefined();
+    await section.getCurrent().onSelect('move-to');
+    expect(onMove).not.toHaveBeenCalled();
+    await section.unmount();
+
+    const folder = await mount('folder');
+    expect(folder.getCurrent().items).toContainEqual(expect.objectContaining({ id: 'move-to', disabled: false }));
+    await folder.getCurrent().onSelect('move-to');
+    expect(onMove).toHaveBeenCalledOnce();
+    await folder.unmount();
+  });
   it('creates first, edits next, and ends with archive and the destructive remove', async () => {
     const section = await readMenu('section');
     expect(section.map((item) => [item.id, item.category ?? ''])).toEqual([

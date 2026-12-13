@@ -11389,7 +11389,7 @@ localTailscale: {
     folderNamePlaceholder: 'フォルダー名',
     renameFolder: 'フォルダー名を変更',
     renameFolderPromptTitle: 'フォルダー名を変更',
-    moveFolder: 'フォルダーを移動',
+    moveFolder: '移動先を選択…',
     deleteFolder: 'フォルダーを削除',
     deleteFolderPromptTitle: 'フォルダーを削除',
     deleteFolderPromptDescription: 'このフォルダー内のセッションはワークスペースに残ります。',

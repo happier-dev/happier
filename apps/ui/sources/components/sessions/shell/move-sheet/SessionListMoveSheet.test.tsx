@@ -24,7 +24,8 @@ describe('SessionListMoveSheet runtime destinations', () => {
                 readDestination: entry => entry.targetId === 'tree' ? { folderId: 'release' } : null }} />);
         const content = screen.getTextContent();
         expect(content).toContain('Sections');
-        expect(content).toContain('Already in this location.');
+        expect(screen.findByTestId('session-list-move-sheet:root:option:session.section.move:project')?.props.accessibilityState)
+            .toMatchObject({ disabled: true });
         expect(content).not.toContain('Move into Release');
         await screen.pressByTestIdAsync('session-list-move-sheet:root:option:session.section.move:section:release');
         expect(execute).toHaveBeenCalledOnce();

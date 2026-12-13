@@ -12105,7 +12105,7 @@ const enSessionsList = {
   folderNamePlaceholder: 'Folder name',
   renameFolder: 'Rename folder',
   renameFolderPromptTitle: 'Rename folder',
-  moveFolder: 'Move folder',
+  moveFolder: 'Move to…',
   deleteFolder: 'Delete folder',
   deleteFolderPromptTitle: 'Delete folder',
   deleteFolderPromptDescription:

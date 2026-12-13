@@ -9099,7 +9099,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         folderNamePlaceholder: '資料夾名稱',
         renameFolder: '重新命名資料夾',
         renameFolderPromptTitle: '重新命名資料夾',
-        moveFolder: '移動資料夾',
+        moveFolder: '移動到…',
         deleteFolder: '刪除資料夾',
         deleteFolderPromptTitle: '刪除資料夾',
         deleteFolderPromptDescription: '此資料夾中的工作階段會保留在工作區中。',

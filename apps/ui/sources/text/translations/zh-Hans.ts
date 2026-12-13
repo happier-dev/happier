@@ -10753,7 +10753,7 @@ export const zhHans: TranslationStructure = {
     folderNamePlaceholder: '文件夹名称',
     renameFolder: '重命名文件夹',
     renameFolderPromptTitle: '重命名文件夹',
-    moveFolder: '移动文件夹',
+    moveFolder: '移动到…',
     deleteFolder: '删除文件夹',
     deleteFolderPromptTitle: '删除文件夹',
     deleteFolderPromptDescription: '此文件夹中的会话将保留在工作区中。',
