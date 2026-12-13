@@ -1287,6 +1287,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "Retirer le jeton",
       withdrawBody: "Le service refusera les nouvelles vérifications avec ce jeton.",
       invalidPackage: "Le dossier ne correspond pas à ce projet et à ce compte.",
+      nativeOnly: "Associez ce projet Vercel depuis l’application Happier sur votre téléphone ou votre tablette. Ce navigateur ne peut pas signer l’inscription privée à Vercel.",
       signerUnavailable: "Cet appareil ne peut pas signer pour cette inscription. Vérifiez le compte, la source et le dossier avec votre opérateur.",
       alreadyLinked: "Ce projet Vercel est déjà associé.",
       uncertain: "Le résultat n’a pas pu être confirmé. Vous pouvez le consulter sans relancer la vérification.",

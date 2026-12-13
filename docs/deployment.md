@@ -829,6 +829,14 @@ Create, the Action, approval and retained operation keep the typed refusal.
 The retained operation also holds the exact project. **Finish linking** uses
 that project and the current Environment revision.
 
+In the unreleased 0.3 private Vercel pilot, a Machine-free Environment uses
+the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
+project** in the Happier app on a phone or tablet. A signed Check supplies the
+provider facts for the existing Link review or for creating the Environment.
+The Account signs for the production or preview destination shown in the review.
+If Vercel reports a different effective destination when the Broker re-inspects
+it, Deploy asks the person to review the latest changes.
+
 In unreleased 0.3, you can create a Railway service from a selected GitHub
 repository and branch or link an existing service. Railway builds the latest
 commit on the connected branch at creation and redeploys when commits are

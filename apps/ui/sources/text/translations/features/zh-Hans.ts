@@ -1247,6 +1247,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "撤回令牌",
       withdrawBody: "服务将停止接受使用此令牌发起的新检查。",
       invalidPackage: "此注册包与项目和账号不匹配。",
+      nativeOnly: "请在手机或平板电脑上的 Happier 应用中关联此 Vercel 项目。此浏览器无法为 Vercel 私密注册签名。",
       signerUnavailable: "此设备无法为该注册签名。请与运维人员核对账号、项目来源和注册包。",
       alreadyLinked: "此 Vercel 项目已关联。",
       uncertain: "无法确认结果。你可以查询同一次检查的结果，无需再次发起检查。",

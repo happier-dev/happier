@@ -36,10 +36,11 @@ import type { PlatformInspectOutcome } from './platformTargetLink';
 type Props = CustomModalInjectedProps & Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
-    environmentId: string;
+    environmentId?: string;
     target: Parameters<DeploymentActions['checkPlatformTarget']>[0]['target'];
     platform: string;
     check: DeploymentActions['checkPlatformTarget'];
+    onInspected?: (outcome: Extract<Awaited<ReturnType<DeploymentActions['checkPlatformTarget']>>, { kind: 'ready' | 'alreadyLinked' }>) => void;
 }>;
 
 type Mode = 'check' | 'enroll' | 'rotate' | 'withdraw';
@@ -49,7 +50,7 @@ function isUncertainBrokerOutcome(code: string | null): boolean {
         || code === 'home_unreachable' || code === 'home_invalid' || code === 'home_unknown';
 }
 
-export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onClose }: Props) {
+export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onInspected, onClose }: Props) {
     const { theme } = useUnistyles();
     const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const key = privateDeploymentEnrollmentKey(lifetime, projectSourceId);
@@ -90,7 +91,11 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
     const saveEnrollment = (next: DeploymentBrokerEnrollmentPackageV1) => {
         try {
             enrollments.set(key, next);
-        } catch { setStorageFailed(true); }
+            return true;
+        } catch {
+            setStorageFailed(true);
+            return false;
+        }
     };
     const run = async () => {
         if (!enrollment || running.current || !lifetime.isCurrent()) return;
@@ -123,12 +128,15 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
             if (!current()) return;
             attempted.current = signed;
             if (signed.request.operation === 'vercel.inspect') {
-                const result = await check({ target, projectSourceId, environmentId, fields: {}, controllerMachineId: null,
+                const result = await check({ target, projectSourceId, ...(environmentId ? { environmentId } : {}), fields: {}, controllerMachineId: null,
                     brokerInspection: signed }, { signal });
                 attempted.current = null;
                 if (!current()) return;
-                saveEnrollment(enrollment);
-                if (result.kind === 'alreadyLinked') setIssue('broker_already_linked');
+                const retained = saveEnrollment(enrollment);
+                if (retained && onInspected && (result.kind === 'ready' || result.kind === 'alreadyLinked')) {
+                    onInspected(result);
+                    onClose();
+                } else if (result.kind === 'alreadyLinked') setIssue('broker_already_linked');
                 else setOutcome(result);
                 return;
             }

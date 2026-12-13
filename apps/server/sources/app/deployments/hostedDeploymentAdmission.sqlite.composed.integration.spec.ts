@@ -366,8 +366,10 @@ describe('hosted deployment admission', () => {
             selection: { kind: 'script', scriptName: 'backend' }, native: { projectName: 'backend', triggerUuid: 'worker-trigger' } },
     ] as const;
 
-    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode }))))(
-        'refuses a legacy $target.kind Home deploy on a $mode Account before metering or provider contact', async ({ target, mode }) => {
+    it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({
+        target, mode, action: target.kind === 'vercel' ? 'Link' : 'Deploy',
+    }))))(
+        'refuses a legacy $target.kind Home $action on a $mode Account before metering or provider contact', async ({ target, mode }) => {
             vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', '1');
             await withHostedDeploymentFixture(async ({ account, other, foreignCredential, createEnvironment, post }) => {
                 const payload = { resourceId: randomUUID(), displayName: 'Provider API token',
@@ -394,6 +396,12 @@ describe('hosted deployment admission', () => {
                     providerIdentity: target.providerIdentity, providerEnvironment: { kind: 'native', selection: target.selection },
                     sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: gitRepository }, preparedNative: target.native } } };
                 const linked = await post(`${path}/targets`, link);
+                if (target.kind === 'vercel') {
+                    expect(linked.statusCode, linked.body).toBe(403);
+                    expect(linked.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                    expect(await db.deploymentTargetLink.count({ where: { environmentId: env.environmentId } })).toBe(0);
+                    return;
+                }
                 expect(linked.statusCode, linked.body).toBe(200);
                 const { targetLinkId } = linked.json<{ targetLinkId: string }>();
                 const linkRow = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
@@ -693,7 +701,7 @@ describe('hosted deployment admission', () => {
             expect(checked.statusCode, checked.body).toBe(200);
             const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
             if (inspection.kind !== 'ready') throw new Error(checked.body);
-            const { path, input } = await prepare(inspection.provider);
+            const { path, input } = await prepare();
             const again = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, { ...request, environmentId: input.environmentId });
             expect(again.statusCode, again.body).toBe(200);
             expect(again.json()).toMatchObject({ kind: 'alreadyLinked', association: { targetLinkId: input.targetLinkId } });
@@ -944,12 +952,13 @@ describe('hosted deployment admission', () => {
     });
 
     it('keeps Machine-backed target links encrypted when the same Account has a hosted link', async () => {
-        await withHostedDeploymentFixture(async ({ account, source, post, environmentPayload, createEnvironment, credential }) => {
+        await withHostedDeploymentFixture(async ({ account, source, post, environmentPayload, createEnvironment }) => {
             const env = await createEnvironment();
             const contribution = { pluginId, localId: 'runtime' };
             const provider = {
                 credentialPrincipal: { kind: 'account', accountId: account.id,
-                    purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential: credential } },
+                    purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted',
+                        hostedCredential: { resourceId: 'broker:vercel', resourceRevision: 1 } } },
                 providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
                 providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
                 sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: gitRepository },

@@ -1268,6 +1268,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "撤回權杖",
       withdrawBody: "服務將停止接受使用此權杖發起的新檢查。",
       invalidPackage: "此套件與專案及帳號不符。",
+      nativeOnly: "請在手機或平板電腦上的 Happier 應用程式中連結這個 Vercel 專案。此瀏覽器無法為 Vercel 私密註冊簽章。",
       signerUnavailable: "此裝置無法為這項註冊簽章。請與維運人員核對帳號、專案來源和套件。",
       alreadyLinked: "此 Vercel 專案已連結。",
       uncertain: "無法確認結果。你可以查詢同一次檢查的結果，無需再次發起檢查。",

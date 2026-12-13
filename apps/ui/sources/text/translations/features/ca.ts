@@ -1268,6 +1268,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "Retira el testimoni",
       withdrawBody: "El servei deixarà d’acceptar comprovacions noves amb aquest testimoni.",
       invalidPackage: "El paquet no correspon a aquest projecte i compte.",
+      nativeOnly: "Enllaça aquest projecte de Vercel des de l’aplicació Happier del telèfon o la tauleta. Aquest navegador no pot signar la inscripció privada a Vercel.",
       signerUnavailable: "El dispositiu no pot signar la inscripció. Comprova el compte, l’origen i el paquet amb l’operador.",
       alreadyLinked: "El projecte de Vercel ja està enllaçat.",
       uncertain: "No hem pogut confirmar el resultat. Pots demanar el mateix resultat sense iniciar una altra comprovació.",

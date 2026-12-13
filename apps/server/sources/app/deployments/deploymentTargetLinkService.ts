@@ -1,7 +1,8 @@
 import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
@@ -389,9 +390,10 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             if (placement.principal.target.kind !== 'hosted') return deploymentFailure('deployment_access_denied');
             const credential = placement.principal.target.hostedCredential;
             // A broker reference associates only public metadata with this Link. The broker owns credential admission.
+            const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
             const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
-                ? placement.target === `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`
-                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
+                ? privateCustody
+                : !privateCustody && await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
             if (!available) return deploymentFailure('deployment_access_denied');
         }
     }

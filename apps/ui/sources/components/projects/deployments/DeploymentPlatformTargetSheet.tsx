@@ -84,7 +84,8 @@ import { t } from '@/text';
 
 import { readDeploymentActionError, readDeploymentRefusal } from './deploymentActionOutcome';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy } from './deploymentPresentation';
 import type { createDeploymentActions } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -395,6 +396,7 @@ export function DeploymentPlatformTargetEditor(
   // With no Machine the Home checks, links and deploys, using a saved token the person let it read (never a Machine's
   // connected account).
   const hosted = props.environment.controllerMachineId === null;
+  const privateCustody = hosted && target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
   // Home links a resource that already exists; making one runs on a Machine.
   const createAvailable = !hosted && Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
@@ -820,6 +822,15 @@ export function DeploymentPlatformTargetEditor(
   const { onClose, onApproval, onLinked, actions } = props;
   const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
   const connect = firstConnection.connect;
+  const applyInspection = useEventCallback((inspected: Awaited<ReturnType<Actions['checkPlatformTarget']>>) => {
+    if (inspected.kind === 'alreadyLinked') {
+      setLinkSettlement(inspected.association);
+      return;
+    }
+    setOutcome(inspected);
+    if (inspected.kind === 'ready') props.onPrepared?.({ kind: 'existing', provider: inspected.provider,
+      reviewNotice: readPlatformReviewNotice(inspected.provider) });
+  });
   const check = async () => {
     // The Home checks with the chosen token; a Machine checks with the chosen connection.
     const placement = hosted ? hostedCredential ? { controllerMachineId: null, hostedCredential } : null
@@ -854,13 +865,7 @@ export function DeploymentPlatformTargetEditor(
         fields: mutableFields,
       });
       if (!shouldContinue() || !props.lifetime.isCurrent()) return;
-      if (inspected.kind === 'alreadyLinked') {
-        setLinkSettlement(inspected.association);
-        return;
-      }
-      setOutcome(inspected);
-      if (inspected.kind === 'ready') props.onPrepared?.({ kind: 'existing', provider: inspected.provider,
-        reviewNotice: readPlatformReviewNotice(inspected.provider) });
+      applyInspection(inspected);
     } catch (error) {
       if (!shouldContinue() || !props.lifetime.isCurrent()) return;
       const refusal = readDeploymentActionError(error);
@@ -1054,6 +1059,7 @@ export function DeploymentPlatformTargetEditor(
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
   const awaitingNotice = props.presentation === 'card' && noticeKey !== null && currentNotice === null;
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
+    : privateCustody ? null
     : connectLabel ?? (connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
@@ -1092,12 +1098,13 @@ export function DeploymentPlatformTargetEditor(
   // Before Connect there is nothing to check or link: no disabled Check anywhere, the connection leads (DESIGN-ACCEPT C1).
   const onPrimaryPress = useEventCallback(() => { void (create || createRecovery ? createOrFinish() : ready && !onPrepared ? link() : check()); });
   const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink
-    || !target || ((create || createRecovery) && onPrepared) || connectionNeeded ? null
+    || !target || ((create || createRecovery) && onPrepared) || connectionNeeded || (privateCustody && (!ready || onPrepared)) ? null
     : create || createRecovery ? 'project-deployments.platform.create'
       : ready && !onPrepared ? 'project-deployments.platform.link' : 'project-deployments.platform.check';
   const primaryLoading = busy !== null;
-  const primaryDisabled = primaryLoading || !draft || !target || missing || Boolean(createNameIssue) || !drawn.canCheck
-    || (createRecovery !== null && !recoveryReady);
+  const privateReady = privateCustody && ready;
+  const primaryDisabled = primaryLoading || (!privateReady && (
+    !draft || !target || missing || Boolean(createNameIssue) || !drawn.canCheck || (createRecovery !== null && !recoveryReady)));
   const primaryTitle = create || createRecovery ? t('projects.deployments.platformLink.create', { platform: target?.title ?? '' })
     : ready && target && !onPrepared ? t('projects.deployments.platformLink.link', { platform: target.title })
       : outcome ? t('projects.deployments.platformLink.checkAgain') : t('projects.deployments.platformLink.check');
@@ -1239,22 +1246,23 @@ export function DeploymentPlatformTargetEditor(
     setCursors({});
     resetFrom();
   });
-  const accountChooser = connectionNeeded || !target ? null : hosted ? (
-    <>
-      <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
-        value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
-      {Platform.OS !== 'web' && target.pluginId === PRIVATE_VERCEL_BROKER_PLUGIN_ID && !props.onPrepared && props.environment.id ? (
+  const accountChooser = connectionNeeded || !target ? null : privateCustody ? (
+      Platform.OS !== 'web' ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
-          disabled={busy !== null} title={t('projects.deployments.platformLink.brokerPilot.title')} onPress={() => {
-            if (!props.environment.id) return;
+          disabled={busy !== null} title={t('projects.deployments.platformLink.brokerPilot.check')} onPress={() => {
+            setLinkRefused(null);
+            setLinkSettlement(null);
             showDeploymentSheet({ component: DeploymentPrivateVercelSheet, testID: 'project-deployments.broker',
               title: t('projects.deployments.platformLink.brokerPilot.title'),
               props: { lifetime: props.lifetime, projectSourceId: props.environment.projectSourceId,
-                environmentId: props.environment.id, check: actions.checkPlatformTarget, platform: target.title,
-                target: { pluginId: target.pluginId, localId: target.targetId } } });
+                ...(props.environment.id ? { environmentId: props.environment.id } : {}),
+                check: actions.checkPlatformTarget, platform: target.title,
+                target: { pluginId: target.pluginId, localId: target.targetId }, onInspected: applyInspection } });
           }} />
-      ) : null}
-    </>
+      ) : <SurfaceStateCard size="line" kind="unavailable" title={t('projects.deployments.platformLink.brokerPilot.nativeOnly')} />
+  ) : hosted ? (
+    <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
+      value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
   ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
@@ -1344,8 +1352,8 @@ export function DeploymentPlatformTargetEditor(
               title: t('projects.deployments.platformLink.onPlatformTitle', { platform: target.title }),
               // Create new says its consequence once, as the section's sentence, not as a bold row among the account rows
               // (PAGE-ACCEPT-176 R7-D2).
-              description: t(create ? 'projects.deployments.platformLink.createConsequences'
-                : hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody'),
+              ...(!privateCustody ? { description: t(create ? 'projects.deployments.platformLink.createConsequences'
+                : hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody') } : {}),
               // The section's Check stands only once it can run (an account and its choices made); a disabled
               // header action that cannot succeed yet is not drawn (DESIGN-ACCEPT C1 follow-up).
               ...(primary && (!primary.disabled || primary.loading) ? { action: <SectionActionButton {...primary} /> } : {}),
@@ -1403,15 +1411,15 @@ export function DeploymentPlatformTargetEditor(
               {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
                 title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
               {card ? null : accountChooser}
-              {!create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+              {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
                 methods={target.sourceMethods}
                 value={sourceMethod}
                 disabled={busy !== null || reviewingCreate}
                 testID="project-deployments.platform.sourceMethod"
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
-              {showFields ? primaryFields.map(renderField) : null}
-              {waitingFields.map(renderField)}
+              {!privateCustody && showFields ? primaryFields.map(renderField) : null}
+              {privateCustody ? null : waitingFields.map(renderField)}
               {showFields && createRecovery ? <>
                 <SurfaceStateCard testID="project-deployments.platform.createRecovery" size="line" kind="unavailable"
                   title={readRefusalRemedy(outcome) ?? t('projects.deployments.platformLink.refused')} />
@@ -1524,7 +1532,7 @@ export function DeploymentPlatformTargetEditor(
       </View>
     </ListPresentationProvider>
   );
-  return props.renderSetup ? props.renderSetup(content, moreSettings.map(renderField)) : content;
+  return props.renderSetup ? props.renderSetup(content, privateCustody ? null : moreSettings.map(renderField)) : content;
 }
 
 /**

@@ -4,8 +4,9 @@ import {
     DeploymentTargetDeployInputV1Schema, DeploymentTargetRollbackInputV1Schema, DeploymentTargetRoleResultV1Schema,
     type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DeploymentHostedCredentialPinV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID,
+import { DeploymentHostedCredentialPinV1Schema,
     type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { SignedPrivateBrokerEffectV1Schema, type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -103,7 +104,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const gitTarget = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link);
     if (!gitTarget.ok) return gitTarget;
     const { claim, principal, target } = gitTarget;
-    if (target !== `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` || principal.target.kind !== 'hosted'
+    if (!requiresPrivateBrokerDeploymentCustodyV1(link.pluginId, link.targetKind) || principal.target.kind !== 'hosted'
         || principal.target.hostedCredential.resourceId !== credential.resourceId) {
         return deploymentFailure('deployment_access_denied');
     }
