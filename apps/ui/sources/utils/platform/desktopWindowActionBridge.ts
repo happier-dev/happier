@@ -34,6 +34,8 @@ export type DesktopWindowActionResult = Readonly<{
     details?: unknown;
     errorCode?: string;
     error?: string;
+    /** The complete Action settlement of an admitted continuation; the flat fields above carry bridge-local refusals. */
+    execution?: unknown;
 }>;
 /** The optional deadline covers admission. Abort retires only the presenter's wait. */
 export type DesktopWindowActionWaitOptions = Readonly<{ timeoutMs?: number; signal?: AbortSignal }>;

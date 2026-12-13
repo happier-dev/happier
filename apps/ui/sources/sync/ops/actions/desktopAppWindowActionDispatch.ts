@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { UiActionDispatchRequestV1Schema, buildUiActionDispatchRequestV1, parseClientActionDispatchResult } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ComposerTransactionApplyInputV1Schema, type ComposerTransactionApplyInputV1 } from '@happier-dev/protocol/actions/composerIngressAction';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -15,6 +16,7 @@ import {
     listenDesktopWindowAction,
     emitDesktopWindowAction,
     listenDesktopWindowActionResult,
+    type DesktopWindowActionResult,
 } from '@/utils/platform/desktopWindowActionBridge';
 
 /** Private continuation of an Action already admitted by its originating data realm. */
@@ -62,6 +64,21 @@ async function resumePresentation(): Promise<boolean> {
     if (!resume) return false;
     await resume();
     return true;
+}
+
+/** The destination's Action settlement crosses native IPC whole, so the caller receives the producer's typed refusal. */
+function emitSettledExecution(address: Readonly<{ windowLabel: DesktopWindowActionResult['windowLabel']; requestId: string }>,
+    execution: ActionExecuteResult): Promise<void> {
+    return emitDesktopWindowActionResult({ ...address, phase: 'settled', ok: execution.ok, execution });
+}
+
+/** A settlement without `execution` is a bridge-local refusal (cancelled, ack_timeout, emit failure). */
+function readSettledExecution(actionId: ActionId, result: DesktopWindowActionResult): ActionExecuteResult {
+    const execution = result.execution !== undefined ? result.execution
+        : result.ok ? { ok: true, result: result.result }
+            : { ok: false, errorCode: result.errorCode ?? 'target_unavailable', error: result.error ?? 'target_unavailable' };
+    return parseClientActionDispatchResult(actionId, { v: 1, execution })
+        ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
 }
 
 export type DesktopAppWindowActionOptions = Readonly<{
@@ -172,10 +189,7 @@ export async function applyDesktopSessionDraftTransaction(input: ComposerTransac
     if (!label || getDesktopHostWindowLabel() === label) return applyLocalPersonComposerTransaction(input);
     const result = await executeDesktopWindowActionWithResult({ windowLabel: 'main', targetWindowLabel: label,
         actionIdentifier: PERSON_COMPOSER_TRANSACTION, data: { input } });
-    return parseClientActionDispatchResult('composer.transaction.apply', { v: 1, execution: result.ok
-        ? { ok: true, result: result.result }
-        : { ok: false, errorCode: result.errorCode ?? 'target_unavailable', error: result.error ?? 'target_unavailable' } })
-        ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return readSettledExecution('composer.transaction.apply', result);
 }
 
 export async function executeDesktopAppWindowClientAction(
@@ -221,11 +235,7 @@ export async function executeDesktopAppWindowAdmittedAction(
     const result = await executeDesktopWindowActionWithResult({ windowLabel,
         targetWindowLabel: label, actionIdentifier: ADMITTED_CLIENT_ACTION,
         data: { request: wire, serverId, accountId, options } }, { signal: context.signal });
-    const execution = result.ok ? { ok: true as const, result: result.result }
-        : { ok: false as const, errorCode: result.errorCode ?? 'target_unavailable', error: result.error ?? 'target_unavailable',
-            ...(result.details === undefined ? {} : { details: result.details }) };
-    return parseClientActionDispatchResult(request.actionId, { v: 1, execution })
-        ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return readSettledExecution(request.actionId, result);
 }
 
 /** A destination consumes admitted effects through its existing mounted owners. */
@@ -239,7 +249,7 @@ export async function registerDesktopAppWindowActionResponder(): Promise<() => v
                 const input = ComposerTransactionApplyInputV1Schema.safeParse(request.data.input);
                 const result = input.success ? await applyLocalPersonComposerTransaction(input.data)
                     : { ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
-                await emitDesktopWindowActionResult({ windowLabel: 'main', requestId, phase: 'settled', ...result });
+                await emitSettledExecution({ windowLabel: 'main', requestId }, result);
             })(), { onError: () => fireAndForget(emitDesktopWindowActionResult({ windowLabel: 'main', requestId,
                 phase: 'settled', ok: false, errorCode: 'action_failed', error: 'action_failed' })) });
             return;
@@ -316,7 +326,7 @@ export async function registerDesktopAppWindowActionResponder(): Promise<() => v
                         && 'screenCaptureSendDraftOnly' in request.data.options && request.data.options.screenCaptureSendDraftOnly === true,
                     screenCaptureWindowPress: request.data.options !== null && typeof request.data.options === 'object'
                         && 'screenCaptureWindowPress' in request.data.options && request.data.options.screenCaptureWindowPress === true });
-                await emitDesktopWindowActionResult({ ...address, phase: 'settled', ...execution });
+                await emitSettledExecution(address, execution);
             } catch {
                 await emitDesktopWindowActionResult({ ...address, phase: 'settled', ok: false,
                     errorCode: 'action_failed', error: 'action_failed' });

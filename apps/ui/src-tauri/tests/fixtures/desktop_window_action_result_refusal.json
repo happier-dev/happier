@@ -1,0 +1,23 @@
+{
+  "windowLabel": "main",
+  "requestId": "bridge-request-1",
+  "phase": "settled",
+  "ok": false,
+  "execution": {
+    "ok": false,
+    "errorCode": "client_ambiguous",
+    "error": "client_ambiguous",
+    "requestId": "action-request-1",
+    "effectAttempted": false,
+    "details": {
+      "clients": [],
+      "recovery": { "kind": "choose_client", "inputField": "clientId" }
+    },
+    "failureCause": {
+      "phase": "dispatch",
+      "errorClass": "Error",
+      "errorCode": null,
+      "httpStatus": 503
+    }
+  }
+}

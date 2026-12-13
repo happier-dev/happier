@@ -104,6 +104,10 @@ pub struct DesktopWindowActionResultPayload {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The Action settlement, owned and parsed by the renderer. Native IPC never reads its envelope,
+    /// so every cause, recovery and notice field survives without a Rust copy of the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<serde_json::Value>,
 }
 
 #[cfg(desktop)]
@@ -181,6 +185,18 @@ mod tests {
         assert_eq!(action_result_target(MAIN_WINDOW_LABEL, "destination_abc").unwrap(), "destination_abc");
         assert_eq!(action_result_target("destination_target", "destination_source").unwrap(), "destination_source");
         assert!(action_result_target("unknown", "destination_abc").is_err());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn typed_action_refusal_crosses_the_native_result_unchanged() {
+        // The renderer test consumes this same document as the settlement it hands to this command.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/desktop_window_action_result_refusal.json"
+        )).expect("the shared settlement fixture is JSON");
+        let payload: DesktopWindowActionResultPayload = serde_json::from_value(fixture.clone())
+            .expect("the native result accepts a settled Action refusal");
+        assert_eq!(serde_json::to_value(payload).unwrap(), fixture);
     }
 
     #[cfg(desktop)]
