@@ -3,6 +3,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 import { storage } from '@/sync/domains/state/storageStore';
 import { SessionDocumentTitle } from './SessionDocumentTitle';
 
@@ -93,5 +94,43 @@ it('takes a scoped cached name without lending its server identity to an unscope
 
     const screen = await renderScreen(<SessionDocumentTitle enabled />);
     expect(document.title).toBe('Happier - Scoped row');
+    await screen.unmount();
+});
+
+it('publishes the selected title without rerendering on unrelated cached rows or rescanning unchanged lists', async () => {
+    route.segments = ['(app)', 'session', '[id]'];
+    route.params = { id: 'alpha', serverId: 'server-a' };
+    const metadata = { path: '/project', host: 'host', machineId: 'machine', name: 'Alpha' };
+    const alpha = buildSessionListRenderableFromSession(createSessionFixture({ id: 'alpha', metadata }));
+    const beta = buildSessionListRenderableFromSession(createSessionFixture({ id: 'beta', metadata: { ...metadata, name: 'Beta' } }));
+    const alphaRow = { type: 'session', serverId: 'server-a', session: alpha } as const;
+    const rows: SessionListViewItem[] = [alphaRow];
+    const findRow = vi.spyOn(rows, 'find');
+    storage.setState({ sessions: {}, sessionListViewDataByServerId: { 'server-a': rows } });
+    const onRender = vi.fn();
+    const screen = await renderScreen(
+        <React.Profiler id="document-title" onRender={onRender}>
+            <SessionDocumentTitle enabled />
+        </React.Profiler>,
+    );
+    expect(document.title).toBe('Happier - Alpha');
+    expect(findRow).toHaveBeenCalledTimes(1);
+    onRender.mockClear();
+
+    await React.act(async () => storage.setState({ sessions: { beta: createSessionFixture({ id: 'beta' }) } }));
+    expect(findRow).toHaveBeenCalledTimes(1);
+    expect(onRender).not.toHaveBeenCalled();
+
+    await React.act(async () => storage.setState({
+        sessionListViewDataByServerId: { 'server-a': [alphaRow, { type: 'session', serverId: 'server-a', session: beta }] },
+    }));
+    expect(document.title).toBe('Happier - Alpha');
+    expect(onRender).not.toHaveBeenCalled();
+
+    const renamedAlpha = buildSessionListRenderableFromSession(createSessionFixture({ id: 'alpha', metadata: { ...metadata, name: 'Renamed' } }));
+    await React.act(async () => storage.setState({
+        sessionListViewDataByServerId: { 'server-a': [{ ...alphaRow, session: renamedAlpha }] },
+    }));
+    expect(document.title).toBe('Happier - Renamed');
     await screen.unmount();
 });

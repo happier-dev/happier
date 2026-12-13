@@ -5,7 +5,9 @@ import { selectSessionRecordForRouteState } from '@/components/sessions/shell/se
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionListCacheServerId } from '@/sync/domains/session/listing/sessionListPresentation';
+import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
@@ -28,18 +30,31 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
     const cachedMetadata = storage(state => sessionId && !serverId && !metadata && !missing
         ? state.sessionListRenderables[sessionId]?.metadata ?? null
         : null);
-    const scopedRows = storage(state => {
-        if (!sessionId || !serverId || metadata || missing) return null;
-        const rowsByServer = state.sessionListViewDataByServerId;
-        const cacheKey = resolveSessionListCacheServerId(rowsByServer, serverId);
-        return cacheKey ? rowsByServer[cacheKey] ?? null : null;
-    });
+    const needsScopedFallback = Boolean(sessionId && serverId && !metadata && !missing);
+    const selectScopedName = React.useMemo(() => {
+        // The list owner publishes immutable arrays. Reuse the result across store updates
+        // and subscribe to the name so a change to an unrelated row cannot rerender the title.
+        let previousRows: readonly SessionListViewItem[] | null = null;
+        let cachedName: string | null = null;
+        return (state: StorageState): string | null => {
+            if (!needsScopedFallback || !sessionId || !serverId) return null;
+            const rowsByServer = state.sessionListViewDataByServerId;
+            const cacheKey = resolveSessionListCacheServerId(rowsByServer, serverId);
+            const rows = cacheKey ? rowsByServer[cacheKey] ?? null : null;
+            if (rows !== previousRows) {
+                const row = rows?.find(item => item.type === 'session' && item.session.id === sessionId);
+                cachedName = row?.type === 'session' && row.session.metadata ? getSessionName(row.session) : null;
+                previousRows = rows;
+            }
+            return cachedName;
+        };
+    }, [sessionId, serverId, needsScopedFallback]);
+    const scopedName = storage(selectScopedName);
     const name = React.useMemo(() => {
         if (!sessionId || missing) return null;
-        const scopedRow = scopedRows?.find(row => row.type === 'session' && row.session.id === sessionId);
-        const currentMetadata = metadata ?? cachedMetadata ?? (scopedRow?.type === 'session' ? scopedRow.session.metadata : null);
-        return currentMetadata ? getSessionName({ id: sessionId, metadata: currentMetadata }) : null;
-    }, [sessionId, missing, metadata, cachedMetadata, scopedRows]);
+        const currentMetadata = metadata ?? cachedMetadata;
+        return currentMetadata ? getSessionName({ id: sessionId, metadata: currentMetadata }) : scopedName;
+    }, [sessionId, missing, metadata, cachedMetadata, scopedName]);
 
     const routeKey = sessionId && !missing
         ? JSON.stringify([generation, account?.serverId, account?.accountId, serverId, sessionId])
