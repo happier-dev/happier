@@ -187,21 +187,17 @@ export function createCliProjectActionDeps(
       const identity = buildProjectAccountRowPhysicalKeyV1(key);
       try {
         const { mutateProjectAccountRows } = await import("@/workspaces/projectAccountRows");
-        while (true) {
-          const read = await readProjectRows({ key }, operationSignal, context, 'projects.services.pin');
-          const row = read.rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity);
-          const value = row?.payload?.value;
-          const before: readonly string[] = value && 'pinnedEnvironmentIds' in value ? value.pinnedEnvironmentIds : [];
-          if (before.includes(environmentId) === pinned) return { ok: true, pinnedEnvironmentIds: [...before] };
-          const next = pinned ? [environmentId, ...before] : before.filter(id => id !== environmentId);
-          const result = await withProjectHome(() => mutateProjectAccountRows({ ...projectRowsAuthority(context, 'projects.services.pin', operationSignal),
-            request: { mutations: [{ key, expectedRevision: row?.revision ?? 'absent', payload: { key, value: { pinnedEnvironmentIds: next } } }],
-              expectedRefs: [], topologyChange: false }, ...(operationSignal ? { signal: operationSignal } : {}) }));
-          // A concurrent pin elsewhere moved the row: apply this one intent to its newer value.
-          if (result.status === 'conflict') continue;
-          if (result.status !== 'updated') return executionRunActionFailure(`project_account_rows_${result.status}`);
-          return { ok: true, pinnedEnvironmentIds: next };
-        }
+        const read = await readProjectRows({ key }, operationSignal, context, 'projects.services.pin');
+        const row = read.rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === identity);
+        const value = row?.payload?.value;
+        const before: readonly string[] = value && 'pinnedEnvironmentIds' in value ? value.pinnedEnvironmentIds : [];
+        if (before.includes(environmentId) === pinned) return { ok: true, pinnedEnvironmentIds: [...before] };
+        const next = pinned ? [environmentId, ...before] : before.filter(id => id !== environmentId);
+        const result = await withProjectHome(() => mutateProjectAccountRows({ ...projectRowsAuthority(context, 'projects.services.pin', operationSignal),
+          request: { mutations: [{ key, expectedRevision: row?.revision ?? 'absent', payload: { key, value: { pinnedEnvironmentIds: next } } }],
+            expectedRefs: [], topologyChange: false }, ...(operationSignal ? { signal: operationSignal } : {}) }));
+        if (result.status !== 'updated') return executionRunActionFailure(`project_account_rows_${result.status}`);
+        return { ok: true, pinnedEnvironmentIds: next };
       } catch (error) {
         if (isExecutionRunActionAbort(error, operationSignal)) return executionRunActionFailure('cancelled');
         return executionRunActionFailure(readRpcErrorCode(error) ?? 'project_account_rows_unavailable');

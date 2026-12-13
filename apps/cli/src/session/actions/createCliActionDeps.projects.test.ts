@@ -148,6 +148,7 @@ describe('project definition exact Machine transport', () => {
 
 function accountBoundary(options?: Readonly<{
   visibleUnpinned?: boolean;
+  conflictFirstMutation?: boolean;
   memoryRows?: readonly AuthoringMemoryRowV1[];
   promptStack?: ProjectAccountOrganizationV1['promptStack'];
   relationships?: readonly WorkspaceSyncRelationshipV1[];
@@ -178,9 +179,12 @@ function accountBoundary(options?: Readonly<{
     ] };
     throw new Error(`unexpected_get:${url}`);
   });
+  let mutationAttempts = 0;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     if (url.endsWith('/mutate')) {
       const request = ProjectAccountRowMutationRequestV1Schema.parse(body);
+      if (options?.conflictFirstMutation && mutationAttempts++ === 0) return { status: 200,
+        data: { status: 'conflict', key: request.mutations[0]!.key, revision: 2 } };
       // HTTP is the mocked boundary; acknowledge the whole atomic CAS batch so real owner validation remains exercised.
       const currentRow = (key: ProjectAccountRowKeyV1) => rows.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === buildProjectAccountRowPhysicalKeyV1(key));
       for (const item of [...request.expectedRefs, ...request.mutations]) {
@@ -208,6 +212,22 @@ function accountBoundary(options?: Readonly<{
   });
   return { post, rows };
 }
+
+describe('Project service pins through the real CLI Account composition', () => {
+  it('returns the canonical row conflict after one Home read and one mutation', async () => {
+    const boundary = accountBoundary({ conflictFirstMutation: true });
+    const accountId = 'services-pin-conflict';
+    const actions = executor(accountId);
+    const context: ActionExecutorContext = { authority: 'present_user', surface: 'cli', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home-a', serverIdentityId: 'home-a', actionRequestId: 'services-pin-conflict',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
+
+    expect(await actions.execute('projects.services.pin', { serverId: 'home-a', environmentId: 'production', pinned: true }, context))
+      .toMatchObject({ ok: false, errorCode: 'project_account_rows_conflict' });
+    expect(boundary.post.mock.calls.filter(([url]) => String(url).endsWith('/read'))).toHaveLength(1);
+    expect(boundary.post.mock.calls.filter(([url]) => String(url).endsWith('/mutate'))).toHaveLength(1);
+  });
+});
 
 describe('Project choices through the real CLI Account composition', () => {
   it('names Usage operands from encrypted native Project rows outside the answering Home namespace', async () => {
