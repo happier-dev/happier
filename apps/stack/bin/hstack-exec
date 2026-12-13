@@ -1040,8 +1040,11 @@ if [ "$list_execution_workers" = 0 ]; then
   validate_launcher_payload "$@"
 
   # An already-placed child or explicitly local publisher may operate on a
-  # temporary repository. Only outbound routing needs a synchronized cwd.
-  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ]; then
+  # temporary repository. A controller's Git worker query only selects a
+  # target, so allow it even when the caller already runs through hstack.
+  if [ "${HAPPIER_DEV_TARGET_EXECUTION-}" = 1 ] || {
+    [ "${HAPPIER_HSTACK_EXECUTION-}" = 1 ] && [ "$select_git_worker" = 0 ];
+  }; then
     if [ -n "$explicit_target" ]; then
       refuse_admitted_worker_redispatch
       printf '%s\n' '[preferred-execution] nested exact-target execution is not allowed' >&2

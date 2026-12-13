@@ -2223,12 +2223,20 @@ test('Git-tree worker selection uses AUTO capacity and leaves payload dispatch t
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
     renderNativeExecutionProjection(fixture.config, { repoRoot }));
 
-  const result = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
-    'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=compilation', '--', 'node', '-e', 'process.exit(0)'],
-  fixture.invocation);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'roomy\n');
-  assert.match(result.stderr, /target=starved reason=resource-class class=compilation/u);
+  const args = [launcher, '--select-git-worker', '--',
+    'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=compilation', '--', 'node', '-e', 'process.exit(0)'];
+  for (const dispatched of [false, true]) {
+    const env = dispatched ? { ...fixture.invocation.env, HAPPIER_HSTACK_EXECUTION: '1' } : fixture.invocation.env;
+    const result = spawnSync('/bin/sh', args, { ...fixture.invocation, env });
+    assert.equal(result.status, 0, `dispatched=${dispatched} ${result.stderr}`);
+    assert.equal(result.stdout, 'roomy\n');
+    assert.match(result.stderr, /target=starved reason=resource-class class=compilation/u);
+  }
+  const worker = spawnSync('/bin/sh', args, {
+    ...fixture.invocation, env: { ...fixture.invocation.env, HAPPIER_DEV_TARGET_EXECUTION: '1' },
+  });
+  assert.equal(worker.status, 75);
+  assert.equal(worker.stdout, '');
   const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.doesNotMatch(trace, /dispatch:|starved-host/u);
 });
