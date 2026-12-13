@@ -293,6 +293,29 @@ describe('Projects › Sources', () => {
     } finally { await homes.dispose(); }
   });
 
+  it('opens the Team Source on the addressed Home while another Home stays focused', async () => {
+    const homes = await serveAccountHomes({ homes: [
+      { key: 'team', serverUrl: 'https://addressed-team-source.test', accountId: 'account-1', serverIdentityId: 'srv_addressed_team_source' },
+    ], route: request => { throw new Error(`Unexpected Home request: ${request.path}`); } });
+    try {
+      signIn();
+      const sourceId = 'team-source-on-two-homes';
+      shared.routes.params = { source: sourceId, serverId: homes.homes.team!.id };
+      shared.sources = [{ id: sourceId, revision: 1, name: 'Addressed Team Source',
+        owner: { kind: 'team', teamId: 'team-1' }, audience: [], createdByAccountId: 'account-1' }];
+      const screen = await renderScreen(<ProjectSourcesScreen />);
+      try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Addressed Team Source'));
+        const reads = shared.calls.filter(call => call.actionId === 'projects.sources.read').map(call => call.input);
+        expect(reads, 'ordinary Source details read the addressed Home').toEqual([
+          { serverId: homes.homes.team!.id, sourceId },
+        ]);
+        expect(shared.calls.filter(call => call.actionId === 'projects.sources.list')).toHaveLength(0);
+        expect(storage.getState().profileScope?.serverId).toBe('server-1');
+      } finally { await screen.unmount(); }
+    } finally { await homes.dispose(); }
+  });
+
   it('reads only the linked Home Source and retains its Open draft while another Home stays focused', async () => {
     const homes = await serveAccountHomes({ homes: [
       { key: 'linked', serverUrl: 'https://source-setup-link.test', accountId: 'account-1', serverIdentityId: 'srv_source_setup_link' },

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import {
+  act,
   renderScreen,
   standardCleanup,
   teamCapabilitiesFixture,
@@ -27,10 +28,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
   ).createSocketIoClientBoundary(importOriginal),
 );
+const push = vi.hoisted(() => vi.fn());
 installSettingsViewCommonModuleMocks({
   storage: 'real',
   router: async () => ({
-    useRouter: () => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn() }),
+    useRouter: () => ({ push, back: vi.fn(), replace: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
     useLocalSearchParams: () => ({}),
   }),
@@ -114,6 +116,7 @@ function answerArtifacts(
 }
 
 beforeEach(async () => {
+  push.mockClear();
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   resetTeamsSnapshotsForTests();
   resetTeamsDirectoryEngineForTests();
@@ -129,6 +132,25 @@ afterEach(async () => {
 });
 
 describe('Team shared Artifact rows', () => {
+  it('keeps the selected Home when opening a Team Project Source row', async () => {
+    const serverId = await addHome();
+    const id = 'source-on-two-homes';
+    harness.answer(serverId, '/v1/projects/sources', {
+      body: { ok: true, sources: [{ id, revision: 1, name: 'Selected Source',
+        owner: { kind: 'team', teamId: 'team-1' }, audience: [], createdByAccountId: 'account-ada' }],
+        coverage: { complete: true, nextCursor: null } },
+    });
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="projectSources" />);
+    const rowId = `team-shared-kind-row:${id}`;
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(rowId)).toBeTruthy());
+    await act(async () => { screen.findHostByTestId(rowId)!.props.onPress(); });
+    const [href] = push.mock.calls[0]!;
+    const destination = new URL(href, HOME_URL);
+    expect(destination.pathname).toBe('/projects/sources');
+    expect(destination.searchParams.get('source')).toBe(id);
+    expect(destination.searchParams.get('serverId'), 'Team Source row carries its Home to the ordinary editor').toBe(serverId);
+  });
+
   it('names a shared workflow by its authored title', async () => {
     const serverId = await addHome();
     answerArtifacts(

@@ -18,6 +18,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { openAddHome } from '@/components/homes/add/openAddHome';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -58,9 +59,12 @@ function readParam(value: string | string[] | undefined): string | null {
 }
 
 export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen(props: Readonly<{ setupLink?: boolean }>) {
-  const params = useLocalSearchParams<{ source?: string | string[]; target?: string | string[] }>();
+  const params = useLocalSearchParams<{ source?: string | string[]; target?: string | string[]; serverId?: string | string[] }>();
   const scope = useActiveServerAccountScope();
   if (props.setupLink) return <ProjectSourceSetupEntry params={params} />;
+  const serverId = readParam(params.serverId);
+  const sourceId = readParam(params.source);
+  if (serverId && sourceId) return <AddressedProjectSourceEntry serverId={serverId} sourceId={sourceId} />;
   if (!scope) {
     return (
       <ItemList testID="projects.sources.signedOut">
@@ -73,6 +77,19 @@ export const ProjectSourcesScreen = React.memo(function ProjectSourcesScreen(pro
   }
   return <CollectionDraftTitleScope><ProjectSourcesCollection scope={scope} /></CollectionDraftTitleScope>;
 });
+
+function AddressedProjectSourceEntry({ serverId, sourceId }: Readonly<{ serverId: string; sourceId: string }>) {
+  const state = useServerCredentialAccountScopeBinding(serverId);
+  const binding = state.binding;
+  if (binding) return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+    <CollectionDraftTitleScope><ProjectSourcesCollection scope={binding.scope} lifetime={binding} selectedSourceId={sourceId} /></CollectionDraftTitleScope>
+  </ServerCredentialAccountScopeBindingProvider>;
+  return <ItemList>
+    {state.resolution.kind === 'resolving'
+      ? <SurfaceStateCard kind="loading" title={t('projects.sources.loading')} />
+      : <SurfaceStateCard kind="unavailable" title={t('projects.sources.unavailable')} reason={t('projects.sources.unavailableBody')} />}
+  </ItemList>;
+}
 
 /** Admission/navigation adapter only: existing Source details keep their presentation. */
 function ProjectSourceSetupEntry(props: Readonly<{

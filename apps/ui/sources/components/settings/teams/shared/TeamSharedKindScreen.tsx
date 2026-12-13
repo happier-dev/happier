@@ -373,9 +373,9 @@ function ProjectSourcesList({ context, icon }: ListProps) {
         key: source.id,
         title: source.name,
         subtitle: scopeLine(source.sharedWithTeamScope),
-        href: projectSourceRoute(source.id),
+        href: projectSourceRoute(source.id, context.address.serverId),
       })),
-    [state.rows],
+    [state.rows, context.address.serverId],
   );
   return (
     <KindList
