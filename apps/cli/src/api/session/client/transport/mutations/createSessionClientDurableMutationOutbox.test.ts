@@ -311,8 +311,9 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         const later = [2, 3, 4, 5].map(publish);
         try {
             await drainAsyncWork();
-            // The pending batch shares one real recovery scan rather than queuing one per caller.
-            expect(persistenceMocks.recover.mock.calls.length - recoveriesBeforePosts).toBe(1);
+            // Ready already confirmed there are no recoverable dead letters; steady-state posts
+            // share one in-flight flush with zero redundant dead-letter recovery scans.
+            expect(persistenceMocks.recover.mock.calls.length - recoveriesBeforePosts).toBe(0);
             expect(sent).toEqual(['batch-1']);
         } finally {
             releaseFirst.resolve();
@@ -2599,6 +2600,8 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
             },
         });
 
+        await outbox.awaitReady();
+        const connectFlush = outbox.flush('connect');
         await outbox.enqueueRegisteredSessionStateFieldMutation(createFieldMutation({
             mutationId: 'field-newer',
             observedAt: 200,
@@ -2615,6 +2618,7 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         await staleEnqueue;
         await vi.waitFor(() => expect(deliveredMutationIds).toEqual(['field-stale']));
         newerDelivery.resolve();
+        await connectFlush;
         await outbox.flush('flush');
 
         expect(deliveredMutationIds).toEqual(['field-stale']);

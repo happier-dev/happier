@@ -134,7 +134,10 @@ type GenericSessionClientDurableMutationOutbox = Readonly<{
     readRuntimeActivitySnapshotTail(): RuntimeActivitySnapshotTail;
     waitForRuntimeActivitySnapshotTailChange(sequence: number, signal?: AbortSignal): Promise<boolean>;
     awaitReady(): Promise<void>;
-    flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    flush(
+        reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue',
+        opts?: Readonly<{ rearmDeadLetterRecovery?: boolean }>,
+    ): Promise<void>;
     isDrained(): boolean;
     close(): Promise<void>;
 }>;
@@ -865,7 +868,7 @@ function createGenericSessionClientDurableMutationOutbox(
                 ?? false
             ),
             awaitReady: async () => { await (await resolveReopened())?.awaitReady(); },
-            flush: async (reason) => { await (await resolveReopened())?.flush(reason); },
+            flush: async (reason, opts) => { await (await resolveReopened())?.flush(reason, opts); },
             isDrained: () => reopenedHandle?.isDrained() ?? false,
             close: async () => {
                 handleClosed = true;
@@ -1053,9 +1056,9 @@ function createGenericSessionClientDurableMutationOutbox(
             if (handleClosed) return;
             await sharedEntry.outbox.awaitReady();
         },
-        flush: async (reason) => {
+        flush: async (reason, opts) => {
             if (handleClosed) return;
-            await sharedEntry.outbox.flush(reason);
+            await sharedEntry.outbox.flush(reason, opts);
         },
         isDrained: () => !handleClosed && sharedEntry.outbox.isDrained(),
         close: closeHandle,
@@ -1189,7 +1192,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
                 );
             }
             const contractCompletedAt = performance.now();
-            await journal.flush('flush');
+            await journal.flush('flush', { rearmDeadLetterRecovery: true });
             try {
                 logger.infoFile('[API] Startup durable delivery phase', {
                     contractMs: Math.round(contractCompletedAt - startedAt),
@@ -1231,7 +1234,10 @@ export type DaemonSessionClientDurableMutationOutbox = Readonly<{
         committedSequence?: number;
     }>>;
     awaitReady(): Promise<void>;
-    flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    flush(
+        reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue',
+        opts?: Readonly<{ rearmDeadLetterRecovery?: boolean }>,
+    ): Promise<void>;
     isDrained(): boolean;
     close(): Promise<void>;
 }>;
@@ -1442,7 +1448,13 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         return promise;
     }
 
+    const DEAD_LETTER_RECOVERY_BATCH_LIMIT = 100;
     let deadLetterRecoveryTail: Promise<void> = Promise.resolve();
+    // Single-writer custody: each (activeServerDir, custody, sessionId) dead-letter journal is
+    // owned by one live outbox instance in one process. Recovery runs once in `ready`, and only
+    // re-scans disk when paginated (>=100), after a transient recovery failure, when a recoverable
+    // entry is appended, or on reconnect / delivery activation.
+    let deadLetterRecoveryPending = true;
     let sessionSyncPendingInputServerContractResult: SessionClientConnectionContractResult | null = null;
     const reportedPersistentlyBlockingMutationIds = new Set<string>();
     let runtimeActivityTail: RuntimeActivitySnapshotTail = {
@@ -1568,13 +1580,18 @@ function createGenericSessionClientDurableMutationOutboxInstance(
 
 
     async function recoverDeadLetteredAuthoritativeMutations(): Promise<void> {
+        if (!deadLetterRecoveryPending) return;
         const recover = async (): Promise<void> => {
+            if (!deadLetterRecoveryPending) return;
             const recoveredRows = await recoverAuthoritativeSessionClientDurableMutationDeadLetters(
                 params.sessionId,
-                100,
+                DEAD_LETTER_RECOVERY_BATCH_LIMIT,
                 params.persistenceContext,
             );
-            if (recoveredRows.length === 0) return;
+            if (recoveredRows.length === 0) {
+                deadLetterRecoveryPending = false;
+                return;
+            }
             const admittedRecovered = recoveredRows
                 .map(normalizeQueuedRuntimeActivityIdentity)
                 .map(assignRegisteredFieldAdmissionOrder);
@@ -1603,6 +1620,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 recoveredRows.map((mutation) => mutation.mutationId),
                 params.persistenceContext,
             );
+            deadLetterRecoveryPending = recoveredRows.length >= DEAD_LETTER_RECOVERY_BATCH_LIMIT;
             logger.debug('[API] Re-queued authoritative durable session mutations from dead letters', {
                 sessionId: params.sessionId,
                 recoveredCount: recoveredRows.length,
@@ -1618,7 +1636,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         const deadLetters = await loadSessionClientDurableMutationDeadLetters(params.sessionId, params.persistenceContext);
         const recoveredRaw = await recoverAuthoritativeSessionClientDurableMutationDeadLetters(
             params.sessionId,
-            100,
+            DEAD_LETTER_RECOVERY_BATCH_LIMIT,
             params.persistenceContext,
         );
         const terminalDeadLetterIdentities = new Set(
@@ -1680,6 +1698,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 recoveredCount: recovered.length,
             });
         }
+        deadLetterRecoveryPending = recoveredRaw.length >= DEAD_LETTER_RECOVERY_BATCH_LIMIT;
         durableFailedMutationReasons = createDurableFailedMutationReasons(
             deadLetters,
             new Set(recovered.map((mutation) => mutation.mutationId)),
@@ -2208,12 +2227,17 @@ function createGenericSessionClientDurableMutationOutboxInstance(
 
     async function flush(
         reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue' | 'connection_contract',
+        opts?: Readonly<{ rearmDeadLetterRecovery?: boolean }>,
     ): Promise<void> {
         await ready;
         if (closed && reason !== 'flush') return;
+        const shouldRearmDeadLetterRecovery = reason === 'connect' || opts?.rearmDeadLetterRecovery === true;
+        if (shouldRearmDeadLetterRecovery) {
+            deadLetterRecoveryPending = true;
+        }
         if (flushInFlight) {
             await flushInFlight;
-            if (reason !== 'timer' && mutations.length > 0) {
+            if (reason !== 'timer' && (mutations.length > 0 || (shouldRearmDeadLetterRecovery && deadLetterRecoveryPending))) {
                 await flush(reason);
             }
             return;
@@ -2696,6 +2720,9 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                             deadLetters,
                             params.persistenceContext,
                         );
+                        if (deadLetters.some(isRecoverableSessionClientDurableMutationDeadLetter)) {
+                            deadLetterRecoveryPending = true;
+                        }
                     } catch (error) {
                         mutations = mergeLiveQueuedMutations(
                             deadLetteredMutationsPendingDurableCut,

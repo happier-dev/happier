@@ -1544,6 +1544,7 @@ export async function loadSessionClientDurableMutationDeadLetters(
     const entries = await loadDeadLetterFile(
         context?.paths.deadLetterPath ?? resolveSessionClientDurableMutationDeadLetterPath(sessionId),
     );
+    if (entries.length === 0) return [];
     const referencedPrerequisites = await loadReferencedPrerequisiteMutationIds(sessionId, context);
     const retained = retainDeadLettersForQueuedPrerequisites({
         entries,
