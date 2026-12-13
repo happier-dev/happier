@@ -126,10 +126,170 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
     tx.accountChange ??= { findUnique: vi.fn().mockResolvedValue(null) };
     tx.$queryRaw ??= vi.fn(inTxPostgresControlStatementMock.$queryRaw);
     tx.$executeRaw ??= vi.fn(inTxPostgresControlStatementMock.$executeRaw);
-    tx.$executeRawUnsafe ??= vi.fn(inTxPostgresControlStatementMock.$executeRawUnsafe);
+    tx.$executeRawUnsafe ??= vi.fn(async (query: string, ...values: unknown[]) => {
+        if (query.includes('UPDATE "AccountSessionReadState"')) {
+            if (query.includes('SET "lastViewedSessionSeq" = $1, "unreadSince" = NULL')) {
+                const [next, sessionId, accountIds, previous] = values;
+                const result = await tx.accountSessionReadState.updateMany({
+                    where: {
+                        sessionId,
+                        accountId: { in: Array.isArray(accountIds) ? [...accountIds] : [] },
+                        account: { status: "active" },
+                        lastViewedSessionSeq: { gte: previous, lt: next },
+                    },
+                    data: { lastViewedSessionSeq: next, unreadSince: null },
+                }) as { count?: number } | undefined;
+                return result?.count ?? 0;
+            }
+            if (query.includes('SET "unreadSince" = $1')) {
+                const [at, sessionId, accountIds, visible] = values;
+                const result = await tx.accountSessionReadState.updateMany({
+                    where: {
+                        sessionId,
+                        unreadSince: null,
+                        accountId: { in: Array.isArray(accountIds) ? [...accountIds] : [] },
+                        account: { status: "active" },
+                        lastViewedSessionSeq: { lt: visible },
+                    },
+                    data: { unreadSince: at },
+                }) as { count?: number } | undefined;
+                return result?.count ?? 0;
+            }
+        }
+        return inTxPostgresControlStatementMock.$executeRawUnsafe(query, ...values);
+    });
+    const toPostgresSessionAccessRawRow = (
+        sessionId: string,
+        row: SessionFixtureRow & { account?: { status?: string } | null },
+        queriedAccountIds: readonly string[],
+    ) => ({
+        id: typeof row.id === "string" ? row.id : sessionId,
+        primaryTeamId: typeof row.primaryTeamId === "string" ? row.primaryTeamId : null,
+        accountId: typeof row.accountId === "string" ? row.accountId : "",
+        seq: typeof row.seq === "number" ? row.seq : 0,
+        currentStorageState: typeof row.currentStorageState === "string" ? row.currentStorageState : "hosted",
+        acceptedThroughServerSeq: typeof row.acceptedThroughServerSeq === "number" ? row.acceptedThroughServerSeq : null,
+        materializationPublicationId: typeof row.materializationPublicationId === "string" ? row.materializationPublicationId : null,
+        materializedThroughSourceAt: row.materializedThroughSourceAt === undefined ? null : row.materializedThroughSourceAt,
+        publishedThroughServerSeq: typeof row.publishedThroughServerSeq === "number" ? row.publishedThroughServerSeq : null,
+        metadataLayoutVersion: typeof row.metadataLayoutVersion === "number" ? row.metadataLayoutVersion : 0,
+        latestTurnId: typeof row.latestTurnId === "string" ? row.latestTurnId : null,
+        updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(0),
+        accountStatus: row.account?.status ?? "active",
+        grants: (row.grants ?? [])
+            .filter(grant => queriedAccountIds.length === 0 || queriedAccountIds.includes(grant.accountId))
+            .map(grant => ({
+                id: grant.id ?? `share-${grant.accountId}`,
+                principalKind: grant.principalKind ?? "account",
+                accountId: grant.accountId,
+                teamId: grant.teamId ?? null,
+                teamGroupId: grant.teamGroupId ?? null,
+                effectiveAt: grant.effectiveAt instanceof Date ? grant.effectiveAt.toISOString() : (grant.effectiveAt ?? null),
+                accessLevel: grant.accessLevel ?? "view",
+                canApprovePermissions: grant.canApprovePermissions ?? false,
+                requiredByTeamPolicy: grant.requiredByTeamPolicy ?? false,
+                account: grant.account ?? { status: "active" },
+                team: grant.team ?? null,
+                teamGroup: grant.teamGroup ?? null,
+            })),
+    });
     tx.$queryRawUnsafe ??= vi.fn(async (_query: string, accountIds: unknown, ...otherBindings: unknown[]) => {
         if (_query.includes('INSERT INTO "AccountChange"')) {
+            if (_query.includes('jsonb_to_recordset') && typeof accountIds === "string") {
+                const requests = JSON.parse(accountIds) as Array<{ accountId: string; entityId: string; hint?: unknown }>;
+                const [kind, changedAt, sharedHint] = otherBindings;
+                const rows: Array<{ accountId: string; cursor: number; entityId: string; hint: unknown }> = [];
+                for (const req of requests) {
+                    const hintJson = req.hint !== undefined
+                        ? (req.hint === null ? null : JSON.stringify(req.hint))
+                        : sharedHint;
+                    const allocated = await accountCursorRows(_query, req.accountId, kind, req.entityId, changedAt, hintJson);
+                    const first = allocated[0];
+                    if (first) {
+                        rows.push({
+                            accountId: req.accountId,
+                            cursor: first.cursor,
+                            entityId: req.entityId,
+                            hint: req.hint !== undefined
+                                ? req.hint
+                                : (typeof sharedHint === "string" ? JSON.parse(sharedHint) : sharedHint ?? null),
+                        });
+                    }
+                }
+                return rows;
+            }
             return accountCursorRows(_query, accountIds, ...otherBindings);
+        }
+        if (_query.includes('clock_timestamp()') && _query.includes('AS milliseconds')) {
+            return [{ milliseconds: Date.now() }];
+        }
+        if (_query.includes('WITH viewer_account AS') && _query.includes('session_access AS (')) {
+            const sessionIds = Array.isArray(accountIds) ? accountIds.filter((id): id is string => typeof id === "string") : [];
+            const queriedAccountIds = Array.isArray(otherBindings[0])
+                ? otherBindings[0].filter((id): id is string => typeof id === "string") : [];
+            const viewerAccountId = typeof otherBindings[3] === "string" ? otherBindings[3] : queriedAccountIds[0] ?? "";
+            const account = await tx.account.findUnique({
+                where: { id: viewerAccountId },
+                select: { status: true },
+            }) as { status?: string } | null | undefined;
+            if (!account) return [];
+            const sessionId = sessionIds[0] ?? "";
+            const sessionRow = await tx.session.findUnique({
+                where: { id: sessionId },
+                select: {
+                    grants: { where: { OR: [{ accountId: { in: queriedAccountIds } }] } },
+                    latestReadyEventSeq: true,
+                    latestTurnStatus: true,
+                },
+            }) as (SessionFixtureRow & {
+                account?: { status?: string } | null;
+                latestReadyEventSeq?: number | null;
+                latestTurnStatus?: string | null;
+            }) | null;
+            if (!sessionRow) {
+                return [{ viewerStatus: account.status ?? null, id: null }];
+            }
+            const followRow = await tx.accountSessionFollow.findUnique({
+                where: { accountId_sessionId: { accountId: viewerAccountId, sessionId } },
+            }) as {
+                following?: boolean;
+                followPolicy?: string | null;
+                notifyOnce?: unknown;
+                hasPersistentFollow?: boolean;
+            } | null | undefined;
+            const readRow = await tx.accountSessionReadState.findUnique({
+                where: { accountId_sessionId: { accountId: viewerAccountId, sessionId } },
+            }) as { lastViewedSessionSeq?: number; unreadSince?: Date | null } | null | undefined;
+            return [{
+                viewerStatus: account.status ?? null,
+                ...toPostgresSessionAccessRawRow(sessionId, sessionRow, queriedAccountIds),
+                session_latestReadyEventSeq: sessionRow.latestReadyEventSeq ?? null,
+                session_latestTurnStatus: sessionRow.latestTurnStatus ?? null,
+                follow_following: followRow?.following ?? null,
+                follow_followPolicy: followRow?.followPolicy ?? null,
+                follow_notifyOnce: followRow?.notifyOnce ?? null,
+                follow_hasPersistentFollow: followRow?.hasPersistentFollow ?? null,
+                follow_exists: followRow !== null && followRow !== undefined,
+                read_lastViewedSessionSeq: readRow?.lastViewedSessionSeq ?? null,
+                read_unreadSince: readRow?.unreadSince ?? null,
+                read_exists: readRow !== null && readRow !== undefined,
+            }];
+        }
+        if (!_query.includes('WITH viewer_account AS') && _query.includes('INNER JOIN "Account" owner_acc') && _query.includes('grant_agg."grants" AS "grants"')) {
+            const sessionIds = Array.isArray(accountIds) ? accountIds.filter((id): id is string => typeof id === "string") : [];
+            const queriedAccountIds = Array.isArray(otherBindings[0])
+                ? otherBindings[0].filter((id): id is string => typeof id === "string") : [];
+            const rows: ReturnType<typeof toPostgresSessionAccessRawRow>[] = [];
+            for (const sessionId of sessionIds) {
+                const sessionRow = await tx.session.findUnique({
+                    where: { id: sessionId },
+                    select: { grants: { where: { OR: [{ accountId: { in: queriedAccountIds } }] } } },
+                }) as (SessionFixtureRow & { account?: { status?: string } | null }) | null;
+                if (sessionRow) {
+                    rows.push(toPostgresSessionAccessRawRow(sessionId, sessionRow, queriedAccountIds));
+                }
+            }
+            return rows;
         }
         // The Account fence also locks owners selected by its Session-id union.
         const ids: unknown[] = typeof accountIds === "string" ? [accountIds] : Array.isArray(accountIds) ? [...accountIds] : [];
@@ -560,6 +720,7 @@ describe("sessionWriteService", () => {
                 data: {
                     runtimeActivityState: "active",
                     runtimeActivityActiveCount: 1,
+                    runtimeActivityScheduledWake: prismaRuntime.DbNull,
                     runtimeActivityObservedAt: BigInt(1_000),
                     runtimeActivityRevision: BigInt(5),
                 },
@@ -567,9 +728,12 @@ describe("sessionWriteService", () => {
             expect(accountCursorRows).toHaveBeenCalledTimes(2);
             expect(accountCursorRows.mock.calls.map(([, , , , , hint]) => JSON.parse(String(hint))))
                 .toEqual(["u1", "u2"].map(() => ({ runtimeActivityRevision: 5,
-                    followSourceChanged: false, followSourceUnchangedSinceCursor: 0,
-                    usageAccountingChanged: false, usageAccountingUnchangedSinceCursor: 0,
-                    memoryInputsChanged: false, memoryInputsUnchangedSinceCursor: 0,
+                    followSourceChanged: false,
+                    usageAccountingChanged: false,
+                    memoryInputsChanged: false,
+                    memoryIndexableAppendChanged: false,
+                    memoryLocalityChanged: false,
+                    transcriptSeq: 10,
                     followReceiverAvailabilityChanged: false })));
         });
 
@@ -866,15 +1030,16 @@ describe("sessionWriteService", () => {
 
         it("rejects trusted chronology when publisher replacement wins after validation but before persistence", async () => {
             storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
-            // SQLite has no row lock: its guarded fence update is where a replacement can still win.
+            // On SQLite, write inTx() opens BEGIN IMMEDIATE (258cb1693dd) so a winning replacement is observed on the fenced read.
             storagePolicyEnv.set("HAPPIER_DB_PROVIDER", "sqlite");
             const committedFence = new Date("2026-07-20T10:00:00.000Z");
+            const supersededFence = new Date("2026-07-20T10:00:01.000Z");
             currentTx.session.findUnique
                 .mockResolvedValueOnce({
                     accountId: "u1",
                     active: true,
                     archivedAt: null,
-                    lastActiveAt: committedFence,
+                    lastActiveAt: supersededFence,
                     runtimeActivityRevision: BigInt(1),
                 })
                 .mockResolvedValueOnce({
@@ -1434,10 +1599,10 @@ describe("sessionWriteService", () => {
                 updatedAt: new Date(300),
             };
 
-            currentTx.session.findUnique.mockResolvedValue(session);
-            currentTx.session.updateMany
-                .mockResolvedValueOnce({ count: 1 })
-                .mockResolvedValueOnce({ count: 0 });
+            currentTx.session.findUnique
+                .mockResolvedValueOnce(session)
+                .mockResolvedValueOnce(session)
+                .mockResolvedValueOnce({ ...session, lastActiveAt: new Date(20) });
             currentTx.sessionMessage.findUnique.mockResolvedValue(existing);
             currentTx.sessionMessage.update.mockRejectedValueOnce({ code: "P2025" });
 
@@ -1452,7 +1617,7 @@ describe("sessionWriteService", () => {
                 trustedTranscriptObservationProvenance: existing.transcriptObservationProvenance,
             })).resolves.toEqual({ ok: false, error: "forbidden" });
 
-            expect(currentTx.session.updateMany).toHaveBeenCalledTimes(2);
+            expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.sessionMessage.findUnique).toHaveBeenCalledTimes(1);
             expect(currentTx.sessionMessage.update).toHaveBeenCalledTimes(1);
         });
@@ -1684,7 +1849,7 @@ describe("sessionWriteService", () => {
                 ciphertext: "next",
                 localId: staleWinner.localId,
                 messageRole: "user",
-            })).resolves.toEqual({ ok: false, error: "forbidden" });
+            })).resolves.toEqual({ ok: false, error: "session-not-found" });
 
             expect(currentTx.sessionMessage.update).not.toHaveBeenCalled();
             expect(accountCursorRows).not.toHaveBeenCalled();
@@ -1902,6 +2067,7 @@ describe("sessionWriteService", () => {
                     affectsUnread: false,
                     affectsMeaningfulActivity: false,
                 },
+                deliveryAccess: expect.any(Map),
                 message: expect.objectContaining({
                     id: "m-voice-history",
                     seq: 4,
@@ -1912,10 +2078,11 @@ describe("sessionWriteService", () => {
                 ],
             });
             expect(currentTx.sessionMessage.update).toHaveBeenCalledWith(expect.objectContaining({
-                where: { id: "m-voice-history", rowRevision: BigInt(0) },
+                where: { id: "m-voice-history", rowRevision: BigInt(0), toolOutputExpiredAfterDays: null },
                 data: {
                     content: { t: "encrypted", c: "corrected" },
                     contentBytes: null,
+                    toolOutputBytes: null,
                     surfaceItemReference: prismaRuntime.DbNull,
                     usageTimingV1: prismaRuntime.DbNull,
                     sidechainId: null,
@@ -1999,6 +2166,7 @@ describe("sessionWriteService", () => {
                     affectsUnread: true,
                     affectsMeaningfulActivity: true,
                 },
+                deliveryAccess: expect.any(Map),
                 message: expect.objectContaining({ id: "m1", seq: 4, localId: "l1" }),
                 recipientCursors: [
                     { accountId: "u1", cursor: 101 },
@@ -2012,10 +2180,11 @@ describe("sessionWriteService", () => {
             expect(currentTx.sessionMessage.create).toHaveBeenCalledTimes(1);
             expect(currentTx.sessionMessage.update).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    where: { id: "m1", rowRevision: BigInt(0) },
+                    where: { id: "m1", rowRevision: BigInt(0), toolOutputExpiredAfterDays: null },
                     data: {
                         content: prismaRuntime.JsonNull,
                         contentBytes: new Uint8Array(Buffer.from("next", "base64")),
+                        toolOutputBytes: null,
                         surfaceItemReference: prismaRuntime.DbNull,
                         usageTimingV1: prismaRuntime.DbNull,
                         sidechainId: null,
@@ -2231,7 +2400,7 @@ describe("sessionWriteService", () => {
                 where: { id: stale.id, rowRevision: BigInt(0) },
             }));
             expect(currentTx.sessionMessage.update).toHaveBeenNthCalledWith(2, expect.objectContaining({
-                where: { id: stale.id, rowRevision: BigInt(1) },
+                where: { id: stale.id, rowRevision: BigInt(1), toolOutputExpiredAfterDays: null },
                 data: expect.objectContaining({ surfaceItemReference: prismaRuntime.DbNull }),
             }));
         });
@@ -2381,7 +2550,7 @@ describe("sessionWriteService", () => {
                 ciphertext: "c1",
             });
 
-            expect(res).toEqual({ ok: false, error: "forbidden" });
+            expect(res).toEqual({ ok: false, error: "session-not-found" });
             expect(currentTx.session.update).not.toHaveBeenCalled();
             expect(accountCursorRows).not.toHaveBeenCalled();
         });
@@ -2456,7 +2625,14 @@ describe("sessionWriteService", () => {
                 accountId, kind, entityId, hint: JSON.parse(String(hint)),
             }))).toEqual(["u1", "u2"].map(accountId => ({
                 accountId, kind: "session", entityId: "s1",
-                hint: { lastMessageSeq: 10, lastMessageId: "m1", followReceiverAvailabilityChanged: false },
+                hint: {
+                    lastMessageSeq: 10,
+                    lastMessageId: "m1",
+                    memoryIndexableAppendChanged: true,
+                    memoryLocalityChanged: false,
+                    transcriptSeq: 10,
+                    followReceiverAvailabilityChanged: false,
+                },
             })));
             expect(currentTx.session.findUnique).toHaveBeenCalledTimes(1);
             expect(currentTx.sessionMessage.findUnique).not.toHaveBeenCalled();
@@ -3362,11 +3538,15 @@ describe("sessionWriteService", () => {
             currentTx.session.update.mockResolvedValue({ seq: 10, currentStorageState: "hosted" });
             currentTx.sessionMessage.create.mockResolvedValue({
                 id: "m1",
+                sessionId: "s1",
                 seq: 10,
                 localId: "l1",
                 sidechainId: null,
                 messageRole: null,
+                authorAccountId: null,
                 content: { t: "encrypted", c: "cipher" },
+                sourceCreatedAt: null,
+                sourceUpdatedAt: null,
                 createdAt,
                 updatedAt,
             });
@@ -3384,12 +3564,17 @@ describe("sessionWriteService", () => {
             expect(res.didUpdate).toBe(false);
             expect(res.message).toEqual({
                 id: "m1",
+                sessionId: "s1",
                 seq: 10,
                 localId: "l1",
                 sidechainId: null,
                 messageRole: null,
+                authorAccountId: null,
+                authorAccountProfile: null,
                 inputAdmissionReceipt: null,
                 content: { t: "encrypted", c: "cipher" },
+                sourceCreatedAt: null,
+                sourceUpdatedAt: null,
                 createdAt,
                 updatedAt,
             });
@@ -3860,6 +4045,9 @@ describe("sessionWriteService", () => {
             expect(admitSessionLifecycleAutomationRunsTx).toHaveBeenCalledWith({
                 tx: expect.any(Object),
                 accountId: "u1",
+                presetPoolSelections: undefined,
+                recipientAccountIds: ["u1"],
+                sourceSession: expect.objectContaining({ id: "s1", accountId: "u1" }),
                 occurrence: {
                     v: 1,
                     kind: "sessionLifecycle",
@@ -3869,6 +4057,7 @@ describe("sessionWriteService", () => {
                     requestId: "request-1",
                     requestKind: "user_action",
                     occurredAt: 123,
+                    facts: { attentionKind: "decision" },
                 },
             });
         });
@@ -4548,6 +4737,9 @@ describe("sessionWriteService", () => {
                 agentId: "codex",
                 agentTurnId: null,
                 status: "in_progress",
+                initiator: "user",
+                workDepth: 0,
+                workflowInvocationJson: null,
                 startedAt: BigInt(100),
                 updatedAt: BigInt(100),
                 terminalAt: null,
@@ -5301,6 +5493,10 @@ describe("sessionWriteService", () => {
             expect(admitSessionLifecycleAutomationRunsTx).toHaveBeenCalledWith({
                 tx: expect.any(Object),
                 accountId: "u1",
+                presetPoolSelections: undefined,
+                providerLimited: false,
+                recipientAccountIds: ["u1"],
+                sourceSession: expect.objectContaining({ id: "s1", accountId: "u1" }),
                 sourceTurnFacts: { initiator: "user", workDepth: 0 },
                 occurrence: {
                     v: 1,
@@ -6512,7 +6708,7 @@ describe("sessionWriteService", () => {
                     accountId, kind, entityId, hint: typeof hint === "string" ? JSON.parse(hint) : hint,
                 }))).toContainEqual({
                     accountId: "u1", kind: "session", entityId: "s1",
-                    hint: { lastViewedSessionSeq: expected, followReceiverAvailabilityChanged: false },
+                    hint: { lastViewedSessionSeq: expected, teamSharedResourcesAffect: false, followReceiverAvailabilityChanged: false },
                 });
             } else {
                 expect(tx.accountSessionReadState.updateMany).not.toHaveBeenCalled();
@@ -6573,8 +6769,12 @@ describe("sessionWriteService", () => {
             expect(initial.tx.sessionMessage.findMany).not.toHaveBeenCalled();
             expect(final.tx.sessionMessage.findMany).not.toHaveBeenCalled();
             expect(dbMocks.db.sessionMessage.findMany).toHaveBeenNthCalledWith(2, {
-                where: { sessionId: "s1", sidechainId: null, id: { in: ["m10", "m7"] } },
-                select: { id: true, content: true, localId: true },
+                where: { sessionId: "s1", sidechainId: null, id: { in: ["m10"] } },
+                select: { id: true, content: true, contentBytes: true, localId: true },
+            });
+            expect(dbMocks.db.sessionMessage.findMany).toHaveBeenNthCalledWith(3, {
+                where: { sessionId: "s1", sidechainId: null, id: { in: ["m7"] } },
+                select: { id: true, content: true, contentBytes: true, localId: true },
             });
             expect(final.tx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: { accountId: "u1", sessionId: "s1", lastViewedSessionSeq: { gt: 6 } },
@@ -6724,6 +6924,7 @@ describe("sessionWriteService", () => {
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "inactive-model-intent",
+                    metadataBytes: null,
                     metadataVersion: 6,
                 },
             });
@@ -6839,6 +7040,7 @@ describe("sessionWriteService", () => {
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "inactive-model-intent",
+                    metadataBytes: null,
                     metadataVersion: 6,
                 },
             });
@@ -6901,6 +7103,7 @@ describe("sessionWriteService", () => {
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
                     metadata: "ordinary-active-write",
+                    metadataBytes: null,
                     metadataVersion: 6,
                 },
             });
@@ -7122,6 +7325,7 @@ describe("sessionWriteService", () => {
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
                     agentState: "after",
+                    agentStateBytes: null,
                     agentStateVersion: 3,
                 },
             });
@@ -7322,12 +7526,13 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-new",
+                    metadataBytes: null,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
                     metadataLayoutVersion: 1,
                     agentState: "agent-new",
+                    agentStateBytes: null,
                     agentStateVersion: 9,
                 },
             });
@@ -7497,12 +7702,13 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-new",
+                    metadataBytes: null,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
                     metadataLayoutVersion: 1,
                     agentState: "agent-new",
+                    agentStateBytes: null,
                     agentStateVersion: 9,
                 },
             });
@@ -7619,12 +7825,13 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-new",
+                    metadataBytes: null,
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
                     metadataLayoutVersion: 1,
                     agentState: "agent-new",
+                    agentStateBytes: null,
                     agentStateVersion: 9,
                 },
             });
@@ -7886,12 +8093,13 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-replacement",
+                    metadataBytes: null,
                     metadataVersion: 6,
                     ownerMetadata: storedOwnerMetadata,
                     metadataLayoutVersion: 1,
                     agentState: "agent-replacement",
+                    agentStateBytes: null,
                     agentStateVersion: 10,
                 },
             });
@@ -7954,8 +8162,8 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-new",
+                    metadataBytes: null,
                     metadataVersion: 6,
                 },
             });
@@ -8046,7 +8254,7 @@ describe("sessionWriteService", () => {
                     metadataVersion: 5,
                     ownerMetadata: storedOwnerMetadata,
                 },
-                data: { displayProjectionV1: null, metadata: "shared-new", metadataVersion: 6, usageTimingV1: { v: 1, metadata: null, agentState: null } },
+                data: { metadata: "shared-new", metadataBytes: null, metadataVersion: 6, usageTimingV1: { v: 1, metadata: null, agentState: null } },
             });
             expect(res).toMatchObject({ ok: false, error: "version-mismatch", current: {
                 metadataLayoutVersion: 1, sharedMetadata: { version: 6, value: "concurrent-shared" },
@@ -8101,8 +8309,8 @@ describe("sessionWriteService", () => {
                 },
                 data: {
                     usageTimingV1: { v: 1, metadata: null, agentState: null },
-                    displayProjectionV1: null,
                     metadata: "shared-new",
+                    metadataBytes: null,
                     metadataVersion: 6,
                 },
             });
