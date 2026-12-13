@@ -374,8 +374,6 @@ describe('OpenCode server managed-service assembly', () => {
     });
     const assembly = await createOpenCodeServerRuntimeAssembly({
       ctx, directory: '/repo', happierSessionId: 'happy-catalog', endpoint: { mode: 'managed-spawn' },
-      mcpServers: { happier: { command: '/fixture/happier-mcp' } },
-      mcpService: { resolveServers: async () => [], resolveToolNaming: async () => { throw new Error('V2 must skip unsupported MCP naming preparation'); } },
       // The models service is the public plugin-to-host boundary, not a replacement catalog owner.
       models: { bind(source: AgentSessionModelsSource) {
         snapshots.push(source.read());
