@@ -2264,6 +2264,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return empty;
     }, [hasDescription, isSaved]);
     const draftIsEmpty = useWorkflowEditorSelector(draftStore, selectDraftIsEmpty);
+    const readLatestChange = history.readLatestChange;
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
         if (cancelAutomationCheck !== null) return { kind: 'checkingAutomations', onCancel: cancelAutomationCheck };
         if (savePending) return { kind: 'saving' };
@@ -2273,8 +2274,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Discard asks no confirmation; while its history entry is the one Undo would reverse, the
         // status says the edits went (DESIGN-9 N44) so the Undo beside it is plainly the way back.
         const discarded = discardUndoLabel !== null && discardUndoLabel === t('common.discardChanges');
-        return { kind: 'saved', savedAtMs, ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}) };
-    }, [cancelAutomationCheck, discardUndoLabel, draftIsEmpty, routeDraftDirty, saveFailure, savePending, saved, savedAtMs, savedByAgent]);
+        // The Home push and Agent receipt can arrive in either order. The exact
+        // adopted draft identifies their edit in the existing Undo history.
+        const change = savedByAgent ? readLatestChange() : undefined;
+        const comparison = change !== undefined && change.after.draft === savedDraftRef.current
+            && agentRevision?.definitionId === saved.definitionId && pluginJsonValuesEqual(agentRevision.revision, saved.revision)
+            ? { localDraft: change.before.draft, localDescription: change.before.description,
+                currentDraft: change.after.draft, currentDescription: change.after.description, currentRevision: saved.revision,
+                savedBy: agentRevision.savedBy, savedAt: agentRevision.savedAt }
+            : undefined;
+        return { kind: 'saved', savedAtMs, ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}),
+            ...(comparison === undefined ? {} : { agentComparison: comparison }) };
+    }, [agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, saveFailure, savePending,
+        saved, savedAtMs, savedByAgent]);
 
     /**
      * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.

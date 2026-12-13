@@ -4972,6 +4972,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
             await vi.waitFor(() => expect(readBodyProps()!.draftStore.get().blocks[0])
                 .toMatchObject({ document: { text: 'Edited through the real MCP Action' } }));
+            expect(screen.findHostByTestId('workflow-editor-compare')).toBeNull();
         }
         await act(async () => publish(2, 'user', [{ type: 'tool_result', tool_use_id: callId,
             content: receipt.content, is_error: receipt.isError }]));
@@ -4979,6 +4980,16 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Edited through the real MCP Action' } });
         expect(readBodyProps()!.highlightedBlockIds).toEqual(saved.changedBlockIds);
         expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved', byAgent: true });
+        await screen.pressByTestIdAsync('workflow-editor-compare');
+        await screen.pressByTestIdAsync('workflow-editor-comparison-sheet-technical');
+        const comparedDocuments = screen.findAll(node => typeof node.type === 'string' && node.props.selectable === true)
+            .map(node => String(node.props.children)).filter(text => text.startsWith('{')).map(text => JSON.parse(text));
+        expect(comparedDocuments).toEqual([
+            expect.objectContaining({ blocks: originalSaved.definition.blocks }),
+            expect.objectContaining({ blocks: saved.definition.blocks }),
+        ]);
+        expect(boundary.updates).toHaveLength(1);
+        await screen.pressByTestIdAsync('workflow-editor-compare');
         await act(async () => readBodyProps()!.history!.undo());
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         expect(readBodyProps()!.saveStatus?.kind).toBe('unsaved');

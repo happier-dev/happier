@@ -140,5 +140,6 @@ export function useWorkflowEditorHistory<T extends WorkflowEditorHistorySnapshot
         undo, redo, subscribe,
     }), [redo, subscribe, undo]);
     const getRevision = React.useCallback(() => state.current.revision, []);
-    return { controls, record, commit, mapSnapshots, reset, getRevision };
+    const readLatestChange = React.useCallback(() => state.current.past.at(-1), []);
+    return { controls, record, commit, mapSnapshots, reset, getRevision, readLatestChange };
 }

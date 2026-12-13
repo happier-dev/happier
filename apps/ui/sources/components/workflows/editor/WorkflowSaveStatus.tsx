@@ -47,7 +47,8 @@ export type WorkflowSaveStatusState =
     | Readonly<{ kind: 'checkingAutomations'; onCancel: () => void }>
     /** `savedAtMs` is when this editor saved it; `null` when the time is not known (an opened revision). */
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
-    | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean; discarded?: boolean }>
+    | Readonly<{ kind: 'saved'; savedAtMs: number | null; byAgent?: boolean; discarded?: boolean;
+        agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
     | Readonly<{ kind: 'failed'; reason: string | null }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
@@ -153,6 +154,7 @@ function readableDraft(draft: WorkflowEditorDraft, description: string | undefin
 }
 
 type WorkflowSaveComparisonProps = Readonly<{
+    basis?: 'savedRevisions';
     localDraft: WorkflowEditorDraft;
     localDescription?: string | undefined;
     currentDraft: WorkflowEditorDraft;
@@ -203,6 +205,8 @@ const DIFFERENCE_WORD = {
  */
 function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowSaveComparisonProps): React.ReactElement {
     const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
+    const savedRevisions = props.basis === 'savedRevisions';
+    const leftLabel = t(savedRevisions ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');
     const saverId = savedAt !== undefined && savedBy?.kind === 'person' ? savedBy.accountId : undefined;
     const scope = useActiveServerAccountScope();
     const cachedPerson = useUser(saverId);
@@ -224,7 +228,8 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
             ...(differences.description ? [{ key: 'description', label: t('workflows.page.descriptionLabel'), word: changed,
                 values: { yours: differences.description.local || t('common.notProvided'),
                     saved: differences.description.current || t('common.notProvided') } }] : []),
-            ...differences.blocks.map(block => ({ key: `block:${block.blockId}`, word: t(DIFFERENCE_WORD[block.kind]),
+            ...differences.blocks.map(block => ({ key: `block:${block.blockId}`, word: t(savedRevisions && block.kind === 'onlyLocal'
+                ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]),
                 ...(block.field ? {
                     label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
                         ? t('workflows.page.saveStatus.compareName')
@@ -233,18 +238,18 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
                 } : { label: block.label }) })),
             ...(differences.settings ? [{ key: 'settings', label: t('workflows.page.saveStatus.compareSettings'), word: changed }] : []),
         ];
-    }, [localDraft, localDescription, currentDraft, currentDescription]);
+    }, [localDraft, localDescription, currentDraft, currentDescription, savedRevisions]);
     const technicalLines = React.useMemo(() => [
-        { key: 'yours', label: t('workflows.page.saveStatus.yourEdits'), value: readableDraft(localDraft, localDescription) },
+        { key: 'yours', label: leftLabel, value: readableDraft(localDraft, localDescription) },
         { key: 'newer', label: t('workflows.page.saveStatus.newerVersion'), value: readableDraft(currentDraft, currentDescription) },
         ...(currentRevision === null ? [] : [{
             key: 'revision', label: t('workflows.page.saveStatus.compareRevision'), value: formatWorkflowArtifactRevision(currentRevision),
         }]),
-    ], [localDraft, localDescription, currentDraft, currentDescription, currentRevision]);
+    ], [leftLabel, localDraft, localDescription, currentDraft, currentDescription, currentRevision]);
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             <Text style={styles.comparisonLead}>
-                {attribution ?? (rows.length === 0
+                {attribution ?? (savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions') : rows.length === 0
                     ? t('workflows.page.saveStatus.compareSame')
                     : t('workflows.page.saveStatus.compareIntro'))}
             </Text>
@@ -254,8 +259,9 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
                         <View key={row.key} testID={`${props.testID}-${row.key}`} style={styles.renamed}>
                             <Text style={styles.differenceLabel}>{row.label}</Text>
                             {(['yours', 'saved'] as const).map(side => {
-                                const value = t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
-                                    { value: row.values[side] });
+                                const value = savedRevisions && side === 'yours' ? `${leftLabel} · ${row.values[side]}`
+                                    : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
+                                        { value: row.values[side] });
                                 return <Text key={side} testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>{value}</Text>;
                             })}
                         </View>
@@ -385,18 +391,27 @@ export function WorkflowSaveStatus(props: Readonly<{
     // The status line hangs in the page header's action column, too narrow for two documents: Compare opens
     // them in the canonical card, a centred dialog wide enough to set them side by side, a bottom sheet on a phone.
     const conflict = state.kind === 'conflict' ? state.conflict : null;
-    const sheetComparison = React.useMemo(() => conflict === null || conflict.currentDraft === null ? null : {
+    const agentComparison = state.kind === 'saved' ? state.agentComparison : undefined;
+    const sheetComparison = React.useMemo((): Omit<WorkflowSaveComparisonProps, 'testID'> | null => agentComparison !== undefined
+        ? { ...agentComparison, basis: 'savedRevisions', nowMs: props.nowMs } : conflict === null || conflict.currentDraft === null ? null : {
         localDraft: props.localDraft, localDescription: props.localDescription,
         currentDraft: conflict.currentDraft, currentDescription: conflict.currentDescription, currentRevision: conflict.currentRevision,
         savedBy: conflict.savedBy, savedAt: conflict.savedAt, nowMs: props.nowMs,
-    }, [conflict, props.localDraft, props.localDescription, props.nowMs]);
+    }, [agentComparison, conflict, props.localDraft, props.localDescription, props.nowMs]);
     useWorkflowDraftComparison({
         comparison: comparing ? sheetComparison : null,
-        title: t('workflows.save.conflictTitle'),
+        title: t(agentComparison === undefined ? 'workflows.save.conflictTitle' : 'workflows.save.compare'),
         testIDPrefix,
         focusReturnRef: comparisonFocusReturnRef,
         onRequestClose: () => setComparing(false),
     });
+    const compareAction = sheetComparison === null ? null : (
+        <StatusAction testID={`${testIDPrefix}-compare`} label={t('workflows.save.compare')} preserveFocusOnPress
+            onPress={() => {
+                if (!comparing) comparisonFocusReturnRef.current = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
+                setComparing(!comparing);
+            }} />
+    );
 
     if (state.kind === 'conflict') {
         return (
@@ -404,19 +419,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                 <StatusLine>
                     <Text style={styles.status}>{t('workflows.save.conflictTitle')}</Text>
                     <Text style={styles.status}>{t('workflows.save.conflictBody')}</Text>
-                    {state.conflict.currentDraft === null ? null : (
-                        <StatusAction
-                            testID={`${testIDPrefix}-compare`}
-                            label={t('workflows.save.compare')}
-                            preserveFocusOnPress
-                            onPress={() => {
-                                if (!comparing) {
-                                    comparisonFocusReturnRef.current = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
-                                }
-                                setComparing(!comparing);
-                            }}
-                        />
-                    )}
+                    {compareAction}
                     <StatusAction
                         testID={`${testIDPrefix}-save-as-copy`}
                         label={t('workflows.save.saveAsCopy')}
@@ -458,6 +461,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                 >
                     {statusText}
                 </Text>
+                {compareAction}
                 {state.kind === 'checkingAutomations' ? (
                     <StatusAction
                         testID={`${testIDPrefix}-save-cancel`}
