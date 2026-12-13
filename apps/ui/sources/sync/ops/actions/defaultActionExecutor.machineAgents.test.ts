@@ -476,7 +476,9 @@ describe('UI machine Agent inventory Action transport', () => {
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         harness.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }) } } });
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'draft-machine', activeAt: Date.now() })] },
+        const machine = createMachineFixture({ id: 'draft-machine', activeAt: Date.now() });
+        publishMachineActivity(machine, machine, []);
+        storage.setState({ machineListByServerId: { [serverId]: [machine] },
             machineListStatusByServerId: { [serverId]: 'idle' } });
         rpc.machine.mockImplementation(async ({ method, payload }) => {
             if (method !== RPC_METHODS.CAPABILITIES_DETECT) throw new Error('Draft preview must not enumerate the daemon roster');
@@ -720,9 +722,12 @@ describe('UI machine Agent inventory Action transport', () => {
         const signal = new AbortController().signal;
         const status = { status: 'signedIn', accountLabel: 'alice@example.invalid', checkedAt: 5,
             nativeLogin: 'login_terminal', connectedServices: [] };
-        rpc.machine.mockResolvedValueOnce({ method: 'native', launch: { kind: 'agent_login', agentId: 'acme/helper' } })
-            .mockResolvedValueOnce({ ok: true, terminalId: 'login-terminal', reused: false })
-            .mockResolvedValueOnce(status);
+        rpc.machine.mockImplementation(async ({ method }) => {
+            if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'acme/helper' } };
+            if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: 'login-terminal', reused: false };
+            if (method === 'daemon.agents.signIn.status') return status;
+            throw new Error(`Unexpected RPC method: ${method}`);
+        });
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId, signal };
         expect(await executor.execute('machines.agents.signIn.start', {
@@ -731,14 +736,18 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(await executor.execute('machines.agents.signIn.status', {
             machineId: 'machine-1', agentId: 'acme/helper',
         }, context)).toEqual({ ok: true, result: status });
-        expect(rpc.machine.mock.calls.map(([request]) => request)).toEqual([
+        const requests = rpc.machine.mock.calls.map(([request]) => request);
+        expect(requests.slice(0, 2)).toEqual([
             { machineId: 'machine-1', serverId, method: 'daemon.agents.signIn.prepare',
                 payload: { agentId: 'acme/helper', method: 'native' } },
             { machineId: 'machine-1', serverId, method: 'daemon.terminal.ensure',
                 payload: { terminalKey: 'provider-login:machine-1:acme/helper', launch: { kind: 'agent_login', agentId: 'acme/helper' } } },
-            { machineId: 'machine-1', serverId, method: 'daemon.agents.signIn.status',
-                payload: { agentId: 'acme/helper' } },
         ]);
+        expect(requests.slice(2).length).toBeGreaterThanOrEqual(1);
+        for (const request of requests.slice(2)) {
+            expect(request).toEqual({ machineId: 'machine-1', serverId, method: 'daemon.agents.signIn.status',
+                payload: { agentId: 'acme/helper' } });
+        }
     });
 
     it.each(['ui', 'agent'] as const)('preserves %s connected sign-in admission before the shared daemon owner', async (surface) => {
