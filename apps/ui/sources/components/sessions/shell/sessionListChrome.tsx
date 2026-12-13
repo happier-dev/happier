@@ -394,7 +394,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     const { item, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
     const [menuOpen, setMenuOpen] = React.useState(false);
     const newSessionTarget = resolveNewSessionGroupTarget(item);
-    const projectServerId = newSessionTarget?.serverId ?? item.serverId ?? null;
+    const projectServerId = newSessionTarget?.serverId ?? item.serverId ?? item.projectKey?.serverId ?? null;
     const sessionFoldersFeatureEnabled = useFeatureEnabled('sessions.folders', projectServerId
         ? { scopeKind: 'spawn', serverId: projectServerId }
         : { scopeKind: 'main_selection' });

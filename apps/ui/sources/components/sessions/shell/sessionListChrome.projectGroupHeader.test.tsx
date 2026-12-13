@@ -210,6 +210,25 @@ describe('ProjectGroupHeader menu items', () => {
         expect(onCreateSession).toHaveBeenCalledOnce();
     });
 
+    it('can create a folder for a Project identified without a current checkout', async () => {
+        const { ProjectGroupHeader } = await import('./sessionListChrome');
+        const onAddFolder = vi.fn();
+        const item = {
+            type: 'header', title: 'Repo', headerKind: 'project', groupKey: 'project:repo',
+            serverId: 'server-a', projectKey: { serverId: 'server-a', projectKey: 'repo' },
+        } as const;
+        await renderScreen(<ProjectGroupHeader
+            item={item} displayTitle="Repo" hasCustomLabel={false} canOpenProject={false}
+            onCreateSession={vi.fn()} onAddFolder={onAddFolder}
+            onOpenProject={vi.fn()} onRename={vi.fn()} onReset={vi.fn()}
+            collapsed={false} onToggleCollapse={vi.fn()}
+        />);
+        const menu = dropdownMenuSpy.mock.calls.at(-1)?.[0];
+        expect(menu?.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'addFolder' })]));
+        await act(async () => { menu.onSelect('addFolder'); });
+        expect(onAddFolder).toHaveBeenCalledOnce();
+    });
+
     it('gives the header actions a finger-sized hit area that never overlaps its neighbour or reaches past the column edge', async () => {
         const screen = await renderScreen(
             <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>

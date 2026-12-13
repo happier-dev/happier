@@ -18,6 +18,7 @@ import type {
 import {
     buildNormalizedSessionFolderWorkspaceRefKey,
     buildSessionFolderWorkspaceRefKey,
+    readSessionListHeaderProjectRef,
     resolveDurableWorkspaceRefForSessionListHeader,
 } from './workspaceRefs';
 
@@ -345,10 +346,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         const groupWorkspace = group.workspace;
         const groupServerId = groupWorkspace.serverId;
         const headerServerId = group.header.serverId;
-        const projectKey = group.header.projectKey;
-        const workspaces = [groupWorkspace, group.header.workspace, projectKey ? {
-            t: 'workspaceRef' as const, serverId: projectKey.serverId, workspaceRefId: projectKey.projectKey,
-        } : null];
+        const workspaces = [groupWorkspace, group.header.workspace, readSessionListHeaderProjectRef(group.header)];
         const workspaceKeys = new Set(workspaces.map(buildNormalizedSessionFolderWorkspaceRefKey).filter(key => key !== null));
         const tree = buildSessionFolderTreeFromFilteredFolders([...workspaceKeys].flatMap(key => foldersByWorkspaceKey.get(key) ?? EMPTY_FOLDER_ITEMS));
         const knownFolderIds = tree.nodesById;

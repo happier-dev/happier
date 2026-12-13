@@ -66,11 +66,18 @@ export function resolveDurableWorkspaceRefForSessionListHeader(
     // The Chats group carries its machine's no-folder scope directly.
     if (header.workspace) return header.workspace;
     const scope = header.workspaceScopeHint;
-    if (!scope) return null;
-    return normalizeSessionFolderWorkspaceRef({
+    const checkout = scope && normalizeSessionFolderWorkspaceRef({
         t: 'workspaceScope',
         serverId: scope.serverId || header.serverId || null,
         machineId: scope.machineId,
         rootPath: scope.rootPath,
     });
+    return checkout ?? readSessionListHeaderProjectRef(header);
+}
+
+export function readSessionListHeaderProjectRef(
+    header: Extract<SessionListIndexItem, { type: 'header' }>,
+): Extract<SessionFolderWorkspaceRefV1, { t: 'workspaceRef' }> | null {
+    const project = header.projectKey;
+    return project ? { t: 'workspaceRef', serverId: project.serverId, workspaceRefId: project.projectKey } : null;
 }

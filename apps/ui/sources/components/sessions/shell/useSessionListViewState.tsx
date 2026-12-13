@@ -165,7 +165,7 @@ import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navi
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { compareSessionFolderWorkspaceRefs, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
+import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
@@ -1958,9 +1958,8 @@ export function useSessionListViewStateFromPaneState(
         });
     }, [getAvailableOrganizationMutationScope, requestNewSection]);
     const handleAddFolderToWorkspace = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
-        const project = item.folderId ? null : item.projectKey ? {
-            t: 'workspaceRef' as const, serverId: item.projectKey.serverId, workspaceRefId: item.projectKey.projectKey,
-        } : resolveDurableWorkspaceRefForSessionListHeader(item);
+        const project = item.folderId ? null
+            : readSessionListHeaderProjectRef(item) ?? resolveDurableWorkspaceRefForSessionListHeader(item);
         const serverId = item.serverId ?? project?.serverId ?? item.workspace?.serverId;
         if (!serverId || (!project && !item.folderId)) return;
         const scope = await getAvailableOrganizationMutationScope(serverId);
