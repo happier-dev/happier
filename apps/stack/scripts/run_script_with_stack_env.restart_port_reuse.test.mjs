@@ -1053,9 +1053,12 @@ test('a source reload waits for an active dependency refresh before any retireme
   assert.deepEqual(probes, ['placement', 'sync:list', 'sync:list', 'sync:flush']);
 });
 
-for (const failReplacement of [true, false]) {
-  test(failReplacement ? 'failed source activation restores the incumbent HTTP service and export'
-    : 'two prepared source activations overlap on one host and both serve the shared export', async t => {
+for (const [outcome, title] of [
+  ['failed', 'failed source activation restores the incumbent HTTP service and export'],
+  ['retired', 'explicit stop during prepared source activation retires it without restoration'],
+  ['ready', 'two prepared source activations overlap on one host and both serve the shared export'],
+]) {
+  test(title, async t => {
     const { rootDir, stackName, runtimeStatePath, incumbent } = await createRestartPreflightFixture(t, 'run.mjs');
     const stacksRoot = dirname(dirname(runtimeStatePath));
     const { recordSourceSelectionRollback } = await import('./runtime/shared/source_selection_rollback.mjs');
@@ -1081,7 +1084,7 @@ for (const failReplacement of [true, false]) {
     };
     const first = await prepare(stackName, incumbent.ports.server);
     const stacks = [first];
-    if (!failReplacement) {
+    if (outcome === 'ready') {
       stacks.push(await prepare('restart-peer', await pickNextFreeTcpPort(first.port + 1)));
     }
     // Only the runner process is substituted. Both starts go through real
@@ -1094,7 +1097,13 @@ for (const failReplacement of [true, false]) {
       const statePath = process.env.HAPPIER_STACK_RUNTIME_STATE_PATH;
       const baseDir = dirname(statePath);
       const selected = JSON.parse(await readFile(join(baseDir, 'source-runtime', 'selected-ui.json'), 'utf8'));
-      if (${failReplacement} && selected.uiDir === ${JSON.stringify(sharedExport)}) process.exit(1);
+      if (selected.uiDir === ${JSON.stringify(sharedExport)}) {
+        if (${JSON.stringify(outcome)} === 'failed') process.exit(1);
+        if (${JSON.stringify(outcome)} === 'retired') {
+          console.log('[remote:nl3] [local] shutdown request: requestedBy=stack stop reason=explicit stack stop requestedAt=2026-12-13T14:49:25.308Z');
+          process.exit(0);
+        }
+      }
       const index = await readFile(join(selected.uiDir, selected.entrypoint), 'utf8');
       const pidFile = join(baseDir, 'fixture-runner.pid');
       await writeFile(pidFile, String(process.pid));
@@ -1133,10 +1142,16 @@ for (const failReplacement of [true, false]) {
         await recordSourceSelectionRollback({ stackBaseDir: stack.baseDir });
         await writeFile(stack.selection, JSON.stringify({ entrypoint: 'index.html', uiDir: sharedExport }));
       }
-      if (failReplacement) await assert.rejects(launch(first, true), { code: 'ESOURCERELOADROLLEDBACK' });
+      if (outcome === 'retired') {
+        await assert.rejects(launch(first, true), { code: 'ESTACKSTARTRETIRED' });
+        assert.equal(JSON.parse(await readFile(first.selection, 'utf8')).uiDir, sharedExport);
+        await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
+        return;
+      }
+      if (outcome === 'failed') await assert.rejects(launch(first, true), { code: 'ESOURCERELOADROLLEDBACK' });
       else assert.deepEqual(await Promise.all(stacks.map(stack => launch(stack, true))), [{ readiness: 'ready' }, { readiness: 'ready' }]);
       for (const stack of stacks) {
-        assert.equal(await readIndex(stack), failReplacement ? stack.name : 'shared export');
+        assert.equal(await readIndex(stack), outcome === 'failed' ? stack.name : 'shared export');
         await assert.rejects(readFile(join(stack.baseDir, 'source-runtime', 'rollback.json')), { code: 'ENOENT' });
       }
     } finally {

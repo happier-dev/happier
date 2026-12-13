@@ -82,6 +82,14 @@ export function resolveBackgroundReadyTimeoutMs(env = process.env) {
 }
 
 
+const STACK_START_RETIRED = 'ESTACKSTARTRETIRED';
+
+function createStackStartRetiredError() {
+  return Object.assign(new Error('[stack] start retired by an explicit stack stop before readiness'), {
+    code: STACK_START_RETIRED,
+  });
+}
+
 async function readBackgroundRunnerFailure(error, { logPath, sourceSnapshot, env }) {
   // Keep the original outcome on its own line before attaching a runner tail.
   console.error(`[stack] readiness failed${error?.code ? ` reason=${error.code}` : ''}${error?.phase ? ` phase=${error.phase}` : ''}`);
@@ -95,6 +103,12 @@ async function readBackgroundRunnerFailure(error, { logPath, sourceSnapshot, env
     if (sourceSnapshot && tail) {
       const lines = tail.split(/\r?\n/);
       if (lines.includes(SOURCE_START_SUPERSEDED_MARKER)) return supersededError();
+      // Stop clears the runtime stop request once teardown finishes. The
+      // launched runner's own log keeps the receipt, including placed runners
+      // whose supervisor forwards the shutdown request with a target prefix.
+      if (lines.some(line => /^(?:\[remote:[^\]]+\] )?\[local\] shutdown request: requestedBy=stack stop reason=explicit stack stop(?: \([^()]+\))?(?: preserveDaemon=true)? requestedAt=\d{4}-\d{2}-\d{2}T\S+Z$/.test(line))) {
+        return createStackStartRetiredError();
+      }
       const refusal = lines.map(line => parseSourceReloadRefusalLine(line, env)).findLast(Boolean);
       if (refusal) Object.assign(error, refusal);
     }
@@ -257,6 +271,11 @@ export async function waitForBackgroundStackReadiness({
 
     const now = Date.now();
     let runtimeState = await readStackRuntimeStateFile(runtimeStatePath);
+    if (runtimeState?.stopRequest?.requestedBy === 'stack stop'
+      && runtimeState.ownerPid === expectedRuntimeState?.ownerPid
+      && normalizeStackRuntimeOwnerStartedAt(runtimeState.startedAt) === normalizeStackRuntimeOwnerStartedAt(expectedRuntimeState.startedAt)) {
+      throw createStackStartRetiredError();
+    }
     if (!serverPublished) {
       // The native supervisor owns remote authentication and loaded identity.
       // Consume that publication instead of probing with the controller's home.
@@ -1585,10 +1604,12 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
             await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
+            if (e?.code === STACK_START_RETIRED) throw e;
             // Attach some log context so failures are debuggable even when a higher-level
             // command cleans up the sandbox directory afterwards.
             e = await readBackgroundRunnerFailure(e, { logPath, env: childEnv,
               sourceSnapshot: runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot' });
+            if (e?.code === STACK_START_RETIRED) throw e;
             if (shouldPreserveBackgroundRunnerAfterReadinessFailure(e, {
               runnerAlive: isPidAlive(child.pid),
             })) {
@@ -1773,8 +1794,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
           await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
         } catch (e) {
+          if (e?.code === STACK_START_RETIRED) throw e;
           e = await readBackgroundRunnerFailure(e, { logPath, env,
             sourceSnapshot: runtimeLaunchContext.runtimeMode?.mode === 'source-snapshot' });
+          if (e?.code === STACK_START_RETIRED) throw e;
           if (shouldPreserveBackgroundRunnerAfterReadinessFailure(e, {
             runnerAlive: isPidAlive(child.pid),
           })) {
@@ -1821,6 +1844,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env, followLauncher: true });
         }
       } catch (error) {
+        if (error?.code === STACK_START_RETIRED) throw error;
         if (error && typeof error === 'object' && (stoppedDaemonForRestart || daemonStopConfirmed(error.actions))) {
           error.daemonRestart = DAEMON_STOPPED_NOT_RESTARTED;
         }
