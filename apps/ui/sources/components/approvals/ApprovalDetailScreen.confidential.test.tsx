@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -157,7 +158,8 @@ describe('confidential approval human continuation', () => {
                     ? null : createEmptyAccountBootstrapHttpResponse(path, init);
                 if (bootstrap) return bootstrap;
                 if (init?.method && init.method !== 'GET') {
-                    writes.push(path);
+                    // The Home's applied bearer upgrades itself with a POST bootstrap; it mutates nothing the approval owns.
+                    if (path !== ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1) writes.push(path);
                     if (rememberSucceeds && path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
                         rememberedResource = SharedSavedSecretCreateInputV1Schema.parse(JSON.parse(String(init.body)));
                         if (rememberOutcomeUnknown) throw new TypeError('Saved Secret receipt was lost');
