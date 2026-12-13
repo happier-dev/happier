@@ -6,6 +6,7 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { buildBackendTargetKeyV2, FeaturesResponseSchema, SessionUsageLimitRecoveryV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -472,7 +473,11 @@ describe('Session RPC owner Home Settings custody', () => {
   it('admits a signed Workflow Role write through a native root Session prepared Account context', async () => {
     const credentials = { token: accountToken('workflow-root-role-owner'), encryption: null } as const;
     const owner = await home(11, { schemaVersion: 6, actionsSettingsV1: { v: 1, actions: {},
-      approvalWaivedSurfaces: { 'session.role.set': ['agent'] } } }, true);
+      approvalWaivedSurfaces: { 'session.role.set': ['agent'] } } }, true, undefined, undefined, (request, response) => {
+        if (request.method !== 'GET' || request.url !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return false;
+        response.end(JSON.stringify(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })));
+        return true;
+    });
     await withTempDir('happier-workflow-root-role-', async directory => {
       await runWithServerHttpBaseUrl(owner.url, async () => {
         const sessionId = 'workflow-root-role-lead';
@@ -557,6 +562,8 @@ describe('Session RPC owner Home Settings custody', () => {
             callerAuthority: 'account_automation', callerInputAuthorization: authorization });
           expect(owner.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings')).toHaveLength(settingsReads);
           expect(result).toEqual({ updated: true });
+          expect(owner.requests).toContainEqual({ method: 'GET', path: AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
+            authorization: `Bearer ${credentials.token}` });
           expect(mutations).toContainEqual(expect.objectContaining({ sessionId, fieldId: 'intent.role',
             op: { kind: 'set', value: 'builder' } }));
         } finally { await registration.dispose(); await parent.close(); }
