@@ -359,7 +359,11 @@ describe("session organization mutations on SQLite", () => {
                 archiveSession: async sessionId => {
                     const response = await app.inject({ method: "POST", headers, url: `/v2/sessions/${sessionId}/archive` });
                     expect(response.statusCode, response.body).toBe(200);
-                    return { ok: true, result: SessionArchiveActionResultV1Schema.parse({ ...response.json(), sessionId }) };
+                    const body = response.json();
+                    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+                        throw new Error("Expected a JSON object in the archive response");
+                    }
+                    return { ok: true, result: SessionArchiveActionResultV1Schema.parse({ ...body, sessionId }) };
                 },
             });
             expect(archive).toEqual({ archivedSessionIds: expect.arrayContaining([sessions[1]!.id, sessions[2]!.id]),
