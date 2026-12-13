@@ -1415,7 +1415,10 @@ export async function startStackDevTargets(
         const publishDaemonAuthState = state => {
           if (state === daemonAuthState) return;
           daemonAuthState = state;
-          if (state === 'sign-in-required') logger.info?.(`[dev-targets] ${plan.target.name} sign-in required for ${stackName}; run \`hstack stack happier ${stackName} --runtime -- auth login\``);
+          if (state === 'sign-in-required') {
+            const runtimeFlag = sourceSnapshot ? '--runtime=source' : '--runtime';
+            logger.info?.(`[dev-targets] ${plan.target.name} sign-in required for ${stackName}; run \`hstack stack happier ${stackName} ${runtimeFlag} -- auth login\``);
+          }
           publishReadiness();
         };
         const waitForTargetRetry = async (interruptions = []) => {
