@@ -191,7 +191,8 @@ function useRowInvocationFacts(
         };
         return facts;
     };
-    return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
+    const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, { workflowRunInvocationsByRunId: [key] }), [store, key]);
+    return React.useSyncExternalStore(presented ? subscribe : subscribeInactive, read, read);
 }
 
 /** Each mounted row reads only its own Session names through their existing privacy/title owners. */

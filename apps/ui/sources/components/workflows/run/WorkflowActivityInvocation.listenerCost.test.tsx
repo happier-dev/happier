@@ -95,11 +95,12 @@ describe('W10-A WorkflowActivityInvocation listener & projection cost contracts'
         const store = getStorage();
         let activeSubscribers = 0;
         let totalSubscribeCalls = 0;
+        let wakes = 0;
         const origSubscribe = store.subscribe.bind(store);
-        const subscribeSpy = vi.spyOn(store, 'subscribe').mockImplementation((listener) => {
+        const subscribeSpy = vi.spyOn(store, 'subscribe').mockImplementation((listener, scope) => {
             activeSubscribers += 1;
             totalSubscribeCalls += 1;
-            const unsub = origSubscribe(listener);
+            const unsub = origSubscribe((...args: Parameters<typeof listener>) => { wakes += 1; listener(...args); }, scope);
             return () => {
                 activeSubscribers -= 1;
                 unsub();
@@ -169,6 +170,13 @@ describe('W10-A WorkflowActivityInvocation listener & projection cost contracts'
                 });
             });
             expect(childRenderCount).toBe(0);
+
+            // A write outside this run's invocation record wakes no row.
+            wakes = 0;
+            await act(async () => {
+                for (let i = 0; i < 5; i += 1) store.setState({ machines: { ...store.getState().machines } });
+            });
+            expect(wakes).toBe(0);
         } finally {
             subscribeSpy.mockRestore();
         }
