@@ -9,6 +9,7 @@ import { ActionIdSchema, DeploymentEnvironmentGetResultV1Schema,
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
@@ -37,7 +38,15 @@ describe.skipIf(process.platform !== 'linux')('approved native Compose adoption'
     const serverId = `srv_${randomUUID().replaceAll('-', '')}`;
     it.each(['manual', 'presenter'] as const)('settles approval into a new Project and readable E2EE Environment (%s)', async delivery => {
         const encryptionMode = 'e2ee' as const;
-        const home = await createDeploymentSocketHome({ encryptionMode, serverId,
+        const signedRequests: Array<{ method: string; route: string | undefined; status: number; admitted: boolean }> = [];
+        const home = await createDeploymentSocketHome({ encryptionMode, serverId, enrollPqAccount: true,
+            configureApp: app => {
+                app.addHook('onResponse', async (request, reply) => {
+                    if (request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === undefined) return;
+                    signedRequests.push({ method: request.method, route: request.routeOptions.url, status: reply.statusCode,
+                        admitted: request.externalActionExecutionAuthorized === true });
+                });
+            },
             ...(encryptionMode === 'e2ee' ? { prepareMachineContent: (key: Uint8Array, metadata: Readonly<Record<string, unknown>>) =>
                 createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key,
                     encryptionVariant: 'dataKey' }).encodeStored(metadata) } : {}) });
@@ -180,11 +189,11 @@ else process.exit(23);
             const result = delivery === 'manual' ? await approved('machines.services.adopt', apply)
                 : await presentingExecutor.execute('machines.services.adopt', apply, { surface: 'cli', serverId: home.serverId,
                     serverIdentityId: home.serverId, actionRequestId: randomUUID() });
-            expect(presentedApprovals).toHaveLength(delivery === 'presenter' ? 1 : 0);
-            expect(approvalArtifacts.length).toBe(approvalsBeforeApply + (delivery === 'manual' ? 1 : 0));
             const projects = await db.projectSource.findMany({ where: { name: 'Approved adoption' }, select: { id: true } });
             const environments = await db.deploymentEnvironment.count({ where: { projectSourceId: { in: projects.map(row => row.id) } } });
-            expect(result, JSON.stringify({ result, projects, environments })).toMatchObject({ ok: true, result: { kind: 'adopted' } });
+            expect(result, JSON.stringify({ result, projects, environments, signedRequests })).toMatchObject({ ok: true, result: { kind: 'adopted' } });
+            expect(presentedApprovals).toHaveLength(delivery === 'presenter' ? 1 : 0);
+            expect(approvalArtifacts.length).toBe(approvalsBeforeApply + (delivery === 'manual' ? 1 : 0));
             if (!result.ok) throw new Error(result.errorCode);
             const adopted = MachineServiceAdoptResultV1Schema.parse(result.result);
             if (adopted.kind !== 'adopted') throw new Error(`Incomplete adoption: ${adopted.kind}`);
@@ -192,6 +201,8 @@ else process.exit(23);
             if (!read.ok) throw new Error(read.errorCode);
             expect(DeploymentEnvironmentGetResultV1Schema.parse(read.result)).toMatchObject({ ok: true,
                 environment: { id: adopted.environmentId, revision: adopted.revision } });
+            expect(signedRequests).not.toHaveLength(0);
+            expect(signedRequests.filter(request => !request.admitted)).toEqual([]);
             expect(await db.projectSource.count({ where: { name: 'Approved adoption' } })).toBe(1);
         } finally { for (const close of cleanup.reverse()) await close(); }
     });

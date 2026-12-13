@@ -2168,7 +2168,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             const localPublication = daemonControlTarget ?? localEndpoint;
             const ownLocal = (ordinary || pairedTerminal) && accountId && localPublication?.machineId === target.machineId
               && localPublication.accountId === accountId;
-            const machineProofRequired = requiresOriginalAccountMachineActionProof(parsedActionId.data, admittedInput, context, executionPlacement, true);
+            const machineProofRequired = requiresOriginalAccountMachineActionProof(parsedActionId.data, admittedInput, context, executionPlacement, target);
             if (!ownLocal || machineProofRequired) {
               try {
                 if (machineProofRequired) {

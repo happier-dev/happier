@@ -1000,12 +1000,12 @@ export function resolveOriginalAccountActionPlacement(
 export function resolveOriginalAccountMachineActionProof(
   actionId: ActionId,
   input: unknown,
-  context: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>,
+  context: Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'externalActionTarget'>,
 ): Readonly<{ ok: true; required: boolean }> | ActionExecuteFailure {
   const placement = resolveOriginalAccountActionPlacement(getActionSpec(actionId), input, context);
   if (!placement.ok) return placement;
   try {
-    return { ok: true, required: requiresOriginalAccountMachineActionProof(actionId, input, context, placement.placement, true) };
+    return { ok: true, required: requiresOriginalAccountMachineActionProof(actionId, input, context, placement.placement) };
   } catch (error) {
     if (error instanceof z.core.$ZodError) return actionInputValidationFailure(error);
     throw error;
@@ -1023,11 +1023,11 @@ export function readExactProviderRestartMachineId(actionId: string, input: unkno
 }
 
 export function requiresOriginalAccountMachineActionProof(actionId: string, input?: unknown,
-  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>, placement?: OriginalActionPlacement,
-  hasMachineReceiver = false): boolean {
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'externalActionTarget'>, placement?: OriginalActionPlacement,
+  target = context?.externalActionTarget): boolean {
   // A Machine-hosted Team quota read needs the exact share, requester, and recipient Machine under Home custody.
   // Without a Machine, the existing Account path can still read quota for a Plain lender.
-  if (hasMachineReceiver && (projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined
+  if (target?.kind === 'machine' && (projectExternalActionTeamQuotaResourceIdV1(actionId, input) !== undefined
     || readExactProviderRestartMachineId(actionId, input) !== undefined)) return true;
   const action = ActionIdSchema.safeParse(actionId);
   const spec = action.success ? getActionSpec(action.data) : null;
@@ -1068,7 +1068,7 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
   // requester, even when this person's approval policy is waived.
   return action.success && spec !== null
     && (placement ?? resolveActionExecutionPlacementForInput(spec, input, context?.actionCaller, context?.surface ?? 'api')) === 'machine'
-    && (doesExternalActionConsumeRequesterAccountContentV1({ actionId, input })
+    && (doesExternalActionConsumeRequesterAccountContentV1({ actionId, input, target })
       // Declared host roots keep their local review; content still needs Home custody.
       || spec.originalExecution?.terminalRoot !== 'host'
         && (spec.approvalPolicy?.uiConfirmation !== undefined
@@ -1349,7 +1349,7 @@ async function prepareOriginalAccountAction(
     || requiresOriginalAccountMachineActionProof(input.actionId, input.input,
       input.installedWorkflow?.context ?? (input.invocation && {
         actionCaller: input.invocation.caller, surface: input.invocation.surface,
-      }), undefined, input.target.kind === 'machine');
+      }), undefined, input.target);
   const workflow = input.installedWorkflow;
   const workflowCaller = workflow?.context.actionCaller;
   const workflowAuthorization = workflowCaller?.kind === 'workflowRun'

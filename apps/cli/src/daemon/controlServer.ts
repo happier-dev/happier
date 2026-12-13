@@ -1417,7 +1417,9 @@ export function createDaemonControlApp({
           const controlControllerTarget = await externalActionApi.resolveManagedControlControllerTarget?.(
             parsed.data.actionId, parsed.data.input, lifetime.signal) ?? null;
           const proof = keepsOriginalWorkspaceSyncApprovalOnRequester(parsed.data.actionId) ? null
-            : resolveOriginalAccountMachineActionProof(parsed.data.actionId, parsed.data.input, { surface });
+            : resolveOriginalAccountMachineActionProof(parsed.data.actionId, parsed.data.input, {
+              surface, externalActionTarget: parsed.data.target ?? controlControllerTarget ?? { kind: 'machine', machineId },
+            });
           if (proof && !proof.ok) return proof;
           if (proof?.required) {
             if (!externalActionApi.executeOriginalAccountAction)
