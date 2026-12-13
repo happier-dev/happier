@@ -178,6 +178,17 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     if (!current(target) || scope !== admittedScope) { controller.abort(); return; }
                     target.draftId = resolveInterruptedNewSessionDraftId(draftScope, embedOwnerId) ?? randomUUID();
                 }
+                const { admitEmbedCreationRequester } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+                if (!current(target) || scope !== admittedScope) { controller.abort(); return; }
+                // No Session exists to hand Sync a request context; the admitted requester is this credential.
+                admitEmbedCreationRequester({ serverId: input.endpointUrl, accountId: self.accountId,
+                    credentials: { token: credential.token },
+                    isCurrent: () => current(target) && scope === admittedScope && !controller.signal.aborted,
+                    onRetire: cancel => {
+                        if (controller.signal.aborted) { cancel(); return { dispose(): void {} }; }
+                        controller.signal.addEventListener('abort', cancel, { once: true });
+                        return { dispose: () => controller.signal.removeEventListener('abort', cancel) };
+                    } });
                 creationConfig = { draftId: target.draftId,
                     draftScope,
                     machineId: binding.machineId, agentTargetKey: binding.agentTargetKey, allowedModels: creationModels,

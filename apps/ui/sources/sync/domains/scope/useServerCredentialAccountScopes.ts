@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import {
@@ -19,6 +18,7 @@ import {
     type ServerAccountScopeLifetime,
 } from './serverAccountScope';
 import {
+    readAdmittedEmbedRequesterRevision,
     readDemoServerCredentialAccountScope,
     resolveAdmittedEmbedServerCredentialAccountScope,
     resolveServerCredentialAccountScope,
@@ -86,7 +86,7 @@ function useCredentialScopeEntries(
     // Sync lifetime without reading or subscribing to ambient Account custody.
     const embedded = isEmbedWindowContext();
     const synchronousScope = embedded || readDemoServerCredentialAccountScope('') !== null;
-    const embedScopeRevision = embedded ? getSyncSingleton().getEmbedSessionRequestContext()?.revision : undefined;
+    const embedScopeRevision = embedded ? readAdmittedEmbedRequesterRevision() : undefined;
     const resolveScopeId = embedded
         ? (serverId: string | null | undefined) => serverId?.trim() ?? ''
         : captureServerProfileScopeResolver();

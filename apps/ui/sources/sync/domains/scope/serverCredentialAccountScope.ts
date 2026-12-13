@@ -151,11 +151,45 @@ function reportReadFailureOnce(serverId: string, error: unknown): void {
 }
 
 
+/**
+ * A creation-only embed has no Session, so Sync holds no request context for it. Its host binding
+ * admitted the requester (Home, Account and credential); the embed runtime publishes that
+ * admission here, and it ends with the admitted credential's own lifetime.
+ */
+type AdmittedEmbedCreationRequester = Readonly<{
+    serverId: string;
+    accountId: string;
+    credentials: AuthCredentials;
+    revision: number;
+    isCurrent(): boolean;
+    onRetire: ServerAccountScopeLifetime['onRetire'];
+}>;
+let admittedEmbedCreationRequester: AdmittedEmbedCreationRequester | null = null;
+let embedCreationRequesterRevision = 0;
+
+export function admitEmbedCreationRequester(requester: Omit<AdmittedEmbedCreationRequester, 'revision'>): void {
+    admittedEmbedCreationRequester = { ...requester, revision: ++embedCreationRequesterRevision };
+}
+
+function readAdmittedEmbedRequester() {
+    const session = getSyncSingleton().getEmbedSessionRequestContext();
+    if (session) return session;
+    const creation = admittedEmbedCreationRequester;
+    return creation?.isCurrent() ? creation : null;
+}
+
+/** Rebinds readers whenever the admitted requester is replaced; a Session and a creation admission never compare equal. */
+export function readAdmittedEmbedRequesterRevision(): string | undefined {
+    const session = getSyncSingleton().getEmbedSessionRequestContext();
+    if (session) return `session:${session.revision}`;
+    return admittedEmbedCreationRequester?.isCurrent() ? `creation:${admittedEmbedCreationRequester.revision}` : undefined;
+}
+
 /** The credential-backed identity shared by routed projections and React readers. */
 export function resolveAdmittedEmbedServerCredentialAccountScope(
     serverId: string,
 ): Exclude<ServerCredentialAccountScopeResolution, Readonly<{ kind: 'resolving' }>> {
-    const admitted = getSyncSingleton().getEmbedSessionRequestContext();
+    const admitted = readAdmittedEmbedRequester();
     if (!admitted || admitted.serverId !== serverId || !admitted.isCurrent()) return { kind: 'unavailable' };
     const scope = createServerAccountScope(admitted.serverId, admitted.accountId);
     return scope ? { kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(admitted.credentials), lifetime: {
