@@ -370,6 +370,12 @@ export class ConnectedServiceQuotasCoordinator {
     serviceId: ConnectedServiceId;
     profileId: string;
     settlementToken: number;
+    queuedObservation?: Readonly<{
+      manualRefreshRequestedAt?: number;
+      scheduledRefreshes: readonly ConnectedServiceUsageSourceV1[];
+      credentialRevision: ConnectedServiceCredentialRevisionV1 | null;
+      resume: () => boolean;
+    }>;
     failure: Readonly<{
       credentialRevision: ConnectedServiceCredentialRevisionV1;
       code: ConnectedServiceQuotaFetchErrorCode;
@@ -2499,6 +2505,7 @@ export class ConnectedServiceQuotasCoordinator {
     persistDurably?: boolean;
     refreshError?: ProviderAccountUsageDiagnosticV1;
     onPersistenceSettled?: () => void;
+    onPersistenceQueued?: (resume: () => boolean) => void;
     forceFreshness?: boolean;
   }>): Promise<ProviderAccountUsageSnapshotV1 | null> {
     return await recordFetchedQuotaSnapshotAsAccountUsage({
@@ -3476,6 +3483,7 @@ export class ConnectedServiceQuotasCoordinator {
     code: ConnectedServiceQuotaFetchErrorCode;
     status: number | null;
     completeScheduledRefresh?: () => void;
+    onPersistenceQueued?: (resume: () => boolean) => void;
   }>): Promise<void> {
     if (input.recordsRefreshOutcome && input.failureCredential && input.storageMode !== null) {
       const identity = readCredentialAccountIdentity(input.failureCredential);
@@ -3516,6 +3524,7 @@ export class ConnectedServiceQuotasCoordinator {
             ...(retryAt !== undefined ? { headers: { 'retry-after': new Date(retryAt).toUTCString() } } : {}),
           },
           onPersistenceSettled: input.completeScheduledRefresh,
+          onPersistenceQueued: input.onPersistenceQueued,
         });
       } catch {
         logger.infoFile('[ConnectedServices] Quota refresh outcome persistence unavailable', {
@@ -3544,12 +3553,12 @@ export class ConnectedServiceQuotasCoordinator {
     skipCredentialRefresh?: boolean;
   }>): Promise<ResolvedExistingQuotaSnapshot> {
     const admit = async (source: ResolvedExistingQuotaSnapshot): Promise<ResolvedExistingQuotaSnapshot> => {
-      const manualRefreshRequested = this.shouldForceQuotaRefresh(source.existing, source.preopenedSnapshot);
-      const resolved = { ...source, manualRefreshRequested };
+      const manualRefreshRequestedAt = this.readPendingQuotaRefreshRequestAt(source.existing, source.preopenedSnapshot);
+      const resolved = { ...source, manualRefreshRequestedAt };
       if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return resolved;
       const credential = await this.readCredentialForQuota({
         ...input,
-        bypassNearExpiryRefreshBackoff: input.bypassNearExpiryRefreshBackoff === true || manualRefreshRequested,
+        bypassNearExpiryRefreshBackoff: input.bypassNearExpiryRefreshBackoff === true || manualRefreshRequestedAt !== undefined,
       });
       const snapshot = this.openExistingQuotaSnapshot({ ...resolved, serviceId: input.serviceId, profileId: input.profileId });
       const identityRecord = credential.record ?? (credential.reauthRequired ? credential.reauthFallbackRecord ?? null : null);
@@ -3888,13 +3897,13 @@ export class ConnectedServiceQuotasCoordinator {
     }));
   }
 
-  private shouldForceQuotaRefresh(existing: ExistingQuotaSnapshotResponse, preopenedSnapshot?: ConnectedServiceQuotaSnapshotV1): boolean {
+  private readPendingQuotaRefreshRequestAt(existing: ExistingQuotaSnapshotResponse, preopenedSnapshot?: ConnectedServiceQuotaSnapshotV1): number | undefined {
     const fetchedAt = Number(preopenedSnapshot?.fetchedAt ?? existing?.metadata?.fetchedAt ?? 0);
     const refreshRequestedAt = Number(existing?.metadata?.refreshRequestedAt ?? 0);
     return Number.isFinite(refreshRequestedAt) && refreshRequestedAt > 0
       && !isProviderAccountUsageRefreshRequestSettled({
         refreshRequestedAt, fetchedAt, refreshErrorAt: existing?.metadata?.refreshErrorAt,
-      });
+      }) ? refreshRequestedAt : undefined;
   }
 
   private async acquireQuotaFetchLease(input: Readonly<{
@@ -3954,7 +3963,7 @@ export class ConnectedServiceQuotasCoordinator {
       preopenedSnapshot: observed?.preopenedSnapshot,
       now: this.now(),
       fetcher: input.fetcher,
-      forcedRefresh: observed?.manualRefreshRequested === true,
+      forcedRefresh: observed?.manualRefreshRequestedAt !== undefined,
     })) {
       return null;
     }
@@ -4879,6 +4888,7 @@ export class ConnectedServiceQuotasCoordinator {
         let quotaAttemptStarted = false;
         let recordsRefreshOutcome = false;
         let completeScheduledRefresh: (() => void) | undefined;
+        let rememberQueuedObservation: ((resume: () => boolean) => void) | undefined;
         try {
           const directGroupTargets = groupSwitchTargetsByBindingKey.get(bindingKey) ?? [];
           const groupContexts = await resolveGroupContextsForFetchedProfile({
@@ -4895,12 +4905,21 @@ export class ConnectedServiceQuotasCoordinator {
             skipCredentialRefresh: profileMarkedNeedsReauth,
           });
           const pendingSettlement = this.pendingManualUsageSettlementBindings.get(bindingKey);
-          const forcedRefresh = existing.manualRefreshRequested === true || scheduledRefreshes.length > 0;
+          const forcedRefresh = existing.manualRefreshRequestedAt !== undefined || scheduledRefreshes.length > 0;
+          const queued = pendingSettlement?.queuedObservation;
+          if (forcedRefresh && queued
+            && queued.manualRefreshRequestedAt === existing.manualRefreshRequestedAt
+            && queued.scheduledRefreshes.length === scheduledRefreshes.length
+            && queued.scheduledRefreshes.every((source, index) => source === scheduledRefreshes[index])) {
+            const current = existing.credential ?? await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId });
+            if (!this.pendingManualUsageSettlementBindings.has(bindingKey)) continue;
+            if (current.record && queued.credentialRevision === current.credentialRevision && queued.resume()) continue;
+          }
           if (!forcedRefresh) this.pendingManualUsageSettlementBindings.delete(bindingKey);
           recordsRefreshOutcome = forcedRefresh;
           failureStorageMode = existing.storageMode;
           const settlementToken = forcedRefresh
-            ? (pendingSettlement?.settlementToken ?? ++this.manualUsageSettlementSequence)
+            ? (!queued && pendingSettlement ? pendingSettlement.settlementToken : ++this.manualUsageSettlementSequence)
             : 0;
           let resolvedCredential = existing.credential;
           let failureToSettle = null;
@@ -4932,6 +4951,19 @@ export class ConnectedServiceQuotasCoordinator {
             });
           };
           rememberPendingSettlement(resolvedCredential);
+          rememberQueuedObservation = (resume) => {
+            const pending = this.pendingManualUsageSettlementBindings.get(bindingKey);
+            if (pending?.settlementToken !== settlementToken) return;
+            this.pendingManualUsageSettlementBindings.set(bindingKey, {
+              ...pending,
+              queuedObservation: {
+                manualRefreshRequestedAt: existing.manualRefreshRequestedAt,
+                scheduledRefreshes,
+                credentialRevision: expectedCredentialRevision ?? existing.credential?.credentialRevision ?? null,
+                resume,
+              },
+            });
+          };
           if (forcedRefresh) {
             completeScheduledRefresh = () => {
               this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes);
@@ -5001,6 +5033,7 @@ export class ConnectedServiceQuotasCoordinator {
                 groupContexts,
                 groupTargets: directGroupTargets,
                 onPersistenceSettled: completeScheduledRefresh,
+                onPersistenceQueued: rememberQueuedObservation,
               });
               pendingSoftSwitchTargets.push(...directGroupTargets);
               this.failureStateByBindingKey.delete(bindingKey);
@@ -5040,6 +5073,7 @@ export class ConnectedServiceQuotasCoordinator {
                 code: failureToSettle?.code ?? 'auth_failure',
                 status: failureToSettle ? failureToSettle.status : 401,
                 completeScheduledRefresh,
+                onPersistenceQueued: rememberQueuedObservation,
               });
             }
             continue;
@@ -5101,6 +5135,7 @@ export class ConnectedServiceQuotasCoordinator {
             groupTargets: directGroupTargets,
             forceFreshness: forcedRefresh,
             onPersistenceSettled: completeScheduledRefresh,
+            onPersistenceQueued: rememberQueuedObservation,
           });
           pendingSoftSwitchTargets.push(...directGroupTargets);
           void recordedAccountUsage;
@@ -5170,6 +5205,7 @@ export class ConnectedServiceQuotasCoordinator {
             code,
             status,
             completeScheduledRefresh,
+            onPersistenceQueued: rememberQueuedObservation,
           });
           // Best-effort only.
           continue;

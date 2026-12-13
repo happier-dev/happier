@@ -74,7 +74,7 @@ export type ProviderAccountUsageInBandSnapshotOptions = Readonly<{
   source?: ConnectedServiceUsageSourceV1;
   sources?: readonly ConnectedServiceUsageSourceV1[];
 }> & (
-  | Readonly<{ confirmationKey?: never; confirmationSource?: never; onPersisted?: never }>
+  | Readonly<{ confirmationKey?: never; confirmationSource?: never; onPersisted?: never; onConfirmationQueued?: never }>
   | Readonly<{
     confirmationKey: string;
     confirmationSource?: ConnectedServiceUsageSourceV1;
@@ -83,6 +83,8 @@ export type ProviderAccountUsageInBandSnapshotOptions = Readonly<{
      * waits for the matching observation on that source.
      */
     onPersisted: () => void;
+    /** Keeps retrying the same queued observation while confirmation is outstanding. */
+    onConfirmationQueued?: (resume: () => boolean) => void;
   }>
 );
 
@@ -366,11 +368,22 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         }
         if (options?.onPersisted && (confirmationSourceKey === null || confirmsSource)) {
           const callbacks = persistedCallbacksByKey.get(persistenceKey) ?? new Map<string, PersistenceConfirmation>();
-          callbacks.set(options.confirmationKey, {
+          const confirmation = {
             confirm: confirmOnce,
             ...(confirmsSource ? { material: materialState } : {}),
-          });
+          };
+          callbacks.set(options.confirmationKey, confirmation);
           persistedCallbacksByKey.set(persistenceKey, callbacks);
+          if (confirmsSource) {
+            const confirmationKey = options.confirmationKey;
+            options.onConfirmationQueued?.(() => {
+              if (persistedCallbacksByKey.get(persistenceKey)?.get(confirmationKey) !== confirmation) return false;
+              if (scheduler.resumePendingKey(persistenceKey)) return true;
+              callbacks.delete(confirmationKey);
+              if (callbacks.size === 0) persistedCallbacksByKey.delete(persistenceKey);
+              return false;
+            });
+          }
         }
       }
       if (accepted || coalesced) {

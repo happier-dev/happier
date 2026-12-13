@@ -11888,6 +11888,75 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } finally { accountUsagePersistence.dispose(); }
   });
 
+  it.each([false, true])('settles one scheduled refresh without fetching again during an unfinished quota write (relay outage=%s)', async (relayUnavailable) => {
+    let now = 2_000_000;
+    let rejectWrites = relayUnavailable;
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const persisted: ProviderUsageRegisterPlainArgs[] = [];
+    const source = { serviceId: 'claude-subscription', profileId: 'work', bindingKind: 'profile' } as const;
+    const credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } } satisfies Credentials;
+    const record = buildConnectedServiceCredentialRecord({
+      now, serviceId: source.serviceId, profileId: source.profileId, kind: 'oauth', expiresAt: now + 3_600_000,
+      oauth: { accessToken: 'access', refreshToken: 'refresh', idToken: null, scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: null, providerAccountId: 'acct', providerEmail: null,
+        raw: { claudeAiOauth: { organizationUuid: 'org' } } },
+    });
+    const api = {
+      getAccountEncryptionMode: async () => 'plain' as const,
+      getConnectedServiceQuotaSnapshotPlain: async () => null,
+      getConnectedServiceCredentialPlain: async () => ({ content: { t: 'plain' as const, v: record } }),
+      getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null,
+      registerProviderAccountUsageSnapshotPlain: async (args: ProviderUsageRegisterPlainArgs) => {
+        entered.resolve();
+        await release.promise;
+        if (rejectWrites) throw new Error('relay unavailable');
+        persisted.push(args);
+      },
+    } satisfies QuotaApi;
+    const accountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
+      api, now: () => now, fingerprintKey: new Uint8Array(32).fill(1),
+    });
+    const fetch = vi.fn(async () => ({
+      v: 1 as const, serviceId: source.serviceId, profileId: source.profileId, providerId: 'claude',
+      activeAccountId: 'acct', providerOrganizationId: 'org', fetchedAt: now,
+      staleAfterMs: 300_000, planLabel: 'pro', accountLabel: null, meters: [],
+    }));
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api, credentials, accountUsageStore: createProviderAccountUsageStore(), accountUsagePersistence,
+      quotaFetchers: [{ serviceId: source.serviceId, fetch }], now: () => now, randomBytes,
+    });
+    coordinator.scheduleCurrentSourceRefresh([source]);
+
+    try {
+      await coordinator.tickOnce();
+      await entered.promise;
+      now += 1_000;
+      await coordinator.tickOnce();
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      release.resolve();
+      if (relayUnavailable) {
+        expect(await accountUsagePersistence.flush(1_000)).toMatchObject({ drained: false });
+        expect(persisted).toHaveLength(0);
+        rejectWrites = false;
+        now += 1_000;
+        await coordinator.tickOnce();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(persisted).toHaveLength(1));
+      }
+      await accountUsagePersistence.flush(1_000);
+      await coordinator.tickOnce();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0]).toMatchObject({ source, metadata: { fetchedAt: 2_000_000, status: 'ok' } });
+    } finally {
+      release.resolve();
+      accountUsagePersistence.dispose();
+    }
+  });
+
   it('honors a refresh request for an inactive profile between discovery passes', async () => {
     let now = 1_000_000;
     let refreshRequestedAt: number | undefined;

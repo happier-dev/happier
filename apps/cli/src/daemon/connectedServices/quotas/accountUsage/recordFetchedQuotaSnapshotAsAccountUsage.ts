@@ -60,6 +60,7 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
     persistDurably?: boolean;
     refreshError?: ProviderAccountUsageDiagnosticV1;
     onPersistenceSettled?: () => void;
+    onPersistenceQueued?: (resume: () => boolean) => void;
     forceFreshness?: boolean;
   }>,
 ): Promise<ProviderAccountUsageSnapshotV1 | null> {
@@ -188,6 +189,7 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
             confirmationKey: 'quota_refresh',
             confirmationSource,
             onPersisted: input.onPersistenceSettled,
+            onConfirmationQueued: input.onPersistenceQueued,
           } : options);
         } else if (input.accountMode === 'plain' || input.accountMode === 'e2ee') {
           await context.persistQuotaSnapshotWithServerWork({

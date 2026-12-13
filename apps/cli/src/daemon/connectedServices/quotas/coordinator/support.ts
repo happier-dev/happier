@@ -240,7 +240,7 @@ export type ResolvedExistingQuotaSnapshot = Readonly<{
   storageMode: ResolvedQuotaStorageMode;
   existing: ExistingQuotaSnapshotResponse;
   credential?: ResolvedQuotaCredential;
-  manualRefreshRequested?: boolean;
+  manualRefreshRequestedAt?: number;
   preopenedSnapshot?: ConnectedServiceQuotaSnapshotV1;
   verifiedCredentialFingerprint?: string | null;
 }>;
