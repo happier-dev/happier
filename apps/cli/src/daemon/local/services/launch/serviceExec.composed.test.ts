@@ -19,6 +19,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { produceEnvironmentProjectServices } from './projectDeclarations';
 import { createMachineServicesRuntime } from './machineServices';
@@ -80,10 +81,12 @@ describe('admitted finite Compose command', () => {
                 }, context => project.activate({ render: rendered, context }));
                 await source.commit();
                 await docker.stopCurrentContainers();
+                const checkRetainedRelease = vi.fn(() => source.assertCurrent());
                 const [handle] = await produceEnvironmentProjectServices({ owner: lease.registry.projectManagedServices,
-                    serverId: 'finite-home', release: source, specIdentity: 'native-watch-identity',
+                    serverId: 'finite-home', release: { ...source, assertCurrent: checkRetainedRelease }, specIdentity: 'native-watch-identity',
                     isCurrent: () => true, nativeEffects: { keys: rendered.keys, settleNative: project.settleNative }, io, project: activated });
                 if (!handle) throw new Error('Expected the admitted Environment observation');
+                expect.soft(checkRetainedRelease, 'one physical release check per new service observation').toHaveBeenCalledTimes(1);
                 const target = { serverId: 'finite-home', machineId: source.machineId };
                 const adapter = { pluginId: 'happier.machine.services', localId: 'compose' };
                 for (const tuple of [[rendered.engineId, rendered.projectName], [rendered.engineId, rendered.projectName, handle.composeService]]) {
@@ -193,11 +196,16 @@ describe('admitted finite Compose command', () => {
                 resolveAccountId: async () => 'finite-owner', generateOperationId: () => `one-admission-operation-${++operationSequence}` });
             const input = { serverId: 'finite-home', machineId: source.machineId, mode: 'exec' as const, argv: ['read-token'],
                 target: { kind: 'current' as const, serviceId: handle.serviceId, expectedGeneration: handle.instanceId } };
+            const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'finite-owner',
+                custodianAccountId: 'finite-owner', machineId: source.machineId, installationId: source.installationId,
+                role: 'manage', encryptionMode: 'plain' });
             const invoke = (actionRequestId: string) => operations.observeExecution({ actionId: 'machines.services.exec', input, actionRequestId,
                 execute: async operation => {
+                    // Enter after Home's Machine admission, as the real receiving Action does.
+                    const context = buildActionExecutorContextForRpc({ serverId: 'finite-home', runtimeAccountId: 'finite-owner',
+                        machineAdmission, callerAuthority: 'present_user', signal: operation.signal });
                     const raw = await executeCommand({ input, approvalScope: { kind: 'environment', environmentId: source.environmentId },
-                        signal: operation.signal, context: { serverId: 'finite-home', runtimeAccountId: 'finite-owner', authority: 'present_user',
-                            signal: operation.signal, operationAcceptance: operation.operationAcceptance,
+                        signal: operation.signal, context: { ...context, operationAcceptance: operation.operationAcceptance,
                             operationOwnerUpdate: operation.operationOwnerUpdate } });
                     const denied = ActionExecuteFailureSchema.safeParse(raw);
                     return denied.success ? denied.data : { ok: true, result: MachineServiceExecResultV1Schema.parse(raw) };

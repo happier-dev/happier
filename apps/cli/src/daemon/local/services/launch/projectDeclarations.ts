@@ -116,7 +116,6 @@ export async function produceEnvironmentProjectServices(input: Readonly<{
     const nativeProject = input.nativeEffects.keys.find(key => key.kind === 'composeProject');
     for (const composeService of input.project.services) {
         input.signal?.throwIfAborted();
-        await input.release.assertCurrent();
         const native = createNativeComposeLifecycle({ args: input.project.composeArgs, io: input.io,
             retainLaunch: () => input.project.authorizeServiceObserver(),
             engineId: nativeProject?.dockerEndpoint,
