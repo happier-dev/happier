@@ -3,6 +3,7 @@ import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type PrivateBrokerInspectionRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerEffectResultV1Schema, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentTargetRoleFailureV1Schema, DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 import { hostedApiDeploymentTargets } from './hostedApiDeploymentTargets';
@@ -46,6 +47,7 @@ export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffec
             if ('errorCode' in inspected) return inspected;
             if (inspected.kind !== 'ready') return failure('needsGitAccess');
             const { provider } = inspected;
+            if (!sameStrictJsonValue(provider.providerEnvironment, input.providerEnvironment)) return failure('deployment_conflict');
             output = await run('deploy', { ...common, providerIdentity: provider.providerIdentity,
                 repositoryAccess: provider.repositoryAccess, preparedNative: provider.preparedNative,
                 sourceMethod: 'gitIntegration', sourceIntent: {

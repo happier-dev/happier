@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker.testFixture';
 
@@ -30,6 +31,8 @@ describe('isolated worker Vercel inspection', () => {
             providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/preview' } },
         } as const;
         let providerFailure: 'fetch' | 'body' | 'preview-body' | undefined;
+        let hasProduction = true;
+        const writes: string[] = [];
         const reachedProvider = deferredSignal();
         const releaseProvider = deferredSignal();
         const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
@@ -37,14 +40,17 @@ describe('isolated worker Vercel inspection', () => {
             await releaseProvider.promise;
             const targetUrl = new URL(String(url));
             expect(targetUrl.origin).toBe('https://api.vercel.com');
-            expect(init?.method).toBe('GET');
             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-provider-token');
+            if (init?.method !== 'GET') {
+                writes.push(targetUrl.pathname);
+                return Response.json({ id: 'dpl_unreviewed', projectId: target.providerProjectId, readyState: 'QUEUED' });
+            }
             if (providerFailure === 'fetch') throw new TypeError('fetch failed');
             if (providerFailure === 'body' || (providerFailure === 'preview-body' && targetUrl.pathname === '/v7/deployments')) return new Response(new ReadableStream({
                 start(controller) { controller.error(new TypeError('body interrupted')); },
             }));
             if (targetUrl.pathname === '/v7/deployments') {
-                return Response.json({ deployments: [{ uid: 'dpl_production', target: 'production' }] });
+                return Response.json({ deployments: hasProduction ? [{ uid: 'dpl_production', target: 'production' }] : [] });
             }
             if (targetUrl.pathname.startsWith('/v1/integrations')) {
                 return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
@@ -135,6 +141,14 @@ describe('isolated worker Vercel inspection', () => {
                 expect((await submit(ambiguous)).json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
                 expect(fetchProvider).toHaveBeenCalledTimes(priorCalls + expectedCalls);
             }
+            providerFailure = undefined;
+            hasProduction = false;
+            const effect = await account.signEffect({ ...input, operation: 'vercel.deploy', operationId: randomUUID(),
+                environmentId: 'environment', targetLinkId: 'link', expectedTargetLinkRevision: 1, branch: 'feature/preview' });
+            const changedDestination = await submit(effect, DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1);
+            expect(writes).toEqual([]);
+            expect(changedDestination.statusCode).toBe(409);
+            expect(changedDestination.json()).toMatchObject({ errorCode: 'deployment_conflict' });
             const rotated = { ...binding, resourceRevision: 2 };
             const replacement = await sealPrivateBrokerCredentialV1({ keyId, publicKey }, rotated, 'synthetic-provider-token', randomBytes);
             expect((await submit(await sign({ ...rotated, ...target, issuedAt, expiresAt, operation: 'rotate', envelope: replacement }),
@@ -148,7 +162,7 @@ describe('isolated worker Vercel inspection', () => {
             await closeBroker();
             closeBroker = undefined;
             const records = await database.query('SELECT result FROM broker_operation');
-            expect(records.rows).toHaveLength(4);
+            expect(records.rows).toHaveLength(5);
             await database.exec('CREATE ROLE home_api; SET ROLE home_api');
             try {
                 await expect(database.query('SELECT envelope FROM broker_credential_binding')).rejects.toMatchObject({ code: '42501' });
