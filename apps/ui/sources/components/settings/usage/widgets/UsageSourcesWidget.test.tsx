@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { USAGE_SOURCE_CONSENT_DISCLOSURE, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
@@ -23,6 +23,7 @@ import { UsageSourcesMachines, projectUsageSourcesMachines } from './UsageSource
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageBodySettledReportContext } from './usageBodyHeightMemory';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { act } from 'react-test-renderer';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -161,6 +162,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   let discovery = initialDiscovery;
   let discoveryFails = false;
   let rootWriteFails = false;
+  let stopRefusal: ActionExecuteFailure | null = null;
   let deleteRefusedAfterLocalStop = false;
   let discoveryHeld: Promise<never> | null = null;
   const settings = ActionsSettingsV1Schema.parse({
@@ -190,6 +192,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
           return { source: current };
         }
         if (request.actionId === 'usage.sources.stop') {
+          if (stopRefusal) return stopRefusal;
           current = { ...current, consent: 'disabled', status: 'stopped' };
           return { source: current };
         }
@@ -213,6 +216,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
   return { calls, executor, setDiscovery: (sources: readonly UsageSourceV1[]) => { discovery = sources; },
     failRootWrite: (fails = true) => { rootWriteFails = fails; },
+    setStopRefusal: (refusal: ActionExecuteFailure | null) => { stopRefusal = refusal; },
     refuseDeleteAfterLocalStop: () => { deleteRefusedAfterLocalStop = true; },
     failDiscovery: (fails = true) => { discoveryFails = fails; },
     holdDiscovery: () => { discoveryHeld = new Promise<never>(() => {}); } };
@@ -632,6 +636,49 @@ describe('Usage Sources body', () => {
     expect(boundary.calls).not.toContain('usage.sources.history.delete');
     await chooseOption(screen, card, 'delete');
     expect(boundary.calls).toContain('usage.sources.history.delete');
+  });
+
+  it('shows a Stop refusal with its Action cause and keeps the loaded Sources usable', async () => {
+    const active = { ...found, consent: 'enabled', status: 'ready' } satisfies UsageSourceV1;
+    const sibling = { ...found, sourceId: 'other-default', machineId: 'other' } satisfies UsageSourceV1;
+    const boundary = machineBoundary(active, undefined, new Map([['other', [sibling]]]));
+    const refusal: ActionExecuteFailure = {
+      ok: false, errorCode: 'source_access_denied', error: 'source_access_denied', requestId: 'source-stop-refused', effectAttempted: false,
+      failureCause: { phase: 'execution_authorization', errorClass: 'RpcError', errorCode: 'access_denied', httpStatus: 403 },
+    };
+    boundary.setStopRefusal(refusal);
+    const screen = await mount(boundary.executor, { agents: [], machines: [], sources: [] }, true, { ...lifetime });
+    const machine = 'sources.machine.mac';
+    const card = `${machine}.source.claude-default`;
+    const siblingAdd = 'sources.machine.other.source.other-default.add';
+    await vi.waitFor(() => expect(screen.findByTestId(siblingAdd)).toBeTruthy());
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true));
+
+    await setCounted(screen, card, false);
+
+    expect(boundary.calls).toContain('usage.sources.stop');
+    expect(screen.findByTestId(`${machine}.actionFailed`)).toBeTruthy();
+    expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+    expect(screen.findByTestId(`${machine}.readFailed`)).toBeFalsy();
+    const details = screen.findAllByType(TechnicalDetailsDisclosure)
+      .find(node => node.props.testID === `${machine}.actionFailed.technicalDetails`);
+    expect(details?.props.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'code', value: 'source_access_denied' }),
+      expect.objectContaining({ key: 'requestId', value: 'source-stop-refused' }),
+      expect.objectContaining({ key: 'effectAttempted', value: 'false' }),
+      expect.objectContaining({ key: 'causeCode', value: 'access_denied' }),
+      expect.objectContaining({ key: 'httpStatus', value: '403' }),
+    ]));
+    expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true);
+    expect(screen.findByTestId(siblingAdd)).toBeTruthy();
+
+    boundary.setStopRefusal(null);
+    await setCounted(screen, card, false);
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(false));
+    expect(screen.findByTestId(`${machine}.actionFailed`)).toBeFalsy();
+    expect(boundary.calls.filter(actionId => actionId === 'usage.sources.stop')).toHaveLength(2);
+    expect(boundary.calls).not.toContain('usage.sources.history.delete');
+    await screen.unmount();
   });
 
   it('keeps the partial Delete settlement visible when the source becomes a found row', async () => {

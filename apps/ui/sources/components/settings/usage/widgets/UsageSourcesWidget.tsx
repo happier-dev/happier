@@ -16,6 +16,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -25,6 +27,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     useActiveServerAccountScope,
     useActiveMachineFacts,
@@ -494,6 +497,9 @@ const MachineSources = React.memo(function MachineSources(
     </View>
   );
   if (state !== 'content') return null;
+  const readFailed = snapshot.machineReadFailed || (snapshot.error !== null && !snapshot.loaded);
+  const actionFailure = snapshot.error && !readFailed && snapshot.error !== partialDelete?.error
+    ? presentActionExecutionFailure(snapshot.error, undefined, { closedCodesOnly: true }) : null;
   const rowProps = (source: UsageSourceV1) => ({
     source, snapshot, machineName: props.machineName,
     homeDir: props.homeDir, serverId: props.serverId, testID: `${props.testID}.source.${source.sourceId}`,
@@ -510,10 +516,18 @@ const MachineSources = React.memo(function MachineSources(
       </View>
       {quotaAutomationWarning}
       {/* A failed re-read is the machine's, said once here; each source below keeps its own last-known status (R140). */}
-      {snapshot.machineReadFailed || (snapshot.error && !snapshot.loaded) ? (
+      {readFailed ? (
         <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={t('usage.board.sources.machineReadFailed')}
           action={{ label: t('common.retry'), onPress: () => { void retry?.(); }, testID: `${props.testID}.readFailed.retry` }} />
       ) : null}
+      {actionFailure ? <>
+        <View accessibilityRole="alert">
+          <NoticeLine testID={`${props.testID}.actionFailed`} iconName="warning" wrap
+            iconColor={theme.colors.state.danger.foreground} title={actionFailure.reason} />
+        </View>
+        <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+          testID={`${props.testID}.actionFailed.technicalDetails`} lines={actionFailure.technicalDetails} />
+      </> : null}
       {snapshot.dismissalReadWarning ? (
         <SurfaceFreshnessLine testID={`${props.testID}.dismissalReadWarning`} tone="warning"
           reason={t('usage.board.sources.dismissalsUnreadable')} />
