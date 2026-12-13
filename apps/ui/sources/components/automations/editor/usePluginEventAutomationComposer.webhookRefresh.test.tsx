@@ -580,6 +580,15 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(completed[1]!.filter).toEqual(saved.filter);
     });
 
+    it('keeps the current declared Event schema with a completed source draft', async () => {
+        const { completePluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+        const hook = await configureSeededComposer();
+        const onComplete = vi.fn();
+        await act(async () => completePluginEventAutomationEditor(hook.getCurrent(), onComplete));
+        expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ eventRef: eligibleEvent().event.identity }),
+            expect.objectContaining({ payloadSchema: eligibleEvent().event.payloadSchema }));
+    });
+
     it('publishes the original private edit input through the pushed Event page before newer draft values', async () => {
         const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
@@ -608,6 +617,118 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             defaultApprovalProfileId: 'repository-profile' }), expect.anything());
         expect(loaded).toMatchObject([{ maximumObservationAgeMs: 120_000 }]);
         expect(endpointReads()).toHaveLength(1);
+    });
+
+    it('saves and reopens the existing observed webhook source on a disabled Workflow trigger', async () => {
+        const { AUTHORING_MEMORY_ROUTE_V1, buildWorkflowProjectMemoryKeyV1 } = await import('@happier-dev/protocol/account/authoringMemory');
+        const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { readWorkflowPluginEventDraftIntent } = await import('@/components/workflows/events/workflowEventFacts');
+        const { prepareWorkflowSentenceEditorEntry } = await import('@/components/workflows/authoring/workflowSentenceAuthoring');
+        const { WorkflowEditorHostScreen } = await import('@/components/workflows/screens/WorkflowEditorHostScreen');
+        const { WorkflowEditorBody } = await import('@/components/workflows/screens/WorkflowEditorBody');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
+        const { listWorkflowDefinitions } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the addressed Home');
+        const workflowMachineId = 'workflow-machine';
+        harness.answer(serverId, '/v1/machines', { body: [WATCHER_MACHINE_ID, workflowMachineId].map(id =>
+            createPlainMachineRowFixture({ id, accountId: 'account-a' })) });
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines({ serverId });
+        const automation = createWorkflowAutomationHttpBoundary();
+        const memory = createAuthoringMemoryHttpBoundary();
+        const event = eligibleEvent();
+        for (const route of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+            harness.answer(serverId, route, { select: async (input, request) => {
+                const declaration = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
+                if (route === 'POST /v3/automations/query' && declaration.success) {
+                    expect(declaration.data.triggerEventDeclarations).toMatchObject([{ eventRef: event.event.identity }]);
+                    return { body: AutomationTriggerEventDeclarationsResponseSchema.parse({ triggerEvents: [{
+                        event: event.event.identity, payloadSchema: event.event.payloadSchema,
+                    }] }) };
+                }
+                const response = await automation.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected an Automation HTTP request');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const endpoint = endpointReadResult('ready');
+        harness.answer(serverId, endpointReadPath, { body: endpoint });
+        const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
+        const seed = { ...editSeed(event), sourceSelectorId };
+        const occurredAt = 1234;
+        const evidence = { v: 1, kind: 'pluginEvent', eventRef: seed.eventRef, sourceSelectorId, occurredAt,
+            occurrenceId: 'repository-update', payload: { eventId: 'selected' } } as const;
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
+            triggerId: seed.triggerId, triggerRevision: seed.expectedTriggerRevision,
+            occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: seed.triggerId, evidence }),
+            evidence: { eventRef: seed.eventRef, sourceSelectorId },
+        });
+        if (cause.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') throw new Error('Expected a retained webhook Event');
+        const intent = readWorkflowPluginEventDraftIntent({ kind: 'pluginEvent', coverage: 'retained', key: 'repository-update',
+            runId: 'retained-repository-run', automationId: seed.automationId, sourceRevision: 1, occurredAt, cause }, seed);
+        if (!intent) throw new Error('Expected to draft from the exact selected Event');
+        const name = 'Observed repository update';
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+        } });
+        const entry = prepareWorkflowSentenceEditorEntry({ ...intent, name, definition,
+            project: { machineId: workflowMachineId, directory: '/repo' } }, lifetime);
+        if (!entry) throw new Error('Expected the ordinary Workflow editor route');
+        const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime} source={{ kind: 'new',
+            definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: AppPaneProvider });
+        const sourceDetails = screen.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('workflow-editor-sentence-trigger:new:') && node.props.testID.endsWith('-detail'))[0]?.props.testID;
+        expect(sourceDetails).toBeTypeOf('string');
+        await screen.pressByTestIdAsync(sourceDetails);
+        await screen.pressByTestIdAsync(sourceDetails.replace('-sentence-trigger:', '-trigger:').replace(/-detail$/, '-configure-event'));
+        const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+        await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured'));
+        await screen.pressByTestIdAsync('automation-plugin-event-done');
+        expect(automation.creates).toHaveLength(0);
+        const stopAddressingProjectMemory = harness.subscribe(() => {
+            const artifact = harness.requests.at(-1);
+            if (artifact?.method !== 'POST' || artifact.path !== '/v1/artifacts') return;
+            const input = artifact.input;
+            if (!input || typeof input !== 'object' || !('id' in input) || typeof input.id !== 'string') return;
+            const path = `${AUTHORING_MEMORY_ROUTE_V1}/${encodeURIComponent(buildWorkflowProjectMemoryKeyV1(input.id))}`;
+            harness.answer(serverId, path, { select: async (_input, request) => {
+                const response = await memory.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the saved Workflow placement memory request');
+                return { status: response.status, body: await response.json() };
+            } });
+        });
+        try {
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => {
+                const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
+                expect(status.kind, JSON.stringify({ status, requests: harness.requests.filter(request => request.method !== 'GET')
+                    .map(request => `${request.method} ${request.path}`) })).toBe('saved');
+            });
+        } finally {
+            stopAddressingProjectMemory();
+        }
+        expect(harness.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(1);
+        expect(automation.creates).toHaveLength(1);
+        expect(automation.creates[0]?.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', enabled: false,
+            eventRef: seed.eventRef, sourceConfig: seed.source.sourceConfig,
+            observationTransport: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
+                endpointMaterializationRef: endpoint.targetMaterialization } } }]);
+        const saved = (await listWorkflowDefinitions({ accountLifetime: lifetime })).definitions.find(row => row.metadata?.title === name);
+        if (!saved) throw new Error('Expected the saved Workflow to reopen from Home');
+        expect(await listWorkflowTriggerSets({ workflow: saved.definitionId }, { accountLifetime: lifetime })).toMatchObject([
+            { triggers: [{ kind: 'pluginEvent', enabled: false, eventRef: seed.eventRef,
+                observation: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
+                    endpointMaterializationRef: endpoint.targetMaterialization } }] },
+        ]);
+        await screen.unmount();
     });
 
     it('preserves pending plugin availability until the Event catalog answers', async () => {
