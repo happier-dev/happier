@@ -4,7 +4,7 @@ import { raceSocketIoAckTimeout } from '@/sync/runtime/socketIoAckTimeout';
 
 import { createEphemeralServerSocketClient } from './createEphemeralServerSocketClient';
 import { resolvePreferredServerIdForSessionId } from './resolvePreferredServerIdForSessionId';
-import { resolveServerScopedSessionContext } from './resolveServerScopedSessionContext';
+import { resolveServerScopedSessionContext, type ResolvedServerSessionRpcContext } from './resolveServerScopedSessionContext';
 
 export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<{
     sessionId: string;
@@ -12,8 +12,9 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
     metadata: string;
     serverId?: string | null;
     timeoutMs?: number;
+    context?: ResolvedServerSessionRpcContext;
 }>): Promise<UpdateMetadataAck> {
-    const context = await resolveServerScopedSessionContext({
+    const context = params.context ?? await resolveServerScopedSessionContext({
         serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0
             ? params.serverId.trim()
             : resolvePreferredServerIdForSessionId(params.sessionId),

@@ -52,7 +52,10 @@ describe('pending first input handoff', () => {
       updateMetadata: vi.fn<Parameters<ReturnType<typeof createPendingFirstInputCommitter>['commit']>[0]['updateMetadata']>(
         async (update) => {
           operations.push('title');
-          const current = { summary: { text: 'Provider hint', updatedAt: 1 } };
+          const current = {
+            summary: { text: 'Provider hint', updatedAt: 1 },
+            providerSessionInfoV1: { v: 1, provider: 'codex', sessionId: 'native', title: 'Provider hint', observedAt: 1 },
+          };
           expect(update(current as Parameters<typeof update>[0]).summary?.text).toBe(title);
         },
       ),
@@ -60,7 +63,9 @@ describe('pending first input handoff', () => {
     };
     await createPendingFirstInputCommitter(env).commit(session);
     expect(operations).toEqual([...(title ? ['title'] : []), ...(sends ? ['send'] : [])]);
-    if (sends) expect(session.enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({ text }));
+    if (sends) expect(session.enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+      text: title ? 'Do the work' : text,
+    }));
   });
 
   it('commits the fresh runtime bootstrap as one urgent durable input', async () => {
@@ -75,7 +80,8 @@ describe('pending first input handoff', () => {
     const enqueueSessionUserMessage = vi.fn(async () => blocked);
     const committer = createPendingFirstInputCommitter(env);
 
-    const first = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} });
+    const signal = new AbortController().signal;
+    const first = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} }, signal);
     const duplicate = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} });
     expect(enqueueSessionUserMessage).toHaveBeenCalledOnce();
     expect(enqueueSessionUserMessage).toHaveBeenCalledWith({
@@ -83,6 +89,7 @@ describe('pending first input handoff', () => {
       localId: 'spawn-first:concurrent',
       meta: { source: 'ui', sentFrom: 'cli' },
       requestedAction: { v: 1, kind: 'send_now' },
+      firstInput: { signal },
     });
     expect(committer.hasPendingInput).toBe(true);
 

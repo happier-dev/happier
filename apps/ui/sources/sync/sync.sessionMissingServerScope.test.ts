@@ -1,4 +1,4 @@
-import { getServerFetchUrl, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
+import { createServerFetchWithReachabilityProbe, getServerFetchUrl, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 
@@ -1019,50 +1019,43 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect((storage.getState().sessions[sessionId]?.metadata as any)?.summary?.text).toBe('Renamed session');
     });
 
-    it('supports overriding the server scope used by patchSessionMetadataWithRetry', async () => {
-        const sessionId = 'plain_metadata_session_override';
-        storage.getState().applySessions([{
-            ...createSession(sessionId),
-            encryptionMode: 'plain',
-            metadataVersion: 2,
-            metadata: {
-                path: '/tmp/repo',
-                host: 'test-host',
-            },
-        } as Session]);
+    it('updates the chosen Home using its metadata when a same-ID session is cached on the active Home', async () => {
+        const sessionId = 'same-id';
+        const activeServer = upsertServerProfile({ serverUrl: 'https://title-active.example', name: 'Active' });
+        const targetServer = upsertServerProfile({ serverUrl: 'https://title-target.example', name: 'Target' });
+        setActiveServerId(activeServer.id, { scope: 'device' });
+        const active = { ...createSession(sessionId), encryptionMode: 'plain' as const, metadataVersion: 2,
+            metadata: { path: '/private/active', host: 'active-host' } } as Session;
+        storage.getState().applySessions([active]);
+        const targetToken = buildTokenWithSub('target-account');
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: targetToken, secret: 'target-secret' });
+        createEncryptionFromAuthCredentialsMock.mockResolvedValue(Encryption.createWithoutKeyMaterial());
+        const target = { path: '/target', host: 'target-host' };
+        runtimeFetchMock.mockImplementation(createServerFetchWithReachabilityProbe(async (url) => {
+            if (getServerFetchUrl(url).pathname !== `/v2/sessions/${sessionId}`) return new Response(null, { status: 404 });
+            return Response.json({ session: {
+                id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 6,
+                metadata: JSON.stringify(target), agentStateVersion: 1, agentState: null, share: null,
+            } });
+        }));
+        const updated = { ...target, summary: { text: 'Renamed session', updatedAt: 123 } };
         emitSessionMetadataUpdateWithServerScopeMock.mockResolvedValue({
-            result: 'success',
-            version: 3,
-            metadata: JSON.stringify({
-                path: '/tmp/repo',
-                host: 'test-host',
-                summary: { text: 'Renamed session', updatedAt: 123 },
-            }),
+            result: 'success', version: 7, metadata: JSON.stringify(updated),
         });
 
         const { sync } = await import('./sync');
+        await sync.patchSessionMetadataWithRetry(
+            sessionId, (metadata) => ({ ...metadata, summary: updated.summary }), { serverId: targetServer.id },
+        );
 
-        await expect(
-            sync.patchSessionMetadataWithRetry(
-                sessionId,
-                (metadata) => ({
-                    ...metadata,
-                    summary: { text: 'Renamed session', updatedAt: 123 },
-                }),
-                { serverId: 'server_override' },
-            ),
-        ).resolves.toBeUndefined();
-
-        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
-            sessionId,
-            expectedVersion: 2,
-            metadata: JSON.stringify({
-                path: '/tmp/repo',
-                host: 'test-host',
-                summary: { text: 'Renamed session', updatedAt: 123 },
-            }),
-            serverId: 'server_override',
-        });
+        expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId, expectedVersion: 6, metadata: JSON.stringify(updated), serverId: targetServer.id,
+            context: expect.objectContaining({ scope: 'scoped', targetAccountId: 'target-account', targetServerId: targetServer.id }),
+        }));
+        expectHeaderValue(findRuntimeFetchCall(`https://title-target.example/v2/sessions/${sessionId}`)?.[1]?.headers,
+            'Authorization', `Bearer ${targetToken}`);
+        expect(storage.getState().sessions[sessionId]?.metadata).toEqual(active.metadata);
     });
 
     it.each(['sendMessage', 'submitMessage'] as const)(

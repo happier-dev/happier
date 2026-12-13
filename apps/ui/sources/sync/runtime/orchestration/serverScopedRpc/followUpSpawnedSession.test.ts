@@ -37,6 +37,27 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         });
     });
 
+    it('hydrates a fresh session before assigning its explicit title and admits only the message body', async () => {
+        let session: Session | null = null;
+        const patchSessionMetadata = vi.fn(async () => {
+            if (!session) throw new Error('Session is not yet visible');
+        });
+        const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
+        const { followUpSpawnedSessionWithServerScope } = createFollowUpSpawnedSessionWithServerScope({
+            resolveContext: async () => ({ scope: 'active', timeoutMs: 5_000 }),
+            activeSync: { refreshSessions: async () => {}, patchSessionMetadata },
+            getStoredSession: () => session,
+            ensureSessionVisibleForMessageRoute: async () => { session = { id: 'new-session' } as Session; },
+            sendSessionMessageWithServerScope,
+        });
+
+        await followUpSpawnedSessionWithServerScope({
+            sessionId: 'new-session', targetServerId: 'home', initialMessageText: 'TITLE: My session\nDo work',
+        });
+        expect(patchSessionMetadata).toHaveBeenCalledOnce();
+        expect(sendSessionMessageWithServerScope).toHaveBeenCalledWith(expect.objectContaining({ message: 'Do work' }));
+    });
+
     it('owns one local route-readiness hydration attempt for a fork child', async () => {
         const stored = {} as Session;
         const ensureSessionVisibleForMessageRoute = vi.fn(async () => ({ kind: 'available' }));

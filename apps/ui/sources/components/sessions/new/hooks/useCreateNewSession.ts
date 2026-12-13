@@ -1378,13 +1378,9 @@ export function useCreateNewSession(params: Readonly<{
                     ensureSessionVisibleForMessageRoute: sync.ensureSessionVisibleForMessageRoute,
                 });
 
-                const firstTurnTextForRoute = handedFirstTurnToDaemon
-                    ? daemonFirstTurnText
-                    : initialMessageText.trim();
-                const firstTurnDirective = readFirstMessageTitle(
-                    handedFirstTurnToDaemon ? daemonFirstTurnText : initialMessageText,
-                );
-                if (firstTurnTextForRoute && firstTurnDirective?.hasBody !== false && !preserveLaunchAttemptForFirstTurnRetry) {
+                const firstTurnInput = handedFirstTurnToDaemon ? daemonFirstTurnText : initialMessageText;
+                const firstTurnTextForRoute = (readFirstMessageTitle(firstTurnInput)?.body ?? firstTurnInput).trim();
+                if (firstTurnTextForRoute && !preserveLaunchAttemptForFirstTurnRetry) {
                     const state = storage.getState();
                     const session = state.sessions[createdSessionId] ?? null;
                     if (session) {
