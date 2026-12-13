@@ -295,7 +295,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     let bindingsBody: (Omit<DeploymentBindingsSetStorageInputV1, 'grants'> & Readonly<{ grants: readonly MachineSecretGrantV1[] }>) | undefined;
     let bindingsPersisted = false;
     const withProviderEffect = (result: ActionExecuteFailure): ActionExecuteFailure => providerVariables
-      ? { ...result, effectAttempted: true, details: { providerVariables: normalizeProviderVariables(providerVariables, bindingsPersisted) } } : result;
+      ? { ...result, effectAttempted: true, details: {
+        ...(isRecord(result.details) ? result.details : {}),
+        providerVariables: normalizeProviderVariables(providerVariables, bindingsPersisted),
+      } } : result;
     let preparedUpdateBindings: Pick<PreparedDeploymentBindingStorageV1, 'grants' | 'referencedSavedSecretRevisions'> | undefined;
     try {
       const denied = await params.admitAccount(input.serverId, context);

@@ -2856,7 +2856,10 @@ describe('installed deployment storage and target composition', () => {
                         providerVariables: { persisted: false, failures: [], variables: [{ key: 'MODE', owned: true }] } } }
                     : scenario === 'variable sync storage rollback' || scenario === 'variable sync transport failure'
                         ? { ok: false, effectAttempted: true, details: { providerVariables: { persisted: false,
-                            failures: [], variables: [{ key: 'MODE', owned: true }] } },
+                            failures: [], variables: [{ key: 'MODE', owned: true }] },
+                            ...(scenario === 'variable sync storage rollback' ? {
+                                transactionOutcome: 'rolled_back', requiredFact: 'transaction_commit', remedy: expect.any(String),
+                            } : {}) },
                             ...(scenario === 'variable sync storage rollback' ? {
                                 errorCode: 'database_transaction_timeout', failureCause: {
                                     phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503,
