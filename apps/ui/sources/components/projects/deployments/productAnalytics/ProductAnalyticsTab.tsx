@@ -68,9 +68,19 @@ const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
 const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading' });
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
 
-type Read = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
+type ProductSelection = Readonly<{
   source: TelemetryCaptureReads;
-  selection: { now: number; windowMs: number; filters: readonly ProductFilter[] };
+  windowMs: number;
+  filters: readonly ProductFilter[];
+}>;
+type FunnelSelection = Readonly<{ product: ProductSelection; funnelId: string | null }>;
+type ReadFailure = Readonly<{ code: string; detail?: string }>;
+type ProductRead<Selection, Value> = Readonly<{ selection: Selection }> & (
+  | Readonly<{ kind: 'ready'; value: Value }>
+  | Readonly<{ kind: 'failed'; failure: ReadFailure }>
+);
+type OverviewRead = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
+  query: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
 
 function useProductAnalyticsRead(
@@ -100,7 +110,7 @@ function useProductAnalyticsRead(
 }
 
 /**
- * The Environment's Telemetry → Product tab keeps the last read on screen while the next one runs.
+ * The Environment's Telemetry → Product tab keeps the last read of the current selection on screen while it refreshes.
  * Collector pushes during a read request one follow-up with the latest sample.
  */
 export function ProductAnalyticsTab(
@@ -142,28 +152,32 @@ export function ProductAnalyticsTab(
       serverId: lifetime.scope.serverId, projectSourceId, environmentId, deploymentId: marker.id,
     }));
   }, [lifetime, projectSourceId, environmentId, push]);
-  const [read, setRead] = React.useState<Read | null>(null);
-  const [funnel, setFunnel] = React.useState<Awaited<ReturnType<typeof readProductFunnel>> | null>(null);
-  const [funnelFailure, setFunnelFailure] = React.useState<Readonly<{ code: string }> | null>(null);
-  const [failure, setFailure] = React.useState<Readonly<{
-    code: string;
-    detail?: string;
-  }> | null>(null);
+  const [overviewResult, setOverviewResult] = React.useState<ProductRead<ProductSelection, OverviewRead> | null>(null);
+  const [funnelResult, setFunnelResult] = React.useState<
+    ProductRead<FunnelSelection, Awaited<ReturnType<typeof readProductFunnel>>> | null
+  >(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
   // The funnel the person chose; null reads the Environment's first. Only the funnel read follows it.
   const [funnelId, setFunnelId] = React.useState<string | null>(null);
-  // Each retention result and failure keeps the filters it was read for, so one never stands in for another's.
-  const [retention, setRetention] = React.useState<Readonly<{ filters: readonly ProductFilter[]; value: ProductRetention }> | null>(null);
-  const [retentionFailure, setRetentionFailure] = React.useState<Readonly<{ filters: readonly ProductFilter[]; code: string }> | null>(null);
+  const [retentionResult, setRetentionResult] = React.useState<ProductRead<
+    Pick<ProductSelection, 'source' | 'filters'>, ProductRetention
+  > | null>(null);
   const [retentionAttempt, setRetentionAttempt] = React.useState(0);
   const [liveOpen, setLiveOpen] = React.useState(false);
   const [hostedLive, setHostedLive] = React.useState<ProductLiveNow | null>(null);
   const [hostedLiveFailure, setHostedLiveFailure] = React.useState<string | null>(null);
   const [hostedLiveAttempt, setHostedLiveAttempt] = React.useState(0);
   const windowMs = props.window.ms;
-  const selection = React.useMemo(() => ({ windowMs, filters, attempt, collectorReadiness }),
-    [windowMs, filters, attempt, collectorReadiness]);
+  const selection = React.useMemo(() => ({ source: reads, windowMs, filters }), [reads, windowMs, filters]);
+  const funnelSelection = React.useMemo(() => ({ product: selection, funnelId }), [selection, funnelId]);
+  const retentionSelection = React.useMemo(() => ({ source: reads, filters }), [reads, filters]);
+  const overview = overviewResult?.selection === selection ? overviewResult : null;
+  const selectedFunnel = funnelResult?.selection === funnelSelection ? funnelResult : null;
+  const read = overview?.kind === 'ready' ? overview.value : null;
+  const funnel = selectedFunnel?.kind === 'ready' ? selectedFunnel.value : null;
+  const failure = overview?.kind === 'failed' ? overview.failure
+    : selectedFunnel?.kind === 'failed' ? selectedFunnel.failure : null;
   const presentedRefreshKey = active ? refreshKey : undefined;
   const hasHostedUpdates = props.refreshRevision !== undefined;
   const liveReference = React.useMemo(() => reads.analyticsLiveReference(), [reads]);
@@ -206,64 +220,73 @@ export function ProductAnalyticsTab(
   useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (lastEventAt, signal) => {
     const query = { now: Date.now(), windowMs: selection.windowMs, filters: selection.filters };
     try {
-      const next = await readProductAnalytics(reads, {
-        ...query, lastEventAt, collectorReadiness: selection.collectorReadiness, signal,
+      const next = await readProductAnalytics(selection.source, {
+        ...query, lastEventAt, collectorReadiness, signal,
       });
       if (signal.aborted) return;
-      setRead({ ...next, source: reads, selection: query });
-      setFailure(null);
+      setOverviewResult({ selection, kind: 'ready', value: { ...next, query } });
     } catch (error) {
       if (!signal.aborted) {
         const diagnosed = telemetryCaptureFailure(error);
         const detail = formatActionFailureDetails(diagnosed);
-        setFailure(detail ? { code: diagnosed.code, detail } : { code: diagnosed.code });
+        const failure = detail ? { code: diagnosed.code, detail } : { code: diagnosed.code };
+        setOverviewResult((current) => current?.selection === selection && current.kind === 'ready'
+          ? current : { selection, kind: 'failed', failure });
       }
     }
-  }, [reads, selection]));
+  }, [selection, attempt, collectorReadiness]));
   useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (_lastEventAt, signal) => {
+    const { product, funnelId } = funnelSelection;
     try {
-      const next = await readProductFunnel(reads, { ...selection, now: Date.now() }, funnelId, signal);
+      const next = await readProductFunnel(product.source, {
+        now: Date.now(), windowMs: product.windowMs, filters: product.filters,
+      }, funnelId, signal);
       if (signal.aborted) return;
-      setFunnel(next);
-      setFunnelFailure(null);
+      setFunnelResult({ selection: funnelSelection, kind: 'ready', value: next });
     } catch (error) {
-      if (!signal.aborted) setFunnelFailure({ code: telemetryCaptureFailure(error).code });
+      if (!signal.aborted) {
+        const failure = { code: telemetryCaptureFailure(error).code };
+        setFunnelResult((current) => current?.selection === funnelSelection && current.kind === 'ready'
+          ? current : { selection: funnelSelection, kind: 'failed', failure });
+      }
     }
-  }, [reads, selection, funnelAttempt, funnelId]));
+  }, [funnelSelection, attempt, funnelAttempt, collectorReadiness]));
   // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
   // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
   // 30-day daily cohorts do not change on every incoming event millisecond; bucket by UTC day instead.
-  const receiving = collectorReadiness !== 'redeploy_required'
-    && (typeof refreshKey === 'number' || read?.data.readiness === 'receiving');
+  const sourceObserved = overviewResult?.kind === 'ready' && overviewResult.selection.source === reads
+    && overviewResult.value.data.readiness === 'receiving';
+  const receiving = collectorReadiness !== 'redeploy_required' && (typeof refreshKey === 'number' || sourceObserved);
   const retentionReady = refreshKey !== undefined;
   const retentionDay = typeof refreshKey === 'number' ? Math.floor(refreshKey / 86_400_000) : null;
   React.useEffect(() => {
     if (!active || !retentionReady || !receiving) return;
     const controller = new AbortController();
-    readProductRetention(reads, { now: Date.now(), filters }, controller.signal).then(
+    readProductRetention(retentionSelection.source, { now: Date.now(), filters: retentionSelection.filters }, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
-        setRetention({ filters, value: next });
-        setRetentionFailure(null);
+        setRetentionResult({ selection: retentionSelection, kind: 'ready', value: next });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setRetentionFailure({ filters, code: telemetryCaptureFailure(error).code });
+        if (controller.signal.aborted) return;
+        const failure = { code: telemetryCaptureFailure(error).code };
+        setRetentionResult((current) => current?.selection === retentionSelection && current.kind === 'ready'
+          ? current : { selection: retentionSelection, kind: 'failed', failure });
       },
     );
     return () => controller.abort();
-  }, [reads, active, retentionReady, retentionDay, filters, receiving, attempt, retentionAttempt]);
-  // A failed read shows as failed unless the cohorts on screen were read for those same filters (the last good read
-  // of this selection); cohorts of another filter never mask it.
-  const retentionState = React.useMemo<ProductRetentionState>(() =>
-    retention?.filters === filters ? { kind: 'ready', retention: retention.value }
-      : retentionFailure?.filters === filters ? { kind: 'failed', code: retentionFailure.code } : RETENTION_READING,
-  [filters, retention, retentionFailure]);
+  }, [retentionSelection, active, retentionReady, retentionDay, receiving, attempt, retentionAttempt]);
+  const retentionState = React.useMemo<ProductRetentionState>(() => {
+    if (retentionResult?.selection !== retentionSelection) return RETENTION_READING;
+    return retentionResult.kind === 'ready' ? { kind: 'ready', retention: retentionResult.value }
+      : { kind: 'failed', code: retentionResult.failure.code };
+  }, [retentionResult, retentionSelection]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean) =>
-    read ? readProductBreakdown(reads, read.selection, segment, read.visitors, signal, retry ? undefined : read.initialBreakdowns) : null,
+    read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal, retry ? undefined : read.initialBreakdowns) : null,
   [reads, read]);
   const readEventNames = React.useCallback((signal: AbortSignal) =>
-    readProductEventNames(reads, { now: read?.selection.now ?? Date.now(), windowMs }, signal),
+    readProductEventNames(reads, { now: read?.query.now ?? Date.now(), windowMs }, signal),
   [reads, read, windowMs]);
   // The chosen funnel reads as active at once; its bars follow when its read lands.
   const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
@@ -300,7 +323,7 @@ export function ProductAnalyticsTab(
   );
   const onExportEvents = React.useCallback(
     async (format: 'ndjson' | 'json') => {
-      const until = read?.selection.now ?? Date.now();
+      const until = read?.query.now ?? Date.now();
       const since = until - windowMs;
       const exported = await exportProductEvents(reads, { since, until, format });
       const content = exported.format === 'ndjson' ? exported.ndjson : JSON.stringify(exported.events, null, 2);
@@ -327,8 +350,7 @@ export function ProductAnalyticsTab(
     [reads],
   );
   const authoringSource = reads.analyticsViewSource;
-  const currentSelection = read?.source === reads && read.selection.filters === filters
-    && read.selection.windowMs === windowMs ? read.selection : null;
+  const currentSelection = read?.query;
   const onCreateView = React.useCallback(async (choice: ProductViewChoice) => {
     if (!currentSelection || !authoringSource || lifetime?.isCurrent() === false) return;
     const { scope, address } = authoringSource;
@@ -374,12 +396,12 @@ export function ProductAnalyticsTab(
   return (
     <ProductAnalyticsView
       data={data}
-      failure={read && funnel ? null : failure ?? funnelFailure}
+      failure={failure}
       onRetry={() => setAttempt((value) => value + 1)}
       environmentName={props.environmentName}
       collectorName={props.collectorName}
       window={props.window}
-      now={read?.selection.now ?? Date.now()}
+      now={read?.query.now ?? Date.now()}
       filters={filters}
       onFiltersChange={setFilters}
       onOpenRelease={onOpenRelease}

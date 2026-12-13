@@ -2220,6 +2220,108 @@ describe('Environment Telemetry capability views', () => {
     }
   });
 
+  it('hides the previous Product results when the newly selected filter fails and can be retried', async () => {
+    const filter = (value: string) => JSON.stringify([{ dimension: 'page', operator: 'is', value }]);
+    const productId = 'project-deployments.telemetry.product';
+    const firstPath = '/pricing';
+    const secondPath = '/checkout';
+    let rejectCheckout = true;
+    router.module.router.setParams({ productFilters: filter(firstPath) });
+    const { invoke, calls } = collector(read => {
+      switch (read.actionId) {
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: {
+          const input = read.input as { filters?: ReadonlyArray<{ kind: string; value: string }> };
+          const path = input.filters?.find(condition => condition.kind === 'path')?.value;
+          if (!path) throw new Error('Expected the mounted Product filter at the collector');
+          if (path === secondPath && rejectCheckout) throw new Error('Collector read failed');
+          const count = path === firstPath ? 5 : 12;
+          const trend = { totalEvents: count, uniqueActors: count, buckets: [{ at: now - 60_000, events: count, uniqueActors: count }] };
+          const empty = { rows: [], hasMore: false };
+          return { trend, pageviews: trend, previous: { totalEvents: 0, uniqueActors: 0, buckets: [] }, breakdowns: {
+            path: { rows: [{ key: path, events: count, uniqueActors: count }], hasMore: false },
+            event: empty, device: empty, service: empty, referrer: empty, browser: empty,
+          } };
+        }
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1: return { definition: null, steps: [] };
+        default: return answers(read);
+      }
+    });
+    const transport = Object.assign(createTelemetryCaptureFixtureTransport(invoke), {
+      readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+    });
+    const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+    const screen = await renderScreen(panel(invoke, detail, { initialTelemetryTab: 'product', telemetryApplied: true }, transport));
+    try {
+      await settle();
+      expect(screen.findByTestId(`${productId}.pages.row.${firstPath}`)).not.toBeNull();
+      await act(async () => router.module.router.setParams({ productFilters: filter(secondPath) }));
+      await settle();
+      expect(calls.filter(call => call.actionId === TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1).at(-1)?.input).toMatchObject({
+        filters: [{ kind: 'path', operator: 'is', value: secondPath }],
+      });
+      expect(screen.findByTestId(`${productId}.pages.row.${firstPath}`)).toBeNull();
+      expect(screen.findByTestId(`${productId}.unavailable`)).not.toBeNull();
+      rejectCheckout = false;
+      await screen.pressByTestIdAsync(`${productId}.unavailable-action`);
+      await settle();
+      expect(screen.findByTestId(`${productId}.pages.row.${secondPath}`)).not.toBeNull();
+      expect(screen.findByTestId(`${productId}.pages.row.${firstPath}`)).toBeNull();
+    } finally {
+      await screen.unmount();
+      router.resetParams();
+    }
+  });
+
+  it('does not present the previous funnel steps when the selected named funnel fails to load', async () => {
+    const productId = 'project-deployments.telemetry.product';
+    const signup = { id: 'signup', name: 'Signup', steps: [{ event: 'visit' }, { event: 'registered' }] };
+    const upgrade = { id: 'upgrade', name: 'Upgrade', steps: [{ event: 'plan-opened' }, { event: 'upgraded' }] };
+    const funnels = [signup, upgrade];
+    let rejectUpgrade = true;
+    const { invoke, calls } = collector(read => {
+      switch (read.actionId) {
+        case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: {
+          const trend = { totalEvents: 5, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 5, uniqueActors: 5 }] };
+          const empty = { rows: [], hasMore: false };
+          return { trend, pageviews: trend, previous: trend, breakdowns: {
+            path: empty, event: empty, device: empty, service: empty, referrer: empty, browser: empty,
+          } };
+        }
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1: {
+          const { funnelId } = read.input as { funnelId?: string };
+          const active = funnelId === upgrade.id ? upgrade : signup;
+          if (active === upgrade && rejectUpgrade) throw new Error('Named funnel read failed');
+          return {
+            definition: { revision: 1, steps: signup.steps, funnels }, funnels, activeFunnelId: active.id,
+            steps: active.steps.map(({ event }, index) => ({ index, event, actors: index === 0 ? 5 : 2,
+              conversionFromStart: index === 0 ? 1 : 0.4, dropoffFromPrevious: index === 0 ? 0 : 0.6,
+              medianSecondsFromPrevious: null })),
+          };
+        }
+        default: return answers(read);
+      }
+    });
+    const transport = Object.assign(createTelemetryCaptureFixtureTransport(invoke), {
+      readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+    });
+    const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+    const screen = await renderScreen(panel(invoke, detail, { initialTelemetryTab: 'product', telemetryApplied: true }, transport));
+    const funnelStep = () => screen.findByTestId(`${productId}.funnel.step.1.title`);
+    try {
+      await settle();
+      expect(funnelStep()?.props.children).toBe('registered');
+      await screen.pressByTestIdAsync(`${productId}.funnel.funnels:${upgrade.id}`);
+      await settle();
+      expect(calls.filter(call => call.actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1).at(-1)?.input).toMatchObject({ funnelId: upgrade.id });
+      expect(funnelStep()).toBeNull();
+      expect(screen.findByTestId(`${productId}.unavailable`)).not.toBeNull();
+      rejectUpgrade = false;
+      await screen.pressByTestIdAsync(`${productId}.unavailable-action`);
+      await settle();
+      expect(funnelStep()?.props.children).toBe('upgraded');
+    } finally { await screen.unmount(); }
+  });
+
   it('reads Hosted Product Analytics through the selected Home without a collector Machine', async () => {
     router.module.router.setParams({
       productFilters: JSON.stringify([{ dimension: 'page', operator: 'is', value: '/pricing?from=campaign' }]),

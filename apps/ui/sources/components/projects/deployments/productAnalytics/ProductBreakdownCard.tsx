@@ -126,6 +126,8 @@ export function ProductBreakdownCard(
   props: Readonly<{
     card: CardDefinition;
     breakdowns: ProductBreakdowns;
+    segment: ProductBreakdownSegment;
+    onSelectSegment: (segment: ProductBreakdownSegment) => void;
     readBreakdown?: ReadProductBreakdown;
     onCreateView?: (segment: ProductViewBreakdown) => void;
     createViewBusy?: boolean;
@@ -144,10 +146,7 @@ export function ProductBreakdownCard(
     testID: string;
   }>,
 ) {
-  const { card, locale } = props;
-  const [segment, setSegment] = React.useState<ProductBreakdownSegment>(
-    card.segments[0]!,
-  );
+  const { card, locale, segment } = props;
   const { readBreakdown } = props;
   const compare = props.impact !== null;
   const [loaded, setLoaded] = React.useState<{ read: ReadProductBreakdown; segment: ProductBreakdownSegment; list: ProductBreakdownList } | null>(null);
@@ -232,7 +231,7 @@ export function ProductBreakdownCard(
           accessibilityLabel={t(`deploymentTelemetry.product.cards.${card.id}`)}
           activeTabId={segment}
           tabs={segmentTabs}
-          onSelectTab={setSegment}
+          onSelectTab={props.onSelectSegment}
         />
       </View>
       {card.id === 'devices' ? (

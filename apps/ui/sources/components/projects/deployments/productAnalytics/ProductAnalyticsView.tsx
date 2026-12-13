@@ -30,6 +30,7 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import {
   PRODUCT_BREAKDOWN_CARDS,
   ProductBreakdownCard,
+  type ProductBreakdownSegment,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
 import type { ProductViewBreakdown, ProductViewChoice } from './productAnalyticsReads';
@@ -42,6 +43,7 @@ import {
   type ProductDeployMarker,
   type ProductFilter,
   type ProductFunnelEdit,
+  type ProductImpactDimension,
   type ProductMarkerCluster,
   type ProductMetricId,
   type ProductRetentionState,
@@ -141,6 +143,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const phone = width !== null && width < PRODUCT_PHONE_BELOW_PX;
   const twoUp = width !== null && width >= TWO_UP_FROM_PX;
   const [metric, setMetric] = React.useState<ProductMetricId>('visitors');
+  const [breakdownSegments, setBreakdownSegments] = React.useState<Partial<Record<ProductImpactDimension, ProductBreakdownSegment>>>({});
   const [form, setForm] = React.useState<ProductChartForm>('line');
   const [vsPrevious, setVsPrevious] = React.useState(true);
   const [impactState, setImpactState] = React.useState<ImpactState>({
@@ -727,6 +730,8 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               <ProductBreakdownCard
                 card={card}
                 breakdowns={ready.breakdowns}
+                segment={breakdownSegments[card.id] ?? card.segments[0]!}
+                onSelectSegment={(segment) => setBreakdownSegments((current) => ({ ...current, [card.id]: segment }))}
                 readBreakdown={props.readBreakdown}
                 onCreateView={onCreateView && impactState.kind === 'closed' && ready.actorsAvailable ? createBreakdownView : undefined}
                 createViewBusy={actionBusy}
