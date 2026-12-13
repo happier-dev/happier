@@ -149,6 +149,11 @@ function readHydratedRouteSnapshot(sessionId: string, serverId: string): boolean
     return readHydratedRouteServerId(sessionId, serverId) !== null;
 }
 
+export function useHydratedSessionServerIdForRoute(sessionId: string, serverId: string): string | null {
+    const readSnapshot = () => readHydratedRouteServerId(sessionId, serverId);
+    return React.useSyncExternalStore(storage.subscribe, readSnapshot, readSnapshot);
+}
+
 function resolveRetryDelayMs(attemptCount: number): number {
     return Math.min(
         routeHydrationRetryBaseDelayMs * Math.pow(2, Math.max(0, attemptCount - 1)),
@@ -174,11 +179,8 @@ export function useHydrateSessionForRoute(
     const forceRefresh = options?.forceRefresh === true;
     const routeKey = `${normalizedServerId}\n${normalizedSessionId}`;
 
-    const hasHydratedSession = React.useSyncExternalStore(
-        storage.subscribe,
-        () => readHydratedRouteSnapshot(normalizedSessionId, normalizedServerId),
-        () => readHydratedRouteSnapshot(normalizedSessionId, normalizedServerId),
-    );
+    const hydratedServerId = useHydratedSessionServerIdForRoute(normalizedSessionId, normalizedServerId);
+    const hasHydratedSession = hydratedServerId !== null;
 
     const [routeStateRecord, setRouteStateRecord] = React.useState<SessionRouteHydrationStateRecord>(() => ({
         routeKey,
@@ -334,9 +336,7 @@ export function useHydrateSessionForRoute(
               normalizedSessionId ? 'store-miss' : 'cold',
           );
 
-    const hydratedAvailableServerId = hasHydratedSession && routeState.kind !== 'missing'
-        ? readHydratedRouteServerId(normalizedSessionId, normalizedServerId) ?? normalizedServerId
-        : null;
+    const hydratedAvailableServerId = routeState.kind === 'missing' ? null : hydratedServerId;
     const hydratedAvailableState = React.useMemo<SessionRouteHydrationState | null>(() => {
         if (hydratedAvailableServerId === null) return null;
         return createAvailableState(normalizedSessionId, hydratedAvailableServerId);

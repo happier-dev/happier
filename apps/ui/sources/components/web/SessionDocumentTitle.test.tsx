@@ -140,7 +140,7 @@ it('publishes the selected title without rerendering on unrelated cached rows or
     await screen.unmount();
 });
 
-it('clears a scoped cached title when route hydration refuses access', async () => {
+it('clears a refused title and recovers when a later visit finds an authoritative record', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const sessionId = 'refused-title';
     route.segments = ['(app)', 'session', '[id]'];
@@ -169,9 +169,51 @@ it('clears a scoped cached title when route hydration refuses access', async () 
         await React.act(async () => respond(Response.json({ error: 'Forbidden' }, { status: 403 })));
         expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'missing', cause: 'unauthorized' }));
         expect(document.title).toBe('Happier');
+
+        route.segments = ['(app)', 'settings', 'index'];
+        await screen.update(<><SessionDocumentTitle enabled /></>);
+        expect(document.title).toBe('Happier');
+        const restoredSession = { ...createSessionFixture({ id: sessionId, metadata }), serverId, encryptionMode: 'plain' as const };
+        await React.act(async () => storage.setState({ sessions: { [sessionId]: restoredSession } }));
+        route.segments = ['(app)', 'session', '[id]'];
+        await screen.update(<><SessionDocumentTitle enabled /><RouteHydration /></>);
+        expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'available', serverId }));
+        expect(document.title).toBe('Happier - Private session');
+        expect(request).toHaveBeenCalledTimes(1);
         await screen.unmount();
     } finally {
         request.mockRestore();
         sync.disconnectServer();
+    }
+});
+
+it('follows the route’s active-server fallback when the requested server has a cached name for the same ID', async () => {
+    const activeServerId = getActiveServerSnapshot().serverId;
+    const requestedServerId = 'removed-server';
+    const sessionId = 'shared-id';
+    route.segments = ['(app)', 'session', '[id]'];
+    route.params = { id: sessionId, serverId: requestedServerId };
+    const metadata = { path: '/project', host: 'host', machineId: 'machine', name: 'Active session' };
+    const activeSession = { ...createSessionFixture({ id: sessionId, metadata }), serverId: activeServerId, encryptionMode: 'plain' as const };
+    const staleRow = buildSessionListRenderableFromSession({ ...activeSession, metadata: { ...metadata, name: 'Different server session' } });
+    storage.setState({
+        sessions: { [sessionId]: activeSession },
+        sessionListViewDataByServerId: { [requestedServerId]: [{ type: 'session', serverId: requestedServerId, session: staleRow }] },
+    });
+    const observed = vi.fn();
+    const request = vi.spyOn(apiSocket, 'request');
+    function RouteHydration() {
+        const state = useHydrateSessionForRoute(sessionId, 'SessionDocumentTitle.test', { serverId: requestedServerId });
+        React.useEffect(() => { observed(state); }, [state]);
+        return null;
+    }
+    try {
+        const screen = await renderScreen(<><SessionDocumentTitle enabled /><RouteHydration /></>);
+        expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'available', serverId: activeServerId }));
+        expect(document.title).toBe('Happier - Active session');
+        expect(request).not.toHaveBeenCalled();
+        await screen.unmount();
+    } finally {
+        request.mockRestore();
     }
 });

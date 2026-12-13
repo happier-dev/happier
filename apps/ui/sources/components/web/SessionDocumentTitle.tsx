@@ -4,8 +4,10 @@ import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { selectSessionRecordForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
+import { useHydratedSessionServerIdForRoute } from '@/hooks/session/useHydrateSessionForRoute';
 import { resolveSessionListCacheServerId } from '@/sync/domains/session/listing/sessionListPresentation';
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
+import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { sync } from '@/sync/sync';
@@ -13,6 +15,7 @@ import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 const APP_TITLE = 'Happier';
+type SettledHydration = Extract<EnsureSessionVisibleForRouteResult, { kind: 'available' | 'missing' }>;
 
 export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>): null {
     const segments: readonly string[] = useSegments();
@@ -23,20 +26,23 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
     const isSessionRoute = segments[0] === '(app)' && segments[1] === 'session' && segments[2] === '[id]';
     const rawId = Array.isArray(params.id) ? params.id[0] : params.id;
     const sessionId = enabled && isSessionRoute ? rawId?.trim() || null : null;
-    const { serverId } = routeScope;
+    const requestedServerId = routeScope.serverId;
     const routeKey = sessionId
-        ? JSON.stringify([generation, account?.serverId, account?.accountId, serverId, sessionId])
+        ? JSON.stringify([generation, account?.serverId, account?.accountId, requestedServerId, sessionId])
         : null;
-    const [refusedRouteKey, setRefusedRouteKey] = React.useState<string | null>(null);
+    const [settled, setSettled] = React.useState<{ routeKey: string; result: SettledHydration } | null>(null);
     React.useLayoutEffect(() => {
+        setSettled(null);
         if (!sessionId || !routeKey) return;
-        return sync.subscribeToSessionRouteHydration(sessionId, serverId, result => {
-            if (result.kind === 'missing') setRefusedRouteKey(routeKey);
-            if (result.kind === 'available') setRefusedRouteKey(current => current === routeKey ? null : current);
+        return sync.subscribeToSessionRouteHydration(sessionId, requestedServerId, result => {
+            if (result.kind !== 'retryable_failure') setSettled({ routeKey, result });
         });
-    }, [routeKey, sessionId, serverId]);
+    }, [routeKey, sessionId, requestedServerId]);
+    const hydration = settled?.routeKey === routeKey ? settled.result : null;
+    const hydratedServerId = useHydratedSessionServerIdForRoute(requestedServerId ? sessionId ?? '' : '', requestedServerId ?? '');
+    const serverId = hydratedServerId ?? hydration?.serverId ?? requestedServerId;
     const deleted = storage(state => sessionId !== null && state.deletedSessionIds[sessionId] === true);
-    const missing = deleted || (routeKey !== null && refusedRouteKey === routeKey);
+    const missing = deleted || hydration?.kind === 'missing';
     const metadata = storage(state => sessionId && !missing
         ? selectSessionRecordForRouteState(state, sessionId, serverId)?.metadata ?? null
         : null);
@@ -69,17 +75,17 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
         return currentMetadata ? getSessionName({ id: sessionId, metadata: currentMetadata }) : scopedName;
     }, [sessionId, missing, metadata, cachedMetadata, scopedName]);
 
-    const lastTitle = React.useRef<{ routeKey: string; title: string } | null>(null);
+    const lastTitle = React.useRef<{ routeKey: string; serverId: string | null; title: string } | null>(null);
     React.useLayoutEffect(() => {
         if (!routeKey || missing) {
             lastTitle.current = null;
         } else if (name) {
-            lastTitle.current = { routeKey, title: t('navigation.sessionDocumentTitle', { name }) };
-        } else if (lastTitle.current?.routeKey !== routeKey) {
+            lastTitle.current = { routeKey, serverId, title: t('navigation.sessionDocumentTitle', { name }) };
+        } else if (lastTitle.current?.routeKey !== routeKey || lastTitle.current.serverId !== serverId) {
             lastTitle.current = null;
         }
         if (typeof document !== 'undefined') document.title = lastTitle.current?.title ?? APP_TITLE;
-    }, [routeKey, name, missing]);
+    }, [routeKey, serverId, name, missing]);
     React.useLayoutEffect(() => () => {
         if (typeof document !== 'undefined') document.title = APP_TITLE;
     }, []);
