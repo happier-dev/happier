@@ -575,6 +575,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     pluginMark: {
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
+        flexShrink: 1,
+        minWidth: 0,
     },
 }));
 
@@ -1842,6 +1844,7 @@ const SessionItemContent = React.memo(
                     latestMessage: latestMessageText,
                     tags: showTagChips ? renderTagChipRow('inline') : null,
                 } : undefined}
+                detailEnd={pluginMarkText}
                 density={collectionRowDensity}
                 touchCompact={touchCompactRow}
                 // The session list's rows are the sidebar's own rows (owner, 2026-12-01: 28, grouping by proximity).

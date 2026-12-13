@@ -701,6 +701,46 @@ describe('SessionsList (native virtualization)', () => {
         } finally { await screen.unmount(); }
     });
 
+    // COMPETITOR-1118 H10: the row's accessible name spoke a declared plugin mark that no row layout drew.
+    it('draws a declared plugin mark on the Session row in the default layout', async () => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const manifest = PluginManifestV2Schema.parse({
+            schemaVersion: 2, id: 'com.acme.release', version: '1.0.0', displayName: 'Release details', runtime: { apiVersion: 1 },
+            contributes: { ui: { listExtensions: [{ id: 'releases', entity: 'sessionWork',
+                filterFields: [{ id: 'release-branch', title: 'Release branch', source: { factKey: 'branch' }, value: { kind: 'set' } }],
+                rowMark: { fieldId: 'release-branch', slot: 'mark' },
+            }] } },
+        });
+        const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), 'ios');
+        mockVisibleSessionListViewData = mockVisibleSessionListViewData.map(item => item.type === 'session' && item.session.id === sessionB.id
+            ? { ...item, session: { ...item.session, metadata: { ...item.session.metadata, branch: 'release/next' } } }
+            : item);
+        const screen = await renderSessionsList();
+        try {
+            await act(async () => { realStorage.getState().applySettingsLocal({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } }); });
+            await screen.update(<AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projection,
+                pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                machineId: null, serverId: 'srv_server_a', platform: 'ios',
+                accountLifetime: captureActiveServerAccountScopeLifetime(),
+                reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'unavailable', failures: [] },
+                reloadClientExecutables() {},
+            }}><SessionsList /></AppShellPluginUiProjectionValueProvider>);
+            await flushHookEffects();
+            const markText = (sessionId: string) => findSessionItem(screen, sessionId)
+                ?.findAll(node => typeof node.type === 'string' && String(node.props.testID).startsWith('session-list-row-plugin-mark-'))
+                .map(node => node.props.children).flat().join('') ?? '';
+            expect(findSessionItem(screen, sessionB.id)?.props.rowViewModel?.rowContext)
+                .toMatchObject({ pluginContext: null, pluginMark: 'Release branch: release/next' });
+            expect(markText(sessionB.id)).toContain('release/next');
+            expect(markText(sessionA.id)).toBe('');
+        } finally { await screen.unmount(); }
+    });
+
     it('reads one screen of latest messages on demand in a 620-Session Account and updates one row', async () => {
         const { SESSION_ROW_LAYOUT_SLOTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
         const { AES256Encryption } = await import('@/sync/encryption/encryptor');

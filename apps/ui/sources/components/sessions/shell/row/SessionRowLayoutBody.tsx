@@ -26,17 +26,23 @@ export type SessionRowLayoutBodyProps = Omit<Chrome, 'title' | 'lines' | 'traili
     title: React.ReactNode;
     status?: React.ReactNode;
     parts?: Parts;
+    /**
+     * A compact detail with no slot of its own (a plugin's declared row mark). It ends the layout's last detail line,
+     * as the line's compact details do (lab ideas-1118-shell scene 7), and a one-line layout leaves it to its title.
+     */
+    detailEnd?: React.ReactNode;
     trailing?: React.ReactNode;
     fallbackLines?: Chrome['lines'];
 }>;
 
 /** Place the host's already available facts in the selected lanes. Shared Collection paints the geometry. */
 export function SessionRowLayoutBody({
-    layout, title, status, parts, trailing, fallbackLines, sidebar, ...chrome
+    layout, title, status, parts, detailEnd, trailing, fallbackLines, sidebar, ...chrome
 }: SessionRowLayoutBodyProps) {
     if (!layout) return <CollectionRowContent {...chrome} sidebar={sidebar} title={title} trailing={trailing} lines={fallbackLines} />;
 
     const statusAtEnd = layout.top.at(-1) === 'status';
+    const detailEndLane = detailEnd == null ? null : layout.bottom.length ? 'bottom' : layout.middle.length ? 'middle' : null;
     const renderSlot = (slot: SessionRowLayoutSlot, index: number) => {
         const node = slot === 'title' ? title : slot === 'spacer' ? <View style={{ flex: 1 }} />
             : slot === 'status' ? status : parts?.[slot];
@@ -45,18 +51,21 @@ export function SessionRowLayoutBody({
     // The count never takes a line of its own: a line whose only present part is the count would wrap it under the
     // title, so it ends the title row instead (owner 2026-12-10: a single-line title row, the count in the trailing slot).
     // A layout that keeps its lines (`keepLines`) holds the line anyway, so the count stays on it.
-    const countAlone = (slots: readonly SessionRowLayoutSlot[]) => !layout.keepLines && parts?.progress != null
-        && slots.every((slot) => slot === 'spacer' || slot === 'progress' || renderSlot(slot, 0) === null)
-        && slots.includes('progress');
-    const liftedCount = countAlone(layout.middle) || countAlone(layout.bottom) ? parts?.progress : null;
+    const countAlone = (lane: 'middle' | 'bottom') => !layout.keepLines && parts?.progress != null && lane !== detailEndLane
+        && layout[lane].every((slot) => slot === 'spacer' || slot === 'progress' || renderSlot(slot, 0) === null)
+        && layout[lane].includes('progress');
+    const liftedCount = countAlone('middle') || countAlone('bottom') ? parts?.progress : null;
     // A spacer only aligns the parts beside it; a line with no other part present stays empty.
-    const renderLine = (slots: readonly SessionRowLayoutSlot[]) => {
+    const renderLine = (lane: 'middle' | 'bottom') => {
+        const slots = layout[lane];
         if (liftedCount && slots.includes('progress')) return [];
         const nodes = slots.map(renderSlot);
-        return slots.some((slot, index) => slot !== 'spacer' && nodes[index] !== null) ? nodes.filter(Boolean) : [];
+        const present = nodes.filter(Boolean);
+        if (lane === detailEndLane) return [...present, <React.Fragment key="detail-end">{detailEnd}</React.Fragment>];
+        return slots.some((slot, index) => slot !== 'spacer' && nodes[index] !== null) ? present : [];
     };
-    const middle = renderLine(layout.middle);
-    const bottom = renderLine(layout.bottom);
+    const middle = renderLine('middle');
+    const bottom = renderLine('bottom');
     const lines: NonNullable<Chrome['lines']> = [
         ...(middle.length || (layout.keepLines && (layout.middle.length || layout.bottom.length))
             ? [{ key: 'middle', start: middle }] : []),
