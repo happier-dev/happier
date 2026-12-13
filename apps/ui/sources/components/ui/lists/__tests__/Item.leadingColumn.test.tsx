@@ -24,7 +24,13 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 // The canonical store-hooks stub: rows that read the active Account scope see the fixture's (none here).
 vi.mock('@/sync/store/hooks', async () => {
     const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({ useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy', uiFontScale: 1 } }) });
+    return {
+        ...createStorageModuleStub({ useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy', uiFontScale: 1 } }) }),
+        // Every row mounts its copy Action's approval continuation, which reads these when one is pending.
+        useRetainArtifactBodies: () => undefined,
+        useUser: () => null,
+        useFriend: () => null,
+    };
 });
 
 // ItemGroup renders the real GlassSurface, whose Account preferences use this storage boundary.

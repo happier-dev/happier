@@ -26,7 +26,10 @@ vi.mock('@/sync/store/hooks', async () => {
       values: { uiItemDensity: 'cozy', uiFontScale: 1 },
     }),
     useActiveServerAccountScope: () => null,
+    // Every row mounts its copy Action's approval continuation, which reads these when one is pending.
+    useRetainArtifactBodies: () => undefined,
     useUser: () => null,
+    useFriend: () => null,
   };
 });
 
