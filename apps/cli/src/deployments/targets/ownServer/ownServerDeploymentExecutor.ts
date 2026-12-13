@@ -31,7 +31,12 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
-import { nativeComposeActivationPhases, settleNativeComposeActivationPhaseState, type NativeComposeActivationPhase } from '@/daemon/local/services/launch/nativeComposeProgress';
+import {
+    nativeComposeActivationPhases,
+    planNativeComposeActivationSteps,
+    settleNativeComposeActivationSteps,
+    type NativeComposeActivationPhase,
+} from '@/daemon/local/services/launch/nativeComposeProgress';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
@@ -1740,7 +1745,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const writePhase = (id: NativeComposeActivationPhase, state: OwnServerDeploymentReceipt['content']['steps'][number]['state'],
                         previousPhase?: NativeComposeActivationPhase) => {
                         phaseWrites = phaseWrites.then(async () => {
-                            const steps = new Map(receipt.content.steps.map(step => [step.id, step]));
+                            const steps = new Map(planNativeComposeActivationSteps(receipt.content.steps).map(step => [step.id, step]));
                             const previous = previousPhase ? steps.get(previousPhase) : undefined;
                             if (previous) steps.set(previous.id, { ...previous, state: 'succeeded' });
                             steps.set(id, { id, label: nativeComposeActivationPhases[id], state });
@@ -1829,8 +1834,16 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         } finally { await settleCleanup('Route switch docker dispose', () => docker.dispose()); }
                     };
                     const project = await activate().then(async project => {
-                        if (currentPhase) writePhase(currentPhase,
-                            settleNativeComposeActivationPhaseState(currentPhase, project.health));
+                        if (currentPhase || (onPhase && receipt.content.steps.some(step => step.state === 'pending'))) {
+                            phaseWrites = phaseWrites.then(async () => {
+                                await publishContent({
+                                    ...receipt.content,
+                                    steps: settleNativeComposeActivationSteps(receipt.content.steps, currentPhase, project.health),
+                                });
+                            }).catch(error => {
+                                logger.warnLocalFile('[Deployment] Native phase publication failed', { code: codeOf(error) });
+                            });
+                        }
                         await phaseWrites;
                         return project;
                     }, async (error: unknown) => {

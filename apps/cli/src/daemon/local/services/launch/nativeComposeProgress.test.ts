@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createNativeComposeProgressOutput, settleNativeComposeActivationPhaseState } from './nativeComposeProgress';
+import {
+    createNativeComposeProgressOutput,
+    planNativeComposeActivationSteps,
+    settleNativeComposeActivationPhaseState,
+    settleNativeComposeActivationSteps,
+} from './nativeComposeProgress';
 
 function capture() {
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
@@ -80,5 +85,41 @@ describe('native Compose resource progress', () => {
         expect(settleNativeComposeActivationPhaseState('health', 'healthy')).toBe('succeeded');
         expect(settleNativeComposeActivationPhaseState('start', 'unverified')).toBe('succeeded');
         expect(settleNativeComposeActivationPhaseState('start', 'healthy')).toBe('succeeded');
+    });
+
+    it('publishes all planned Compose steps with upcoming phases pending from deploy start (R4-4)', () => {
+        expect(planNativeComposeActivationSteps([], 'pull', 'running')).toEqual([
+            { id: 'pull', label: 'Acquire images', state: 'running' },
+            { id: 'create', label: 'Create containers', state: 'pending' },
+            { id: 'start', label: 'Start containers', state: 'pending' },
+            { id: 'health', label: 'Check health', state: 'pending' },
+        ]);
+
+        const withPrior = [{ id: 'backup', label: 'Back up data', state: 'succeeded' as const }];
+        const afterCreate = planNativeComposeActivationSteps(
+            planNativeComposeActivationSteps(withPrior, 'pull', 'succeeded'),
+            'create',
+            'running',
+        );
+        expect(afterCreate).toEqual([
+            { id: 'backup', label: 'Back up data', state: 'succeeded' },
+            { id: 'pull', label: 'Acquire images', state: 'succeeded' },
+            { id: 'create', label: 'Create containers', state: 'running' },
+            { id: 'start', label: 'Start containers', state: 'pending' },
+            { id: 'health', label: 'Check health', state: 'pending' },
+        ]);
+
+        // Settling after Start when Compose emits no healthcheck events settles health as skipped (unverified) or succeeded (healthy).
+        const atStart = planNativeComposeActivationSteps(afterCreate, 'start', 'running');
+        expect(settleNativeComposeActivationSteps(atStart, 'start', 'unverified')).toEqual([
+            { id: 'backup', label: 'Back up data', state: 'succeeded' },
+            { id: 'pull', label: 'Acquire images', state: 'succeeded' },
+            { id: 'create', label: 'Create containers', state: 'running' },
+            { id: 'start', label: 'Start containers', state: 'succeeded' },
+            { id: 'health', label: 'Check health', state: 'skipped' },
+        ]);
+        expect(settleNativeComposeActivationSteps(atStart, 'start', 'healthy').at(-1)).toEqual({
+            id: 'health', label: 'Check health', state: 'succeeded',
+        });
     });
 });

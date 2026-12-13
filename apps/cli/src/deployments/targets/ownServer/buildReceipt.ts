@@ -4,7 +4,7 @@ import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../..
 import { configuration } from '@/configuration';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { nativeComposeActivationPhases } from '@/daemon/local/services/launch/nativeComposeProgress';
+import { nativeComposeActivationPhases, planNativeComposeActivationSteps } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeNativeComposePlatform, resolveNativeComposeImageDistributionRegistry } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
@@ -246,10 +246,10 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         keys: described.keys, settleNative: project.settleNative,
                     }, async context => {
                         if (!described.buildServices.length) {
-                            await publishRunningContent({ ...initial.content, steps: [
-                                ...initial.content.steps.filter(step => step.id !== 'pull'),
-                                { id: 'pull', label: nativeComposeActivationPhases.pull, state: 'running' },
-                            ] });
+                            await publishRunningContent({
+                                ...initial.content,
+                                steps: planNativeComposeActivationSteps(initial.content.steps, 'pull', 'running'),
+                            });
                             sourceOutput.appendRedacted('stderr', Buffer.from(`${nativeComposeActivationPhases.pull}\n`));
                         }
                         const { images, railpackBuilds } = await project.prepareImages({ servicePlatforms,

@@ -11,6 +11,9 @@ export const nativeComposeActivationPhases = {
     health: 'Check health',
 } as const;
 export type NativeComposeActivationPhase = keyof typeof nativeComposeActivationPhases;
+export const nativeComposeActivationPhaseOrder = Object.keys(nativeComposeActivationPhases) as NativeComposeActivationPhase[];
+export type NativeComposeActivationStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled' | 'outcome_unknown';
+export type NativeComposeActivationStep = { id: string; label: string; state: NativeComposeActivationStepState };
 export type NativeComposeActivationProgress = (phase: NativeComposeActivationPhase) => void;
 
 /** A missing healthcheck settles Check health as not applicable (skipped), never failed or unknown. */
@@ -19,6 +22,53 @@ export function settleNativeComposeActivationPhaseState(
     health: 'healthy' | 'unverified',
 ): 'succeeded' | 'skipped' {
     return phase === 'health' && health === 'unverified' ? 'skipped' : 'succeeded';
+}
+
+/**
+ * Build the full planned Compose step rail so UIs render upcoming phases as `pending`
+ * from deploy start instead of growing the strip one step at a time.
+ */
+export function planNativeComposeActivationSteps<T extends { id: string; label: string; state: string }>(
+    existing: readonly T[],
+    activePhase?: NativeComposeActivationPhase,
+    activeState: NativeComposeActivationStepState = 'running',
+): Array<T | NativeComposeActivationStep> {
+    const planned = new Map<string, T | NativeComposeActivationStep>(existing.map(step => [step.id, step]));
+    for (const phase of nativeComposeActivationPhaseOrder) {
+        if (phase === activePhase) {
+            planned.set(phase, { id: phase, label: nativeComposeActivationPhases[phase], state: activeState });
+        } else if (!planned.has(phase)) {
+            planned.set(phase, { id: phase, label: nativeComposeActivationPhases[phase], state: 'pending' });
+        }
+    }
+    return [...planned.values()];
+}
+
+/** Settle the active Compose phase and any remaining pending planned phases once activation completes. */
+export function settleNativeComposeActivationSteps<T extends { id: string; label: string; state: string }>(
+    existing: readonly T[],
+    activePhase: NativeComposeActivationPhase | undefined,
+    health: 'healthy' | 'unverified',
+): Array<T | NativeComposeActivationStep> {
+    const planned = new Map<string, T | NativeComposeActivationStep>(existing.map(step => [step.id, step]));
+    if (activePhase) {
+        planned.set(activePhase, {
+            id: activePhase,
+            label: nativeComposeActivationPhases[activePhase],
+            state: settleNativeComposeActivationPhaseState(activePhase, health),
+        });
+    }
+    for (const phase of nativeComposeActivationPhaseOrder) {
+        const current = planned.get(phase);
+        if (current?.state === 'pending') {
+            planned.set(phase, {
+                id: phase,
+                label: nativeComposeActivationPhases[phase],
+                state: settleNativeComposeActivationPhaseState(phase, health),
+            });
+        }
+    }
+    return [...planned.values()];
 }
 
 const containerPhases = new Map<string, NativeComposeActivationPhase>([
