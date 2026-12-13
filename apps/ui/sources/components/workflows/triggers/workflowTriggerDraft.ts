@@ -338,6 +338,18 @@ export type WorkflowTriggerSaveResult =
     | Readonly<{ kind: 'stale'; set: WorkflowTriggerSetV1 | null }>
     | Readonly<{ kind: 'failed'; set: WorkflowTriggerSetV1 | null; remaining: WorkflowTriggerDraft; error: unknown }>;
 
+function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft) {
+    return {
+        ...(context.project === undefined ? {} : { project: context.project }),
+        ...(context.inputs === undefined ? {} : { inputs: { ...context.inputs } }),
+        ...(context.roleOverrides === undefined ? {} : { roleOverrides: [...context.roleOverrides] }),
+        ...(context.visibleTeamId === undefined ? {} : { visibleTeamId: context.visibleTeamId }),
+        ...(context.priority === undefined ? {} : { priority: context.priority }),
+        ...(context.maxActiveRuns === undefined ? {} : { maxActiveRuns: context.maxActiveRuns }),
+        ...(context.postSummaryToSource === undefined ? {} : { postSummaryToSource: context.postSummaryToSource }),
+    };
+}
+
 /**
  * Writes the delta, one Action at a time: removals, then changes, then additions. Each write
  * carries the set revision the previous one returned. The first Account trigger defaults to the
@@ -395,6 +407,8 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
         for (const [triggerId, update] of Object.entries(params.draft.updates)) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
             const savedTriggerId = AutomationTriggerIdSchema.parse(triggerId);
+            // An occurrence can arrive as soon as the switch commits. Keep its edited inputs in that write.
+            const armingContext = update.enabled === true && remaining.context?.inputs !== undefined ? remaining.context : undefined;
             let receipt: WorkflowTriggerWriteResult | undefined;
             if (set !== null && (update.trigger !== undefined || update.enabled !== undefined)) {
                 receipt = await params.writer.update({
@@ -402,6 +416,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                     triggerId: savedTriggerId,
                     expectedRevision: set.revision,
                     patch: {
+                        ...(armingContext === undefined ? {} : triggerSetContextPatch(armingContext)),
                         ...(update.trigger === undefined ? {} : { trigger: update.trigger }),
                         ...(update.enabled === undefined ? {} : { enabled: update.enabled }),
                     },
@@ -412,24 +427,21 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             remaining = { ...remaining, updates };
             const refusal = receipt ? readWorkflowTriggerWebhookRefusal(receipt) : null;
             params.onAcknowledged?.({ kind: 'update', triggerId: savedTriggerId, ...update }, undefined, set, refusal ? undefined : receipt?.postWriteFailure);
+            if (receipt && armingContext !== undefined) {
+                const { context: _applied, ...rest } = remaining;
+                remaining = rest;
+                params.onAcknowledged?.({ kind: 'setContext', context: armingContext }, undefined, set);
+            }
             if (refusal) throw refusal;
         }
         // The set's own context, for every trigger at once (no trigger id).
-        const context = params.draft.context;
+        const context = remaining.context;
         if (context !== undefined && set !== null) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
             const receipt = await params.writer.update({
                 automationId: set.automationId,
                 expectedRevision: set.revision,
-                patch: {
-                    ...(context.project === undefined ? {} : { project: context.project }),
-                    ...(context.inputs === undefined ? {} : { inputs: { ...context.inputs } }),
-                    ...(context.roleOverrides === undefined ? {} : { roleOverrides: [...context.roleOverrides] }),
-                    ...(context.visibleTeamId === undefined ? {} : { visibleTeamId: context.visibleTeamId }),
-                    ...(context.priority === undefined ? {} : { priority: context.priority }),
-                    ...(context.maxActiveRuns === undefined ? {} : { maxActiveRuns: context.maxActiveRuns }),
-                    ...(context.postSummaryToSource === undefined ? {} : { postSummaryToSource: context.postSummaryToSource }),
-                },
+                patch: triggerSetContextPatch(context),
             });
             set = receipt.set;
             const { context: _applied, ...rest } = remaining;

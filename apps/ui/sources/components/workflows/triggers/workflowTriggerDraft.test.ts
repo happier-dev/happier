@@ -220,6 +220,22 @@ describe('workflow trigger draft', () => {
         expect(calls).toEqual([['add', { workflow: 'wf-1', project: PROJECT, trigger: { ...schedule('0 7 * * *'), enabled: true } }]]);
     });
 
+    it('saves edited constants in the same update that arms a retained trigger', async () => {
+        const workflow = '11111111-1111-4111-8111-111111111111';
+        const set = triggerSet(7, [savedTrigger('nightly', '0 2 * * *', false)]);
+        const inputs = { configuration: { serviceName: 'api' }, diagnosis: { kind: 'role', roleId: 'regression-investigator' } };
+        const withInputs = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'setContext', context: { inputs } });
+        const draft = editWorkflowTriggerDraft(withInputs, { kind: 'update', triggerId: nightlyId, enabled: true });
+        const { writer, calls } = recordingWriter();
+
+        const result = await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set, draft,
+            writer: { ...writer, update: async request => writer.update(WorkflowTriggerUpdateRequestV1Schema.parse(request)) } });
+
+        expect(result.kind).toBe('saved');
+        expect(calls).toEqual([['update', { automationId: 'set-1', triggerId: nightlyId, expectedRevision: 7,
+            patch: { enabled: true, inputs } }]]);
+    });
+
     it.each([
         { explicitPlacement: false, context: {} },
         { explicitPlacement: true, context: { project: PROJECT } },

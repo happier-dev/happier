@@ -2265,6 +2265,51 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.automationCreates[0]).toMatchObject({ assignments: [{ machineId: 'machine-a', enabled: true }] });
     });
 
+    it('keeps a deployment regression Event unarmed until its authored inputs are supplied', async () => {
+        const { TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } = await import('@happier-dev/database-protocol');
+        const { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+        const payloadSchema: PluginJsonSchemaV2 = { type: 'object', properties: { deploymentId: { type: 'string' } } };
+        const definition = createWorkflowDefinitionFixture({
+            inputs: [
+                { name: 'configuration', valueType: 'json', required: true },
+                { name: 'diagnosis', valueType: 'json', required: true },
+            ],
+            blocks: [{ kind: 'action', id: 'schedule-input', actionId: TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1, input: {} }],
+        });
+        const boundary = await serveMountedDraftActionHome(definition, false, undefined, undefined, 'plain', [{ event, payloadSchema }]);
+        const trigger = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
+            eventRef: event, sourceInstanceId: 'production', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Deployment succeeded',
+            filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'machine-a', pluginId: event.pluginId, materializationId: 'materialization',
+            } } });
+        const project = { machineId: 'machine-a', directory: '/repo' };
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the editor Account');
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Cedar release regression', definition, project,
+            triggers: { rows: [{ identity: { clientId: 'deployment' }, trigger, enabled: true, payloadSchema }], project, inputs: {} },
+        }, lifetime);
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
+
+        expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.validationIssues).toEqual([]);
+        let result: unknown;
+        const save = async () => act(async () => { result = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {}); });
+        await save();
+        expect(result).toMatchObject({ status: 'refused', reason: 'missing_required_input' });
+        expect(boundary.automationCreates).toHaveLength(0);
+
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing trigger editor');
+        const inputs = { configuration: { environmentId: 'cedar-production' }, diagnosis: { kind: 'approved-agent' } };
+        await act(async () => section.props.onChangeDraft({ ...section.props.draft, context: { inputs } }));
+        await save();
+        expect(result).toMatchObject({ status: 'applied' });
+        expect(boundary.automationCreates).toEqual([expect.objectContaining({
+            executionRecipe: expect.objectContaining({ workflow: { t: 'plain', v: expect.objectContaining({ inputs }) } }),
+        })]);
+    });
+
     it('binds the selected PR lifecycle event in the editable starter without losing authored review inputs', async () => {
         const definition = createPullRequestReviewWorkflowV1();
         const event = { pluginId: 'com.acme.forge', localId: 'pr-lifecycle' };

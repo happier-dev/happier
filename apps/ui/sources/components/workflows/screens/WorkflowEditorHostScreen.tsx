@@ -1,5 +1,6 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
+import { TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 // Load the canonical read projection before a cold editor publishes a delete acknowledgement.
@@ -63,6 +64,7 @@ import {
 import {
     buildWorkflowDefinitionCandidate,
     buildWorkflowEditorDraftFromDefinition,
+    projectWorkflowRunInputFields,
     validateWorkflowEditorDraft,
     type WorkflowDraftValidation,
 } from '@/sync/domains/workflows/workflowAuthoring';
@@ -95,7 +97,8 @@ import {
 } from '../run/workflowRunAsTargets';
 import { useWorkflowDetachedRunSupport } from '../run/useWorkflowDetachedRunSupport';
 import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
-import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence, type WorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
@@ -1568,6 +1571,20 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (definitionChanged && (!validation.valid || validation.normalizedDefinition === undefined)) {
                     setSaveFailure(t('workflows.save.failedBody'));
                     return { status: 'refused', reason: 'invalid_workflow' };
+                }
+                const triggerDraft = preparedDraft ?? triggers.draft;
+                const authoredDefinition = definitionChanged ? validation.normalizedDefinition : persisted?.definition;
+                if (!copying && authoredDefinition && projectWorkflowTriggerRows(triggers.set, triggerDraft).some(row =>
+                    row.enabled && row.trigger.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(row.trigger))
+                    && walkWorkflowBlocks(authoredDefinition.blocks).some(block =>
+                        block.kind === 'action' && block.actionId === TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1)) {
+                    const values = triggerDraft.context?.inputs ?? triggers.set?.context?.inputs ?? {};
+                    const issue = projectWorkflowRunInputFields({ inputs: authoredDefinition.inputs, values })
+                        .find(field => field.blocking);
+                    if (issue?.errorCode) {
+                        setSaveFailure(formatWorkflowIssueText({ code: issue.errorCode, path: `/input/${issue.definition.name}` }));
+                        return { status: 'refused', reason: issue.errorCode };
+                    }
                 }
                 if (definitionChanged && validation.normalizedDefinition !== undefined) {
                     const createIntent = copying ? 'copy' : 'save';

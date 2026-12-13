@@ -68,11 +68,13 @@ reasons, change the window if needed, and run the comparison again. You can
 open the same views from the deployment rail's **Insights**.
 
 For deployments, **Compare each deploy with the one before** opens a Workflow
-draft for the selected Environment. Choose the service, measure, observation
-window and regression threshold. Save and arm the Workflow to compare retained
-measurements after successful deploys. It can start the diagnosis Session you
-configured when the comparison finds a regression. If a release or its
-measurements cannot be established, the comparison is **Inconclusive**.
+draft for the selected Environment. In the trigger inputs, set the service,
+measure, observation window and regression threshold in **Configuration**.
+Choose the Agent or Role in **Diagnosis**. Supply both inputs before enabling
+the deployment trigger and saving. The Workflow compares retained measurements
+after successful deploys and can start the diagnosis Session when it finds a
+regression. If the Workflow cannot establish a release or its measurements,
+the comparison is **Inconclusive**.
 Check the selected service, reported version and retained window before
 relying on a comparison.
 
