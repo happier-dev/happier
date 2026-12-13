@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { reportP03HomeJourney, p03WorkflowStoragePath } from '../../src/testkit/p03HomeJourneyCapture';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
-import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -56,7 +56,7 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
   let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   let owner: Awaited<ReturnType<FinJourneyFixture['createAccount']>>;
   let machine: Awaited<ReturnType<FinJourneyFixture['enrollDaemon']>>;
-  let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
+  let ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>> | undefined;
   let recordingPath: string;
   let auditPath: string;
   let recording: Awaited<ReturnType<typeof readMuseLoginRecording>>;
@@ -265,7 +265,7 @@ else {
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: review baseline']);
     await writeFile(join(machine.workspaceDir, 'README.md'), 'Review fixture with a change\n');
-    ui = await connectUiPersonActionClient({ serverUrl: fixture!.actionServerApiUrl, accountSecret: owner.auth.accountSigningSeed });
+    ui = await connectUiSignedInActionClient({ serverUrl: fixture!.actionServerApiUrl, accountSecret: owner.auth.accountSigningSeed });
     const sourceSession = await createSourceSession();
     sourceSessionId = sourceSession.sessionId;
     sourceSessionDataKey = sourceSession.dataKey;
