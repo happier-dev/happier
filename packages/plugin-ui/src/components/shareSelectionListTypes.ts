@@ -314,6 +314,8 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     id: string;
     /** Uppercase tracking label; renders as a section header. */
     title?: string;
+    /** What the section holds, in quieter ink on the heading's own line ("Presets  How a session starts"). */
+    description?: string;
     /** Quiet scope or context at the trailing edge of the section header. */
     rightAccessory?: SelectionListLazyVisual;
     /** Optional integer rendered as ` · {count}` after the section title. */
@@ -386,6 +388,8 @@ export type SelectionListDynamicSectionResolveResult<TInvocation = unknown, TCon
 export type SelectionListDynamicSection<TInvocation = unknown, TContext = unknown> = Readonly<{
     id: string;
     title?: string;
+    /** What the section holds, on the heading's line; see the static section's `description`. */
+    description?: string;
     rightAccessory?: SelectionListLazyVisual;
     /**
      * Optional explicit identity key for the resolver. When present, the

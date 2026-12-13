@@ -9250,6 +9250,30 @@ const enDeps = {
 };
 
 const enNewSession = {
+  startAs: {
+    agent: 'Agent',
+    model: 'Model',
+    permission: 'Permission',
+    machine: 'Machine',
+    folder: 'Folder',
+    presetsTitle: 'Presets',
+    presetsDescription: 'How a session starts: agent, place and rules',
+    rolesTitle: 'Roles',
+    rolesDescription: 'What an agent is there to do',
+    crewsTitle: 'Crews',
+    crewsDescription: 'A lead and the agents it works with',
+    search: 'Search presets, roles and crews',
+    recent: 'Recent',
+    noMatches: 'No matches',
+    fromComposer: 'From your composer',
+    sets: 'Sets',
+    instructions: 'Instructions',
+    editAll: 'Edit presets, crews and roles',
+    default: 'Default',
+    showDetails: ({ title }: { title: string }) => `Details for ${title}`,
+    use: ({ title }: { title: string }) => `Use ${title}`,
+    edit: ({ title }: { title: string }) => `Edit ${title}`,
+  },
   kiloCloud: {
     inCloud: "In Kilo Cloud",
     repository: "GitHub repository",

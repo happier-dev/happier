@@ -48,6 +48,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     count?: number;
     /** The title is a path or identifier, set in the mono role. */
     monoTitle?: boolean;
+    /** What the section holds, finishing the heading's thought on its own line in quieter ink. */
+    description?: string;
     /** Optional section-owned action rendered at the trailing edge. */
     rightAccessory?: React.ReactNode;
     /** The section's one quiet destination, drawn as a text link at the trailing edge. */
@@ -125,6 +127,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     sectionLabel: {
         ...Typography.variant('body', 'medium'),
     },
+    sectionDescription: {
+        ...Typography.variant('body'),
+    },
     // Paths are mono (DESIGN.md), one step quieter than the proportional label.
     monoLabel: {
         ...Typography.mono(),
@@ -154,6 +159,18 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     markReserve: {
         width: ICON_SIZE.sm + SELECTION_LIST_SELECTED_MARK_GAP_PX,
+    },
+    // The heading's second half: the title's type, one ink step quieter, the gap a word space would leave.
+    descriptionFill: {
+        flexGrow: 1,
+        flexBasis: 0,
+    },
+    description: {
+        flexShrink: 1,
+        minWidth: 0,
+        marginLeft: theme.space.s8,
+        color: theme.colors.text.tertiary,
+        ...Typography.variant('meta'),
     },
     count: {
         color: theme.colors.text.tertiary,
@@ -220,10 +237,13 @@ export function SelectionListSectionHeader(
         >
             <Text
                 {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
-                style={[styles.label, trailing ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
+                style={[styles.label, trailing || props.description ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
             >{title}</Text>
             {typeof props.count === 'number' ? (
                 <Text style={[styles.count, Typography.tabular()]}>{String(props.count)}</Text>
+            ) : null}
+            {props.description ? (
+                <Text numberOfLines={1} style={[styles.description, trailing ? null : styles.descriptionFill, presentation === 'section' ? styles.sectionDescription : null]}>{props.description}</Text>
             ) : null}
             {trailing ? action : null}
             {trailing ? <View style={styles.trailingGap} /> : null}

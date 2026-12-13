@@ -327,6 +327,7 @@ function renderSelectionListSectionElement(
         <SelectionListSectionHeader
             testID={measureMode ? undefined : headerTestId}
             title={sectionPlan.title}
+            description={sectionPlan.description}
             rightAccessory={renderSelectionListAccessory(sectionPlan.rightAccessory)}
             count={sectionPlan.count}
             action={measureMode ? undefined : sectionPlan.action}
@@ -472,6 +473,7 @@ function renderSelectionListSectionElement(
     const sectionForRender: SelectionListSection = {
         id: sectionPlan.id,
         title: sectionPlan.title,
+        description: sectionPlan.description,
         rightAccessory: sectionPlan.rightAccessory,
         count: sectionPlan.count,
         action: sectionPlan.action,

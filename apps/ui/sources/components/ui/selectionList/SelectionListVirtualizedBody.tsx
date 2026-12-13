@@ -138,6 +138,7 @@ export type SelectionListBodyVirtualizedItem =
           /** A section is drawn before this one (its header may open with the list's rule). */
           followsSection: boolean;
           title?: string;
+          description?: string;
           rightAccessory?: SelectionListLazyVisual;
           count?: number;
           action?: SelectionListSectionAction;
@@ -227,6 +228,7 @@ export function flattenRenderPlanForVirtualizedList(
             sectionId: sectionPlan.id,
             followsSection: rows.length > 0,
             title: sectionPlan.title,
+            description: sectionPlan.description,
             rightAccessory: sectionPlan.rightAccessory,
             count: sectionPlan.count,
             action: sectionPlan.action,
@@ -573,6 +575,7 @@ function renderVirtualizedListRow(
                 <SelectionListSectionHeader
                     testID={measureMode ? undefined : headerTestId}
                     title={item.title}
+                    description={item.description}
                     rightAccessory={renderSelectionListAccessory(item.rightAccessory)}
                     count={item.count}
                     action={measureMode ? undefined : item.action}

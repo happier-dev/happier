@@ -1,0 +1,193 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { describe, expect, it, vi } from 'vitest';
+
+import { renderScreen } from '@/dev/testkit';
+
+import { StartAsPicker, type StartAsPickerProps } from './StartAsPicker';
+import type { StartAsRow, StartAsSection } from './startAsPickerTypes';
+
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } =
+    await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock();
+});
+
+function row(
+  kind: StartAsRow['kind'],
+  id: string,
+  title: string,
+  extra: Partial<StartAsRow> = {},
+): StartAsRow {
+  return {
+    kind,
+    id,
+    title,
+    summary: `${title} summary`,
+    mark: null,
+    details: { sections: [] },
+    ...extra,
+  };
+}
+
+const code = row('preset', 'code', 'Code', { tag: 'Default' });
+const work = row('preset', 'work', 'Work');
+const reviewer = row('role', 'reviewer', 'Reviewer', {
+  summary: 'Reviews a change for bugs',
+});
+const releaseCrew = row('crew', 'release', 'Release crew', {
+  searchText: 'Orchestrator Planner Builder',
+});
+const designQa = row('crew', 'design-qa', 'Design QA', {
+  unavailable: { reason: 'Not shared with you anymore' },
+});
+
+function sections(crews: StartAsSection['source']): StartAsSection[] {
+  return [
+    {
+      id: 'presets',
+      title: 'Presets',
+      description: 'How a session starts',
+      source: { status: 'ready', rows: [code, work] },
+    },
+    {
+      id: 'roles',
+      title: 'Roles',
+      source: { status: 'ready', rows: [reviewer] },
+    },
+    { id: 'crews', title: 'Crews', source: crews },
+  ];
+}
+
+function props(
+  overrides: Partial<StartAsPickerProps> = {},
+): StartAsPickerProps {
+  return {
+    sections: sections({ status: 'ready', rows: [releaseCrew, designQa] }),
+    recent: [
+      { kind: 'preset', id: 'code' },
+      { kind: 'crew', id: 'release' },
+    ],
+    selected: { kind: 'preset', id: 'code' },
+    composerFacts: [{ id: 'machine', label: 'Machine', value: 'leeroy-mbp' }],
+    onChoose: vi.fn(),
+    onEditAll: vi.fn(),
+    maxHeight: 640,
+    onRequestClose: vi.fn(),
+    ...overrides,
+  };
+}
+
+function pressRow(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+  testID: string,
+) {
+  const node = screen.tree.findAll(
+    (candidate) =>
+      candidate.props?.testID === testID &&
+      typeof candidate.props.onPress === 'function',
+  )[0];
+  if (!node) throw new Error(`no pressable ${testID}`);
+  return act(async () => node.props.onPress());
+}
+
+function sectionRowIds(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+): string[] {
+  const ids = screen.tree
+    .findAll(
+      (node) =>
+        typeof node.props?.testID === 'string' &&
+        /^start-as-row:[a-z]+:[a-z-]+$/.test(node.props.testID),
+    )
+    .map((node) => node.props.testID as string);
+  return [...new Set(ids)];
+}
+
+// One list of what a new session starts as: Recent first, then each owner's rows, with the chosen row's details.
+describe('StartAsPicker', () => {
+  it('lifts recent choices out of their own sections and chooses a row once', async () => {
+    const p = props();
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    const text = screen.getTextContent();
+    expect(text).toContain('Presets How a session starts');
+    // Code and Release crew lead under Recent and are not listed a second time in Presets or Crews.
+    expect(sectionRowIds(screen)).toEqual([
+      'start-as-row:preset:code',
+      'start-as-row:crew:release',
+      'start-as-row:preset:work',
+      'start-as-row:role:reviewer',
+      'start-as-row:crew:design-qa',
+    ]);
+
+    await pressRow(screen, 'start-as-row:role:reviewer');
+    expect(p.onChoose).toHaveBeenCalledWith(reviewer);
+    expect(p.onRequestClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('never chooses a row that says why it is unavailable', async () => {
+    const p = props();
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    expect(screen.getTextContent()).toContain('Not shared with you anymore');
+    const node = screen.tree.findAll(
+      (candidate) =>
+        candidate.props?.testID === 'start-as-row:crew:design-qa' &&
+        typeof candidate.props.onPress === 'function',
+    )[0];
+    if (node && node.props.disabled !== true)
+      await act(async () => node.props.onPress());
+    expect(p.onChoose).not.toHaveBeenCalled();
+  });
+
+  it('keeps the other sources usable while one fails, and its Retry asks that source again', async () => {
+    const retry = vi.fn();
+    const screen = await renderScreen(
+      <StartAsPicker
+        {...props({
+          sections: sections({
+            status: 'failed',
+            message: 'Crews couldn’t load.',
+            retry,
+          }),
+          recent: [],
+        })}
+      />,
+    );
+    // The failing section resolves after the list's dynamic-section debounce.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    const text = screen.getTextContent();
+    expect(text).toContain('Crews couldn’t load.');
+    expect(text).toContain('Work');
+    expect(text).toContain('Reviewer');
+    const retryLink =
+      screen.tree.findAll(
+        (node) =>
+          typeof node.props?.onPress === 'function' &&
+          JSON.stringify(node.props.accessibilityLabel ?? '').includes('Retry'),
+      )[0] ??
+      screen.tree.findAll(
+        (node) =>
+          typeof node.props?.onPress === 'function' &&
+          typeof node.props?.testID === 'string' &&
+          node.props.testID.includes('retry'),
+      )[0];
+    expect(retryLink).toBeDefined();
+    await act(async () => retryLink!.props.onPress());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('on a phone sheet opens a row’s details as a step and uses it from there', async () => {
+    const p = props({ presentation: 'sheet' });
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    await pressRow(screen, 'start-as-row:crew:release:details');
+    expect(screen.findByTestId('start-as-details:crew:release')).not.toBeNull();
+    expect(p.onChoose).not.toHaveBeenCalled();
+    await pressRow(screen, 'start-as-details.use');
+    expect(p.onChoose).toHaveBeenCalledWith(releaseCrew);
+  });
+});

@@ -201,6 +201,7 @@ export function SelectionListVirtualizedSection(
             <SelectionListSectionHeader
                 testID={measureMode ? undefined : headerTestId}
                 title={props.section.title}
+                description={props.section.description}
                 rightAccessory={renderSelectionListAccessory(props.section.rightAccessory)}
                 count={props.section.count}
                 action={measureMode ? undefined : props.section.action}

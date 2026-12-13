@@ -42,6 +42,7 @@ export function sectionReservesLeadingSlot(options: ReadonlyArray<SelectionListO
 export type SectionRenderPlan = Readonly<{
     id: string;
     title?: string;
+    description?: string;
     rightAccessory?: SelectionListLazyVisual;
     count?: number;
     action?: SelectionListSectionAction;
@@ -219,6 +220,7 @@ export function synthesizeSelectionListRenderPlan(
             plan.push({
                 id: filtered.id,
                 title: filtered.title,
+                description: filtered.description,
                 rightAccessory: filtered.rightAccessory,
                 count: filtered.count,
                 action: filtered.action,
@@ -241,6 +243,7 @@ export function synthesizeSelectionListRenderPlan(
         const baseEntry = {
             id: descriptor.id,
             title: descriptor.title,
+            description: descriptor.description,
             rightAccessory: descriptor.rightAccessory,
             virtualization: descriptor.virtualization,
         } as const;
