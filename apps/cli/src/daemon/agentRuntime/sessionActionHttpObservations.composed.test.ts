@@ -6,6 +6,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -903,28 +907,45 @@ it('lists internal Tasks through the Session agent Account provider', async () =
   } finally { await f.close(); }
 });
 
-it('lists Fleet Activity through the Session requester Account and refuses another Home', async () => {
-  const f = await fixture();
+it('reads Activity under a Session requester distinct from the installed Account', async () => {
+  const requester = storage.otherAccount;
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId });
+  const receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id });
+  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, app => {
+    app.register(async artifactsApp => {
+      artifactsApp.addHook('preHandler', artifactsApp.authenticate);
+      artifactsApp.addHook('preHandler', async request => { expect(request.userId).toBe(requester.id); });
+      const artifacts = registerPlainArtifactRoutes(artifactsApp, requester.id);
+      const detail = createDeploymentReceiptDetailV1();
+      artifacts.seed(receipt.contentArtifactId!,
+        encodePlainArtifactStoredContent({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Private receipt' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }));
+    });
+  }, { requesterAccountId: requester.id });
   f.app.get('/v1/account/encryption', { preHandler: f.app.authenticate }, async () => ({ mode: 'plain', updatedAt: 1 }));
   f.setActionsSettings(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
     'machines.activity.list': ['agent'],
   } }));
   const refusedRoot = projectExternalActionHttpError('target_unavailable', 'signed-observation');
   f.failAuthorization(409, undefined, refusedRoot.payload);
-  const environment = createDeploymentEnvironmentHeaderV1({ serverId });
-  const receipt = createDeploymentReceiptHeaderV1({ environmentId: environment.id, contentArtifactId: null });
-  f.app.get('/v1/deployments/environments', { preHandler: f.app.authenticate }, async () =>
-    ({ ok: true, items: [environment], nextCursor: null }));
-  f.app.get(`/v1/deployments/environments/${environment.id}/deployments`, { preHandler: f.app.authenticate }, async () =>
-    ({ ok: true, items: [receipt], nextCursor: null }));
+  f.app.get('/v1/deployments/environments', { preHandler: f.app.authenticate }, async request => {
+    expect(request.userId).toBe(requester.id);
+    return { ok: true, items: [environment], nextCursor: null };
+  });
+  f.app.post(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, { preHandler: f.app.authenticate }, async request => {
+    expect(request.userId).toBe(requester.id);
+    expect(DeploymentReceiptReadBatchInputV1Schema.parse(request.body).environmentIds).toEqual([environment.id]);
+    return { ok: true, results: [{ environmentId: environment.id, items: [receipt], nextCursor: null }] };
+  });
   const caller = { sessionId, isCurrent: async () => true };
   try {
     const outcome = await f.execute(f.operation('machines.activity.list', { serverId, kind: 'receipt', limit: 1 }), caller);
     expect(outcome, JSON.stringify({ outcome, observations: f.observations })).toMatchObject({
-      ok: true, result: { items: [{ kind: 'receipt', receipt: { id: receipt.id } }], coverage: 'complete' },
+      ok: true, result: { items: [{ kind: 'receipt', receipt: { id: receipt.id, machineIds: ['machine-a'] } }], coverage: 'complete' },
     });
     expect(f.observations.filter(row => row.path.startsWith('/v1/deployments/'))).toMatchObject([
-      { status: 200, signed: false, bearer: true }, { status: 200, signed: false, bearer: true },
+      { status: 200, signed: false, bearer: true },
+      { path: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, status: 200, signed: false, bearer: true },
     ]);
     const foreign = await f.execute(f.operation('machines.activity.list', { serverId: 'other-home', kind: 'receipt', limit: 1 }), caller);
     expect(foreign).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });

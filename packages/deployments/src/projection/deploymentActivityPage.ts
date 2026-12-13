@@ -20,10 +20,10 @@ export type DeploymentActivityReadOwnersV1 = Readonly<{
     listEnvironments(cursor?: string): Promise<EnvironmentPage>;
     listReceipts(environmentId: string, cursor?: string,
         filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>): Promise<Page<Receipt>>;
-    listReceiptHeadersBatch?(environmentIds: readonly string[],
+    listReceiptHeadersBatch(environmentIds: readonly string[],
         filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>
             & Readonly<{ limitPerEnvironment?: number }>): Promise<readonly ReceiptHeaderBatchItem[]>;
-    openReceipts?(receipts: readonly DeploymentReceiptHeaderV1[]): Promise<Readonly<{
+    openReceipts(receipts: readonly DeploymentReceiptHeaderV1[]): Promise<Readonly<{
         items: readonly Receipt[];
         coverage?: 'complete' | 'partial';
     }>>;
@@ -72,57 +72,52 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     signal?.throwIfAborted();
     const environmentReads = (async () => {
         try {
-        let cursor: string | undefined;
-        let hasCurrentDeploymentsSummary = query.environmentId === undefined;
-        const currentDeploymentsByEnv = new Map<string, DeploymentReceiptHeaderV1>();
-        do {
-            signal?.throwIfAborted();
-            // A failed discovery cannot claim an empty history: it propagates to the host read state.
-            const page = await owners.listEnvironments(cursor);
-            partial ||= page.coverage === 'partial';
-            if (page.currentDeployments === undefined) {
-                hasCurrentDeploymentsSummary = false;
-            }
-            for (const environment of page.items) {
-                if ((scope.projectSourceId === undefined || environment.projectSourceId === scope.projectSourceId)
-                    && (query.projectSourceId === undefined || environment.projectSourceId === query.projectSourceId)
-                    && (query.environmentId === undefined || environment.id === query.environmentId)) environments.set(environment.id, environment);
-            }
-            if (page.currentDeployments) {
-                for (const receipt of page.currentDeployments) {
-                    if (environments.has(receipt.environmentId)) {
-                        currentDeploymentsByEnv.set(receipt.environmentId, receipt);
+            let cursor: string | undefined;
+            const currentDeploymentsByEnv = new Map<string, DeploymentReceiptHeaderV1>();
+            do {
+                signal?.throwIfAborted();
+                // A failed discovery cannot claim an empty history: it propagates to the host read state.
+                const page = await owners.listEnvironments(cursor);
+                partial ||= page.coverage === 'partial';
+                for (const environment of page.items) {
+                    if ((scope.projectSourceId === undefined || environment.projectSourceId === scope.projectSourceId)
+                        && (query.projectSourceId === undefined || environment.projectSourceId === query.projectSourceId)
+                        && (query.environmentId === undefined || environment.id === query.environmentId)) environments.set(environment.id, environment);
+                }
+                if (page.currentDeployments) {
+                    for (const receipt of page.currentDeployments) {
+                        if (environments.has(receipt.environmentId)) {
+                            currentDeploymentsByEnv.set(receipt.environmentId, receipt);
+                        }
                     }
                 }
-            }
-            if (query.environmentId !== undefined && environments.has(query.environmentId)) break;
-            cursor = page.nextCursor ?? undefined;
-        } while (cursor);
-        if (environments.size === 0) return;
+                if (query.environmentId !== undefined && environments.has(query.environmentId)) break;
+                cursor = page.nextCursor ?? undefined;
+            } while (cursor);
+            if (environments.size === 0) return;
 
-        const consumeHeaderCandidates = async (candidates: DeploymentReceiptHeaderV1[]) => {
-            if (query.kind === 'operation' || candidates.length === 0) return;
-            candidates.sort((a, b) => b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-            if (owners.openReceipts) {
-                if (!query.machineId) {
-                    if (candidates.length > query.limit) more = true;
-                    const selected = candidates.slice(0, query.limit);
-                    signal?.throwIfAborted();
-                    const opened = await owners.openReceipts(selected);
-                    partial ||= opened.coverage === 'partial';
-                    for (const receipt of opened.items) {
-                        const environment = environments.get(receipt.environmentId);
-                        if (!environment) continue;
-                        items.push({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                            kind: 'receipt' as const, environment, receipt });
+            if (query.environmentId === undefined) {
+                const consumeHeaderCandidates = async (candidates: DeploymentReceiptHeaderV1[]) => {
+                    if (candidates.length === 0) return;
+                    candidates.sort((a, b) => b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+                    if (!query.machineId) {
+                        if (candidates.length > query.limit) more = true;
+                        signal?.throwIfAborted();
+                        const opened = await owners.openReceipts(candidates.slice(0, query.limit));
+                        partial ||= opened.coverage === 'partial';
+                        for (const receipt of opened.items) {
+                            const environment = environments.get(receipt.environmentId);
+                            if (!environment) continue;
+                            items.push({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
+                                kind: 'receipt', environment, receipt });
+                        }
+                        return;
                     }
-                } else {
                     const batchSize = Math.max(query.limit, 50);
                     let matched = 0;
                     for (let offset = 0; offset < candidates.length; offset += batchSize) {
                         signal?.throwIfAborted();
-                        const chunk = candidates.slice(offset, offset + batchSize);
-                        const opened = await owners.openReceipts(chunk);
+                        const opened = await owners.openReceipts(candidates.slice(offset, offset + batchSize));
                         partial ||= opened.coverage === 'partial';
                         for (const receipt of opened.items) {
                             const environment = environments.get(receipt.environmentId);
@@ -131,7 +126,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                             if (!receipt.machineIds.includes(query.machineId)) continue;
                             if (matched === query.limit) { more = true; break; }
                             items.push({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                                kind: 'receipt' as const, environment, receipt });
+                                kind: 'receipt', environment, receipt });
                             matched++;
                         }
                         if (matched === query.limit) {
@@ -139,185 +134,124 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                             break;
                         }
                     }
-                }
-                return;
-            }
-            // If openReceipts is not provided by the caller, restrict per-Environment reads to
-            // unique Environments that actually have matching receipt headers.
-            const seenEnvIds = new Set<string>();
-            const activeEnvs: DeploymentEnvironmentHeaderV1[] = [];
-            for (const receipt of candidates.slice(0, query.machineId ? candidates.length : query.limit)) {
-                if (seenEnvIds.has(receipt.environmentId)) continue;
-                const env = environments.get(receipt.environmentId);
-                if (!env) continue;
-                seenEnvIds.add(receipt.environmentId);
-                activeEnvs.push(env);
-            }
-            if (!query.machineId && candidates.length > query.limit) more = true;
-            await Promise.all(activeEnvs.map(async environment => {
-                let receiptCursor: string | undefined;
-                let count = 0;
-                try {
-                    do {
-                        signal?.throwIfAborted();
-                        const page = await owners.listReceipts(environment.id, receiptCursor, receiptFilters);
-                        partial ||= page.coverage === 'partial';
-                        for (const receipt of page.items) {
-                            representedOperations.add(receipt.actionOperationId);
-                            const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                                kind: 'receipt' as const, environment, receipt };
-                            if (!after(row)) continue;
-                            if (query.machineId) {
-                                if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                                if (!receipt.machineIds.includes(query.machineId)) continue;
-                            }
-                            if (count === query.limit) { more = true; break; }
-                            items.push(row);
-                            count++;
-                        }
-                        receiptCursor = page.nextCursor ?? undefined;
-                        if (count === query.limit) { more ||= receiptCursor !== undefined; break; }
-                    } while (receiptCursor);
-                } catch (error) { failed('environment', environment.id, error); }
-            }));
-        };
-
-        // Fleet-wide reads prefer the O(1) batched receipt-header route so full multi-deployment
-        // history per Environment is preserved without per-Environment HTTP fan-out.
-        if (query.environmentId === undefined && owners.listReceiptHeadersBatch) {
-            for (const receipt of currentDeploymentsByEnv.values()) {
-                representedOperations.add(receipt.actionOperationId);
-            }
-            const environmentIds = [...environments.keys()];
-            const batchFilters = {
-                ...(receiptFilters.actorAccountId !== undefined ? { actorAccountId: receiptFilters.actorAccountId } : {}),
-                ...(receiptFilters.requestedAtFromMs !== undefined ? { requestedAtFromMs: receiptFilters.requestedAtFromMs } : {}),
-                ...((query.kind === 'operation' ? query.requestedAtToMs : end) !== undefined
-                    ? { requestedAtToMs: query.kind === 'operation' ? query.requestedAtToMs : end } : {}),
-                limitPerEnvironment: query.limit + (query.cursor ? 1 : 0),
-            };
-            let batch: readonly ReceiptHeaderBatchItem[];
-            try {
-                signal?.throwIfAborted();
-                batch = await owners.listReceiptHeadersBatch(environmentIds, batchFilters);
-            } catch (error) {
-                for (const environmentId of environmentIds) failed('environment', environmentId, error);
-                return;
-            }
-            const candidates: DeploymentReceiptHeaderV1[] = [];
-            const unfinishedSources: Array<{
-                environment: DeploymentEnvironmentHeaderV1;
-                cursor: string;
-                lastEdge: DeploymentActivityCursorV1 | null;
-            }> = [];
-            for (const entry of batch) {
-                const environment = environments.get(entry.environmentId);
-                if (!environment) continue;
-                if (query.kind !== 'operation' && entry.nextCursor !== null) {
-                    if (query.machineId && owners.openReceipts) {
-                        const lastHeader = entry.items.at(-1);
-                        unfinishedSources.push({
-                            environment,
-                            cursor: entry.nextCursor,
-                            lastEdge: lastHeader
-                                ? { requestedAtMs: lastHeader.requestedAtMs, id: `receipt:${lastHeader.id}` }
-                                : null,
-                        });
-                    } else {
-                        more = true;
-                    }
-                }
-                for (const receipt of entry.items) {
-                    representedOperations.add(receipt.actionOperationId);
-                    if (query.kind === 'operation') continue;
-                    if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
-                    candidates.push(receipt);
-                }
-            }
-            await consumeHeaderCandidates(candidates);
-            if (query.kind !== 'operation' && query.machineId && owners.openReceipts && unfinishedSources.length > 0) {
-                const compareDesc = (a: DeploymentActivityCursorV1, b: DeploymentActivityCursorV1) =>
-                    b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-                const continuationFilters = {
-                    actorAccountId: receiptFilters.actorAccountId,
-                    requestedAtFromMs: receiptFilters.requestedAtFromMs,
-                    requestedAtToMs: end,
                 };
-                let activeSources = unfinishedSources;
-                while (activeSources.length > 0) {
-                    let pageEdge: DeploymentActivityCursorV1 | null = null;
-                    if (items.length >= query.limit) {
-                        items.sort(compareDesc);
-                        pageEdge = items[query.limit - 1]!;
-                    }
-                    const nextToRead: typeof activeSources = [];
-                    for (const source of activeSources) {
-                        if (pageEdge && source.lastEdge && compareDesc(source.lastEdge, pageEdge) >= 0) {
-                            more = true;
-                            continue;
-                        }
-                        nextToRead.push(source);
-                    }
-                    if (nextToRead.length === 0) break;
-                    const settled = await Promise.all(nextToRead.map(async (source) => {
-                        try {
-                            signal?.throwIfAborted();
-                            const page = await owners.listReceipts(source.environment.id, source.cursor, continuationFilters);
-                            partial ||= page.coverage === 'partial';
-                            for (const receipt of page.items) {
-                                representedOperations.add(receipt.actionOperationId);
-                                const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                                    kind: 'receipt' as const, environment: source.environment, receipt };
-                                if (!after(row)) continue;
-                                if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                                if (!receipt.machineIds.includes(query.machineId!)) continue;
-                                items.push(row);
-                            }
-                            const nextCursor = page.nextCursor ?? undefined;
-                            if (!nextCursor || nextCursor === source.cursor) return null;
-                            const lastReceipt = page.items.at(-1);
-                            return {
-                                environment: source.environment,
-                                cursor: nextCursor,
-                                lastEdge: lastReceipt
-                                    ? { requestedAtMs: lastReceipt.requestedAtMs, id: `receipt:${lastReceipt.id}` }
-                                    : source.lastEdge,
-                            };
-                        } catch (error) {
-                            failed('environment', source.environment.id, error);
-                            return null;
-                        }
-                    }));
-                    activeSources = settled.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+                for (const receipt of currentDeploymentsByEnv.values()) {
+                    representedOperations.add(receipt.actionOperationId);
                 }
+                const environmentIds = [...environments.keys()];
+                const batchFilters = {
+                    ...(receiptFilters.actorAccountId !== undefined ? { actorAccountId: receiptFilters.actorAccountId } : {}),
+                    ...(receiptFilters.requestedAtFromMs !== undefined ? { requestedAtFromMs: receiptFilters.requestedAtFromMs } : {}),
+                    ...((query.kind === 'operation' ? query.requestedAtToMs : end) !== undefined
+                        ? { requestedAtToMs: query.kind === 'operation' ? query.requestedAtToMs : end } : {}),
+                    limitPerEnvironment: query.limit + (query.cursor ? 1 : 0),
+                };
+                let batch: readonly ReceiptHeaderBatchItem[];
+                try {
+                    signal?.throwIfAborted();
+                    batch = await owners.listReceiptHeadersBatch(environmentIds, batchFilters);
+                } catch (error) {
+                    for (const environmentId of environmentIds) failed('environment', environmentId, error);
+                    return;
+                }
+                const candidates: DeploymentReceiptHeaderV1[] = [];
+                const unfinishedSources: Array<{
+                    environment: DeploymentEnvironmentHeaderV1;
+                    cursor: string;
+                    lastEdge: DeploymentActivityCursorV1 | null;
+                }> = [];
+                for (const entry of batch) {
+                    const environment = environments.get(entry.environmentId);
+                    if (!environment) continue;
+                    if (query.kind !== 'operation' && entry.nextCursor !== null) {
+                        if (query.machineId) {
+                            const lastHeader = entry.items.at(-1);
+                            unfinishedSources.push({
+                                environment,
+                                cursor: entry.nextCursor,
+                                lastEdge: lastHeader
+                                    ? { requestedAtMs: lastHeader.requestedAtMs, id: `receipt:${lastHeader.id}` }
+                                    : null,
+                            });
+                        } else {
+                            more = true;
+                        }
+                    }
+                    for (const receipt of entry.items) {
+                        representedOperations.add(receipt.actionOperationId);
+                        if (query.kind === 'operation') continue;
+                        if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
+                        candidates.push(receipt);
+                    }
+                }
+                await consumeHeaderCandidates(candidates);
+                if (query.kind !== 'operation' && query.machineId && unfinishedSources.length > 0) {
+                    const compareDesc = (a: DeploymentActivityCursorV1, b: DeploymentActivityCursorV1) =>
+                        b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+                    const continuationFilters = {
+                        actorAccountId: receiptFilters.actorAccountId,
+                        requestedAtFromMs: receiptFilters.requestedAtFromMs,
+                        requestedAtToMs: end,
+                    };
+                    let activeSources = unfinishedSources;
+                    while (activeSources.length > 0) {
+                        let pageEdge: DeploymentActivityCursorV1 | null = null;
+                        if (items.length >= query.limit) {
+                            items.sort(compareDesc);
+                            pageEdge = items[query.limit - 1]!;
+                        }
+                        const nextToRead: typeof activeSources = [];
+                        for (const source of activeSources) {
+                            if (pageEdge && source.lastEdge && compareDesc(source.lastEdge, pageEdge) >= 0) {
+                                more = true;
+                                continue;
+                            }
+                            nextToRead.push(source);
+                        }
+                        if (nextToRead.length === 0) break;
+                        const settled = await Promise.all(nextToRead.map(async (source) => {
+                            try {
+                                signal?.throwIfAborted();
+                                const page = await owners.listReceipts(source.environment.id, source.cursor, continuationFilters);
+                                partial ||= page.coverage === 'partial';
+                                for (const receipt of page.items) {
+                                    representedOperations.add(receipt.actionOperationId);
+                                    const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
+                                        kind: 'receipt' as const, environment: source.environment, receipt };
+                                    if (!after(row)) continue;
+                                    if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
+                                    if (!receipt.machineIds.includes(query.machineId!)) continue;
+                                    items.push(row);
+                                }
+                                const nextCursor = page.nextCursor ?? undefined;
+                                if (!nextCursor || nextCursor === source.cursor) return null;
+                                const lastReceipt = page.items.at(-1);
+                                return {
+                                    environment: source.environment,
+                                    cursor: nextCursor,
+                                    lastEdge: lastReceipt
+                                        ? { requestedAtMs: lastReceipt.requestedAtMs, id: `receipt:${lastReceipt.id}` }
+                                        : source.lastEdge,
+                                };
+                            } catch (error) {
+                                failed('environment', source.environment.id, error);
+                                return null;
+                            }
+                        }));
+                        activeSources = settled.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+                    }
+                }
+                return;
             }
-            return;
-        }
 
-        // Fallback when listReceiptHeadersBatch is not supplied by the caller: consume the
-        // currentDeployments summary already returned by GET /v1/deployments/environments.
-        if (hasCurrentDeploymentsSummary) {
-            const candidates: DeploymentReceiptHeaderV1[] = [];
-            for (const receipt of currentDeploymentsByEnv.values()) {
-                representedOperations.add(receipt.actionOperationId);
-                if (query.kind === 'operation') continue;
-                if (receiptFilters.actorAccountId !== undefined && receipt.requestedByAccountId !== receiptFilters.actorAccountId) continue;
-                if (receiptFilters.requestedAtFromMs !== undefined && receipt.requestedAtMs < receiptFilters.requestedAtFromMs) continue;
-                if (receiptFilters.requestedAtToMs !== undefined && receipt.requestedAtMs >= receiptFilters.requestedAtToMs) continue;
-                if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
-                candidates.push(receipt);
-            }
-            await consumeHeaderCandidates(candidates);
-            return;
-        }
-        // Each stream contributes at most one visible page; deeper receipt pages are read only as needed.
-        await Promise.all([...environments.values()].map(async environment => {
-            let cursor: string | undefined;
+            const environment = environments.get(query.environmentId);
+            if (!environment) return;
+            let receiptCursor: string | undefined;
             let count = 0;
             try {
                 do {
                     signal?.throwIfAborted();
-                    const page = await owners.listReceipts(environment.id, cursor, receiptFilters);
+                    const page = await owners.listReceipts(environment.id, receiptCursor, receiptFilters);
                     partial ||= page.coverage === 'partial';
                     for (const receipt of page.items) {
                         representedOperations.add(receipt.actionOperationId);
@@ -336,11 +270,10 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     // Operation-only reads use one receipt page for invocation dedupe,
                     // without making receipt continuation part of their output demand.
                     if (query.kind === 'operation') break;
-                    cursor = page.nextCursor ?? undefined;
-                    if (count === query.limit) { more ||= cursor !== undefined; break; }
-                } while (cursor);
+                    receiptCursor = page.nextCursor ?? undefined;
+                    if (count === query.limit) { more ||= receiptCursor !== undefined; break; }
+                } while (receiptCursor);
             } catch (error) { failed('environment', environment.id, error); }
-        }));
         } finally {
             environmentReadsDone = true;
         }

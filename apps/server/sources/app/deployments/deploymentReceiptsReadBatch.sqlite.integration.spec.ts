@@ -7,6 +7,7 @@ import {
     DeploymentReceiptReadBatchResultV1Schema,
     encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -23,8 +24,10 @@ describe('POST /v1/deployments/environments/deployments/read-batch (SQLite compo
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'deploy-receipts-batch-',
             initEncrypt: true,
-            env: { HAPPIER_SERVER_IDENTITY_ID: serverId },
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+                HANDY_MASTER_SECRET: 'disposable-receipts-batch-contract-master' },
         });
+        await auth.init();
     }, 180_000);
     afterAll(async () => {
         if (harness) await harness.close();
@@ -161,6 +164,13 @@ describe('POST /v1/deployments/environments/deployments/read-batch (SQLite compo
             },
         });
 
+        const accountHeaders = async (id: string) => ({
+            authorization: `Bearer ${await auth.createToken(id, undefined, {
+                kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
+            })}`,
+        });
+        const ownerHeaders = await accountHeaders(owner.id);
+        const foreignHeaders = await accountHeaders(foreign.id);
         const app = createAuthenticatedTestApp();
         registerDeploymentRoutes(app);
 
@@ -226,6 +236,27 @@ describe('POST /v1/deployments/environments/deployments/read-batch (SQLite compo
         } finally {
             stop();
             await app.close();
+        }
+
+        // Bind the production bearer outside the route's SQL count. It must see
+        // the requester's history and never a different Account's Environment.
+        const authenticated = createAuthenticatedTestApp({ authentication: 'real' });
+        registerDeploymentRoutes(authenticated);
+        try {
+            const payload = { serverId, environmentIds: authorizedEnvIds };
+            const response = await authenticated.inject({
+                method: 'POST', url: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, headers: ownerHeaders, payload,
+            });
+            expect(response.statusCode).toBe(200);
+            const read = DeploymentReceiptReadBatchResultV1Schema.parse(response.json());
+            expect(read.ok && read.results.map(entry => entry.environmentId).sort()).toEqual([...authorizedEnvIds].sort());
+            const refused = await authenticated.inject({
+                method: 'POST', url: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, headers: foreignHeaders, payload,
+            });
+            expect(refused.statusCode).toBe(200);
+            expect(DeploymentReceiptReadBatchResultV1Schema.parse(refused.json())).toEqual({ ok: true, results: [] });
+        } finally {
+            await authenticated.close();
         }
     });
 

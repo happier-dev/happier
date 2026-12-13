@@ -36,7 +36,10 @@ import { isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actio
 import {
   DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
   type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1,
+  DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
+  type DeploymentReceiptReadBatchInputV1, type DeploymentReceiptReadBatchResultV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { MACHINE_ACTIVITY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { DeploymentEnvironmentContentPreparation, DeploymentEnvironmentContentPreparationResult, PreparedEnvironmentBindingContent } from './prepareEnvironmentContentForHost';
@@ -85,6 +88,9 @@ export type DeploymentBindingPreparationRequestV1 = Readonly<{
 export type CliDeploymentEnvironmentAccessRead = (input: Omit<DeploymentEnvironmentAccessInputV1, 'environmentIds'>
   & Readonly<{ environmentIds: readonly string[] }>, context: ActionExecutorContext, effectActionId: string
 ) => Promise<DeploymentEnvironmentAccessResultV1 | ActionExecuteFailure>;
+type CliDeploymentReceiptHeadersBatchRead = (input: Omit<DeploymentReceiptReadBatchInputV1, 'environmentIds'>
+  & Readonly<{ environmentIds: readonly string[] }>, context: ActionExecutorContext
+) => Promise<DeploymentReceiptReadBatchResultV1 | ActionExecuteFailure>;
 const normalizeProviderVariables = (value: NonNullable<PreparedDeploymentBindingStorageV1['providerVariables']>, persisted: boolean) => ({ ...value, persisted });
 const failure = (errorCode: string): ActionExecuteFailure => errorCode === 'invalid_action_output'
   ? deploymentOutputValidationFailure('deployments.home', undefined) : ({ ok: false, errorCode, error: errorCode });
@@ -136,6 +142,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         sealedContent?: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'] }> | ActionExecuteFailure>;
 }>): Pick<ActionExecutorDeps, 'deploymentAction' | 'resolveEnvironmentApprovalScope'> & Readonly<{
   readEnvironmentAccess: CliDeploymentEnvironmentAccessRead;
+  readReceiptHeadersBatch: CliDeploymentReceiptHeadersBatchRead;
   observeEnvironmentAccessChanges: CliDeploymentEnvironmentAccessObserve;
   requestStop(input: DeploymentCancelInputV1, context: ActionExecutorContext): Promise<Readonly<{
     result: ReturnType<(typeof DeploymentActionOutputSchemasV1)['deployments.cancel']['parse']> | ActionExecuteFailure;
@@ -187,20 +194,21 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       return projectDeploymentException(error, { signal: context.signal, phase: 'deployment.environment_access.observe' });
     }
   };
-  const readEnvironmentAccess: CliDeploymentEnvironmentAccessRead = async (input, context, effectActionId) => {
+  async function readStoragePost<T extends Readonly<{ ok: boolean }>>(args: Readonly<{
+    serverId: string; path: string; effectActionId: string; context: ActionExecutorContext;
+    buildBody: (serverId: string) => unknown;
+    emptyResult?: T;
+    responseSchema: Readonly<{ safeParse(value: unknown): { success: true; data: T } | { success: false } }>;
+  }>): Promise<T | ActionExecuteFailure> {
+    const { serverId, path, effectActionId, context, buildBody, emptyResult, responseSchema } = args;
     try {
-      const denied = await params.admitAccount(input.serverId, context);
+      const denied = await params.admitAccount(serverId, context);
       if (denied) return denied;
       context.signal?.throwIfAborted();
-      if (!input.environmentIds.length) return { ok: true, items: [] };
-      const parsedInput = DeploymentEnvironmentAccessInputV1Schema.safeParse({ ...input,
-        serverId: context.externalActionExecutionAuthorization?.binding.serverIdentityId
-          ?? (input.serverId === context.serverIdentityId ? input.serverId
-            : await resolveServerProfileHomeIdentityId(input.serverId)) ?? input.serverId,
-        environmentIds: [...new Set(input.environmentIds)] });
-      if (!parsedInput.success) return failure('invalid_parameters');
-      const body = parsedInput.data;
-      const path = '/v1/deployments/environments/access';
+      if (emptyResult !== undefined) return emptyResult;
+      const body = buildBody(context.externalActionExecutionAuthorization?.binding.serverIdentityId
+        ?? (serverId === context.serverIdentityId ? serverId : await resolveServerProfileHomeIdentityId(serverId)) ?? serverId);
+      if (body === undefined) return failure('invalid_parameters');
       const headers = await params.resolveRequestHeaders(context,
         context.externalActionExecutionAuthorization?.binding.actionId ?? effectActionId,
         { method: 'POST', path, body });
@@ -210,23 +218,17 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         headers, data: body, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true })
         .catch(homeTransportFailure);
       context.signal?.throwIfAborted();
-      const changed = await params.admitAccount(input.serverId, context);
+      const changed = await params.admitAccount(serverId, context);
       if (changed) return changed;
       context.signal?.throwIfAborted();
       const storageRefusal = readHomeStorageRefusal(response);
       if (storageRefusal) return storageRefusal;
-      const parsed = DeploymentEnvironmentAccessResultV1Schema.safeParse(response.data);
+      const parsed = responseSchema.safeParse(response.data);
       if (!parsed.success && (response.status === 401 || response.status === 403)) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
       if (!parsed.success) return failure(response.status === 404 || response.status === 405 || response.status === 501
         ? 'unsupported_action' : 'invalid_action_output');
       if (!parsed.data.ok) return parsed.data;
       if (response.status < 200 || response.status >= 300) return failure('invalid_action_output');
-      const selected = new Set(body.environmentIds);
-      const seen = new Set<string>();
-      for (const item of parsed.data.items) {
-        if (!selected.has(item.environmentId) || seen.has(item.environmentId)) return failure('invalid_action_output');
-        seen.add(item.environmentId);
-      }
       return parsed.data;
     } catch (error) {
       const thrown = error instanceof HomeTransportFailure ? error.transport : error;
@@ -234,6 +236,44 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       return context.signal?.aborted ? failure('cancelled')
         : transportRefusal(thrown) ?? localAdmissionFailure(thrown) ?? homeRequestFailure(error, context);
     }
+  }
+
+  const readEnvironmentAccess: CliDeploymentEnvironmentAccessRead = async (input, context, effectActionId) => {
+    const selected = new Set(input.environmentIds);
+    const result = await readStoragePost<DeploymentEnvironmentAccessResultV1>({
+      serverId: input.serverId, path: '/v1/deployments/environments/access', effectActionId, context,
+      ...(selected.size === 0 ? { emptyResult: { ok: true as const, items: [] } } : {}),
+      buildBody(serverId) {
+        const parsed = DeploymentEnvironmentAccessInputV1Schema.safeParse({ ...input, serverId, environmentIds: [...selected] });
+        return parsed.success ? parsed.data : undefined;
+      },
+      responseSchema: DeploymentEnvironmentAccessResultV1Schema,
+    });
+    if (!result.ok) return result;
+    for (const item of result.items) {
+      if (!selected.delete(item.environmentId)) return failure('invalid_action_output');
+    }
+    return result;
+  };
+
+  const readReceiptHeadersBatch: CliDeploymentReceiptHeadersBatchRead = async (input, context) => {
+    const selected = new Set(input.environmentIds);
+    const result = await readStoragePost<DeploymentReceiptReadBatchResultV1>({
+      serverId: input.serverId, path: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1,
+      effectActionId: MACHINE_ACTIVITY_LIST_ACTION_ID, context,
+      buildBody(serverId) {
+        const parsed = DeploymentReceiptReadBatchInputV1Schema.safeParse({ ...input, serverId, environmentIds: [...selected] });
+        return parsed.success ? parsed.data : undefined;
+      },
+      responseSchema: DeploymentReceiptReadBatchResultV1Schema,
+    });
+    if (!result.ok) return result;
+    for (const entry of result.results) {
+      if (!selected.delete(entry.environmentId) || entry.items.some(row => row.environmentId !== entry.environmentId)) {
+        return failure('invalid_action_output');
+      }
+    }
+    return result;
   };
   function request(actionId: 'deployments.environments.get', input: DeploymentActionInputV1,
     context: ActionExecutorContext, authorizationActionId: 'deployments.environments.update'): Promise<DeploymentEnvironmentGetResultV1 | ActionExecuteFailure>;
@@ -572,7 +612,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       return homeRequestFailure(caught, context);
     }
   }
-  return { readEnvironmentAccess, observeEnvironmentAccessChanges,
+  return { readEnvironmentAccess, readReceiptHeadersBatch, observeEnvironmentAccessChanges,
     async requestStop(input: DeploymentCancelInputV1, context: ActionExecutorContext) {
       let accepted = false;
       const result = await request('deployments.cancel', input, context, undefined, undefined, false,

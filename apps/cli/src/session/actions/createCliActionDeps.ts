@@ -246,7 +246,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
-import { decodeDeploymentReceiptHistoryPageV1, DeploymentEnvironmentListResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { decodeDeploymentReceiptHistoryPageV1, DeploymentEnvironmentListResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentContentRecipientPortsV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import type { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import type { createCliConnectionsActionDeps } from './cliActionDeps/connections';
@@ -2244,6 +2244,20 @@ export function createCliActionDeps(params: CliActionDepsParams,
         await inventoryDeps.machinesList!({ serverId }, context)
       ).items.map(machine => machine.id);
       const failure = (code: string) => createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+      const openReceiptPage = async (page: Readonly<{
+        items: readonly DeploymentReceiptHeaderV1[];
+        nextCursor: string | null;
+      }>) => {
+        const artifactIds = [...new Set(page.items.filter(hasDeploymentReceiptContentV1).map(row => row.contentArtifactId))];
+        const batch = await readAdmittedDeploymentArtifacts(artifactIds, context);
+        const byId = new Map(artifactIds.map((id, index) => [id, batch[index]]));
+        context.signal?.throwIfAborted();
+        return projectDeploymentReceiptHistoryPageV1(page, page.items.map(row => {
+          if (!hasDeploymentReceiptContentV1(row)) return null;
+          const read = byId.get(row.contentArtifactId);
+          return read?.status === 'fulfilled' ? read.value : null;
+        }));
+      };
       return readDeploymentActivityPageV1({ scope: { serverId, accountId }, query, machineIds, signal: context.signal, owners: {
         async listEnvironments(cursor) {
           const raw = await deploymentStorage('deployments.environments.list', { serverId, cursor, projectSourceId: query.projectSourceId,
@@ -2258,16 +2272,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
           if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
           const page = decodeDeploymentReceiptHistoryPageV1(raw, environmentId);
           if (!page.ok) throw failure(page.error);
-          const artifactIds = [...new Set(page.items.filter(hasDeploymentReceiptContentV1).map(row => row.contentArtifactId))];
-          const batch = await readAdmittedDeploymentArtifacts(artifactIds, context);
-          const byId = new Map(artifactIds.map((id, index) => [id, batch[index]]));
-          context.signal?.throwIfAborted();
-          return projectDeploymentReceiptHistoryPageV1(page, page.items.map(row => {
-            if (!hasDeploymentReceiptContentV1(row)) return null;
-            const read = byId.get(row.contentArtifactId);
-            return read?.status === 'fulfilled' ? read.value : null;
-          }));
+          return openReceiptPage(page);
         },
+        async listReceiptHeadersBatch(environmentIds, filters) {
+          const result = await deploymentStorageDeps.readReceiptHeadersBatch({ serverId, environmentIds, ...filters }, context);
+          if ('errorCode' in result) throw createActionExecuteFailureError(result);
+          if (!result.ok) throw failure(result.error);
+          return result.results;
+        },
+        openReceipts: items => openReceiptPage({ items, nextCursor: null }),
         async listOperations(machineId, cursor, filters) {
           const raw = await machineDeps.actionOperationAction!({ actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,
             input: { serverId, machineId, cursor, ...filters }, context, signal: context.signal });
