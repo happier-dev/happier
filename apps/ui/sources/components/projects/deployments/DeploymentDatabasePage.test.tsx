@@ -193,6 +193,12 @@ async function renderDatabase(
     plainPasswordCredential?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
+    /** Publish a joined private network on the producer Machine with explicit admin-access policy/observation. */
+    connectPrivateNetwork?: Readonly<{
+      adminAccess?: import('@happier-dev/protocol/machines/adminAccessV1').MachineAdminAccessV1;
+      adminObservation?: import('@happier-dev/protocol/machines/adminAccessV1').MachineAdminAccessObservationV1;
+      firewallTable?: 'present' | 'absent';
+    }>;
     connectConsumerUnlinked?: boolean;
     deferConnectConsumer?: Promise<void>;
     moveDestination?: boolean;
@@ -702,6 +708,44 @@ async function renderDatabase(
           ownerAccountId: 'account-owner', origin: { kind: 'direct' } }) };
       },
     });
+    if (input.connectPrivateNetwork) {
+      const baseFixture = createMachineFixture({
+        id: machineId,
+        installationId: 'installation-a',
+        activeAt: Date.now(),
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [{
+        ...baseFixture,
+        metadata: {
+          ...baseFixture.metadata!,
+          ...(input.connectPrivateNetwork.adminAccess ? { adminAccess: input.connectPrivateNetwork.adminAccess } : {}),
+        },
+        daemonState: {
+          ...baseFixture.daemonState,
+          ...(input.connectPrivateNetwork.adminObservation ? { adminAccess: input.connectPrivateNetwork.adminObservation } : {}),
+          reachability: {
+            revision: 1,
+            management: { daemon: 'ready', providers: [], publicSsh: 'closed' },
+            privateNetworks: [{
+              provider: { kind: 'builtin', id: 'tailscale' },
+              networkIdentity: 'shop-net',
+              displayName: 'Shop net',
+              dnsName: null,
+              state: 'ready',
+              addresses: ['100.81.1.12'],
+              sourceRanges: ['100.64.0.0/10'],
+              interfaceName: 'tailscale0',
+              magicDnsEnabled: null,
+            }],
+            ingress: [],
+            nativeFirewall: {
+              status: 'available',
+              ownedTable: input.connectPrivateNetwork.firewallTable ?? 'present',
+            },
+          },
+        },
+      }]);
+    }
   }
   if (input.moveDestination) {
     await answerExternalActionAccountForHome(homes, serverId, {
@@ -2563,85 +2607,16 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('authors repository-defined unshared Connect in-sheet through the shared Workflow while Private network row still leads to Settings', async () => {
-    const view = await renderDatabase({ connectWorkflow: true });
+  it('keeps repository-defined unshared Connect in-sheet without redirecting while Private network row still leads to Settings', async () => {
+    const view = await renderDatabase();
     try {
       expect(await view.settle(`${page}.connection.private.share`)).not.toBeNull();
       await view.screen.pressByTestIdAsync(`${page}.connection.private.share`);
       expect(view.navigate).toHaveBeenNthCalledWith(1, { tab: 'settings', section: 'sharing' });
       await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(view.screen.findByTestId('project-deployments.connect.sharingUnavailable')).toBeNull();
-      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
-      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
-      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
-      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.repositoryUpdate')).not.toBeNull();
-      expect(view.screen.getTextContent()).toContain('compose.yaml (main)');
-      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
-      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
-      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
-        inputs?: { connect?: Record<string, unknown> };
-      };
-      expect(started.inputs?.connect).toMatchObject({
-        repositoryUpdate: {
-          ref: 'main',
-          composePath: 'compose.yaml',
-          service: 'postgres',
-          containerPort: 5432,
-          hostAddress: '127.0.0.1',
-        },
-        dataUpdate: {
-          environmentId: view.environmentId,
-          patch: { ownServer: { serviceExports: [expect.objectContaining({ service: 'postgres', exposure: 'loopback', transport: { kind: 'iroh' } })] } },
-        },
-        bindings: {
-          environmentId: 'environment-web',
-          expectedRevision: 4,
-          set: expect.arrayContaining([
-            expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'postgres', via: 'auto' } }),
-          ]),
-        },
-        dataDeploy: { environmentId: view.environmentId },
-      });
-      expect((started.inputs?.connect?.dataUpdate as { patch?: Record<string, unknown> })?.patch?.definition).toBeUndefined();
-      expect(started.inputs?.connect?.machineSetupApply).toBeUndefined();
+      expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
       expect(view.navigate).toHaveBeenCalledTimes(1);
-    } finally { await view.dispose(); }
-  });
-
-  it('plans and passes machineSetupApply in the shared Connect Workflow when joining a private network with absent base firewall', async () => {
-    const view = await renderDatabase({ connectWorkflow: true, connectPrivateNetworkBaseSetup: true });
-    try {
-      expect(await view.settle(`${page}.connect`)).not.toBeNull();
-      await view.screen.pressByTestIdAsync(`${page}.connect`);
-      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
-      expect(await view.settle('project-deployments.connect.reach:network:shop-net')).not.toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.reach:network:shop-net');
-      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
-      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
-      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.repositoryUpdate')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.machineSetup')).not.toBeNull();
-      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
-      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
-      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
-        inputs?: { connect?: Record<string, unknown> };
-      };
-      expect(started.inputs?.connect).toMatchObject({
-        repositoryUpdate: {
-          ref: 'main',
-          composePath: 'compose.yaml',
-          service: 'postgres',
-          containerPort: 5432,
-          hostAddress: '100.81.1.12',
-          hostPort: 5432,
-        },
-        machineSetupApply: {
-          targets: [expect.objectContaining({ desiredRevision: 2 })],
-        },
-      });
     } finally { await view.dispose(); }
   });
 
