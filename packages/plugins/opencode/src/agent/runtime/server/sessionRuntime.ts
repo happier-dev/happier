@@ -304,6 +304,9 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     for (const listener of Array.from(listeners)) listener(event);
   });
   const publishProviderIdentity = (): void => {
+    // Native output can arrive before the Session host attaches its watch.
+    // The first watcher still needs the identity to attest a native Fork.
+    if (listeners.size === 0) return;
     const next = params.operations.readSessionIdentity().sessionId;
     if (!next || next === providerSessionId) return;
     providerSessionId = next;

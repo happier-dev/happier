@@ -129,6 +129,69 @@ async function createRuntime(params: Readonly<{
 }
 
 describe('OpenCode native interactions', () => {
+  it('publishes the chosen-turn fork identity to the first watcher after early native output', async () => {
+    const client = createClient();
+    const providerSessionId = 'provider-session-child';
+    const cwd = '/repo';
+    const sessionId = 'happier-fork-child';
+    const providerCheckpoint = { kind: 'opencode_incoming_message_id', messageId: 'native-user-selected' };
+    vi.mocked(client.sessionMessages).mockResolvedValue([
+      { info: { id: 'native-user-selected', role: 'user' }, parts: [] },
+      { info: { id: 'native-answer-retained', role: 'assistant' }, parts: [] },
+      { info: { id: 'native-user-excluded', role: 'user' }, parts: [] },
+    ]);
+    const operations = createOpenCodeServerRuntime({
+      ctx: createContext(vi.fn()),
+      directory: cwd,
+      happierSessionId: sessionId,
+      baseUrl: 'http://127.0.0.1:49196',
+      client,
+      mcpRegistration: readyMcpRegistration,
+      mcpProjection: emptyMcpProjection,
+    });
+    const source = {
+      sessionId: 'happier-fork-parent',
+      providerSessionId: 'provider-session-parent',
+      cwd,
+      target: { turnId: 'selected-turn', providerCheckpoint },
+    };
+    await expect(operations.openSession({
+      kind: 'fork',
+      source: { providerSessionId: source.providerSessionId, providerCheckpoint },
+    })).resolves.toBe(providerSessionId);
+    expect(client.sessionFork).toHaveBeenCalledWith({
+      sessionId: source.providerSessionId,
+      messageId: 'native-user-excluded',
+    });
+    const runtime = createOpenCodeSessionRuntime({
+      operations,
+      request: { kind: 'fork', sessionId, cwd, source },
+      disposeOperations: () => operations.resetOrDisposeRuntime(),
+      runtimeCapabilities: {
+        sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+        tools: { delivery: 'native_mcp', support: 'supported' },
+      },
+    });
+    try {
+      await operations.handleProviderEvent({
+        type: 'message.part.delta',
+        properties: { sessionID: providerSessionId, messageID: 'native-child-part-message',
+          partID: 'native-child-part', partType: 'text', delta: 'Early output' },
+      });
+      const observedIds: string[] = [];
+      const watcher = runtime.watch(event => {
+        if (event.kind === 'provider-session-id') observedIds.push(event.providerSessionId);
+      });
+      try {
+        expect(observedIds).toEqual([providerSessionId]);
+      } finally {
+        watcher.dispose();
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('binds recorded V2 OpenRouter terminal accounting read from the native inventory to its admitted turn', async () => {
     const client = createClient();
     const sessionId = 'provider-session-1';
