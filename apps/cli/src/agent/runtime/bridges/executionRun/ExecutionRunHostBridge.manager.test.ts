@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -78,6 +78,15 @@ import { TaskProfile } from '@/agent/executionRuns/profiles/task/TaskProfile';
 import { buildExecutionRunSessionPromptContext } from './ExecutionRunHostBridge';
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
+
+const permissionCheckpoint = vi.hoisted(() => ({ path: '', opens: 0 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: (...args: Parameters<typeof fs.open>) => {
+    if (permissionCheckpoint.path && args[0] === permissionCheckpoint.path) permissionCheckpoint.opens++;
+    return fs.open(...args);
+  } };
+});
 
 type TestRuntimeFactoryInput = Parameters<typeof import('./runtime/create').createExecutionRunRuntime>[0];
 type NativePromptRuntimeFactory = (opts: TestRuntimeFactoryInput) => ExecutionRunHostRuntime;
@@ -2714,6 +2723,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       getNowMs: () => 1_700_000_000_000,
     });
 
+    const directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
+    const before = new Set(existsSync(directory) ? readdirSync(directory) : []);
     try {
       const started = await manager.start({
         sessionId: 'parent_session_1',
@@ -2721,7 +2732,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
         instructions: '',
         permissionMode: 'default',
-        retentionPolicy: 'ephemeral',
+        retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
       });
@@ -2763,12 +2774,21 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(manager.get(run.runId)?.status).toBe('running');
       expect(sendAcp.mock.calls.some(([, body]) => body.type === 'permission-response')).toBe(false);
 
+      const writes = (manager as unknown as { markerWriteChains: ReadonlyMap<string, Promise<void>> }).markerWriteChains;
+      await writes.get(run.runId);
+      const latest = readdirSync(directory).filter(name => name.startsWith('state-') && name.endsWith('.sealed') && !before.has(name));
+      expect(latest).toHaveLength(1);
+      permissionCheckpoint.path = join(directory, latest[0]!);
+      permissionCheckpoint.opens = 0;
       await expect(permissionStore.completeRequest(answer)).resolves.toBe(true);
+      await writes.get(run.runId);
+      expect(permissionCheckpoint.opens).toBe(2);
       expect(permissionStore.readOutstandingRequest(requestId)).toBeNull();
       expect(agentState.completedRequests?.[requestId]).toMatchObject({ status: 'approved' });
       expect(permissionStore.readCompletedResponseTarget(requestId)).toBeNull();
       expect(providerDelivery).toHaveBeenCalledTimes(2);
     } finally {
+      permissionCheckpoint.path = '';
       await manager.dispose();
     }
   });

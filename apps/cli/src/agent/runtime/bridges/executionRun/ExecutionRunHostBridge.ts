@@ -4322,7 +4322,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       };
     }
     await this.writeActivityMarker(runId, this.getNowMs(), { force: true });
-    this.emitPublicStateUpdated(runId);
+    this.emitPublicStateUpdated(runId, { alreadyRetained: true });
     return { ok: true, delivery };
   }
 
