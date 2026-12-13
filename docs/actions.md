@@ -1842,6 +1842,13 @@ producer's own code as `details.reasonCode`, and never carries a no-effect fact
 target-action receipt settlement and recorded target receipts use it, so the cause a
 person sees after an unknown outcome is the one the effect produced.
 
+In 0.3 development, an app-placed browser claim records its opaque claim ID
+locally under a Web Lock before issuing the executing Artifact write. Reopening
+the approval in the same browser profile can settle it as
+`approval_execution_outcome_unknown` when the stored executing claim matches
+that ID and the document lock has been released. This covers a tab that closes
+before the write acknowledgement arrives. Settlement does not rerun the effect.
+
 In 0.3 development, a lost terminal approval-write acknowledgement triggers one
 read of the original approval receipt. Only an exact persisted terminal request
 settles the live result. An absent, unreadable or different receipt remains

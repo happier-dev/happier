@@ -1754,11 +1754,19 @@ function deferActionPort<T>(create: () => T): () => T {
         write: async (writeBasis, header, body) => {
           writeAttempted = true;
           if (artifactAccount) {
-            const committed = await artifactAccount.updateArtifact(artifactId, header, body, writeBasis, undefined, { savedBy: null });
+            // A forwarded decision never writes `executing` here. Record custody before
+            // the app's CAS so a lost acknowledgement cannot strand the claim.
+            const claiming = request.v === 2 && request.status === 'executing';
+            const claimHeader = claiming ? await artifactAccount.retainApprovalClaim(artifactId) : undefined;
+            const committed = await artifactAccount.updateArtifact(artifactId, claimHeader ? { ...header, ...claimHeader } : header,
+              body, writeBasis, undefined, { savedBy: null }).catch(error => {
+              if (claimHeader && error instanceof Error && 'writeCommitted' in error && error.writeCommitted === false) {
+                artifactAccount.clearApprovalClaim(artifactId);
+              }
+              throw error;
+            });
             if (committed) {
-              // A forwarded decision never writes `executing` here. This ACK belongs to the app that won the Artifact CAS.
-              if (request.v === 2 && request.status === 'executing') await artifactAccount.retainApprovalClaim(committed);
-              else accountContext?.clearApprovalClaim(artifactId);
+              if (!claiming) accountContext?.clearApprovalClaim(artifactId);
               if (artifactAccount === accountContext) approvalArtifacts.rememberWriteBasis(committed);
             }
             return;

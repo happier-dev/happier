@@ -1,13 +1,17 @@
+import { projectApprovalExecutionOutcomeUnknownV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
+import { randomUUID } from '@/platform/randomUUID';
 import type { ArtifactHeader, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { writeApprovalRequestArtifact } from './approvalArtifactWriter';
 
-function claimKey(scope: ServerAccountScope, artifactId: string): string {
-    return `happier:approval-claim:${JSON.stringify([scope.serverId, scope.accountId, artifactId])}`;
+function claimKey(scope: ServerAccountScope, artifactId: string, claimId?: string): string {
+    const subject = [scope.serverId, scope.accountId, artifactId];
+    if (claimId) subject.push(claimId);
+    return `happier:approval-claim:${JSON.stringify(subject)}`;
 }
 
 function claimRevision(artifact: DecryptedArtifact): string | null {
@@ -15,21 +19,27 @@ function claimRevision(artifact: DecryptedArtifact): string | null {
         : JSON.stringify([artifact.createdAt, artifact.headerVersion, artifact.bodyVersion]);
 }
 
-export type BrowserApprovalClaim = Readonly<{ release: () => void; settled: () => void }>;
+export type BrowserApprovalClaim = Readonly<{
+    header: Readonly<{ browserApprovalClaimId: string }>;
+    release: () => void;
+    settled: () => void;
+}>;
 
-/** Hold browser-local custody from the acknowledged executing CAS through the invocation. */
-export async function retainBrowserApprovalClaim(scope: ServerAccountScope, artifact: DecryptedArtifact): Promise<BrowserApprovalClaim | null> {
+/** Record local custody before sending the exact executing CAS. */
+export async function retainBrowserApprovalClaim(scope: ServerAccountScope, artifactId: string): Promise<BrowserApprovalClaim | null> {
     const locks = globalThis.navigator?.locks;
-    const revision = claimRevision(artifact);
-    if (!locks || !revision) return null;
-    const key = claimKey(scope, artifact.id);
+    if (!locks) return null;
+    // Separate attempts may race to submit the Artifact CAS from the same origin.
+    const browserApprovalClaimId = randomUUID();
+    const key = claimKey(scope, artifactId, browserApprovalClaimId);
     return await new Promise<BrowserApprovalClaim | null>(resolve => {
         void locks.request(key, { ifAvailable: true }, lock => {
             if (!lock || !globalThis.localStorage) return resolve(null);
             const storage = globalThis.localStorage;
             return new Promise<void>(release => {
-                storage.setItem(key, revision);
+                storage.setItem(key, browserApprovalClaimId);
                 resolve({
+                    header: { browserApprovalClaimId },
                     release,
                     settled: () => {
                         try { storage.removeItem(key); } catch { /* The Home already acknowledged settlement. */ }
@@ -41,7 +51,7 @@ export async function retainBrowserApprovalClaim(scope: ServerAccountScope, arti
     });
 }
 
-/** An exact acknowledged revision and a released document lock are both required for recovery. */
+/** Recovery requires the exact recorded claim and a released document lock. */
 export async function recoverBrowserApprovalClaim(input: Readonly<{
     scope: ServerAccountScope;
     artifact: DecryptedArtifact;
@@ -52,13 +62,15 @@ export async function recoverBrowserApprovalClaim(input: Readonly<{
     if (!artifact.isDecrypted || !rawHeader || typeof body !== 'string') return null;
     const locks = globalThis.navigator?.locks;
     if (!locks) return null;
-    const key = claimKey(input.scope, artifact.id);
-    const revision = claimRevision(artifact);
+    const claimId = typeof rawHeader.browserApprovalClaimId === 'string' ? rawHeader.browserApprovalClaimId : undefined;
+    const key = claimKey(input.scope, artifact.id, claimId);
+    // Older tabs indexed their exact revision witness by Artifact alone.
+    const claim = claimId ?? claimRevision(artifact);
     try {
         const storage = globalThis.localStorage;
-        if (!storage || !revision || storage.getItem(key) !== revision) return null;
+        if (!storage || !claim || storage.getItem(key) !== claim) return null;
         return await locks.request(key, { ifAvailable: true }, async lock => {
-            if (!lock || storage.getItem(key) !== revision) return null;
+            if (!lock || storage.getItem(key) !== claim) return null;
             const parsed = approvalArtifactBodyMatchesHeaderV1(rawHeader, body);
             if (parsed?.family !== 'built_in' || parsed.request.v !== 2 || parsed.request.status !== 'executing') return null;
 
@@ -67,7 +79,7 @@ export async function recoverBrowserApprovalClaim(input: Readonly<{
                 ...settleApprovalRequestReplayInputs(parsed.request),
                 status: 'outcome_unknown', updatedAtMs: executedAtMs,
                 execution: projectApprovalExecutionFailureV2({ request: parsed.request, executedAtMs,
-                    failure: { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' } }),
+                    failure: projectApprovalExecutionOutcomeUnknownV1() }),
             } as const;
             let committed: DecryptedArtifact | null = null;
             const result = await writeApprovalRequestArtifact({

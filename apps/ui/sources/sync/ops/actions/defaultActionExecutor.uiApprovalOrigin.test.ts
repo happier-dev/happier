@@ -352,7 +352,7 @@ describe('present-user UI approval origin at the Action host', () => {
         expect(harness.requests.slice(before).filter(({ path, input }) => input && path.includes('/entity-rows/'))).toEqual([]);
     });
 
-    it('settles an interrupted browser approval on re-read without replaying the effect', async () => {
+    it.each(['executing', 'executed'] as const)('settles an interrupted browser approval while the %s write is held', async heldStatus => {
         const serverId = await harness.addHome({ name: 'Approval exit', serverUrl: 'https://approval-exit.test', accountId: 'alice' });
         const browserStorage = installLocalStorageMock();
         onTestFinished(browserStorage.restore);
@@ -368,22 +368,32 @@ describe('present-user UI approval origin at the Action host', () => {
         const store = harness.artifacts(serverId);
         const artifactId = store.list()[0]!.id;
         const path = `/v1/artifacts/${artifactId}`;
-        const terminalIssued = createDeferred<void>();
-        const releaseTerminal = createDeferred<void>();
+        const writeHeld = createDeferred<void>();
+        const releaseWriteReply = createDeferred<void>();
         harness.answer(serverId, `POST ${path}`, { select: async (input, incoming) => {
             const encoded = input && typeof input === 'object' && 'body' in input && typeof input.body === 'string'
                 ? decodePlainArtifactStoredContent(input.body) : null;
             const body = encoded && typeof encoded === 'object' && 'body' in encoded && typeof encoded.body === 'string'
                 ? ApprovalRequestSchema.parse(JSON.parse(encoded.body)) : null;
-            if (body?.status === 'executed' || body?.status === 'failed') {
-                terminalIssued.resolve();
-                await releaseTerminal.promise;
+            if (body?.status === 'executed' && heldStatus === 'executed') {
+                writeHeld.resolve();
+                await releaseWriteReply.promise;
             }
             const response = await store.handle(path, incoming.init);
             if (!response) throw new Error('Expected Artifact write boundary');
+            if (response.ok && body?.status === 'executing' && heldStatus === 'executing') {
+                writeHeld.resolve();
+                await releaseWriteReply.promise;
+            }
             return { status: response.status, body: await response.json() };
         } });
-        const decision = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+        const approvingLifetime = new AbortController();
+        const decision = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+            ...context, signal: approvingLifetime.signal,
+        });
+        const finished = decision.catch(error => {
+            if (!approvingLifetime.signal.aborted) throw error;
+        });
         const read = async () => {
             const { captureLazyActionAccountContext } = await import('./actionAccountContext');
             const reader = await captureLazyActionAccountContext(serverId);
@@ -393,11 +403,12 @@ describe('present-user UI approval origin at the Action host', () => {
             } finally { reader.dispose(); }
         };
         try {
-            await Promise.race([terminalIssued.promise, decision.then(result => {
-                throw new Error(`Expected the terminal write to be held, received ${JSON.stringify(result)}`);
+            await Promise.race([writeHeld.promise, decision.then(result => {
+                throw new Error(`Expected the selected write to be held, received ${JSON.stringify(result)}`);
             })]);
             expect(await read()).toMatchObject({ status: 'executing' });
             // Browser termination releases the document's locks while preserving origin storage.
+            approvingLifetime.abort();
             approvingDocument.restore();
             const replacementDocument = installWebLockManagerMock();
             try {
@@ -408,9 +419,10 @@ describe('present-user UI approval origin at the Action host', () => {
                     .toMatchObject({ status: 'outcome_unknown' });
             } finally { replacementDocument.restore(); }
         } finally {
-            releaseTerminal.resolve();
-            await decision;
+            releaseWriteReply.resolve();
+            await finished;
         }
+        expect(store.read('browser-exit-role') !== null).toBe(heldStatus === 'executed');
     });
 
     it.each(['recoverable', 'persistent', 'claimed'] as const)('reconciles a failed approval claim through the real UI decision owner (%s)', async failure => {

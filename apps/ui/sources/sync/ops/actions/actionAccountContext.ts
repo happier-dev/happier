@@ -236,7 +236,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             createArtifactDocument: async (_input: ArtifactCreateOperation) => artifactUnavailable(),
             updateArtifactDocument: async (_input: ArtifactUpdateOperation) => artifactUnavailable(),
             updateArtifact: async (_artifactId: string, _header: ArtifactHeader, _body: string, _basis?: DecryptedArtifact, _onIssued?: () => void, _options?: Readonly<{ savedBy?: ArtifactSavedByV1 | null }>): Promise<DecryptedArtifact | null> => unavailable(),
-            retainApprovalClaim: async (_artifact: DecryptedArtifact) => {},
+            retainApprovalClaim: async (_artifactId: string): Promise<BrowserApprovalClaim['header'] | undefined> => undefined,
             clearApprovalClaim: (_artifactId: string) => {},
             workflowArtifacts, artifactAccessGrants, encodeArtifactListCursor,
             homeHubArtifactTransport: { read: artifactUnavailable, create: artifactUnavailable, update: artifactUnavailable } satisfies HomeHubArtifactTransportV1,
@@ -1248,9 +1248,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             },
             createArtifact: async (header: Readonly<Record<string, unknown>>, body: string) => (await createArtifactDocument({ header, body })).artifactId,
             updateArtifact,
-            retainApprovalClaim: async (artifact: DecryptedArtifact) => {
-                const claim = await retainBrowserApprovalClaim(scope, artifact);
-                if (claim) (browserApprovalClaims ??= new Map()).set(artifact.id, claim);
+            retainApprovalClaim: async (artifactId: string) => {
+                const claim = await retainBrowserApprovalClaim(scope, artifactId);
+                if (claim) (browserApprovalClaims ??= new Map()).set(artifactId, claim);
+                return claim?.header;
             },
             clearApprovalClaim: (artifactId: string) => {
                 browserApprovalClaims?.get(artifactId)?.settled();
