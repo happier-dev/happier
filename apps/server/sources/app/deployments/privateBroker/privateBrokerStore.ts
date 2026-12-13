@@ -112,15 +112,18 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 )`, [...address, request]);
             return result.rowCount === 1;
         },
-        async readStandingDataViewForCancellation({ homeId, accountId, triggerId }: StandingAddress) {
-            const { rows } = await pool.query<{ automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | null }>(
-                'SELECT automation_id, revision, arm FROM broker_data_view_arm WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3',
-                [homeId, accountId, triggerId]);
-            return rows[0];
-        },
         async readStandingDataView({ homeId, accountId, triggerId }: StandingAddress) {
-            const { rows } = await pool.query<{ arm: PrivateBrokerDataViewArmV1; digest: string }>(
-                'SELECT arm, digest FROM broker_data_view_arm WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3 AND arm IS NOT NULL',
+            const { rows } = await pool.query<{
+                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | null; digest: string; binding: BindingRow | null;
+            }>(
+                `SELECT a.automation_id, a.revision, a.arm, a.digest,
+                    CASE WHEN b.resource_id IS NOT NULL THEN json_build_object(
+                        'scope', b.scope, 'target', b.target, 'signing_public_key', b.signing_public_key,
+                        'proof_lifetime_ms', b.proof_lifetime_ms::text
+                    ) END AS binding
+                FROM broker_data_view_arm a
+                LEFT JOIN broker_credential_binding b ON b.resource_id = a.arm->>'resourceId'
+                WHERE a.home_id = $1 AND a.account_id = $2 AND a.trigger_id = $3`,
                 [homeId, accountId, triggerId]);
             return rows[0];
         },

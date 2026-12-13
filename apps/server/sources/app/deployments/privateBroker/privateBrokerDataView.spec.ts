@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { Pool } from 'pg';
+import { describe, expect, it, vi } from 'vitest';
 
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -92,7 +93,13 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await run(definition, { scheduledFor: scheduledFor + 1 })).json())
                     .toMatchObject({ ok: false, errorCode: 'data_view_occurrence_unavailable' });
                 const result = { ok: true, result: { kind: 'refusal', code: 'invalid_database_connection_url' } };
-                expect((await run(definition)).json()).toEqual(result);
+                const sql = vi.spyOn(Pool.prototype, 'query');
+                try {
+                    expect((await run(definition)).json()).toEqual(result);
+                    expect.soft(sql.mock.calls.length, 'fresh Data View resolves the arm and binding together').toBe(3);
+                } finally {
+                    sql.mockRestore();
+                }
                 expect((await run(definition)).json()).toEqual(result);
                 const { rows } = await storage.database.query('SELECT operation_id FROM broker_operation');
                 expect(rows).toHaveLength(1);
@@ -129,7 +136,13 @@ describe('broker admission for scheduled Data Views', () => {
                 const future = await signCancellation({ ...cancellation, triggerRevision: cancellation.triggerRevision + 1 }, signingSeed);
                 expect((await post(cancelPath, future)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toEqual(result);
-                expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
+                const cancelSql = vi.spyOn(Pool.prototype, 'query');
+                try {
+                    expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
+                    expect.soft(cancelSql.mock.calls.length, 'exact cancellation resolves the arm and binding together').toBe(2);
+                } finally {
+                    cancelSql.mockRestore();
+                }
                 expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });

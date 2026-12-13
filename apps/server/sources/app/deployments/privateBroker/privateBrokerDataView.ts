@@ -102,7 +102,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         if (!signed.success) return reply.code(400).send(brokerUnavailable());
         const { request: input, signature } = signed.data;
         if (input.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-        const standing = await store.readStandingDataViewForCancellation(input).catch(() => null);
+        const standing = await store.readStandingDataView(input).catch(() => null);
         if (standing === null) return reply.code(503).send(brokerUncertain());
         // An unarmed schedule and a tombstone both already have no protected effect to withdraw.
         if (!standing?.arm) return { ok: true };
@@ -110,8 +110,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
             return reply.code(409).send(brokerFailure('data_view_rearm_required'));
         }
         const { brokerId, homeId, accountId, tenantId, projectId, resourceId, resourceRevision } = standing.arm;
-        const binding = await store.read(resourceId).catch(() => null);
-        if (binding === null) return reply.code(503).send(brokerUncertain());
+        const { binding } = standing;
         if (!binding || brokerId !== settings.brokerId || !('kind' in binding.target)) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
@@ -149,9 +148,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
             || run.analyticsPartitionAccountId !== source.ownerAccountId)) {
             return reply.code(409).send(brokerFailure('data_view_rearm_required'));
         }
-        const binding = await store.read(arm.resourceId).catch(() => null);
-        if (binding === null) return reply.code(503).send(brokerUncertain());
-        const pin = binding?.target;
+        const pin = stored.binding?.target;
         if (!pin || !('kind' in pin)) return reply.code(403).send(brokerUnavailable());
         const definition = source.kind === 'database_query' ? HostedDatabaseViewDefinitionSchema.safeParse(run.databaseDefinition) : undefined;
         if (source.kind === 'database_query' && (pin.kind !== 'database_query' || !definition?.success
