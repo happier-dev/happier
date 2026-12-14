@@ -52,6 +52,7 @@ import { createNightlyBackupsWorkflowV1 } from '@happier-dev/protocol/workflows/
 import { MachineServicesListInputV1Schema, MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineFirewallTransitionFactsV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -778,10 +779,36 @@ async function renderDatabase(
               magicDnsEnabled: null,
             }],
             ingress: [],
-            nativeFirewall: {
+            nativeFirewall: MachineFirewallTransitionFactsV1Schema.parse({
               status: 'available',
               ownedTable: input.connectPrivateNetwork?.firewallTable ?? (input.connectPrivateNetworkBaseSetup ? 'absent' : 'present'),
-            },
+              externalInterfaces: ['ens18'],
+              privateInterfaces: [{
+                providerId: 'builtin:tailscale',
+                networkIdentity: 'shop-net',
+                hostAddress: '100.81.1.12',
+                interfaceName: 'tailscale0',
+              }],
+              retainedSshEndpoints: [{
+                interfaceName: 'ens18',
+                hostAddress: '0.0.0.0',
+                port: 2222,
+                sourceCidrs: ['0.0.0.0/0'],
+              }],
+              caddy: {
+                status: 'ready',
+                bindings: {
+                  publicBindings: [{
+                    requirementId: 'https',
+                    exposure: 'public',
+                    hostAddress: '0.0.0.0',
+                    hostPort: 443,
+                    containerPort: 443,
+                    protocol: 'tcp',
+                  }],
+                },
+              },
+            }),
           },
         },
       }]);
@@ -795,6 +822,7 @@ async function renderDatabase(
         requesterInvocation: 'none',
         execute: raw => {
           const parsed = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
+          effects.push({ actionId: 'machines.setup.plan', input: parsed });
           if (!('targets' in parsed)) throw new Error('Expected combined machines.setup.plan request');
           const target = parsed.targets[0]!;
           const sources = target.sources ?? [{ kind: 'direct' as const, setup: {} }];
@@ -2735,7 +2763,7 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('plans and passes machineSetupApply in the shared Connect Workflow when joining a private network with absent base firewall', async () => {
+  it('does not plan a port-22 firewall machineSetupApply when joining a private network with absent firewall table, SSH on 2222, and a public site on 443', async () => {
     const view = await renderDatabase({ connectWorkflow: true, connectPrivateNetworkBaseSetup: true });
     try {
       expect(await view.settle(`${page}.connect`)).not.toBeNull();
@@ -2748,7 +2776,10 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.repositoryUpdate')).not.toBeNull();
-      expect(view.screen.findByTestId('project-deployments.connect.review.machineSetup')).not.toBeNull();
+      // Private-workload firewall settlement is owned by dataDeploy (settleMachinePrivateWorkloadFirewallForHost),
+      // which preserves live SSH (2222) and Caddy public bindings (443) even when ownedTable is absent.
+      expect(view.screen.findByTestId('project-deployments.connect.review.machineSetup')).toBeNull();
+      expect(view.effects.filter(effect => effect.actionId === 'machines.setup.plan')).toEqual([]);
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
@@ -2763,10 +2794,9 @@ describe('Environment → Data → Database page (P9)', () => {
           hostAddress: '100.81.1.12',
           hostPort: 5432,
         },
-        machineSetupApply: {
-          targets: [expect.objectContaining({ desiredRevision: 2 })],
-        },
+        dataDeploy: { environmentId: view.environmentId },
       });
+      expect(started.inputs?.connect?.machineSetupApply).toBeUndefined();
     } finally { await view.dispose(); }
   });
 

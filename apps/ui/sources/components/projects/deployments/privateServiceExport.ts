@@ -40,26 +40,6 @@ export type PrivateServiceExportAuthoringResult = Readonly<{
   repositoryUpdate?: PrivateServiceExportRepositoryUpdate;
 }>;
 
-/** Bundled firewall recipe reference used when a Machine's base private-network firewall table is absent. */
-export const FIREWALL_RECIPE_REF_V1 = Object.freeze({
-  pluginId: 'happier.machine.recipes',
-  recipeId: 'firewall',
-  revision: '1',
-} as const);
-
-/** Machine-level base firewall setup changes ONLY when joining a private network on a Machine whose owned firewall table is absent. */
-export function needsPrivateNetworkBaseMachineSetup(
-  reach: PrivateServiceExportReach,
-  reachability: unknown,
-): boolean {
-  if (reach.kind !== 'privateNetwork') return false;
-  if (!reachability || typeof reachability !== 'object') return false;
-  const nativeFirewall = (reachability as { nativeFirewall?: unknown }).nativeFirewall;
-  if (!nativeFirewall || typeof nativeFirewall !== 'object') return false;
-  const fw = nativeFirewall as { status?: unknown; ownedTable?: unknown };
-  return fw.status === 'available' && fw.ownedTable === 'absent';
-}
-
 /** Authoring consumes the caller's edit decision; network observations belong to the editor. */
 export function privateServiceExportAuthoring(
   detail: DeploymentEnvironmentReadDetailV1,

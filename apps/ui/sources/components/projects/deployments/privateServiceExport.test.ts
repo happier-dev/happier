@@ -6,7 +6,6 @@ import {
   buildPrivateServiceExportAuthoring,
   buildPrivateServiceExportPatch,
   buildStopPrivateServiceExportPatch,
-  needsPrivateNetworkBaseMachineSetup,
   privateServiceExportAuthoring,
 } from './privateServiceExport';
 
@@ -182,14 +181,5 @@ describe('private service export authoring', () => {
       hostAddress: '100.81.1.12',
       hostPort: 15432,
     });
-  });
-
-  it('requires base Machine Setup only when joining a private network on a Machine whose owned firewall table is absent', () => {
-    const privateReach = { kind: 'privateNetwork' as const, privateNetwork: 'shop-net', hostAddress: '100.81.1.12' };
-    const happierReach = { kind: 'happierNetwork' as const };
-    expect(needsPrivateNetworkBaseMachineSetup(privateReach, { nativeFirewall: { status: 'available', ownedTable: 'absent' } })).toBe(true);
-    expect(needsPrivateNetworkBaseMachineSetup(privateReach, { nativeFirewall: { status: 'available', ownedTable: 'present' } })).toBe(false);
-    expect(needsPrivateNetworkBaseMachineSetup(privateReach, undefined)).toBe(false);
-    expect(needsPrivateNetworkBaseMachineSetup(happierReach, { nativeFirewall: { status: 'available', ownedTable: 'absent' } })).toBe(false);
   });
 });

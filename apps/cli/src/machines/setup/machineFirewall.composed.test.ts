@@ -377,6 +377,61 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.readTable()).not.toContain('25433');
     });
 
+    it('settles a private workload on a Machine with absent firewall table while preserving SSH on 2222 and a public Caddy site on 443', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({
+            interfaces: {
+                ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4',
+                    mac: '00:00:00:00:00:01', internal: false, cidr: '10.10.0.4/24' }],
+                tun42: [{ address: '100.96.0.4', netmask: '255.255.0.0', family: 'IPv4',
+                    mac: '00:00:00:00:00:02', internal: false, cidr: '100.96.0.4/16' }],
+            },
+            ssh4: 'LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n',
+        });
+        const container = { Id: 'owned-caddy', Name: '/happier-caddy',
+            Config: { Image: nativeCaddyImage, Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'],
+                Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' } },
+            HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [], Binds: null,
+                PortBindings: { '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] } },
+            State: { Running: true }, NetworkSettings: { Networks: {}, Ports: null } };
+        f.setDocker(async command => {
+            if (command.args[0] === 'container' && command.args[1] === 'ls')
+                return { code: 0, stdout: JSON.stringify(container.Id), stderr: '' };
+            if (command.args[0] === 'container' && command.args[1] === 'inspect')
+                return { code: 0, stdout: JSON.stringify([container]), stderr: '' };
+            throw new Error('Protected firewall inventory must not mutate Docker');
+        });
+        expect(f.readTable()).toBeUndefined();
+        const privateWorkloadBindings = MachineFirewallTransitionIntentV1Schema.parse({
+            v: 1, kind: 'preserveSsh', caddy: {}, publicSsh: { kind: 'closed' }, privateWorkloadBindings: {
+                environmentId: 'database-env',
+                bindings: [{
+                    exposure: { requirementId: 'postgres', exposure: 'privateNetwork', providerId: 'selected-provider',
+                        networkIdentity: 'selected-network', hostAddress: '100.96.0.4', hostPort: 25432, containerPort: 5432, protocol: 'tcp' },
+                    interfaceName: 'tun42', sourceRanges: ['100.96.0.0/16'],
+                }],
+            },
+        }).privateWorkloadBindings!;
+        await machineNativeEffectAdmission.run({
+            operation: { operationId: 'private-workload-absent-table-2222-443', kind: 'deployments.deploy' },
+            keys: [{ kind: 'machineSetup' }],
+        }, native => settleMachinePrivateWorkloadFirewallForHost({
+            machineId: 'machine', installationId: 'installation', operationId: native.operation.operationId, native,
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 },
+            elevation: f.deps, privateNetworks: [], privateWorkloadBindings,
+            readDaemonProof: () => observeOwnDaemonReachability({ custodianAccountId: 'owner', client: {
+                isMachineControlRegistrationReady: () => true, callConnectedClientRpc: async () => ({ ok: true, result: {} }),
+            } }),
+        }));
+        expect(f.boundaryFailures).toEqual([]);
+        const table = f.readTable();
+        expect(table).toContain('iifname "ens18" ip saddr 0.0.0.0/0 tcp dport 2222 accept');
+        expect(table).not.toContain('tcp dport 22 accept');
+        expect(table).toContain('tcp dport 443 accept');
+        expect(table).toContain('iifname "tun42" ip saddr 100.96.0.0/16 ip daddr 100.96.0.4 tcp dport 25432 accept');
+        expect(table).toContain('ct state new drop');
+    });
+
     it('keeps an unavailable private-workload Caddy fact as a typed protected CHECK refusal without APPLY', async () => {
         const f = await fixture('ask');
         f.setDocker(async () => ({ code: null, errorCode: 'ENOENT', stdout: '', stderr: '' }));
