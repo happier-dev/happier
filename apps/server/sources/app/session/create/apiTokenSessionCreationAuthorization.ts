@@ -1,7 +1,7 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { ApiTokenOperationError } from "@/app/auth/auth";
-import { verifyCurrentExternalActionPrincipalInTx } from "@/app/auth/externalActionExecutionAuthorization";
+import { resolveExternalActionExecutionMachineAdmissionInTx, verifyCurrentExternalActionPrincipalInTx } from "@/app/auth/externalActionExecutionAuthorization";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getTransactionContext, type Tx } from "@/storage/inTx";
 import { DiscussionModelSessionCreationProofV1Schema, buildDiscussionModelSessionCreationProofPayloadV1,
@@ -179,6 +179,22 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
             authenticationEvidence: principal.authenticationEvidence } })).ok;
 }
 
+async function isCurrentSessionSpawnBirthInTx(
+    tx: Tx,
+    accountId: string,
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+): Promise<boolean> {
+    const admission = await resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+        actorAccountId: accountId,
+        machineId: binding.machineId,
+        actionId: binding.actionId,
+        executionBinding: binding,
+    });
+    return admission.kind === 'admitted'
+        && admission.installationId === binding.installationId
+        && admission.custodianAccountId === binding.custodianAccountId;
+}
+
 /** Host-only proof carried from verified request admission, never a body field. */
 export async function readSessionCreationApiTokenIdInTx(
     tx: Tx,
@@ -197,7 +213,7 @@ export async function readSessionCreationApiTokenIdInTx(
     if (binding.accountId !== accountId || !principal || ('prepareBirth' in authorization
         ? !await isDeploymentPrepareBirthInTx(tx, accountId, authorization) : 'modelBirth' in authorization
         ? !await isCurrentDiscussionModelBirthInTx(tx, accountId, authorization, principal)
-        : binding.actionId !== 'session.spawn_new')) {
+        : binding.actionId !== 'session.spawn_new' || !await isCurrentSessionSpawnBirthInTx(tx, accountId, binding))) {
         throw new ApiTokenOperationError("invalid_token");
     }
     if ('modelBirth' in authorization) {

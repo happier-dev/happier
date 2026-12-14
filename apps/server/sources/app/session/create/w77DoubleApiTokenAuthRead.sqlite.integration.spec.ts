@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
+import { decodeBase64 } from "privacy-kit";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -32,6 +34,7 @@ describe("W77 double readSessionCreationApiTokenIdInTx elimination (SQLite integ
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.accountApiToken.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -73,6 +76,23 @@ describe("W77 double readSessionCreationApiTokenIdInTx elimination (SQLite integ
                 expiresAt: futureExpiry,
             },
         });
+        const machineId = `m-${randomUUID()}`;
+        await db.machine.create({
+            data: {
+                id: machineId,
+                accountId: account.id,
+                installationId: "inst-1",
+                active: true,
+                metadata: encodePlainMachineStoredContent({
+                    host: "w77-host",
+                    platform: "linux",
+                    happyCliVersion: "test",
+                    homeDir: "/home/w77",
+                    happyHomeDir: "/home/w77/.happier",
+                }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+            },
+        });
         const authorization = {
             v: 1,
             accountId: account.id,
@@ -81,8 +101,8 @@ describe("W77 double readSessionCreationApiTokenIdInTx elimination (SQLite integ
             credentialId: childTokenId,
             parentTokenId,
             grant: API_TOKEN_FULL_GRANT_V1,
-            target: { kind: "machine", machineId: "m-1" },
-            machineId: "m-1",
+            target: { kind: "machine", machineId },
+            machineId,
             installationId: "inst-1",
             custodianAccountId: account.id,
             requestId: `req-${randomUUID()}`,

@@ -33,7 +33,7 @@ import {
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
-import { readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
@@ -327,8 +327,14 @@ export async function readRestrictedMachineSessionPlacementInTx(
     });
     if (!session) return undefined;
     const target = readStoredCommittedSessionInputMachineTarget(session);
-    return target && target.homeId === scope.homeId && target.machineId === scope.machineId
-        && target.installationId === scope.installationId ? session : undefined;
+    if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
+        || target.installationId !== scope.installationId) return undefined;
+    const bindingState = await readSessionMachineBindingStateInTx(tx, {
+        accountId: session.accountId,
+        machineId: scope.machineId,
+        sessionId,
+    });
+    return bindingState === "available" ? session : undefined;
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";

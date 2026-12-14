@@ -34,6 +34,8 @@ import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSession
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -307,8 +309,13 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const installationId = crypto.randomUUID();
         const installationXWing = await createXWingDraft11Recipient(randomBytes(32));
         const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id, signInId: signIn.id,
-            installationId, installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
-            installationXWingPublicKey: Buffer.from(installationXWing.publicKey), accessClass: 'restricted', metadata: '{}' } });
+            active: true, installationId, installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPublicKey: Buffer.from(installationXWing.publicKey), accessClass: 'restricted',
+            metadata: encodePlainMachineStoredContent({ host: 'restricted', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/restricted', happyHomeDir: '/home/restricted/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        await db.machineGrant.create({ data: { machineId, principalKind: 'account', accountId: owner.id,
+            accessLevel: 'view', accessClass: 'restricted', createdByAccountId: custodian.id } });
         const other = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             installationId: crypto.randomUUID(), accessClass: 'restricted', metadata: '{}' } });
         const token = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
@@ -363,6 +370,16 @@ describe('Session id-batched reads (SQLite integration)', () => {
                         envelope: delivered, recipient, installationXWing, scope,
                     }))!)).toEqual(key);
                 }
+                // F5: Restricted sign-in without a saved start must also lose detail access when the share ends.
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, {
+                    actorAccountId: custodian.id, machineId, principal: { kind: 'account', accountId: owner.id },
+                }))).toMatchObject({ kind: 'removed' });
+                const revoked = await read(`/v2/sessions/${sessionId}`);
+                expect.soft(revoked.statusCode, revoked.body).toBe(403);
+                expect.soft(revoked.json()).toEqual({ error: 'credential_scope_denied' });
+                expect.soft(revoked.body).not.toContain(encodeBase64(envelope));
+                await db.machineGrant.create({ data: { machineId, principalKind: 'account', accountId: owner.id,
+                    accessLevel: 'view', accessClass: 'restricted', createdByAccountId: custodian.id } });
                 const foreign = await read(`/v2/sessions/${otherSessionId}`);
                 expect.soft(foreign.statusCode).toBe(403);
                 expect.soft(foreign.json()).toEqual({ error: 'credential_scope_denied' });
@@ -382,6 +399,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         } finally {
             await db.accessKey.deleteMany({ where: { accountId: owner.id } });
             await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.machineGrant.deleteMany({ where: { machineId: { in: [machine.id, other.id] } } });
             await db.machine.deleteMany({ where: { id: { in: [machine.id, other.id] } } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, custodian.id] } } });
         }
