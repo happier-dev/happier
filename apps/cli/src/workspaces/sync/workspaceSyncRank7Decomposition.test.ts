@@ -367,6 +367,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
     expect(new URL(rewritten.url).port).toBe('51234');
     expect(new URL(rewritten.url).protocol).toBe('http:');
 
+    const admission = { homeId: 'home', accountId: 'owner', grantId: 'seed-grant' };
     const openCarrier = vi.fn();
     const sameMachine = await openDirectTransferPayloadEndpoint({
       sourceCandidate,
@@ -377,6 +378,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
     });
     expect(openCarrier).not.toHaveBeenCalled();
     expect(new URL(sameMachine.endpointCandidates[0]!.url).port).toBe('4444');
+    expect(sameMachine.envelope).toBeNull();
     await sameMachine.dispose();
 
     const issuedClose = vi.fn(async () => {});
@@ -385,11 +387,12 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       transferId: 'xfer-issued',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: REMOTE_MACHINE_ID,
-      issuedTunnel: { localPort: 60001, close: issuedClose },
+      issuedTunnel: { localPort: 60001, finiteAdmission: admission, close: issuedClose },
       openCarrier,
     });
     expect(openCarrier).not.toHaveBeenCalled();
     expect(new URL(withIssued.endpointCandidates[0]!.url).port).toBe('60001');
+    expect(withIssued.envelope).toEqual({ format: 'finite_manifest_v1', admission });
     await withIssued.dispose();
     expect(issuedClose).not.toHaveBeenCalled();
   });
@@ -408,7 +411,8 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
     });
 
     const tunnelClose = vi.fn(async () => {});
-    const openCarrier = vi.fn(async () => ({ localPort: 61234, close: tunnelClose }));
+    const finiteAdmission = { homeId: 'home', accountId: 'owner', grantId: 'seed-grant' };
+    const openCarrier = vi.fn(async () => ({ localPort: 61234, finiteAdmission, close: tunnelClose }));
     const fetchPayloadFile = vi.fn(async () => {});
 
     await fetchDirectTransferPayloadViaCarrier({
@@ -423,6 +427,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
     });
     expect(fetchPayloadFile).toHaveBeenCalledWith(expect.objectContaining({
       transferId: 'xfer-root',
+      envelope: { format: 'finite_manifest_v1', admission: finiteAdmission },
       expectedSizeBytes: 0,
       expectedManifestHash: 'sha256:empty',
     }));
@@ -449,7 +454,7 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       destinationPath: '/tmp/unused',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: REMOTE_MACHINE_ID,
-      openCarrier: async () => ({ localPort: 61235, close: failingTunnelClose }),
+      openCarrier: async () => ({ localPort: 61235, finiteAdmission, close: failingTunnelClose }),
       fetchPayloadFile: async () => { throw new Error('network drop'); },
     })).rejects.toThrow('network drop');
     expect(failingTunnelClose).toHaveBeenCalledTimes(1);

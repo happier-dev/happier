@@ -136,6 +136,7 @@ import { writeTransferPayloadSourceToFile, type TransferPayloadFileResult } from
 import {
   createTempDirPayloadSourceResolver,
   fetchDirectTransferPayloadViaCarrier,
+  type DirectTransferPayloadEnvelope,
   parsePreparedDirectTransferExport,
 } from '@/workspaces/sync/directTransferSeedClient';
 import {
@@ -591,6 +592,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     requesterMachineAdmissionBoundary?: RequesterSessionMachineAdmissionBoundary;
     requestDirectTransferPayloadFile?: (input: Readonly<{
       transferId: string;
+      envelope: DirectTransferPayloadEnvelope;
       endpointCandidates: readonly TransferEndpointCandidate[];
       destinationPath: string;
       expectedSizeBytes?: number;
@@ -1343,7 +1345,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               fetchToFile: async ({ transferId, destinationPath }) => {
                 const payload = await prepared.openPayload({ transferId, ...(seed.signal ? { signal: seed.signal } : {}) });
                 try {
-                  await input.requestDirectTransferPayloadFile!({ transferId, destinationPath, endpointCandidates: payload.endpointCandidates,
+                  await input.requestDirectTransferPayloadFile!({ transferId, destinationPath, envelope: payload.envelope, endpointCandidates: payload.endpointCandidates,
                     ...(transferId === prepared.transferId ? { expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash } : {}),
                     ...(seed.signal ? { signal: seed.signal } : {}) });
                 } finally {

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createBufferTransferPayloadSource } from './transferPayloadSource';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createTailscaleTransferServeLifecycle } from './tailscaleTransferServeLifecycle';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
@@ -591,17 +591,12 @@ describe('createDirectTransferServerLifecycle', () => {
       expect(stop).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(400);
-      const refreshedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: first.uploadId,
-        sequence: 0,
-        payload: Buffer.from('data', 'utf8'),
-        recipientPublicKeyBase64: first.recipientPublicKeyBase64,
-      });
+      const admission = { homeId: 'home', accountId: 'owner', grantId: 'grant' };
       await expect(readManager().writeImportTransferChunk({
         uploadId: first.uploadId,
         index: 0,
-        payloadBase64: refreshedChunk.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: refreshedChunk.encryptedDataKeyEnvelopeBase64,
+        admission,
+        ...await createFiniteUploadSender(first, admission).prepareChunk(0, Buffer.from('8 bytes!')),
       })).resolves.toEqual({ success: true });
 
       await vi.advanceTimersByTimeAsync(500);
@@ -1047,6 +1042,33 @@ describe('createDirectTransferServerLifecycle', () => {
       servePath: '/__happier/transfer',
       httpsPort: 443,
     });
+  });
+
+  it('reads its own publication without a carrier, but never one that belongs to a requester', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-own-publication-'));
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const own = await lifecycle.publishTransferWhenReady({ transferId: 'own-seed',
+        payloadSource: createBufferTransferPayloadSource(Buffer.from('own manifest')),
+        onDemandScope: { allowTransferId: id => id === 'own-seed:blob', maxResolvedTransfers: 1,
+          resolvePayloadSourceOnOpen: async () => createBufferTransferPayloadSource(Buffer.from('own blob')) } });
+      const scoped = await lifecycle.publishTransferWhenReady({ transferId: 'requester-file',
+        payloadSource: createBufferTransferPayloadSource(Buffer.from('requester bytes')),
+        filesystemScope: { requesterAccountId: 'requester', rootPath: root } });
+      const read = (transferId: string, published: typeof own) => lifecycle.requestPayloadFile({ transferId, envelope: null,
+        destinationPath: join(root, transferId.replace(':', '-')), endpointCandidates: published.endpointCandidates });
+
+      await read('own-seed', own);
+      await read('own-seed:blob', own);
+      expect(await readFile(join(root, 'own-seed'), 'utf8')).toBe('own manifest');
+      expect(await readFile(join(root, 'own-seed-blob'), 'utf8')).toBe('own blob');
+      await expect(read('requester-file', scoped)).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      await expect(read('own-seed', scoped)).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      await expect(access(join(root, 'requester-file'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await lifecycle.stop();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps the first direct publication local-only when Tailscale Serve is unavailable', async () => {

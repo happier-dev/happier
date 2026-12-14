@@ -1,6 +1,6 @@
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import type { PreparedTransferRpcRequestV1, PreparedTransferRpcResponseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { bindTransferEnvelope, selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
 
 import {
   buildDirectPeerTransferEndpointPath,
@@ -16,7 +16,7 @@ import {
 } from './directPeerTransport';
 import type { DirectTransferImportOpenRequest, PreparedImportTransferSettlement } from './directTransferImportSession';
 import type { PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
-import type { TransferPayloadFileResult } from './transferPayloadFileSink';
+import { writeTransferPayloadSourceToFile, type TransferPayloadFileResult } from './transferPayloadFileSink';
 import { DIRECT_PEER_LOOPBACK_HOST } from './transferRuntimeConfig';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { ComposerMediaStageUploadTargetDeps } from '@/transfers/targets/resolveComposerMediaStageUploadTarget';
@@ -42,8 +42,7 @@ export type DirectTransferServerLifecycle = Readonly<{
   activity: LiveWorkProducerV1;
   /** Starts/reuses the canonical loopback listener and returns its actual bound port. */
   ensureListening: () => Promise<number>;
-  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: TransferCarrierActor,
-    readHandoffActor?: () => Promise<TransferCarrierActor | undefined>) =>
+  resolveFiniteTransferApplicationTarget: (grantId: string, signal: AbortSignal, actor?: TransferCarrierActor) =>
     Promise<Readonly<{ port: number; localCapability?: string }>>;
   requestPreparedTransfer: (input: PreparedTransferRpcRequestV1, admission?: FiniteCarrierAdmission) => Promise<PreparedTransferRpcResponseV1>;
   publishTransfer: (input: PublishDirectPeerTransferInput) => PublishedDirectPeerTransfer;
@@ -62,8 +61,10 @@ export type DirectTransferServerLifecycle = Readonly<{
     filesystemScope?: PreparedFilesystemTransferScope | null,
   ) => Promise<void | Readonly<{ aborted: boolean }>>;
   waitForImportTransferSettlement: (uploadId: string, filesystemScope: PreparedFilesystemTransferScope) => Promise<PreparedImportTransferSettlement>;
+  /** `envelope: null` reads a payload that this listener published itself, without a carrier. */
   requestPayloadFile: (input: Readonly<{
     transferId: string;
+    envelope?: TransferEnvelope | null;
     endpointCandidates: readonly TransferEndpointCandidate[];
     destinationPath: string;
     expectedSizeBytes?: number;
@@ -432,6 +433,26 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       return () => { activityListeners.delete(listener); };
     },
   });
+  const writeOwnPublicationToFile = async (
+    input: Omit<Parameters<DirectTransferServerLifecycle['requestPayloadFile']>[0], 'envelope'>,
+  ): Promise<TransferPayloadFileResult> => {
+    for (const { authorizationToken } of input.endpointCandidates) {
+      if (!authorizationToken) continue;
+      const lookup = { transferId: input.transferId, transferToken: authorizationToken };
+      if (!registry.readPublishedTransfer(lookup)) {
+        await registry.resolveOnDemandTransferOnOpen({ ...lookup, requestBody: input.openBody });
+      }
+      const published = registry.readPublishedTransfer(lookup);
+      // A filesystem publication belongs to one requester, which only an admitted carrier proves.
+      if (!published || published.filesystemScope) continue;
+      await published.payloadSource.assertCurrentAuthority?.();
+      return await writeTransferPayloadSourceToFile({ source: published.payloadSource, destinationPath: input.destinationPath,
+        ...(input.expectedSizeBytes === undefined ? {} : { expectedSizeBytes: input.expectedSizeBytes }),
+        ...(input.expectedManifestHash === undefined ? {} : { expectedManifestHash: input.expectedManifestHash }),
+        ...(input.signal ? { signal: input.signal } : {}) });
+    }
+    throw machineCarrierUnavailableError();
+  };
   return {
     activity,
     requestPreparedTransfer: async (input, admission) => {
@@ -447,14 +468,11 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
       }
     },
     ensureListening: async () => (await ensureServerStarted()).port,
-    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor, readHandoffActor) => {
+    resolveFiniteTransferApplicationTarget: async (grantId, signal, actor) => {
       const { port } = await ensureServerStarted();
       signal.throwIfAborted();
       const publicationFormat = registry.readCarrierPublicationEnvelopeFormat(grantId);
-      if (!actor && publicationFormat === undefined) return { port };
-      const format = selectTransferEnvelopeFormat(publicationFormat !== 'chunk_envelope_v1');
-      const scopedActor = format === 'finite_manifest_v1' ? actor ?? await readHandoffActor?.() : undefined;
-      const envelope = bindTransferEnvelope(scopedActor && { ...scopedActor, grantId }, format);
+      const envelope = bindTransferEnvelope(actor && { ...actor, grantId });
       if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
       const connection = { grantId, envelope };
       let sourcePort: number | undefined;
@@ -573,7 +591,9 @@ export function createDirectTransferServerLifecycle(params: Readonly<{
     },
     requestPayloadFile: async (input) => {
       if (terminalStopped) throw new Error('Direct transfer server lifecycle is stopped');
-      const request = requestPayloadFile(input);
+      const { envelope, ...payload } = input;
+      const request = envelope === null ? writeOwnPublicationToFile(payload)
+        : requestPayloadFile({ ...payload, ...(envelope ? { envelope } : {}) });
       return registry.retainPayloadFileRequest ? await registry.retainPayloadFileRequest(request) : await request;
     },
     waitForImportTransferSettlement: async (uploadId, filesystemScope) => {

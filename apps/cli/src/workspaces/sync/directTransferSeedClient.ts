@@ -6,6 +6,8 @@ import {
   TransferEndpointCandidateSchema,
   type TransferEndpointCandidate,
 } from '@happier-dev/protocol/machines/transfer/transferStream';
+import { bindTransferEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { buildDirectPeerTransferEndpointPath } from '@/machines/transfer/directPeerTransport';
 import {
   createFileTransferPayloadSource,
@@ -15,7 +17,6 @@ import {
 } from '@/machines/transfer/transferPayloadSource';
 import type {
   FiniteTransferMachineTunnel,
-  WorkspaceSyncMachineTunnel,
   WorkspaceSyncMachineTunnelOpen,
 } from './workspaceSyncMachineCarrierStream';
 
@@ -26,8 +27,12 @@ export type ParsedDirectTransferExport = Readonly<{
   sourceCandidate: TransferEndpointCandidate;
 }>;
 
+/** `null` means this Machine published the payload itself, so its bytes never cross a carrier. */
+export type DirectTransferPayloadEnvelope = TransferEnvelope | null;
+
 type DirectTransferPayloadFileFetcher<T> = (input: Readonly<{
   transferId: string;
+  envelope: DirectTransferPayloadEnvelope;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
@@ -83,23 +88,34 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
   transferId: string;
   localMachineId: string;
   sourceMachineId: string;
-  issuedTunnel?: WorkspaceSyncMachineTunnel | FiniteTransferMachineTunnel;
+  issuedTunnel?: FiniteTransferMachineTunnel;
   openCarrier?: WorkspaceSyncMachineTunnelOpen;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ endpointCandidates: readonly TransferEndpointCandidate[]; dispose(): Promise<void> }>> {
+}>): Promise<Readonly<{
+  endpointCandidates: readonly TransferEndpointCandidate[];
+  envelope: DirectTransferPayloadEnvelope;
+  dispose(): Promise<void>;
+}>> {
   const tunnel = input.issuedTunnel ?? (input.sourceMachineId === input.localMachineId
     ? null
     : await input.openCarrier!({
       sourceMachineId: input.localMachineId, targetMachineId: input.sourceMachineId, flow: 'file_transfer',
       ...(input.signal ? { signal: input.signal } : {}),
     }));
+  const dispose = async () => { if (!input.issuedTunnel) await tunnel?.close(); };
+  const envelope = tunnel ? bindTransferEnvelope(tunnel.finiteAdmission) : null;
+  if (envelope?.format === 'unavailable') {
+    await dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));
+    throw machineCarrierUnavailableError();
+  }
   const candidate = buildLoopbackDirectTransferCandidate({
     sourceCandidate: input.sourceCandidate, transferId: input.transferId,
     ...(tunnel ? { localPort: tunnel.localPort } : {}),
   });
   return {
     endpointCandidates: [candidate],
-    dispose: async () => { if (!input.issuedTunnel) await tunnel?.close(); },
+    envelope,
+    dispose,
   };
 }
 
@@ -113,7 +129,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   createInvalidCommitmentError?: (message: string) => Error;
   localMachineId: string;
   sourceMachineId: string;
-  issuedTunnel?: WorkspaceSyncMachineTunnel | FiniteTransferMachineTunnel;
+  issuedTunnel?: FiniteTransferMachineTunnel;
   openCarrier?: WorkspaceSyncMachineTunnelOpen;
   fetchPayloadFile: DirectTransferPayloadFileFetcher<T>;
   signal?: AbortSignal;
@@ -134,7 +150,7 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
   });
   try {
     return await input.fetchPayloadFile({
-      transferId: input.transferId, endpointCandidates: opened.endpointCandidates, destinationPath: input.destinationPath,
+      transferId: input.transferId, envelope: opened.envelope, endpointCandidates: opened.endpointCandidates, destinationPath: input.destinationPath,
       ...(sizeBytes === undefined ? {} : { expectedSizeBytes: sizeBytes }),
       ...(manifestHash === undefined ? {} : { expectedManifestHash: manifestHash }),
       ...(input.signal ? { signal: input.signal } : {}),

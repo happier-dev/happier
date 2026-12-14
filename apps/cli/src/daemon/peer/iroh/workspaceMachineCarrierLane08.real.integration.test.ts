@@ -261,6 +261,7 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
         localMachineId: sourceMachineId,
         runtime: sourceRuntime,
         resolveTrustRoots: () => trustRoots,
+        resolveVerifiedHomeId: async () => 'home-1',
         readTargetMachine,
         mintGrant: createGrantMint(signingKeyPair.secretKey),
         nowMs: () => nowMs,
@@ -309,6 +310,7 @@ describe('production workspace opener -> native machine/1 -> Lane 08 ingress', (
         localMachineId: sourceMachineId,
         runtime: sourceRuntime,
         resolveTrustRoots: () => trustRoots,
+        resolveVerifiedHomeId: async () => 'home-1',
         readTargetMachine,
         mintGrant: createGrantMint(signingKeyPair.secretKey, { corruptSignature: true }),
         nowMs: () => nowMs,
@@ -373,13 +375,15 @@ it('moves a cross-Account Agent bundle and managed seed over native machine/1 wi
       expected: { accountId, machineId: sourceMachineId, flowKind: 'machine_rpc', routeKind: 'loopback_direct',
         endpointFingerprint: exporterEndpoint.endpointId },
       irohMachineAdmission: { localEndpointId: exporterEndpoint.endpointId, role: 'acceptor', allowedFlows: ['finite_transfer'],
-        resolveApplicationTarget: ({ handshake, signal }) => listener.resolveFiniteTransferApplicationTarget(handshake.grant.payload.grantId, signal),
+        resolveApplicationTarget: ({ handshake, signal }) => listener.resolveFiniteTransferApplicationTarget(
+          handshake.grant.payload.grantId, signal, { homeId: 'home-1', accountId: handshake.accountId }),
       },
     });
     await exporter.startAttemptAcceptor({ admissionPort: Number(new URL(admission.url).port) });
     const forbiddenCallerPath = async () => { throw new Error('Handoff requires its admitted Home continuation'); };
     const openCarrier = createWorkspaceMachineCarrierTunnelOpen({ accountId: receiverAccountId, localMachineId: targetMachineId,
       runtime: receiver, resolveTrustRoots: () => trustRoots, readTargetMachine: forbiddenCallerPath, mintGrant: forbiddenCallerPath,
+      resolveVerifiedHomeId: async () => 'home-1',
       nowMs: () => nowMs,
     });
     const sendEnvelope = vi.fn();

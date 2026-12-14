@@ -4,6 +4,7 @@ import type { TransferEndpointCandidate, WorkspaceContentPolicyV1 } from '@happi
 import { logger } from '@/ui/logger';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createWorkspaceSyncTargetAuthority, isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget, type WorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthorityDependencies, type WorkspaceSyncConflictRecoveryContext } from '@/workspaces/sync/workspaceSyncTargetAuthority';
+import type { DirectTransferPayloadEnvelope } from '@/workspaces/sync/directTransferSeedClient';
 import { createWorkspaceRootOwnershipManager, type WorkspaceRootOwnershipHandle, type WorkspaceRootOwnershipRequest, type WorkspaceRootOwnershipResult } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
@@ -107,6 +108,7 @@ export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDepende
     }>>;
     openPayload(input: Readonly<{ transferId: string; signal?: AbortSignal }>): Promise<Readonly<{
       endpointCandidates: readonly TransferEndpointCandidate[];
+      envelope: DirectTransferPayloadEnvelope;
       dispose(): Promise<void>;
     }>>;
     dispose(): Promise<void>;
@@ -291,8 +293,12 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               }
               const payload = await seed.openPayload({ transferId: request.transferId, signal: request.signal });
               try {
+                if (!payload.envelope) {
+                  throw Object.assign(new Error('Native workspace seed byte source is unavailable'), { code: 'target_bootstrap_offline' });
+                }
                 const { requestDirectPeerTransferToFile } = await import('@/machines/transfer/directPeerTransport');
-                return await requestDirectPeerTransferToFile({ ...payloadRequest, endpointCandidates: payload.endpointCandidates });
+                return await requestDirectPeerTransferToFile({ ...payloadRequest, envelope: payload.envelope,
+                  endpointCandidates: payload.endpointCandidates });
               } finally {
                 await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
               }

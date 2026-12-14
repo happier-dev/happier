@@ -64,7 +64,6 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
   try {
     const tunnel = await input.openCarrier({
       flow: 'file_transfer', sourceMachineId: request.targetMachineId, targetMachineId: request.sourceMachineId,
-      envelopeFormat: format,
       ...(signal ? { signal } : {}),
       prepareAdmittedFiniteTransfer: async publicKey => {
         admission = await input.prepare(publicKey);

@@ -12,6 +12,8 @@ const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnor
 const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
 const credentials = { token: 'requester-bearer', encryption: null };
 
+const seedAdmission = { homeId: 'home', accountId: 'requester', grantId: 'seed-grant' };
+
 async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
   const calls: Readonly<{ credentials: StoredCredentials; machineId: string; method: string }>[] = [];
   let closed = false;
@@ -21,7 +23,7 @@ async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
   async function openTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
   async function openTunnel(request: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
     const tunnel = { localPort: 43210, observedPath: 'direct' as const, close: async () => { closed = true; } };
-    return request.flow === 'file_transfer' ? tunnel : { ...tunnel, localCapability: 'carrier-capability' };
+    return request.flow === 'file_transfer' ? { ...tunnel, finiteAdmission: seedAdmission } : { ...tunnel, localCapability: 'carrier-capability' };
   }
   const stopAtNativeBoundary = new Error('native boundary captured');
   await expect(preparePrivateWorkspaceSyncExecution({ credentials,
@@ -75,6 +77,7 @@ describe('private Workspace Sync source network boundary', () => {
       sourceWorkspaceRefId: 'source-ref', contentPolicy });
     const payload = await seed.openPayload({ transferId: 'seed' });
     expect(new URL(payload.endpointCandidates[0]!.url).origin).toBe('http://127.0.0.1:43210');
+    expect(payload.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });
     expect(boundary.calls).toEqual([{ credentials, machineId: 'source', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE }]);
     await payload.dispose();
     await seed.dispose();

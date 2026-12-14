@@ -27,9 +27,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       manifestHash: 'sha256:abc',
       endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:41234/transfer/handoff-op', expiresAt: Date.now() + 60_000 }],
     }));
-    const openMachineCarrierTunnel = vi.fn<WorkspaceSyncMachineTunnelOpen>().mockResolvedValue({
-      localPort: 41234, observedPath: 'direct', localCapability: 'test-capability', close: vi.fn(async () => {}),
-    });
+    const seedTunnel = { localPort: 41234, observedPath: 'direct' as const, localCapability: 'test-capability', close: vi.fn(async () => {}),
+      finiteAdmission: { homeId: 'home', accountId: 'guest', grantId: 'seed-grant' } };
+    const openMachineCarrierTunnel = vi.fn<WorkspaceSyncMachineTunnelOpen>().mockResolvedValue(seedTunnel);
     const requestDirectTransferPayloadFile = vi.fn(async () => {});
     const materializeSeedExport = vi.fn(async () => ({
       commit: async () => {},

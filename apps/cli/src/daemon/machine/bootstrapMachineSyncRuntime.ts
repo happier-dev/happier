@@ -69,7 +69,7 @@ import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
-import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import {
@@ -443,15 +443,9 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
           if (handshake.flow === 'finite_transfer') {
             if (!resolveDirectPeerServerEnabled()) return null;
             if (!params.directPeerServerLifecycle) return null;
-            const readActor = async () => {
-              const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-              return origin?.machineId === params.machineId
-                ? { homeId: origin.serverIdentityId, accountId: handshake.accountId } : undefined;
-            };
-            const grantId = handshake.grant.payload.grantId;
-            return handshake.initiator.kind === 'account_client'
-              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, await readActor())
-              : await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, undefined, readActor);
+            const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
+            return await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(
+              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
@@ -1377,10 +1371,8 @@ export async function bootstrapMachineSyncRuntime(
     const handoffOpenCarrier = storedCredentials && handoffAccountId && peerMediationApi ? createWorkspaceMachineCarrierTunnelOpen({
       accountId: handoffAccountId, localMachineId: params.machineId, runtime: params.machineIrohRuntime,
       resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
-      resolveVerifiedHomeId: async () => {
-        const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
-        return origin?.machineId === params.machineId ? origin.serverIdentityId : undefined;
-      },
+      resolveVerifiedHomeId: async () =>
+        readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId),
       readTargetMachine: (id, signal) => peerMediationApi.getMachineOperationCapabilities(id, { signal }),
       mintGrant: (request, signal) => peerMediationApi.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
     }) : undefined;

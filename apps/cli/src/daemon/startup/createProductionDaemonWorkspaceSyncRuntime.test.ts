@@ -926,14 +926,14 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } };
   const homeNoSocketAnswer = { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' };
 
-  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
+  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-two-machines', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
     const conflict = lifetime.startsWith('conflict-');
     const removeFiles = !['staged', 'legacy', 'committed'].includes(lifetime);
     const rows: ProjectAccountRowV1[] = [];
     let offline = false;
     let resolutionRoots: Readonly<{ source: string; target: string }> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
-      separateTargetParent: !conflict,
+      separateTargetParent: !conflict || lifetime === 'conflict-two-machines',
       ...(conflict ? { resolutionTransfer: true } : {}),
       ...(lifetime === 'active-dependency' ? { workerRunAtMost: 1 } : {}),
       handleAdditionalSocketAck: async raw => {
@@ -1085,7 +1085,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         targets: [{ workspaceRefId: fixture.targetRef.id,
           expected: await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.targetPath, relativePath: 'payload.txt' }) }],
         relationshipIds: [expectedRelationship.relationshipId], strategy: 'use_source' as const };
-      if (lifetime !== 'conflict-allow') {
+      if (!['conflict-allow', 'conflict-two-machines'].includes(lifetime)) {
         // Keep subsequent ordinary reconciliation separate from the finite
         // install assertion; a previously paused link must stay paused.
         await fixture.parentManagedWorkspaceSync.pause(expectedRelationship.relationshipId);
@@ -1096,7 +1096,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       });
       expect(resolution, JSON.stringify({ resolution, approvalReads: approvalsGet.mock.calls }))
         .toMatchObject({ ok: true, result: { endpoints: [{ workspaceRefId: fixture.targetRef.id,
-          status: lifetime === 'conflict-allow' ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }] } });
+          status: ['conflict-allow', 'conflict-two-machines'].includes(lifetime) ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }] } });
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe(lifetime === 'conflict-target-drift'
         ? 'new target writer' : lifetime === 'conflict-capture-mismatch' ? 'conflicting target' : 'before quiesce');
       if (lifetime === 'conflict-capture-once') expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('new live source');
@@ -2345,6 +2345,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const warn = vi.fn();
     const closeTunnel = vi.fn(async () => undefined);
     const openMachineCarrierTunnelCalls: WorkspaceSyncMachineTunnelOpenInput[] = [];
+    const seedAdmission = { homeId: 'home', accountId: 'owner', grantId: 'seed-grant' };
     async function openMachineCarrierTunnel(
       input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>,
     ): Promise<FiniteTransferMachineTunnel>;
@@ -2362,7 +2363,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       };
       return input.flow === 'workspace_sync'
         ? { ...lifecycle, localCapability: 'a'.repeat(64) }
-        : lifecycle;
+        : { ...lifecycle, finiteAdmission: seedAdmission };
     }
     const requestDirectTransferPayloadFile = vi.fn(async (
       _request: Parameters<NonNullable<ProductionInput['requestDirectTransferPayloadFile']>>[0],
@@ -2470,6 +2471,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(openMachineCarrierTunnelCalls.every((request) => !('operationId' in request))).toBe(true);
     expect(requestDirectTransferPayloadFile).toHaveBeenCalledTimes(3);
     for (const [request] of requestDirectTransferPayloadFile.mock.calls) {
+      expect(request.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });
       expect(request.endpointCandidates).toHaveLength(1);
       expect(new URL(request.endpointCandidates[0]!.url).hostname).toBe('127.0.0.1');
       expect(new URL(request.endpointCandidates[0]!.url).port).toBe('48123');

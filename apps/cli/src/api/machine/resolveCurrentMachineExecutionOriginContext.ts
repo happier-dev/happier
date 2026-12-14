@@ -28,6 +28,14 @@ export type CurrentMachineExecutionOriginContext = Readonly<{
   machineId: string;
 }>;
 
+/** The Home that a carrier of this Machine is bound to, or nothing when the origin names another Machine. */
+export function readMachineHomeId(
+  origin: CurrentMachineExecutionOriginContext | null | undefined,
+  machineId: string,
+): string | undefined {
+  return origin?.machineId === machineId ? origin.serverIdentityId : undefined;
+}
+
 export function createCurrentMachineExecutionOriginContextResolver(params: Readonly<{
   serverUrl: string;
   resolveCurrentMachineId(): string | null;

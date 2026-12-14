@@ -738,6 +738,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     const rpcCalls: Array<{ credentials: unknown; machineId: string; method: string; request: unknown }> = [];
     const signedSeedCalls: unknown[] = [];
     const openedCarriers: unknown[] = [];
+    const seedAdmission = { homeId: SERVER_ID, accountId: 'requester-1', grantId: 'seed-grant' };
     let carrierClosed = false;
 
     const prepareSourceSeed = createPrivateWorkspaceSyncSourceSeedPreparation({
@@ -751,7 +752,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     }, {
       openMachineCarrierTunnel: (async (req: unknown) => {
         openedCarriers.push(req);
-        return { localPort: 44123, observedPath: 'direct' as const, close: async () => { carrierClosed = true; } };
+        return { localPort: 44123, observedPath: 'direct' as const, finiteAdmission: seedAdmission, close: async () => { carrierClosed = true; } };
       }) as never,
       callWorkspaceSeedExport: async (_req, context) => {
         signedSeedCalls.push(context);
@@ -813,6 +814,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
             expect(measuredSeedBytes).toEqual([16]);
             const payload = await seed.openPayload({ transferId: req.bootstrapOperationId });
             expect(new URL(payload.endpointCandidates[0]!.url).origin).toBe('http://127.0.0.1:44123');
+            expect(payload.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });
             await payload.dispose();
             await seed.dispose();
             return {

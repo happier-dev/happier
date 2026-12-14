@@ -49,6 +49,11 @@ vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
         runtimeLeaseMocks.tryAcquireAuthoritativePluginRuntimeRegistryLease,
 }));
 
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
+import { requestDirectPeerTransferToFile } from '@/machines/transfer/directPeerTransport';
+import { createBufferTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
+import { buildLoopbackDirectTransferCandidate } from '@/workspaces/sync/directTransferSeedClient';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
 import type { DaemonState, Machine } from '@/api/types';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
@@ -87,7 +92,9 @@ import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
-import { access } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readProcessIdentityByPid } from '../processIdentity';
@@ -2578,26 +2585,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             lifecycleOrder.push('loopback:stop');
             await loopbackApp.close();
         });
-        const appendSttStreamBinaryFrame = vi.fn(async () => ({
-            ok: true,
-            streamId: 'stream-1',
-            generation: 0,
-            ackSeq: 0,
-            events: [],
-        }));
-        const cancelSttStreamForTransportLoss = vi.fn(async () => ({
-            ok: true,
-            streamId: 'stream-1',
-            generation: 0,
-        }));
-        const machineRpcLifecycleRegistration = {
-            voiceInference: {
-                voiceInferenceStreaming: {
-                    appendSttStreamBinaryFrame,
-                    cancelSttStreamForTransportLoss,
-                },
-            },
-        } as unknown as ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']>;
+        // The voice role registers the real streaming family; its consumers reach the relay terminator.
+        const machineRpcLifecycleRegistration = {} as unknown as ReturnType<ConnectedApiMachineForBootstrap['setRPCHandlers']>;
         const endpoint: PeerLoopbackEndpointCandidateV1 = {
             v: 1,
             routeKind: 'loopback_direct',
@@ -2733,6 +2722,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             requestShutdown: vi.fn(),
             directPeerServerLifecycle: finiteTransfers,
             machineIrohRuntime,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-1' }),
             acquireLocalServicePreviewApplication: previewRoutes.acquireNativeApplication,
             acquireWorkspaceSyncMachineIngress,
             directTransferRegistryHost: createCliRegistryHostV1(),
@@ -2761,6 +2751,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         if (!connectOptions?.onConnect) throw new Error('expected machine connect options');
         await connectOptions.onConnect();
 
+        const voiceConsumers = result.roleActivations?.voiceBinaryConsumers;
+        expect(result.roleActivations?.get('voice')).not.toBeNull();
         expect(startPeerMediationLoopbackServer).toHaveBeenCalledWith(expect.objectContaining({
             expected: expect.objectContaining({
                 accountId: 'account_1',
@@ -2770,8 +2762,8 @@ describe('bootstrapMachineSyncRuntime', () => {
                 endpointFingerprint: 'endpoint_tunnel_1',
             }),
             tunnel: expect.objectContaining({
-                voiceBinaryAppendConsumer: appendSttStreamBinaryFrame,
-                voiceBinaryTerminalConsumer: cancelSttStreamForTransportLoss,
+                voiceBinaryAppendConsumer: voiceConsumers!.append,
+                voiceBinaryTerminalConsumer: voiceConsumers!.terminal,
             }),
         }));
         expect(startPeerMediationLoopbackServer).toHaveBeenCalledWith(expect.not.objectContaining({
@@ -2815,7 +2807,32 @@ describe('bootstrapMachineSyncRuntime', () => {
             vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'true');
             const finiteTarget = await admission.resolveApplicationTarget({ handshake: finiteHandshake,
                 authenticatedRemoteEndpointId: 'b'.repeat(64), signal: new AbortController().signal });
-            expect(finiteTarget).toEqual({ port: finiteTransfers.getState().port });
+            expect(finiteTarget).toEqual({ port: expect.any(Number), localCapability: expect.stringMatching(/^[0-9a-f]{64}$/) });
+            // Another Machine of this Account reads a publication through the same resolver.
+            const machineInitiator = { kind: 'machine' as const, machineId: 'machine-copying', endpointId: 'b'.repeat(64) };
+            const machineHandshake = IrohMachineHandshakeV1Schema.parse({ ...finiteHandshake, initiator: machineInitiator,
+                grant: { ...finiteHandshake.grant, payload: { ...finiteHandshake.grant.payload,
+                    iroh: { ...finiteHandshake.grant.payload.iroh, initiator: machineInitiator } } } });
+            const carrier = await startAdmittedTransferTcpProxy(async () => {
+                const target = await admission.resolveApplicationTarget({ handshake: machineHandshake,
+                    authenticatedRemoteEndpointId: 'b'.repeat(64), signal: new AbortController().signal });
+                if (!target) throw new Error('expected a finite transfer target');
+                return target;
+            });
+            const directory = await mkdtemp(join(tmpdir(), 'happier-machine-finite-target-'));
+            try {
+                const published = await finiteTransfers.publishTransferWhenReady({ transferId: 'first-copy',
+                    payloadSource: createBufferTransferPayloadSource(Buffer.from('first copy bytes')) });
+                const destinationPath = join(directory, 'payload');
+                await requestDirectPeerTransferToFile({ transferId: 'first-copy', destinationPath,
+                    endpointCandidates: [buildLoopbackDirectTransferCandidate({ transferId: 'first-copy',
+                        sourceCandidate: published.endpointCandidates[0]!, localPort: carrier.localPort })],
+                    envelope: bindTransferEnvelope({ homeId: 'home-1', accountId: 'account_1', grantId: 'tcp-fixed-target' }) });
+                expect(await readFile(destinationPath, 'utf8')).toBe('first copy bytes');
+            } finally {
+                await carrier.close();
+                await rm(directory, { recursive: true, force: true });
+            }
         } catch (error) {
             await result.stopPeerMediationLoopbackServer();
             throw error;
@@ -2907,6 +2924,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             'loopback:stop',
         ]);
         expect(stopPeerMediationLoopbackServer).toHaveBeenCalledOnce();
+        await result.roleActivations?.stop();
     });
 
     it.each([true, false])('withdraws a stale Iroh endpoint when peer mediation loopback starts: %s', async (loopbackStarts) => {

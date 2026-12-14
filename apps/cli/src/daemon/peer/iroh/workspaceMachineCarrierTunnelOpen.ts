@@ -54,7 +54,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
   localMachineId: string;
   runtime?: DaemonMachineIrohRuntime;
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
-  resolveVerifiedHomeId?: () => Promise<string | undefined>;
+  resolveVerifiedHomeId: () => Promise<string | undefined>;
   readTargetMachine: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
   mintGrant: (request: ReturnType<typeof DirectRouteGrantRequestV2Schema.parse>, signal?: AbortSignal) => Promise<unknown>;
   nowMs?: () => number;
@@ -218,10 +218,8 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       });
       request.signal?.throwIfAborted();
       if (request.flow === 'file_transfer') {
-        const homeId = request.envelopeFormat === 'finite_manifest_v1'
-          ? await awaitMachineCarrierControlPlane(input.resolveVerifiedHomeId?.() ?? Promise.resolve(undefined), request.signal)
-          : undefined;
-        if (request.envelopeFormat === 'finite_manifest_v1' && !homeId) throw machineCarrierUnavailableError();
+        const homeId = await awaitMachineCarrierControlPlane(input.resolveVerifiedHomeId(), request.signal);
+        if (!homeId) throw machineCarrierUnavailableError();
         const tunnel = await requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(runtime.openTunnel({
             alpn: MACHINE_ALPN,
             remoteEndpointId: verified.remoteEndpointId,
@@ -231,7 +229,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
         return {
           localPort: tunnel.localPort,
           observedPath: tunnel.observedPath,
-          ...(homeId ? { finiteAdmission: { homeId, accountId, grantId: grant.payload.grantId } } : {}),
+          finiteAdmission: { homeId, accountId, grantId: grant.payload.grantId },
           ...(tunnel.readFailureDiagnostic ? { readFailureDiagnostic: tunnel.readFailureDiagnostic } : {}),
           close: tunnel.close,
         };

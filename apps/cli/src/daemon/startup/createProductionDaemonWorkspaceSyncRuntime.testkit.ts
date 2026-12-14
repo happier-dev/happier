@@ -7,7 +7,8 @@ import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncControll
 import { expect, onTestFinished, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
 import tweetnacl from 'tweetnacl';
-import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
+import { createIrohNodeNativeModule, IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
+  IROH_MACHINE_APPLICATION_PORT_HEADER, IROH_MACHINE_REMOTE_ENDPOINT_HEADER } from '@happier-dev/iroh-native/node';
 import { readSettings, updateSettings, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { computeWorkspaceSyncPolicyDigest, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol';
@@ -40,6 +41,9 @@ import { listenWorkspaceSyncBroker } from '@/workspaces/sync/transport/workspace
 import { WorkspaceSyncBrokerClient, createMutagenChangeWaitBoundary } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
 import { createWorkspaceSyncPeerIdentityValidator } from '@/workspaces/sync/transport/workspaceSyncPeerIdentity';
 import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
+import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
+import type { MachineCarrierTransportOpenInput } from '@/daemon/peer/iroh/machineCarrier';
 import { createDaemonMachineIrohRuntime, type DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { IrohMachineHandshakeV1Schema, type IrohMachineHandshakeV1 } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import { createDaemonWorkspaceSyncBroker } from './createDaemonWorkspaceSyncBroker';
@@ -48,6 +52,16 @@ import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntime } fro
 import { createProductionDaemonWorkspaceSyncRuntime, type ProductionDaemonWorkspaceSyncFactories } from './createProductionDaemonWorkspaceSyncRuntime';
 
 const contentPolicyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+
+/** A native endpoint whose dials fail: a fixture replaces exactly the dial it exercises. */
+function unopenedNativeRuntime(endpointId: string): DaemonMachineIrohRuntime {
+  return { available: true, endpoint: { endpointId },
+    startAttemptAcceptor: async () => undefined, stopActiveTunnels: async () => undefined,
+    stopAttemptAcceptor: async () => undefined, shutdown: async () => undefined,
+    openTunnel: async () => { throw new Error('Native tunnel must not open without target authority'); },
+    openHttpTunnel: async () => { throw new Error('Native HTTP tunnel must not open without target authority'); },
+    openTransport: async () => { throw new Error('Native transport must not open without target authority'); } };
+}
 
 /** Direct-runtime fixtures already have their Machine transport installed. */
 export async function createStartedProductionDaemonWorkspaceSyncRuntime(...args: Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>) {
@@ -299,7 +313,6 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const endpoint = new URL(url);
     if ((options.gitWorktreeSeed || options.remoteSeed || options.resolutionTransfer) && endpoint.hostname === '127.0.0.1'
-      && endpoint.port === String(seedTransferLifecycle?.getState().port)
       && endpoint.pathname.startsWith('/machine-transfers/')) return await nativeFetch(input, init);
     if (!url.endsWith('/v1/features')) throw new Error(`Unexpected Home identity boundary: ${url}`);
     return new Response(JSON.stringify({ features: {}, capabilities: {
@@ -512,6 +525,58 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     options.onCompositionPhase?.('SCM runtime lease acquisition');
     pluginRuntimeLease = await acquireWorkspaceSyncTestScmRuntime(options.onCompositionPhase);
   }
+  let seedGrantCount = 0;
+  const seedCarrierKey = tweetnacl.sign.keyPair();
+  const seedCarrierTrustRoots = [{ keyId: 'seed-carrier-key', publicKey: Buffer.from(seedCarrierKey.publicKey).toString('base64url') }];
+  const seedEndpointId = (machineId: string) => (machineId === sourceRef.machineId ? 'a' : 'b').repeat(64);
+  let sourceAdmissionApp: ReturnType<typeof createPeerMediationLoopbackApp> | undefined;
+  /** The source Machine's own admission route in front of its own transfer lifecycle. */
+  const admitAtSource = async (handshake: IrohMachineHandshakeV1) => {
+    if (!sourceAdmissionApp) {
+      const app = createPeerMediationLoopbackApp({
+        nowMs: Date.now, trustRoots: seedCarrierTrustRoots,
+        expected: { accountId: readAccountIdFromToken(credentials.token)!, machineId: sourceRef.machineId,
+          flowKind: 'bounded_transfer', routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
+        irohMachineAdmission: { localEndpointId: seedEndpointId(sourceRef.machineId), role: 'acceptor', allowedFlows: ['finite_transfer'],
+          resolveApplicationTarget: async ({ handshake: admitted, signal }) => {
+            if (!seedTransferLifecycle) throw new Error('The source transfer lifecycle is unavailable');
+            return await seedTransferLifecycle.resolveFiniteTransferApplicationTarget(admitted.grant.payload.grantId, signal,
+              { homeId: managedHomeId, accountId: admitted.accountId });
+          } },
+      });
+      sourceAdmissionApp = app;
+      onTestFinished(async () => { await app.close(); });
+    }
+    const response = await sourceAdmissionApp.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: handshake,
+      headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: handshake.initiator.endpointId } });
+    if (response.statusCode !== 204) throw Object.assign(new Error('Carrier admission refused'), { status: response.statusCode });
+    const capability = response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()];
+    return { port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
+      ...(typeof capability === 'string' ? { localCapability: capability } : {}) };
+  };
+  /** The real opener and the real source admission. Only the native stream between them is replaced. */
+  const createSeedCarrier = (machineId: string, accountId: string) => {
+    async function openTunnel(request: MachineCarrierTransportOpenInput): Promise<never> {
+      if (request.flow !== 'finite_transfer') throw new Error('The seed carrier only moves finite transfers');
+      // Like the native finite tunnel, every local connection asks the source for its own admission.
+      // One object serves both overloads: a finite tunnel has no local capability.
+      return { ...await startAdmittedTransferTcpProxy(() => admitAtSource(request.handshake)), remoteEndpointId: request.remoteEndpointId } as never;
+    }
+    return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: machineId,
+      runtime: { ...unopenedNativeRuntime(seedEndpointId(machineId)), openTunnel },
+      resolveTrustRoots: () => seedCarrierTrustRoots,
+      resolveVerifiedHomeId: async () => managedHomeId,
+      readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+        irohMachineEndpoint: { protocolVersions: [1], endpointId: seedEndpointId(id), directAddresses: ['127.0.0.1:7777'] } } }),
+      mintGrant: async ({ kind, ttlMs, ...binding }) => {
+        const now = Date.now();
+        const payload = { ...binding, grantId: `seed-carrier-grant-${++seedGrantCount}`, accountId, iat: now, exp: now + ttlMs,
+          aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+        return { payload, signature: { keyId: 'seed-carrier-key', alg: 'Ed25519' as const,
+          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
+      },
+    });
+  };
   const workerAdmissions = new Map<string, ReturnType<typeof createProjectWorkerAdmission>>();
   async function compose(machineId: string, construct?: (create: () => ReturnType<typeof createProductionDaemonWorkspaceSyncRuntime>) => ReturnType<typeof createProductionDaemonWorkspaceSyncRuntime>) {
     const workerAdmission = createProjectWorkerAdmission({ machineId, admissionDrain: createDaemonAdmissionDrain(),
@@ -666,8 +731,15 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       },
       launchLocalAgent: async () => ({ stream: new PassThrough(), stop: async () => undefined }),
     };
-    const { requestDirectPeerTransferToFile } = options.gitWorktreeSeed || options.remoteSeed || options.resolutionTransfer
-      ? await import('@/machines/transfer/directPeerTransport') : { requestDirectPeerTransferToFile: undefined };
+    // Each Machine reads payloads through its own transfer lifecycle, as the daemon does.
+    let transferLifecycle = machineId === sourceRef.machineId ? seedTransferLifecycle : undefined;
+    if (seedTransferLifecycle && !transferLifecycle) {
+      const { createDirectTransferServerLifecycle } = await import('@/machines/transfer/directTransferServerLifecycle');
+      const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+      transferLifecycle = lifecycle;
+      onTestFinished(async () => { await lifecycle.stop(); });
+    }
+    const openSeedCarrier = createSeedCarrier(machineId, readAccountIdFromToken(machineCredentials.token)!);
     async function openSeedTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
     async function openSeedTunnel(request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
     async function openSeedTunnel(request: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {
@@ -678,8 +750,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       }
       expect(request).toMatchObject({ sourceMachineId: targetRef.machineId,
         targetMachineId: sourceRef.machineId, flow: 'file_transfer' });
-      if (!seedTransferLifecycle) throw new Error('The source transfer lifecycle is unavailable');
-      return { localPort: await seedTransferLifecycle.ensureListening(), observedPath: 'direct', close: async () => undefined };
+      return await openSeedCarrier(request);
     }
     const signingKeyPair = options.nativeCarrierDialFailure ? tweetnacl.sign.keyPair() : undefined;
     const localEndpointId = (machineId === sourceRef.machineId ? 'a' : 'b').repeat(64);
@@ -725,12 +796,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     }
     const createFixtureCarrier = (accountId: string) => createWorkspaceMachineCarrierTunnelOpen({
       accountId, localMachineId: machineId,
-      runtime: nativeRuntime?.available ? nativeRuntime : { available: true, endpoint: { endpointId: 'a'.repeat(64) },
-        startAttemptAcceptor: async () => undefined, stopActiveTunnels: async () => undefined,
-        stopAttemptAcceptor: async () => undefined, shutdown: async () => undefined,
-        openTunnel: async () => { throw new Error('Native tunnel must not open without target authority'); },
-        openHttpTunnel: async () => { throw new Error('Native HTTP tunnel must not open without target authority'); },
-        openTransport: async () => { throw new Error('Native transport must not open without target authority'); } },
+      runtime: nativeRuntime?.available ? nativeRuntime : unopenedNativeRuntime('a'.repeat(64)),
+      resolveVerifiedHomeId: async () => managedHomeId,
       resolveTrustRoots: () => signingKeyPair ? [{ keyId: 'carrier-key', publicKey: Buffer.from(signingKeyPair.publicKey).toString('base64url') }] : [],
       readTargetMachine: async id => ({ id, ...(options.nativeCarrierDialFailure ? {
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
@@ -781,9 +848,9 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       ...(options.nativeCarrierHome ? { createRequesterMachineCarrierTunnel: ({ accountId }: Readonly<{ accountId: string }>) =>
         createFixtureTunnel(createFixtureCarrier(accountId)) } : {}),
       ...(machineId === sourceRef.machineId && options.requesterMachineAdmissionBoundary ? { requesterMachineAdmissionBoundary: options.requesterMachineAdmissionBoundary } : {}),
-      ...(requestDirectPeerTransferToFile ? {
-        requestDirectTransferPayloadFile: requestDirectPeerTransferToFile,
-        // Replace only native tunnel port selection. Publication, listener,
+      ...(transferLifecycle ? {
+        requestDirectTransferPayloadFile: transferLifecycle.requestPayloadFile,
+        // Replace only the native stream. Carrier opening and admission, publication,
         // on-demand blob authorization and file materialization remain real.
         openMachineCarrierTunnel: options.nativeCarrierRefusal || options.nativeCarrierHome ? openFixtureTunnel : openSeedTunnel,
       } : {}) };

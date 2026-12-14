@@ -265,7 +265,7 @@ import type {
   ManagedServiceSessionBaseUrlResolver,
   ManagedServiceSessionClientAccessResolver,
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
-import { createBoundMachineTargetResolver, createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import { createBoundMachineTargetResolver, createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore, readServerFeaturesSnapshot } from '@/features/serverFeaturesSnapshotStore';
 import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshotRefreshLoop';
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
@@ -4644,12 +4644,15 @@ export async function startDaemon(
               ...createProjectWorkerMemorySource(() => machineVitals),
             });
             projectWorkerAdmission = admission;
+            const resolveVerifiedHomeId = async () =>
+              readMachineHomeId(await resolveCurrentMachineExecutionOriginContext(), registeredMachineId);
             const openMachineCarrierTunnel = machineIrohRuntime && externalActionAccountId
               ? createWorkspaceMachineCarrierTunnelOpen({
                 accountId: externalActionAccountId,
                 localMachineId: registeredMachineId,
                 runtime: machineIrohRuntime,
                 resolveTrustRoots: resolvePeerMediationTrustRoots,
+                resolveVerifiedHomeId,
                 readTargetMachine: async (targetMachineId, signal) => await api.getMachineOperationCapabilities(targetMachineId, { signal }),
                 mintGrant: async (request, signal) => await api.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
               })
@@ -4715,7 +4718,7 @@ export async function startDaemon(
                 }>) => {
                   const requesterApi = api.forCredentials(requesterCredentials);
                   return createWorkspaceMachineCarrierTunnelOpen({ accountId, localMachineId: registeredMachineId,
-                    runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots,
+                    runtime: workspaceMachineIrohRuntime, resolveTrustRoots: resolvePeerMediationTrustRoots, resolveVerifiedHomeId,
                     readTargetMachine: async (machineId, signal) => (await requesterApi).getMachineOperationCapabilities(machineId, { signal }),
                     mintGrant: async (request, signal) => (await requesterApi).mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
                   });
