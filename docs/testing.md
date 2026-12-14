@@ -2189,6 +2189,31 @@ and artifact jobs retain interim 90/95-minute deadlines. These are bounded execu
 not a claim that the full Gate has met its 15-minute wall-clock target; reducing
 preparation and the remaining bodies is still required.
 
+## Run tests against an exact tree
+
+From the repository root, name the commit or tree and paths relative to the
+component you want to test.
+
+```bash
+node scripts/testing/runExactTree.mjs --base origin/v0.3 --component apps/ui \
+  --red-patch /tmp/tests.patch --patch /tmp/tests-and-fix.patch \
+  --test sources/path/to/example.test.ts
+```
+
+Each patch list applies independently to the named base. Repeat `--patch` or
+`--red-patch` to apply files in order. Use `--red` to test the base as RED.
+Omit the RED options for a single GREEN run. You can also use `-- command args`
+in place of `--test`. A custom command uses exit 1 for RED and exit 0 for GREEN.
+Named Vitest files must execute at least one test each, and RED must include a
+failed test. An unsuccessful preparation or collection fails the run.
+
+The controller sends Git objects to an eligible Linux worker. It builds patched
+trees in a private index from the named base. The worker checks out the selected
+trees, verifies the component's dependency resolution, generates the selected
+Protocol policies and prepares CLI native helpers before asking for a test slot.
+Output includes the worker, tree IDs and timings for transfer, checkout,
+admission wait and tests. The worker's scratch owner reclaims the checkouts.
+
 ## TypeScript toolchain
 
 For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.

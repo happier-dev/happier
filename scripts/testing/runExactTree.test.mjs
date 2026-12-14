@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { test } from 'node:test';
+import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
+import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { runExactTreeValidation, runGitTypecheckWorker } from '../workspaces/commitPackageTypecheck.mjs';
+import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+
+function fixture(t, { component = 'component', setupSource } = {}) {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-exact-input-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  mkdirSync(join(repo, component), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), '{"private":true}');
+  writeFileSync(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+  writeFileSync(join(repo, 'pnpm-lock.yaml'), '# exact tree fixture\n');
+  const source = join(repo, component, 'value');
+  const bytes = Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]);
+  writeFileSync(source, 'old\n');
+  const generator = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  mkdirSync(join(repo, 'packages/protocol/scripts'), { recursive: true });
+  writeFileSync(join(repo, generator), readFileSync(new URL(`../../${generator}`, import.meta.url)));
+  mkdirSync(join(repo, '.github/feature-policy'), { recursive: true });
+  const policyFile = '.github/feature-policy/preview.json';
+  const setPolicy = name => writeFileSync(join(repo, policyFile), JSON.stringify({ buildPolicy: { allow: [name] } }) + '\n');
+  setPolicy('red-policy');
+  writeFileSync(join(repo, '.github/feature-policy/production.json'), '{}\n');
+  setupSource?.(repo);
+  git('add', '--', '.');
+  git('-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid', 'commit', '-qm', 'Fixture');
+  const base = git('rev-parse', 'HEAD');
+  const baseTree = git('rev-parse', 'HEAD^{tree}');
+
+  const patch = join(repo, 'candidate.patch');
+  writeFileSync(source, 'red\n');
+  writeFileSync(patch, execFileSync('git', ['diff', '--binary', 'HEAD', '--', component], { cwd: repo }));
+  git('add', '--', component);
+  writeFileSync(source, bytes, { mode: 0o755 });
+  chmodSync(source, 0o755);
+  symlinkSync('value', join(repo, component, 'alias'));
+  setPolicy('green-policy');
+  git('add', '--', component, policyFile);
+  const greenPatch = join(repo, 'green.patch');
+  writeFileSync(greenPatch, execFileSync('git', ['diff', '--binary', '--cached', 'HEAD', '--', component, policyFile], { cwd: repo }));
+  const expectedGreen = git('write-tree');
+  writeFileSync(source, 'unrelated staged change\n');
+  git('add', '--', join(component, 'value'));
+  writeFileSync(source, 'unrelated dirty change\n');
+  return { repo, git, source, bytes, base, baseTree, patch, greenPatch, expectedGreen };
+}
+
+const command = ['--', 'node', '-e', 'process.exitCode = 0'];
+
+test('reads only the named commit or tree and the supplied RED and GREEN patches', t => {
+  const { repo, git, source, bytes, base, baseTree, patch, greenPatch, expectedGreen } = fixture(t);
+  const inheritedIndex = git('write-tree');
+  for (const input of [base, baseTree]) {
+    const result = prepareExactTreeInput(repo, ['--base', input, '--component', 'component',
+      '--patch', greenPatch, '--red-patch', patch, ...command]);
+    assert.equal(result.green, expectedGreen);
+    assert.equal(git('show', `${result.red}:component/value`), 'red');
+    assert.deepEqual(execFileSync('git', ['show', `${result.green}:component/value`], { cwd: repo }), bytes);
+    assert.equal(git('show', `${result.green}:component/alias`), 'value');
+    assert.match(git('ls-tree', `${result.green}:component`, '--', 'value'), /^100755 /u);
+  }
+  assert.equal(git('write-tree'), inheritedIndex);
+  assert.equal(readFileSync(source, 'utf8'), 'unrelated dirty change\n');
+});
+
+test('rejects a patch that cannot apply exactly and a component outside the tree', t => {
+  const { repo, git, baseTree, patch } = fixture(t);
+  const inheritedIndex = git('write-tree');
+  assert.throws(() => prepareExactTreeInput(repo, ['--base', baseTree, '--component', 'component',
+    '--patch', patch, '--patch', patch, ...command]), { code: 'exact-tree-patch-rejected' });
+  assert.throws(() => prepareExactTreeInput(repo, ['--base', baseTree, '--component', '../component', ...command]),
+    { code: 'exact-tree-invalid-component' });
+  assert.equal(git('write-tree'), inheritedIndex);
+});
+
+async function workerFixture(t, { component = 'component', setupSource } = {}) {
+  const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
+  const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
+    '--red-patch', patch, '--patch', greenPatch, ...command]);
+  const remote = join(repo, 'worker.git');
+  git('init', '--bare', '--quiet', remote);
+  const gitIdentity = ['-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid'];
+  const red = git(...gitIdentity, 'commit-tree', request.red, '-m', 'RED');
+  const green = git(...gitIdentity, 'commit-tree', request.green, '-p', red, '-m', 'GREEN');
+  const ref = 'rolling-exact-tests-turn/a7ce26a8-88eb-4875-90e8-615b90ba54b5';
+  git('push', '--quiet', remote, `${green}:refs/heads/${ref}`);
+  const storage = join(repo, 'storage');
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repo });
+  const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
+  mkdirSync(join(install, 'node_modules'), { recursive: true });
+  writeFileSync(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+
+  const toolingRoot = new URL('../../', import.meta.url).pathname;
+  const toolingTree = process.env.HAPPIER_EXACT_TREE_TEST_TOOLING
+    ?? execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: toolingRoot, encoding: 'utf8' }).trim();
+  // Use the fixture Git store for judgment objects and the checkout's existing
+  // object store for the runner, just as a warm worker has both kinds of objects.
+  const localObjects = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
+    { cwd: toolingRoot, encoding: 'utf8' }).trim();
+  writeFileSync(join(remote, 'objects/info/alternates'), `${localObjects}\n`);
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage };
+  const start = (testCommand, signal, onData = () => {}) => runGitTypecheckWorker({
+    ssh: { alias: 'linux-fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), hostMemoryFloorKiB: 0 },
+    remoteRepo: relative(homedir(), remote), controllerTree: toolingTree, entry: 'scripts/testing/runExactTree.mjs',
+    args: ['--worker', `--ref=${ref}`], cwd: toolingRoot, env, request: { ...request, command: testCommand },
+    streamOutput: true, signal,
+    // Substitute the SSH connection. The real worker shell, Git checkout,
+    // dependency view, admission launcher, and scratch owner still run.
+    spawnWorker(_command, sshArgs, options) {
+      const child = spawn('bash', ['-c', sshArgs.at(-1)], { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdout.setEncoding('utf8').on('data', onData);
+      child.stderr.setEncoding('utf8').on('data', onData);
+      return child;
+    },
+  });
+  return { start, ref, repo, remote, git, request };
+}
+
+const workerTest = process.platform === 'linux' ? test : test.skip;
+
+workerTest('runs the exact worker trees in RED/GREEN order and retires the execution scratch', async t => {
+  const { start, git, remote, ref, request } = await workerFixture(t, {
+    component: 'apps/cli/src',
+    setupSource(repo) {
+      writeFileSync(join(repo, 'apps/cli/package.json'), '{"name":"cli-fixture"}');
+      const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'remote_validation_workspace.mjs'), `
+        import assert from 'node:assert/strict';
+        import { existsSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export async function prepareRemoteValidationWorkspace(options) {
+          const { repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools } = options;
+          assert.equal(componentRelativeDir, 'apps/cli');
+          assert.equal(validationKind, 'source-test');
+          assert.equal(requiredTools, 'go');
+          assert.equal(preparationScope, 'host-native');
+          assert.ok(existsSync(join(repoDir, 'node_modules')));
+          assert.ok(existsSync(join(repoDir, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts')));
+          writeFileSync(join(repoDir, 'apps/cli/natives-prepared'), 'fixture native owner ran');
+        }
+      `);
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const fs = require('node:fs');
+    const bytes = fs.readFileSync('value');
+    const policy = fs.readFileSync('../../../packages/protocol/src/features/embeddedFeaturePolicies.generated.ts', 'utf8');
+    console.log('PREP=' + fs.readFileSync('../natives-prepared', 'utf8'));
+    console.log('POLICY=' + policy.match(/(?:red|green)-policy/)[0]);
+    console.log('BYTES=' + bytes.toString('hex'));
+    console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
+    process.exitCode = bytes.toString() === 'red\\n' ? 1 : 0;
+  `], undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.match(output, /PREP=fixture native owner ran\nPOLICY=red-policy\nBYTES=7265640a[\s\S]*PREP=fixture native owner ran\nPOLICY=green-policy\nBYTES=00ff100d0a/u);
+  assert.ok(output.indexOf(`GREEN tree=${request.green} checkout=`) < output.indexOf('RED wait='), output);
+  const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
+  assert.ok(scratch, output);
+  assert.equal(existsSync(scratch), false);
+  assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
+});
+
+workerTest('losing the controller lifetime stream stops the worker and retires its scratch', async t => {
+  const { start, git, remote, ref } = await workerFixture(t);
+  const controller = new AbortController();
+  let output = '';
+  let scratch;
+  const result = start([process.execPath, '-e', `
+    console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
+    setInterval(() => {}, 1000);
+  `], controller.signal, data => {
+    output += data;
+    scratch ??= output.match(/^SCRATCH=(.+)\n/mu)?.[1];
+    if (scratch) controller.abort();
+  });
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.ok(scratch, output);
+  assert.equal(existsSync(scratch), false);
+  assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
+});
+
+test('does not count a test collection failure as RED', t => {
+  const { repo } = fixture(t);
+  const entry = new URL('./runExactTree.mjs', import.meta.url).pathname;
+  const report = join(repo, 'results.json');
+  assert.throws(() => execFileSync(process.execPath, [
+    entry, '--admitted', 'RED', '1', String(Date.now()), repo, report, '["missing.test.ts"]',
+    process.execPath, '-e', `require('node:fs').writeFileSync(process.argv[1],
+      JSON.stringify({ numFailedTests: 0, testResults: [] })); process.exitCode = 1;`, report,
+  ], { encoding: 'utf8' }), error =>
+    error.status === 1 && /RED did not run the expected tests/u.test(error.stderr));
+});
+
+workerTest('reports a lost worker and retires only that isolated turn', async t => {
+  const { repo: scratch } = fixture(t);
+  const repo = new URL('../../', import.meta.url).pathname;
+  const toolingTree = process.env.HAPPIER_EXACT_TREE_TEST_TOOLING
+    ?? execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(scratch, 'state') };
+  let published;
+  const result = await runExactTreeValidation({
+    repo, toolingTree, env, workers: ['mac-host', 'windows2-linux'],
+    request: { green: toolingTree, resourceClass: 'focused-validation' },
+    transport: {
+      selectWorker(eligible) {
+        assert.deepEqual(eligible, ['windows2-linux']);
+        return eligible[0];
+      },
+      ssh: alias => ({ alias }),
+      listRefs: () => '',
+      push: (_ssh, commit, ref) => {
+        published = { commit, ref };
+        return { status: 0 };
+      },
+      dispatch: async () => ({ status: 255 }),
+      retire: async ({ alias }, ref, commit) => {
+        assert.equal(alias, 'windows2-linux');
+        assert.match(ref, /^refs\/heads\/rolling-exact-tests-turn\/[a-f0-9-]+$/u);
+        assert.deepEqual({ commit, ref }, published);
+        published = undefined;
+      },
+    },
+  });
+  assert.equal(result.status, 255);
+  assert.equal(result.worker, 'windows2-linux');
+  assert.equal(published, undefined);
+});
+
+test('checks dependencies declared by the package that owns a nested component', async t => {
+  const { repo } = fixture(t);
+  const root = join(repo, 'component');
+  const manifest = { name: '@happier/fixture', dependencies: { 'missing-exact-package': '1.0.0' } };
+  writeFileSync(join(root, 'package.json'), JSON.stringify(manifest));
+  mkdirSync(join(root, 'sources'));
+  const check = () => assertValidationPackagesAvailable({
+    repoDir: repo, componentRelativeDir: 'component/sources',
+    packages: new Map([[manifest.name, { root, manifest }]]),
+  });
+  await assert.rejects(check, { code: 'HAPPIER_VALIDATION_PACKAGES_UNAVAILABLE' });
+  const installed = join(root, 'node_modules', 'missing-exact-package');
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(join(installed, 'package.json'), '{"name":"missing-exact-package"}');
+  await check();
+});

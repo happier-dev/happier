@@ -1,0 +1,80 @@
+import { execFileSync } from 'node:child_process';
+import { isAbsolute, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
+
+const options = {
+  base: { type: 'string' },
+  component: { type: 'string' },
+  class: { type: 'string' },
+  patch: { type: 'string', multiple: true, default: [] },
+  'red-patch': { type: 'string', multiple: true, default: [] },
+  red: { type: 'boolean' },
+  test: { type: 'string', multiple: true, default: [] },
+};
+
+function relativePath(path) {
+  return path && !isAbsolute(path) && !path.includes('\\') &&
+    path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+export function prepareExactTreeInput(cwd, argv) {
+  const separator = argv.indexOf('--');
+  const { values } = parseArgs({ options, args: separator < 0 ? argv : argv.slice(0, separator) });
+  const command = separator < 0 ? [] : argv.slice(separator + 1);
+  const tests = values.test;
+  if (!values.base || Boolean(command.length) === Boolean(tests.length) || !tests.every(path => relativePath(path) && !path.startsWith('-'))) {
+    throw new Error('Provide --base and either component-relative --test file arguments or -- command [args]');
+  }
+  const component = values.component;
+  if (component !== '.' && !relativePath(component)) {
+    throw Object.assign(new Error('Provide --component as a repository-relative directory'), { code: 'exact-tree-invalid-component' });
+  }
+  const env = { ...process.env };
+  for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  const gitAt = folder => (args, settings = {}) => execFileSync('git', args, {
+    cwd: folder, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...settings,
+  }).trim();
+  const repo = gitAt(cwd)(['rev-parse', '--show-toplevel']);
+  const git = gitAt(repo);
+  const base = git(['rev-parse', '--verify', '--end-of-options', `${values.base}^{tree}`]);
+  const redPatches = values['red-patch'];
+  const scratch = values.patch.length || redPatches.length ? allocateRegisteredScratch('commit-scratch') : undefined;
+  const variant = patches => {
+    if (!patches.length) return base;
+    const index = { env: { ...env, GIT_INDEX_FILE: join(scratch, 'index') } };
+    git(['read-tree', base], index);
+    for (const path of patches) {
+      try {
+        git(['-c', 'apply.ignoreWhitespace=false', 'apply', '--cached', '--whitespace=nowarn', '--', resolve(cwd, path)], index);
+      } catch (cause) {
+        throw Object.assign(new Error(`Patch ${path} failed against ${base}: ${cause.stderr?.trim() || cause.message}`, { cause }),
+          { code: 'exact-tree-patch-rejected' });
+      }
+    }
+    return git(['write-tree'], index);
+  };
+  let red;
+  let green;
+  try {
+    red = values.red || redPatches.length ? variant(redPatches) : undefined;
+    green = variant(values.patch);
+  } finally {
+    if (scratch) removeRegisteredScratch(scratch);
+  }
+  for (const tree of new Set([red, green].filter(Boolean))) {
+    if (component !== '.') {
+      try {
+        if (git(['cat-file', '-t', `${tree}:${component}`]) === 'tree') continue;
+      } catch (error) {
+        if (typeof error.status !== 'number') throw error;
+      }
+      throw Object.assign(new Error(`Component ${component} is missing from tree ${tree}`), { code: 'exact-tree-invalid-component' });
+    }
+  }
+  const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
+  const resourceClass = values.class ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
+  const requiredTools = preparationComponent === 'apps/cli' ? 'go' : undefined;
+  return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
+    command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
+}

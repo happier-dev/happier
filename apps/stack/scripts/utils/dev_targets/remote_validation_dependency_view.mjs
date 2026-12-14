@@ -1,7 +1,9 @@
+import { existsSync } from 'node:fs';
 import { lstat, readFile, symlink } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { mountRevisionWorkspaceDependencies } from '../../build/source_revision_install.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
@@ -24,9 +26,45 @@ async function pathExists(path) {
   });
 }
 
+/** Check the dependency graph of the component whose tests will run. */
+export async function assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages }) {
+  let root = resolve(repoDir, componentRelativeDir);
+  const knownRoots = new Map([...packages.entries()].map(([name, entry]) => [entry.root, { name, ...entry }]));
+  let direct;
+  let manifest;
+  while (root === repoDir || root.startsWith(`${repoDir}${sep}`)) {
+    direct = knownRoots.get(root);
+    manifest = direct?.manifest ?? await readJsonIfExists(join(root, 'package.json'));
+    if (manifest || root === repoDir) break;
+    root = dirname(root);
+  }
+  if (!manifest) return;
+  const name = direct?.name ?? manifest.name ?? componentRelativeDir;
+  const graph = new Map(packages).set(name, { root, manifest });
+  const missing = [];
+  for (const packageName of workspaceSourcePackageClosure(graph, [name])) {
+    const { root: importer, manifest } = graph.get(packageName);
+    const require = createRequire(join(importer, 'package.json'));
+    const required = { ...manifest.dependencies, ...(importer === root ? manifest.devDependencies : {}) };
+    for (const dependency of Object.keys(required)) {
+      if (Object.hasOwn(manifest.optionalDependencies ?? {}, dependency)) continue;
+      // Presence is independent of Node's CommonJS conditions. Vitest owns the
+      // actual platform-specific exports later used by its source resolver.
+      if (!require.resolve.paths(dependency)?.some(path => path.startsWith(`${repoDir}${sep}`)
+        && existsSync(join(path, dependency, 'package.json')))) {
+        missing.push(`${dependency} (from ${packageName})`);
+      }
+    }
+  }
+  if (missing.length) {
+    throw Object.assign(new Error(`Missing validation packages: ${missing.sort().join(', ')}`),
+      { code: 'HAPPIER_VALIDATION_PACKAGES_UNAVAILABLE' });
+  }
+}
+
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, env = process.env, signal, log = message => console.error(message),
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
     log(`[dev-targets] worker replica uses its own dependency preparation: ${reason}`);
@@ -78,14 +116,15 @@ export async function withRemoteValidationDependencies({
           env: packetEnv, signal, runLocalOnly: true,
         });
       }
+      if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
       return { value: await runValidation({ borrowed: true, env: packetEnv }) };
     });
   };
 
   const available = () => inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
   const wanted = () => inspectDependencyInputs({ installDir: repoDir });
-  const first = await available();
-  if (!first.required && first.installedIdentity === (await wanted()).installIdentity) {
+  const first = workerRepoDir ? await available() : null;
+  if (first && !first.required && first.installedIdentity === (await wanted()).installIdentity) {
     const result = await withDependencyRefreshLock(mutation, custody => withDependencyConsumption({
       installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true,
     }, async lenderEnv => {

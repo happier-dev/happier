@@ -12,6 +12,10 @@ Use this skill whenever work adds, changes, reviews, deletes, or audits tests, f
 
 Apply strict RED-GREEN-REFACTOR while following Happier-specific lane, fixture, and rerun rules so changes do not silently drift until a late pipeline sweep.
 
+For fixed revisions or patch packets in the 0.3 workspace, use the
+[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree).
+It runs named tests on an eligible Linux worker and can run RED and GREEN together.
+
 ## Workflow
 
 1. **Inventory first**

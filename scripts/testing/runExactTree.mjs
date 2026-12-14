@@ -1,0 +1,129 @@
+import { execFileSync } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
+import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+
+const entry = fileURLToPath(import.meta.url);
+const toolingRoot = resolve(dirname(entry), '../..');
+const seconds = ms => (ms / 1000).toFixed(3);
+const stdio = ['ignore', 'inherit', 'inherit'];
+const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const run = async (command, args, options) => {
+  const result = await runCommand(command, args, { stdio, ...options });
+  if (result.error) throw result.error;
+  if (result.status === null) throw new Error(`${command} interrupted (${result.signal ?? 'no status'})`);
+  return result.status;
+};
+
+async function runAdmittedTest([phase, expected, requestedAt, cwd, report, selected, command, ...args], signal) {
+  const started = Date.now();
+  console.log(`[exact-tree] ${phase} wait=${seconds(started - Number(requestedAt))}s`);
+  const status = await run(command, args, { cwd, signal });
+  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s`);
+  if (status !== Number(expected)) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
+  if (report) {
+    const result = await readFile(report, 'utf8').then(JSON.parse, () => undefined);
+    const executed = new Set(result?.testResults
+      ?.filter(file => file.assertionResults?.some(test => ['passed', 'failed'].includes(test.status)))
+      .map(file => resolve(cwd, file.name)));
+    const untested = JSON.parse(selected).filter(file => !executed.has(resolve(cwd, file)));
+    if (untested.length || (phase === 'RED' ? !result?.numFailedTests : !result?.numPassedTests)) {
+      throw new Error(`${phase} did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
+    }
+  }
+}
+
+async function runWorker({ ref, repository, scratch, component, preparationComponent, resourceClass, requiredTools, red, green, command, tests }, signal) {
+  if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
+    throw new Error('Exact tree testing requires Linux worker scratch custody');
+  }
+  const floor = Number(process.env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+  if (floor > 0) {
+    const { observeWorkerFilesystem } = await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
+    const { availableBytes } = observeWorkerFilesystem(scratch);
+    if (availableBytes < floor) throw new Error(`Worker scratch has ${availableBytes} bytes free; ${floor} required`);
+  }
+  const { withExactGateWorktree, prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
+  const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
+    .split('\n').map(line => line.split(' ')));
+  const phases = [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
+  for (const phase of phases) {
+    signal.throwIfAborted();
+    const revision = commits.get(phase.tree);
+    if (!revision) throw new Error(`${phase.name} tree ${phase.tree} is absent from the transferred Git ref`);
+    const started = performance.now();
+    await withExactGateWorktree(undefined, state =>
+      prepareExactGateWorktree({ repo: repository, state, ref: revision, tree: phase.tree, entry, signal,
+        scratchCheckout: true }), { executionScratch: join(scratch, phase.name) });
+    console.log(`[exact-tree] ${phase.name} tree=${phase.tree} checkout=${seconds(performance.now() - started)}s`);
+  }
+  for (const { name, tree, expected } of phases) {
+    const source = join(scratch, name);
+    const cwd = join(source, component);
+    for (const file of tests) {
+      if (!await stat(join(cwd, file)).then(info => info.isFile(), () => false)) {
+        throw new Error(`${name} test file ${file} is absent from ${tree}`);
+      }
+    }
+    await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true, signal }, async ({ borrowed, env }) => {
+      if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
+      const cli = preparationComponent === 'apps/cli';
+      if (tests.length || cli || preparationComponent === 'apps/ui') {
+        const { prepareRemoteValidationWorkspace } = await import(pathToFileURL(
+          join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
+        ).href);
+        await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
+          validationKind: 'source-test', focusedTest: true, requiredTools,
+          preparationScope: cli && !tests.length ? 'host-native' : undefined, env, signal });
+      }
+      const report = tests.length ? join(scratch, `${name}.json`) : '';
+      const argv = report
+        ? [...command, '--reporter=default', '--reporter=json', '--outputFile.json=' + report] : command;
+      const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
+        '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
+        `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
+        `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
+        process.execPath, entry, '--admitted', name, String(expected), String(Date.now()), cwd, report, JSON.stringify(tests), ...argv,
+      ], { cwd, env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
+      if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
+    });
+  }
+}
+
+async function main(argv, signal) {
+  if (argv[0] === '--admitted') return await runAdmittedTest(argv.slice(1), signal);
+  if (argv[0] === '--worker') {
+    const request = JSON.parse(await readFile(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+    return await runWorker({ ...request, ref: argv.find(arg => arg.startsWith('--ref='))?.slice(6),
+      repository: process.env.HAPPIER_GIT_WORKER_REPOSITORY, scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP }, signal);
+  }
+  const { repo, ...request } = prepareExactTreeInput(process.cwd(), argv);
+  const toolingTree = git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
+  const { runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
+  console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green}`);
+  const result = await runExactTreeValidation({ repo, toolingTree, request, signal });
+  if (result.status === 255) throw new Error(`Lost the SSH connection to ${result.worker}`);
+  if (result.status !== 0) {
+    throw new Error(`Exact tree validation failed on ${result.worker ?? 'the Linux worker pool'} (${result.code ?? result.status ?? 'worker lost'})`);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === entry) {
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    await main(process.argv.slice(2), stop.signal);
+  } catch (error) {
+    console.error(`[exact-tree] ${error.message}`);
+    process.exitCode = stop.signal.aborted ? 130 : 1;
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
