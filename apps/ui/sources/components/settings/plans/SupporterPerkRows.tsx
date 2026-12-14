@@ -21,6 +21,8 @@ export function SupporterPerkRows(
     hasPublishedPublicProfile?: boolean;
     /** The credits list financial supporters; contributors are credited on /contributors. */
     credits: boolean;
+    /** A detached pass can use its code to read from Cloud once the person opens credits. */
+    deferCreditsRead?: boolean;
   }>,
 ) {
   const title = t(
@@ -49,7 +51,7 @@ export function SupporterPerkRows(
           />
         }
       />
-      {props.credits ? <SupporterCreditsRow /> : null}
+      {props.credits ? <SupporterCreditsRow deferRead={props.deferCreditsRead} /> : null}
     </>
   );
 }

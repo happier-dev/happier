@@ -727,7 +727,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {props.supporter && hasSupporterPerks(data) ? (
                 <ItemGroup>
-                    <SupporterPerkRows ring={data.supporterRing} onRingChange={setRing} contributorOnly={contributorOnly} credits={identity !== null} />
+                    <SupporterPerkRows
+                        ring={data.supporterRing}
+                        onRingChange={setRing}
+                        contributorOnly={contributorOnly}
+                        credits={identity !== null}
+                        deferCreditsRead={!accountBilling}
+                    />
                     {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
                     {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
                 </ItemGroup>

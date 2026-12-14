@@ -2,15 +2,19 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 
 import { PlanSupporterScreen } from './PlanSupporterScreen';
@@ -162,6 +166,63 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                 expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
                 expect(homes.requestsFor('/v1/account/supporter').filter((request) => request.method === 'PUT')).toHaveLength(2);
                 await vi.waitFor(() => expect(screen.findAllByTestId('plan-supporter-block').length).toBeGreaterThan(0));
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('sends an existing detached Supporter code to Cloud only when the person opens the credits editor', async () => {
+        Platform.OS = 'android';
+        const accountId = 'detached-supporter-credits';
+        const serverUrl = 'https://detached-supporter.example.test';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const cloudId = await homes.addHome({
+            name: 'Cloud lookup', serverUrl: HAPPIER_CLOUD_ORIGIN, accountId: null, active: false,
+        });
+        const serverId = await homes.addHome({
+            name: 'Detached Home', serverUrl, accountId, accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const snapshot = getActiveServerSnapshot();
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        publishAppliedActiveServerSnapshot(snapshot);
+        const features = createRootLayoutFeaturesResponse({ features: {
+            plans: { enabled: true, paid: { enabled: false } }, supporter: { enabled: true },
+        } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const code = SupporterCodeV1Schema.parse('0123456789abcdef0123456789abcdef');
+        const facts = { number: 125, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
+        const plan = freeWithStoreOffer();
+        homes.answer(serverId, 'GET /v1/account/plan', { body: {
+            ...plan,
+            offers: { ...plan.offers, billingReference: 'supporter_code' },
+            supporter: { active: true, since: facts.grantedAt, number: facts.number, recurringSince: null },
+        } });
+        homes.answer(serverId, 'GET /v1/account/supporter', { body: { record: { ...facts, code } } });
+        homes.answer(cloudId, 'POST /v1/supporter/lookup', { body: { ...facts, publicName: 'Ada Lovelace' } });
+
+        try {
+            expect(snapshot).toMatchObject({ serverId, serverUrl });
+            const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
+                expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+                expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
+                expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
+
+                await screen.pressByTestIdAsync('plan-supporter-credits');
+                await waitForHomeGovernance(() => expect(screen.findAllByTestId('plan-supporter-credits-name').some(
+                    node => node.props.value === 'Ada Lovelace',
+                )).toBe(true));
+                expect(homes.requestsFor('/v1/supporter/lookup')).toEqual([
+                    expect.objectContaining({ input: { code }, token: null }),
+                ]);
             } finally {
                 await screen.unmount();
             }

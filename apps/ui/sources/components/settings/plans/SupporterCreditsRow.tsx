@@ -22,7 +22,23 @@ type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed' | 'withdraw
  * sends `publicLink: null` and a link set before that decision does not linger. Reads and writes go
  * through the `supporter.profile.*` Actions, which own the Cloud and self-hosted record paths.
  */
-export function SupporterCreditsRow() {
+export function SupporterCreditsRow({ deferRead = false }: Readonly<{ deferRead?: boolean }>) {
+  const [opened, setOpened] = React.useState(false);
+  if (deferRead && !opened) {
+    return (
+      <Item
+        testID="plan-supporter-credits"
+        title={t('planSurface.creditsOptInTitle')}
+        subtitle={t('planSurface.creditsOptInSubtitle')}
+        subtitleLines={0}
+        onPress={() => setOpened(true)}
+      />
+    );
+  }
+  return <SupporterCreditsEditor />;
+}
+
+function SupporterCreditsEditor() {
   const actions = React.useMemo(() => createDefaultActionExecutor(), []);
   // The name the wall shows now: undefined until read, null when not listed.
   const [saved, setSaved] = React.useState<string | null | undefined>(
