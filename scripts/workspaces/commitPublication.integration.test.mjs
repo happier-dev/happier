@@ -1001,6 +1001,59 @@ test('publication reuses replay checks across unrelated parents and checks a ren
   assert.deepEqual(checks, [base, renamed]);
 });
 
+for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit']) {
+  test(`a worker-free writer handles a moved HEAD (${scenario})`, async t => {
+    const producer = 'apps/example/producer.mjs';
+    const importer = 'apps/example/importer.mjs';
+    const { repo, base, git, commit } = fixture(t, { [producer]: 'export const original = 1;\n' });
+    const candidate = commit(producer, 'export const replacement = 2;\n');
+    git('read-tree', base);
+    const parent = scenario === 'new importer'
+      ? commit(importer, "export { original } from './producer.mjs';\n")
+      : scenario === 'conflicting edit'
+        ? commit(producer, 'export const original = 3;\n')
+        : commit('apps/example/unrelated.mjs', 'export const unrelated = 4;\n');
+    const ref = 'refs/heads/worker-free-writer';
+    git('update-ref', ref, base);
+    const { withCommitLock } = await import(lockModule);
+    let turns = 0;
+    let headAtFirstRelease;
+    let heldMs;
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+      if (turns++ === 0) git('update-ref', ref, parent, base);
+      return withCommitLock(options, async () => {
+        const start = performance.now();
+        try {
+          return await run();
+        } finally {
+          if (turns === 1) {
+            heldMs = performance.now() - start;
+            headAtFirstRelease = git('rev-parse', ref);
+          }
+        }
+      });
+    }, () => assert.fail('an app-only packet must never request a publication worker'));
+
+    if (scenario === 'unrelated commit') {
+      assert.equal(turns, 1);
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(headAtFirstRelease, result.commit);
+      assert.equal(git('rev-parse', `${result.commit}^`), parent);
+      t.diagnostic(`first writer turn held for ${heldMs.toFixed(1)} ms`);
+    } else if (scenario === 'new importer') {
+      assert.equal(turns, 1);
+      assert.equal(result.gate?.check, 'local import closure');
+      assert.match(result.gate.findings.join('\n'), /importer\.mjs.*original/u);
+      assert.equal(headAtFirstRelease, parent);
+    } else {
+      assert.ok(turns > 1, 'release the first turn before preparing again');
+      assert.equal(result.gate?.check, 'stale_base');
+      assert.match(result.gate.findings.join('\n'), /Patch conflicts.*producer\.mjs/u);
+      assert.equal(headAtFirstRelease, parent);
+    }
+  });
+}
+
 test('publication rechecks a removed export when the parent adds an importer', async t => {
   const producer = 'packages/plugin-sdk/scripts/publicationSpecProducer.mjs';
   const importer = 'packages/plugin-sdk/scripts/publicationSpecImporter.mjs';

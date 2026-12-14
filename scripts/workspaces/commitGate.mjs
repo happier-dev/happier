@@ -9,7 +9,8 @@ import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
   selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
-  commitProducerClosure, createRevisionViewReader, gitIn, recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
+  commitProducerClosure, createRevisionViewReader, gitIn, recordedCommitImportFindings,
+  recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
@@ -23,6 +24,9 @@ const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
 const refusal = (check, findings) => ({ verdict: 'refused', check, findings, notes: [] });
 const stale = detail => ({ gate: refusal('stale_base', [detail]) });
 const typeScriptPath = /\.(?:[cm]?ts|tsx)$/u;
+const compilerConfig = /(?:^|\/)tsconfig[^/]*\.json$/u;
+const changesProtocolSourceShape = paths => paths.some(({ path, status }) =>
+  path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
 const migrationPath = /^(apps\/server\/prisma\/(?:(?:mysql|sqlite)\/)?migrations)\/([^/]+)\//u;
 const migrationTimestamp = name => /^\d{14}(?=_|$)/u.exec(name)?.[0];
 
@@ -110,7 +114,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, retainedOnly }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, retainedOnly, intervening }) {
   const git = gitIn(repo);
   const paths = commitChangedPaths({ repo, base, tree });
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
@@ -121,7 +125,10 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
     const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
     const prior = replay?.passed;
-    if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
+    if (intervening) {
+      const findings = recordedCommitImportFindings({ repo, base, tree, observe: prior.observe, intervening });
+      if (findings.length) return refusal('local import closure', findings);
+    } else if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
       && recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, prior, base, tree })) {
       onCheck?.('reused syntax and local import closure', 0);
     } else {
@@ -138,14 +145,12 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
       if (replay) replay.passed = { base, tree, sources, observe };
     }
   }
-  if (paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
+  if (!intervening && paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
     const lockfile = commitLockfile({ repo, base, tree });
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
   // Path status uses --no-renames, so a rename is a deletion and an addition.
-  const protocolSourceShapeChanged = paths.some(({ path, status }) =>
-    path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
-  if (protocolSourceShapeChanged) {
+  if (changesProtocolSourceShape(paths)) {
     const { checkCommitGeneratedOutputFreshness } = await import('./commitTreeEntryLoads.mjs');
     const findings = await checkCommitGeneratedOutputFreshness({
       repo, tree, protocolOnly: true, paths: ['packages/protocol'],
@@ -241,7 +246,8 @@ export async function finalizeFrozenCommit({
     return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
-  const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
+  const changedRows = commitChangedPaths({ repo, base, tree: originalTree });
+  const changedPaths = changedRows.map(({ path }) => path);
   const { isWebsiteActionCatalogOutput, needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
     await import('./commitTreeEntryLoads.mjs');
   if (rollingWebsiteCatalog && (mergeParents.length || !changedPaths.length
@@ -293,8 +299,9 @@ export async function finalizeFrozenCommit({
     if (await planBundledManifestPublication(request)) return await workerRender(head, { tree, paths: changedPaths }, retainedOnly);
   };
   const mayGenerate = generated || renderManifests;
+  const replay = {};
   if (!mayGenerate && !websiteOutputs.length) {
-    const gate = await runCommitGate({ repo, base, tree: originalTree, env: publicationEnv });
+    const gate = await runCommitGate({ repo, base, tree: originalTree, env: publicationEnv, replay });
     if (gate.verdict !== 'pass') return currentTooling('initial-check') ?? { gate };
   }
   let manifestOutputs = [];
@@ -330,8 +337,7 @@ export async function finalizeFrozenCommit({
     }
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
-  const replay = {};
-  const prepare = async (head, retainedOnly = false) => {
+  const prepare = async (head, retainedOnly = false, intervening) => {
     const prepareStarted = performance.now();
     if (rollingWebsiteCatalog && head !== base) return stale('HEAD advanced since the website catalog was rendered.');
     const staleTooling = checkTooling(head, 'prepare');
@@ -390,7 +396,7 @@ export async function finalizeFrozenCommit({
     }
     if (mayGenerate || websiteOutputs.length || head !== base) {
       const checksStarted = performance.now();
-      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv, replay, retainedOnly,
+      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv, replay, retainedOnly, intervening,
         onCheck: mayGenerate ? (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
           candidate, head, tree, check, elapsedMs,
         }) : undefined });
@@ -440,6 +446,17 @@ export async function finalizeFrozenCommit({
       }
     }
     return { commit, head, tree };
+  };
+
+  const workerFree = !sign && !mayGenerate && !websiteOutputs.length && !mergeParents.length
+    && !changesProtocolSourceShape(changedRows);
+  const packetPaths = new Set(changedPaths);
+  const rebaseWithoutWorker = async (head, currentHead) => {
+    const intervening = commitChangedPaths({ repo, base: head, tree: currentHead });
+    if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
+    const prior = replay.passed;
+    if (prior && !recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, intervening })) return;
+    return await prepare(currentHead, false, intervening);
   };
 
   let result;
@@ -526,9 +543,20 @@ export async function finalizeFrozenCommit({
         continue;
       }
       if (prepared.value?.commit) publication.lastPreparationMs = performance.now() - started;
-      result = await finalize(() => {
+      result = await finalize(async () => {
         const currentHead = readHead();
         if (currentHead !== head) {
+          if (workerFree && prepared.value?.commit) {
+            const started = performance.now();
+            const rebased = await rebaseWithoutWorker(head, currentHead);
+            if (rebased && rebased.gate?.check !== 'stale_base') {
+              const published = publish(rebased);
+              reportCommitPublicationSegment('lock-replayed', {
+                candidate, head, currentHead, heldMs: Math.round(performance.now() - started),
+              });
+              return published;
+            }
+          }
           publication.lostWriterTurns++;
           reportCommitPublicationSegment('prepare-retry', {
             candidate, head, currentHead, lostWriterTurns: publication.lostWriterTurns, reason: 'parent-moved-after-prepare',
