@@ -484,7 +484,7 @@ async function machineRpcWithServerTransport<R, A>(
             }
             // Older projections omit this optional fact. Sensitive delivery selects
             // the existing row read with its class projection before any work is sent.
-            const projected = privateBootstrap && !capturedProjection?.accessClass ? null : capturedProjection;
+            const projected = privateBootstrap && !(capturedProjection && 'accessClass' in capturedProjection && capturedProjection.accessClass) ? null : capturedProjection;
             // The exact captured transport is known now; register before the
             // independent runner-trust preparation can yield to ready peers.
             machineRowsPreparation = !machineForTransport && !projected && context.readTransport
