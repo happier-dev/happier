@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
@@ -2978,7 +2979,7 @@ describe('requester Session lifecycle custody', () => {
         requesterWorkAttributionV1: recovered?.attribution }] });
     const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0]!.principal,
       daemonScopeKey: '123456789abc', platform: 'darwin' });
-    expect(projectMachineProcesses({ status: 'ok', snapshot, roots, rows },
+    expect(projectMachineProcesses(createProcessOwnershipReadFixture({ snapshot, roots, rows }, { platform: 'darwin', bootTimeMs: undefined }),
       { machineId: 'machine', scope: 'happier', view: 'tree' }, { accountId: 'bob', custodianAccountId: 'bob' },
       { platform: 'darwin', selfPid: 10, allProcessesVisible: false, confirmed: [],
         requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots,

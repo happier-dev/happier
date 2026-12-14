@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProcessCensusRow, ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
@@ -82,7 +83,6 @@ describe('projectMachineProcesses + languageServerDefinitions cost contracts', (
             daemonScopeKey: scope,
             platform: 'linux',
         });
-        const read = { status: 'ok' as const, snapshot, roots, rows: ownershipRows };
         const options: ProcessesProjectionOptions = {
             platform: 'linux',
             selfPid: 10,
@@ -92,6 +92,8 @@ describe('projectMachineProcesses + languageServerDefinitions cost contracts', (
             confirmed: [],
         };
 
+        const read = createProcessOwnershipReadFixture(
+            { snapshot, roots, rows: ownershipRows }, { platform: options.platform, bootTimeMs: options.bootTimeMs });
         const stringifySpy = vi.spyOn(JSON, 'stringify');
         const answer = projectMachineProcesses(
             read,

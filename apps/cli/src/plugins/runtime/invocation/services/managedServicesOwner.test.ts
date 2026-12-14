@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { materializeConfiguredExternalSessionSourceCandidates, resolveConfiguredExternalSessionSourceAtAdmission } from '@/session/external/configuredSourceMaterializer';
@@ -1807,7 +1808,7 @@ describe('managed-services SVC09 owner', () => {
                 nativeContainers: sources });
             const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, platform: 'linux' });
             expect(rows.filter(row => row.owner?.kind === 'container').map(row => row.pid)).toEqual([20, 21]);
-            const read = { status: 'ok' as const, snapshot, roots, rows };
+            const read = createProcessOwnershipReadFixture({ snapshot, roots, rows }, { platform: 'linux', bootTimeMs: 100 });
             const request = { machineId: 'machine', scope: 'happier' as const, view: 'tree' as const };
             const requester = { accountId: 'reader', custodianAccountId: 'owner' };
             const options = { platform: 'linux' as const, selfPid: 10, bootTimeMs: 100, allProcessesVisible: false,

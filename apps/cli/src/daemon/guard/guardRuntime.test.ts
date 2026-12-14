@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -141,8 +142,9 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         ];
         const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 1, rows };
         const facts = await inventory.read();
-        return { ownership: { status: 'ok', snapshot, roots: admittedRoots, rows: resolveProcessOwnership({ snapshot,
-          roots: admittedRoots, daemonScopeKey: scope, platform: 'darwin', daemonPrincipal: { kind: 'uid', value: '1' } }) }, inventory: facts, sessionHost,
+        return { ownership: createProcessOwnershipReadFixture({ snapshot, roots: admittedRoots, rows: resolveProcessOwnership({ snapshot,
+          roots: admittedRoots, daemonScopeKey: scope, platform: 'darwin', daemonPrincipal: { kind: 'uid', value: '1' } }) },
+          { platform: 'darwin', bootTimeMs: undefined }), inventory: facts, sessionHost,
           targets: !present ? [] : kind === 'browser' ? [{ kind: 'browser', root, ownerRef: root, label: 'Browser', ...browserIdle,
             wayBack: [{ label: 'reopen', actionId: 'browser.view.open', input: { machineId: 'm' } }] }]
             : kind === 'service' ? [{ kind: 'service', scope: 'project', workspacePath: '/project',

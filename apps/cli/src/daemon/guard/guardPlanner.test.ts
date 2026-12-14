@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { evaluateSessionEligibility } from './sessionEligibility';
 import { planGuard, planIdleSessions, projectGuardLadderV1, type GuardTarget } from './guardPlanner';
@@ -31,8 +32,8 @@ const roots: HappierProcessRoot[] = [
 const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: 120000, logicalCpus: 1,
   rows: roots.map((root, i) => ({ pid: root.pid, ppid: null, start: root.start, principal: { kind: 'uid', value: '1' },
     name: root.owner.kind, memory: { bytes: (i + 1) * 100, kind: 'rss' }, cpuTimeUs: 0 })) };
-const ownership = { status: 'ok' as const, snapshot, roots, rows: resolveProcessOwnership({ snapshot, roots,
-  daemonPrincipal: { kind: 'uid', value: '1' }, platform: 'darwin' }) };
+const ownership = createProcessOwnershipReadFixture({ snapshot, roots, rows: resolveProcessOwnership({ snapshot, roots,
+  daemonPrincipal: { kind: 'uid', value: '1' }, platform: 'darwin' }) }, { platform: 'darwin', bootTimeMs: undefined });
 const policy = { enabled: true, actAt: 'critical' as const, sustainMs: 60000, cooldownMs: 60000,
   steps: { browsers: true, devServers: true, idleSessions: true }, pausedUntil: null };
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -220,8 +221,8 @@ describe('memory guard with a session host', () => {
       startedBy: 'daemon', processStartTimeMs: 300, hostedSession: { end: async () => true, observed: Promise.resolve() } });
     const sessions = [hosted('s1'), hosted('s2')];
     const hostRoots = listHappierProcessRoots({ snapshot: hostSnapshot, selfPid: 10, daemonScopeKey: scope, platform, bootTimeMs: 0, trackedSessions: sessions });
-    const hostOwnership = { status: 'ok' as const, snapshot: hostSnapshot, roots: hostRoots, rows: resolveProcessOwnership({ snapshot: hostSnapshot,
-      roots: hostRoots, daemonPrincipal: principal, daemonScopeKey: scope, platform }) };
+    const hostOwnership = createProcessOwnershipReadFixture({ snapshot: hostSnapshot, roots: hostRoots, rows: resolveProcessOwnership({ snapshot: hostSnapshot,
+      roots: hostRoots, daemonPrincipal: principal, daemonScopeKey: scope, platform }) }, { platform, bootTimeMs: 0 });
     const hostInventory: LiveWorkInventoryV1 = { coverage: 'complete', items: sessions.map(ownerRef =>
       ({ category: 'session' as const, ownerRef, attribution: { kind: 'unknown' as const }, state: 'settled' as const, settledAt: 1 })) };
     const readFacts = createReadGuardFacts({ trackedSessions: () => sessions, readBrowsers: () => [],

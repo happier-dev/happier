@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { describe, expect, it } from "vitest";
 import { planGuard, planIdleSessions, readGuardSessionPss, type GuardOwnership, type GuardTarget } from "./guardPlanner";
 import { resolveProcessOwnership } from "../processes/ownership/resolveProcessOwnership";
@@ -147,12 +148,11 @@ describe("W36-E guardPlanner O(T + P + R + I) cost contract", () => {
         const rootsCounter = countArrayReads(roots);
         const invCounter = countArrayReads(inventoryItems);
 
-        const ownership: GuardOwnership = {
-            status: "ok",
+        const ownership: GuardOwnership = createProcessOwnershipReadFixture({
             snapshot,
             roots: rootsCounter.proxy as HappierProcessRoot[],
             rows: rowsCounter.proxy as typeof resolvedRows,
-        };
+        }, { platform: 'linux', bootTimeMs: undefined });
         const inventory: LiveWorkInventoryV1 = {
             coverage: "complete",
             items: invCounter.proxy,

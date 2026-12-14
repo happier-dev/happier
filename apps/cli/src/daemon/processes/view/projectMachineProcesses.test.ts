@@ -1,3 +1,4 @@
+import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
@@ -140,7 +141,7 @@ function setup() {
         { owner: { kind: 'session' as const, sessionId: 'guest-session' }, pid: 30 },
     ].map(root => ({ ...root, start: snapshot.rows.find(row => row.pid === root.pid)!.start, live: true, ownerCreatedAtMs: 0, ownerCreatedStartTimeMs: 0 }));
     const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey: scope, platform: 'linux' });
-    return { status: 'ok' as const, snapshot, roots, rows };
+    return createProcessOwnershipReadFixture({ snapshot, roots, rows }, { platform: options.platform, bootTimeMs: options.bootTimeMs });
 }
 const options: ProcessesProjectionOptions = { platform: 'linux', selfPid: 10, allProcessesVisible: true, confirmed: [], bootTimeMs: 1000,
     requesterForOwner: owner => ({ accountId: owner.kind === 'session' && owner.sessionId === 'guest-session' ? 'guest' : 'owner', displayName: 'Identity' }) };
@@ -225,7 +226,7 @@ describe('process wire projection privacy', () => {
         const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey: scope, platform: 'linux' });
         const tracker = createLeftBehindTracker();
         tracker.observe({ status: 'ok', capturedAtMs: snapshot.capturedAtMs, rows });
-        const current = { status: 'ok' as const, snapshot, roots, rows };
+        const current = { ...read, snapshot, roots, rows };
         expect(projectMachineProcesses(current, request, { accountId: 'owner', custodianAccountId: 'owner' }, { ...options, confirmed: tracker.confirmed() }).leftBehind).toEqual([]);
         tracker.observe({ status: 'ok', capturedAtMs: snapshot.capturedAtMs + 60_000, rows });
         const answer = projectMachineProcesses(current, request, { accountId: 'owner', custodianAccountId: 'owner' }, { ...options, confirmed: tracker.confirmed() });
