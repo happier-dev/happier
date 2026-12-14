@@ -32,6 +32,29 @@ describe('native clawpatch review', () => {
     await expect(runClawpatchReview({ exec: f.exec, fs: { ...f.fs, readFile: async () => { throw failure; } },
       cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal })).rejects.toBe(failure);
   });
+  it('preserves the isolation recovery error when the native review cannot start', async () => {
+    const f = await fixture();
+    // The host ExecService returns this failed termination when native launch recovery reports unavailable isolation.
+    const diagnostic = { code: 'agent_isolation_unavailable', severity: 'error' as const,
+      message: 'Native execution was unavailable; retry the command' };
+    const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'process-refused', cwd: f.directory,
+      profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+      input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
+        scope: 'repository', status: 'supported', worktreeRoot: f.directory,
+      } } },
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: {
+      exec: { ...f.exec, run: async () => ({ termination: {
+        observed: { kind: 'failed', diagnostic }, requestedBy: { kind: 'none' },
+      }, stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }) },
+      fs: f.fs,
+    } } as unknown as AgentExecutionRunRuntimeContextV1);
+    try {
+      const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
+        if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
+      }); });
+      expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic });
+    } finally { await runtime.dispose(); }
+  });
   it('preserves native findings and reports process cleanup failure', async () => {
     const f = await fixture('success', undefined, true);
     const onCleanupFailure = vi.fn();

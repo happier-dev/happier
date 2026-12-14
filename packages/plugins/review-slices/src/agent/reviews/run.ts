@@ -100,6 +100,9 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     } else result = await input.exec.run(request, options);
     checkCancellation(input.signal);
     if (result.termination.requestedBy.kind === 'abort') throw new DOMException('clawpatch cancelled', 'AbortError');
+    if (result.termination.observed.kind === 'failed') {
+      throw new PluginError(result.termination.observed.diagnostic);
+    }
     return result;
   };
   let initialized = true;

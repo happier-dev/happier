@@ -25,7 +25,7 @@ it('builds native review schemas without changing the shared projection and reta
   const f = await createClawpatchProcessFixture();
   // Only the native process/filesystem services are replaced; plugin execution and host normalization stay real.
   const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal,
-    services: { exec: f.exec, fs: { getPluginDataDirectory: async () => f.state } } } as unknown as AgentExecutionRunRuntimeContextV1;
+    services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
   const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'native-quality', cwd: f.directory,
     profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
     input: { text: 'Review', structuredInput: { scope: 'repository', engines: {},
