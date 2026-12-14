@@ -8300,6 +8300,8 @@ export const zhHans: TranslationStructure = {
     scmMessageOutcomeUnknown: 'Happier 无法确认你的消息是否已发送。草稿已保留。请先检查对话，再决定是否重新发送。',
     scmPullRequestNotFound: '此仓库中没有该编号的拉取请求。请检查编号后重新读取。',
     workspaceFolderMissing: '此文件夹已不在机器上。请选择其他文件夹。',
+    machineIsolationWorkspaceMissing: ({ path }: { path: string }) => `此机器上缺少工作区文件夹：${path}`,
+    machineIsolationWorkspaceUnavailable: ({ path }: { path: string }) => `Happier 无法访问工作区文件夹：${path}`,
     machineIsolationWorkspaceRecovery: "恢复对此文件夹的访问后重试。如果不再需要此工作区，可以忘记其引用。文件、会话和源将予以保留。",
     failedToSendRequest: "发送好友请求失败",
     failedToResumeSession: "恢复会话失败",

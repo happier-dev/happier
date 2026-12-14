@@ -7303,6 +7303,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         scmMessageOutcomeUnknown: 'Happier 無法確認你的訊息是否已傳送。草稿已保留。請先檢查對話，再決定是否重新傳送。',
         scmPullRequestNotFound: '此儲存庫中沒有該編號的提取要求。請檢查編號後重新讀取。',
         workspaceFolderMissing: '此資料夾已不在機器上。請選擇其他資料夾。',
+        machineIsolationWorkspaceMissing: ({ path }: { path: string }) => `此機器上缺少工作區資料夾：${path}`,
+        machineIsolationWorkspaceUnavailable: ({ path }: { path: string }) => `Happier 無法存取工作區資料夾：${path}`,
         failedToSendRequest: '傳送好友請求失敗',
         failedToSwitchControl: '切換控制模式失敗',
     },

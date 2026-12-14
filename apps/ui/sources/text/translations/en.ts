@@ -9136,6 +9136,8 @@ const enErrors = {
   scmMessageOutcomeUnknown: 'Happier couldn’t confirm your message was sent. Your draft is kept. Check the conversation before sending it again.',
   scmPullRequestNotFound: 'No pull request with that number in this repository. Check the number and read it again.',
   workspaceFolderMissing: 'This folder no longer exists on the machine. Choose another folder.',
+  machineIsolationWorkspaceMissing: ({ path }: { path: string }) => `The workspace folder is missing on this Machine: ${path}`,
+  machineIsolationWorkspaceUnavailable: ({ path }: { path: string }) => `Happier cannot access the workspace folder: ${path}`,
   machineIsolationWorkspaceRecovery: "Restore access to this folder, then retry. If you no longer need this workspace, forget its reference. Files, Sessions and Sources are kept.",
   failedToSendRequest: 'Failed to send friend request',
   failedToResumeSession: 'Failed to resume session',

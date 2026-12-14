@@ -8333,6 +8333,8 @@ export const ru: TranslationStructure = {
     scmMessageOutcomeUnknown: 'Happier не смог подтвердить, что сообщение отправлено. Черновик сохранён. Проверьте разговор, прежде чем отправлять сообщение снова.',
     scmPullRequestNotFound: 'В этом репозитории нет pull request с таким номером. Проверьте номер и прочитайте снова.',
     workspaceFolderMissing: 'Этой папки больше нет на машине. Выберите другую папку.',
+    machineIsolationWorkspaceMissing: ({ path }: { path: string }) => `Папка рабочего пространства отсутствует на этом компьютере: ${path}`,
+    machineIsolationWorkspaceUnavailable: ({ path }: { path: string }) => `Happier не может открыть папку рабочего пространства: ${path}`,
     machineIsolationWorkspaceRecovery: "Восстановите доступ к папке и повторите попытку. Если рабочее пространство больше не нужно, забудьте ссылку на него. Файлы, сессии и источники сохранятся.",
     failedToSendRequest: "Не удалось отправить запрос в друзья",
     failedToResumeSession: "Не удалось возобновить сессию",
