@@ -129,15 +129,16 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
         const route = await preparePluginWorkflowTemplateDraft({ source: automation, accountLifetime: catalogAccountLifetime });
         if (route && catalogAccountLifetime.isCurrent()) router.push(route as never);
     }, [catalogAccountLifetime, router]);
-    const renderAdds = (settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>) => entry ? (
-        <PluginListingAddsSection entry={entry} settledSetupKinds={settledSetupKinds}
-            onOpenSuggestedAutomation={catalogAccountLifetime ? openSuggestedAutomation : undefined} />
-    ) : null;
     const resolveInstalledPluginId = React.useMemo(
         () => indexInstalledPluginIdsByCatalogEntry(state.installedPluginById),
         [state.installedPluginById],
     );
     const installedPluginId = entry ? resolveInstalledPluginId(entry) : null;
+    // Suggestions become usable once the plugin they run against is installed.
+    const renderAdds = (settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>) => entry ? (
+        <PluginListingAddsSection entry={entry} settledSetupKinds={settledSetupKinds}
+            onOpenSuggestedAutomation={installedPluginId && catalogAccountLifetime ? openSuggestedAutomation : undefined} />
+    ) : null;
     const installed = installedPluginId !== null;
     const shownPluginId = installedPluginId ?? props.pluginId;
     const title = entry?.title ?? props.pluginId;
@@ -420,7 +421,7 @@ function ListingInstall(props: Readonly<{
             ) : (
                 // Install is the consent: where the code comes from, what it uses and where it is trusted, in one line.
                 <Text testID="settings.plugins.listing.consent" style={styles.installNote}>
-                    {[...describePluginListingConsent(entry), props.targetMachine
+                    {[describePluginListingConsent(entry), props.targetMachine
                         ? t('settingsPlugins.surfaces.listingInstallsOn', { machine: props.targetMachine })
                         : t('settingsPlugins.surfaces.listingChooseMachine')].join(' ')}
                 </Text>

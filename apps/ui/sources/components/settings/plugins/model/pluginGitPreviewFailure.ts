@@ -22,6 +22,12 @@ export function describePluginGitPreviewFailure(failure: ActionExecuteFailure): 
   return { kind: 'failed', message: describeGitSourceFailure(failure), retryable: recovery === 'waits' };
 }
 
+/** No Machine to read the link on is the registry owner's `needs_machine` state: it says why, and it waits (Retry). */
+export function describePluginGitPreviewNeedsMachine(): PluginGitPreviewFailure {
+  return { kind: 'failed', message: describeRegistrySourceStatus({ state: 'needs_machine' }),
+    retryable: registrySourceFailureRecovery('needs_machine') === 'waits' };
+}
+
 function describeGitSourceFailure(failure: ActionExecuteFailure): string {
   switch (failure.errorCode) {
     case 'invalid_source':

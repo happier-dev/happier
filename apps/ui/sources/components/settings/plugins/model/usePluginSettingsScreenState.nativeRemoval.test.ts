@@ -1329,8 +1329,8 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
 });
 
 describe('Add from Git preview refusal through the Machine Action boundary', () => {
-    async function previewInDialog(actionError: string) {
-        const { hook, actionRequests } = await renderRemovalOwner('disable', [], { actionError });
+    async function openPreview(options: Parameters<typeof renderRemovalOwner>[2]) {
+        const { hook, actionRequests } = await renderRemovalOwner('disable', [], options);
         const { PluginAddModal } = await import('../add/openPluginAddModal');
         const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
         // The dialog consumes the real settings owner's preview, whose Action answer comes from the network boundary.
@@ -1344,9 +1344,23 @@ describe('Add from Git preview refusal through the Machine Action boundary', () 
         await act(async () => { screen.changeTextByTestId('plugins.add.git.url', 'https://github.com/acme/not-a-plugin'); });
         await screen.pressByTestIdAsync('plugins.add.git.preview');
         await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.previewFailed')).not.toBeNull());
+        return { screen, actionRequests };
+    }
+    async function previewInDialog(actionError: string) {
+        const { screen, actionRequests } = await openPreview({ actionError });
         expect(actionRequests.map(request => request.actionId)).toEqual(['plugins.git.preview']);
         return screen;
     }
+
+    it('says why Preview cannot run with no Machine to read on, through the registry owner, and keeps Retry', async () => {
+        const { screen, actionRequests } = await openPreview({ noTarget: true });
+        const failure = screen.findAll(node => node.props.testID === 'plugins.add.git.previewFailed' && node.props.kind !== undefined)[0];
+        // A missing Machine is the registry owner's needs_machine state, never a bare "Unavailable".
+        expect(failure?.props.title).toBe('promptLibrary.registriesStatus.needsMachine');
+        expect(failure?.props.action).toMatchObject({ label: 'common.retry' });
+        expect(actionRequests).toEqual([]);
+        await screen.unmount();
+    });
 
     it('says an address that is not a readable plugin needs fixing, with no Retry that cannot succeed', async () => {
         const screen = await previewInDialog('invalid_source');

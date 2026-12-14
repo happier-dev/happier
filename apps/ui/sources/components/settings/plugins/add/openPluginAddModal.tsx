@@ -137,8 +137,9 @@ function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
         if (!parsed.success || !onPreview || sourceKey === null) return;
         const key = sourceKey;
         setPreview({ key, result: 'loading' });
+        // No result means the page's Account or Machine changed under the read: drop it, Preview stays beside the field.
         void onPreview(parsed.data).then((result) => setPreview((now) => now?.key === key
-            ? { key, result: result ?? { kind: 'failed', message: t('common.unavailable'), retryable: true } } : now));
+            ? (result ? { key, result } : null) : now));
     };
     const review = () => { if (parsed.success) onInstall(parsed.data); };
     const ready = onPreview ? current !== null && current !== 'loading' && current.kind === 'preview' : parsed.success;

@@ -5,7 +5,7 @@ import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, COMMUNITY_NPM_MARKETPLACE_SOURC
 import { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { installTimerCensus, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture, createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
-import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
+import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module });
@@ -501,7 +501,7 @@ it('reads a source-qualified listing page without installing or writing Account 
     expect(fixture.requests.some(request => request.path.startsWith('/v1/machines'))).toBe(false);
 });
 
-it('names the vendor-declared repository, folder and ref, and what it uses, in the Store listing consent', async () => {
+it('names what a vendor listing uses and its declared repository in the consent, with folder and ref in the facts', async () => {
     const source = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === 'builtin:claude-plugins');
     if (!source || !('url' in source)) throw new Error('Missing vendor registry source');
     // The real claude-marketplace reader parses these entries; the listing must keep what the vendor declared.
@@ -523,8 +523,7 @@ it('names the vendor-declared repository, folder and ref, and what it uses, in t
     const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
     // Beside Install & Trust: where the code comes from and what it uses (this file's text mock drops params; the
     // worded values are asserted in PluginListingScreen.test.tsx).
-    expect(consentText).toContain('settingsPlugins.surfaces.listingInstallsFrom');
-    expect(consentText).toContain('settingsPlugins.surfaces.listingUses');
+    expect(consentText).toContain('settingsPlugins.surfaces.listingUsesFrom');
     // The same declared coordinate reads in the published facts.
     // Read the fact row itself (the Item carrying `detail`), not one of its host nodes.
     const declared = (testID: string) => pinned.root.findAll(node => node.props.testID === testID
@@ -547,7 +546,7 @@ it('names the vendor-declared repository, folder and ref, and what it uses, in t
     await followsDefault.unmount();
 });
 
-it('opens a vendor suggestion through its Use control and the same mounted agent command, writing nothing', async () => {
+it('shows a vendor suggestion before install without Use or an agent command, writing nothing', async () => {
     const source = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === 'builtin:claude-plugins');
     if (!source || !('url' in source)) throw new Error('Missing vendor registry source');
     const suggestion = { id: 'triage', title: 'Triage new issues', description: 'Find the cause and open a draft pull request.', definition: {
@@ -560,36 +559,20 @@ it('opens a vendor suggestion through its Use control and the same mounted agent
             extensions: { 'dev.happier': { suggestedAutomations: [suggestion] } },
         }] }) : null });
     const { StoreListingBody } = await import('@/components/store/StoreListing');
-    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
     const screen = await renderMountedCurrentUiContext(<StoreListingBody reference={{
         type: 'registryItem', kind: 'plugin', sourceId: source.id, itemId: 'triage-tools',
     }} presentation="pane" onClose={() => {}} />);
-    const useId = 'settings.plugins.listing.suggestedAutomation.triage.use';
-    await waitForHomeGovernance(() => expect(screen.findByTestId(useId)).not.toBeNull());
-    const expectPrivateDraft = (route: { pathname: string; params: { serverId: string; definitionDraftSeedId: string } }) => {
-        expect(route).toEqual({ pathname: '/workflows/new', params: { serverId: fixture.home.id, definitionDraftSeedId: expect.any(String) } });
-        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, getActiveServerAccountScope())).toEqual({
-            name: suggestion.title, description: suggestion.description, definition: suggestion.definition, initialView: 'sentence',
-        });
-        // The draft is private to this Account.
-        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, { serverId: fixture.home.id, accountId: 'another-account' })).toBeNull();
-    };
-    // A person presses the explicit Use control.
-    promptRegistriesRouterPushSpy.mockClear();
-    await screen.pressByTestIdAsync(useId);
-    expectPrivateDraft(promptRegistriesRouterPushSpy.mock.calls[0]?.[0]);
-    // An agent reads the mounted Window commands and invokes the same Use through the current-context Action port.
-    const port = () => readCurrentUiContextActionReader({ surface: 'agent' });
-    await waitForHomeGovernance(() => expect(port()?.readCurrentUiContext()?.commands
-        .some(command => command.title.includes(suggestion.title))).toBe(true));
-    const command = port()!.readCurrentUiContext()!.commands.find(command => command.title.includes(suggestion.title))!;
-    promptRegistriesRouterPushSpy.mockClear();
-    await act(async () => { expect(await port()!.invokeCurrentUiCommand!({ commandId: command.id })).toMatchObject({ ok: true }); });
-    await waitForHomeGovernance(() => expect(promptRegistriesRouterPushSpy).toHaveBeenCalledTimes(1));
-    expectPrivateDraft(promptRegistriesRouterPushSpy.mock.calls[0]?.[0]);
+    // Before install the suggestion reads "After you install": no Use and no mounted agent command can open a
+    // runnable draft for an MCP server that is not installed yet (lab ideas-1118-platform scene 2).
+    const rowId = 'settings.plugins.listing.suggestedAutomation.triage';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
+    expect(screen.root.findAll(node => node.props.testID === rowId && typeof node.props.detail === 'string')[0]?.props.detail)
+        .toBe('settingsPlugins.surfaces.suggestedAutomationAfterInstall');
+    expect(screen.findByTestId(`${rowId}.use`)).toBeNull();
+    const port = readCurrentUiContextActionReader({ surface: 'agent' });
+    expect(port?.readCurrentUiContext()?.commands.some(command => command.title.includes(suggestion.title)) ?? false).toBe(false);
     expect(fixture.boundary.list()).toEqual([]);
     expect(fixture.mutations).toEqual([]);
     expect(fixture.settingsWrites()).toBe(0);

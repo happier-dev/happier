@@ -229,7 +229,7 @@ describe('PluginListingScreen', () => {
         }
     });
 
-    it('words the install consent with the declared repository, folder, ref and what it uses', async () => {
+    it('words the install consent as one sentence that leads with what it uses, then the declared repository and ref', async () => {
         state.value = screenState({ discoverEntries: [{
             ...listing, contributions: ['connectedAccountDescriptors', 'mcp'],
             gitSource: { locator: 'https://github.com/acme/review-tools', subdirectory: 'plugins/review', ref: 'v2.1.0' },
@@ -237,12 +237,53 @@ describe('PluginListingScreen', () => {
         const screen = await renderListing();
         const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
         const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
-        for (const fact of ['acme/review-tools', 'plugins/review', 'v2.1.0']) expect(consentText).toContain(fact);
-        // Uses names the same kinds What it adds lists.
-        for (const kind of screen.root.findAll(node => typeof node.props.testID === 'string'
-            && node.props.testID.startsWith('settings.plugins.listing.adds.') && typeof node.props.title === 'string')) {
+        for (const fact of ['acme/review-tools', 'v2.1.0']) expect(consentText).toContain(fact);
+        // The folder is a published fact in Details; the consent does not repeat it.
+        expect(consentText).not.toContain('plugins/review');
+        // Uses names the same kinds What it adds lists, before where the code comes from.
+        const kinds = screen.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings.plugins.listing.adds.') && typeof node.props.title === 'string');
+        expect(kinds.length).toBeGreaterThan(0);
+        for (const kind of kinds) {
             expect(consentText).toContain(kind.props.title);
+            expect(consentText.indexOf(kind.props.title)).toBeLessThan(consentText.indexOf('acme/review-tools'));
         }
+    });
+
+    it('says the catalog does not list the contents when the listing declares none', async () => {
+        const { t } = await import('@/text');
+        state.value = screenState({ discoverEntries: [{ ...listing, contributions: [] }] });
+        const screen = await renderListing();
+        const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+        expect((Array.isArray(consent) ? consent : [consent]).join('')).toContain(t('settingsPlugins.surfaces.listingUnlisted'));
+    });
+
+    describe('suggested automations', () => {
+        const suggestion = { id: 'triage', title: 'Triage new issues', description: 'Find the cause.', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [],
+        } };
+        const suggesting = { ...listing, vendorPlugin: { suggestedAutomations: [suggestion] } } as unknown as PluginMarketplaceCatalogEntry;
+        const accountLifetime = { scope: { serverId: 'server-a', accountId: 'browsing' }, isCurrent: () => true };
+        const row = (screen: Awaited<ReturnType<typeof renderListing>>) => screen.root.findAll(node =>
+            node.props.testID === 'settings.plugins.listing.suggestedAutomation.triage' && 'detail' in node.props)[0];
+
+        it('reads "After you install" before install, with no Use that would open a draft for code not installed', async () => {
+            const { t } = await import('@/text');
+            state.value = screenState({ discoverEntries: [suggesting], catalogAccountLifetime: accountLifetime });
+            const screen = await renderListing();
+            expect(row(screen)?.props.detail).toBe(t('settingsPlugins.surfaces.suggestedAutomationAfterInstall'));
+            expect(screen.findByTestId('settings.plugins.listing.suggestedAutomation.triage.use')).toBeNull();
+        });
+
+        it('offers Use once installed, opening a private draft', async () => {
+            state.value = screenState({ discoverEntries: [suggesting], catalogAccountLifetime: accountLifetime,
+                installedPluginById: new Map([[listing.id, {}]]),
+                pluginProjectionV2: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: {} }) });
+            const screen = await renderListing();
+            expect(row(screen)?.props.detail).toBeUndefined();
+            await act(async () => { screen.pressByTestId('settings.plugins.listing.suggestedAutomation.triage.use'); });
+            await vi.waitFor(() => expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/new' })));
+        });
     });
 
     it('says the listing is gone, with a retry, once the source answered without it', async () => {

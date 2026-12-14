@@ -15,7 +15,7 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 
 import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
 import { pluginListingAdds } from '../model/pluginContributionKindLabel';
-import { browseCategoryTitle, describePluginContentCountRows, describePluginContentOmissions, describePluginGitCoordinate, describePluginGitRef } from '../model/pluginMarketplaceModel';
+import { browseCategoryTitle, describePluginContentCountRows, describePluginContentOmissions, describePluginGitRef, pluginGitRepositoryLabel } from '../model/pluginMarketplaceModel';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { BrowserExtensionListingFacts, type BrowserExtensionListingFactsProps } from './BrowserExtensionListingFacts';
 
@@ -73,15 +73,20 @@ function projectPluginListingAddRows(entry: PluginMarketplaceCatalogEntry): read
 }
 
 /**
- * The install consent's facts (lab ideas-1118-platform round 4, "Install is the consent"): where the code comes
- * from when the vendor declared it, and what it uses, from the same projection What it adds shows.
+ * The install consent's sentence (lab ideas-1118-platform round 4, "Install is the consent"): what the plugin uses,
+ * from the same projection What it adds shows, then where its code comes from when the vendor declared it. The folder
+ * stays a published fact in Details. A listing that declares no contents says so rather than saying nothing.
  */
-export function describePluginListingConsent(entry: PluginMarketplaceCatalogEntry): readonly string[] {
+export function describePluginListingConsent(entry: PluginMarketplaceCatalogEntry): string {
   const uses = projectPluginListingAddRows(entry).map(row => row.title);
-  return [
-    ...(entry.gitSource ? [t('settingsPlugins.surfaces.listingInstallsFrom', { source: describePluginGitCoordinate(entry.gitSource).join(' · ') })] : []),
-    ...(uses.length > 0 ? [t('settingsPlugins.surfaces.listingUses', { uses: joinList(uses) })] : []),
-  ];
+  const source = entry.gitSource
+    ? [pluginGitRepositoryLabel(entry.gitSource.locator), describePluginGitRef(entry.gitSource.ref)].filter((part): part is string => part !== null).join(' · ')
+    : null;
+  if (uses.length > 0) {
+    return source ? t('settingsPlugins.surfaces.listingUsesFrom', { uses: joinList(uses), source })
+      : t('settingsPlugins.surfaces.listingUses', { uses: joinList(uses) });
+  }
+  return source ? t('settingsPlugins.surfaces.listingUnlistedFrom', { source }) : t('settingsPlugins.surfaces.listingUnlisted');
 }
 
 function settledAddLine(kind: InstalledPluginSettledSetupKind): string {
@@ -102,6 +107,7 @@ export function PluginListingAddsSection(
     entry: PluginMarketplaceCatalogEntry;
     description?: string;
     testID?: string;
+    /** Given only for an installed listing: its suggestions offer Use and the matching agent command. */
     onOpenSuggestedAutomation?: (automation: PluginWorkflowContributionV1) => void | Promise<void>;
     /** The installed plugin's Setup kinds whose every step is done (from the Setup owner). */
     settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>;
@@ -149,7 +155,7 @@ export function PluginListingAddsSection(
           ) : null}
         </ItemGroup>
       ) : null}
-      {openSuggestion && automations.length > 0 ? (
+      {automations.length > 0 ? (
         <ItemGroup title={t('settingsPlugins.surfaces.suggestedAutomationsTitle')}>
           {automations.map((automation) => (
             <Item
@@ -160,8 +166,11 @@ export function PluginListingAddsSection(
               mode="info"
               showChevron={false}
               accessoryLayout="adaptive"
-              // Use opens an unsaved draft in the Workflow editor; nothing is saved until its Save.
-              rightElement={(
+              // Before install a suggestion only says when it becomes usable (lab ideas-1118-platform scene 2): its
+              // draft would run against code that is not installed yet. Once installed, Use opens an unsaved draft in
+              // the Workflow editor; nothing is saved until its Save.
+              {...(openSuggestion ? {} : { detail: t('settingsPlugins.surfaces.suggestedAutomationAfterInstall') })}
+              rightElement={openSuggestion ? (
                 <RoundButton
                   testID={`settings.plugins.listing.suggestedAutomation.${automation.id}.use`}
                   size="small"
@@ -170,7 +179,7 @@ export function PluginListingAddsSection(
                   accessibilityLabel={`${useLabel}: ${automation.title}`}
                   onPress={() => { void openSuggestion(automation); }}
                 />
-              )}
+              ) : undefined}
             />
           ))}
         </ItemGroup>

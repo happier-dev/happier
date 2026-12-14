@@ -79,7 +79,7 @@ import {
     type PluginReadOnlySnapshotNoticeState,
     type PluginSettingsViewId,
 } from './pluginMarketplaceModel';
-import { describePluginGitPreviewFailure, type PluginGitPreviewFailure } from './pluginGitPreviewFailure';
+import { describePluginGitPreviewFailure, describePluginGitPreviewNeedsMachine, type PluginGitPreviewFailure } from './pluginGitPreviewFailure';
 
 const EMPTY_PLUGIN_PROJECTION_BY_ID: Readonly<Record<string, never>> = Object.freeze({});
 const EMPTY_REGISTRY_DIAGNOSTICS: readonly never[] = Object.freeze([]);
@@ -1097,14 +1097,18 @@ export function usePluginSettingsScreenState(params: Readonly<{
         markPluginActionStarted, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
     const previewGitSource = React.useCallback(async (source: PluginGitSourceV1): Promise<PluginGitSourcePreviewResult | null> => {
         const target = resolveCurrentExecutionTarget(executionTarget);
+        // No Machine to read the link on runs nothing, so there is no authority to hold: say why, with Retry.
+        if (!target) return describePluginGitPreviewNeedsMachine();
         const isAuthorityCurrent = captureMutationPublication();
-        if (!target || !isAuthorityCurrent()) return null;
+        if (!isAuthorityCurrent()) return null;
         const response = await installedExecution.execute('plugins.git.preview', { machineId: target.machine.id, source },
             { executionRunTargetMachineId: target.machine.id });
         if (!isAuthorityCurrent()) return null;
         if (!response.ok) return describePluginGitPreviewFailure(response);
         const parsed = PluginGitPreviewActionOutputSchema.safeParse(response.result);
-        return parsed.success ? { kind: 'preview', preview: parsed.data } : { kind: 'failed', message: t('common.unavailable'), retryable: false };
+        // An answer this Happier cannot read says so, with what to do; the same link cannot succeed by retrying.
+        return parsed.success ? { kind: 'preview', preview: parsed.data }
+            : { kind: 'failed', message: t('settingsPlugins.gitInstall.previewUnreadable'), retryable: false };
     }, [captureMutationPublication, executionTarget, installedExecution.execute, resolveCurrentExecutionTarget]);
     return {
         activeView,
