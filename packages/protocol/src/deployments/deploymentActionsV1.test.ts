@@ -75,6 +75,15 @@ describe('Environment controller placement', () => {
     })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
+  it('identifies the missing Environment controller in a current-health read', async () => {
+    const request = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime', machineId: 'former-controller' };
+    const result = await resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.health.current', request, {
+      readEnvironmentController: async () => ({ ok: true, machineId: null }),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_unavailable', effectAttempted: false,
+      details: { role: 'controller' } });
+  });
+
   it('passes an explicit caller machine to Home without reading the Environment', async () => {
     let reads = 0;
     const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.domains.remove', domainRemove, {

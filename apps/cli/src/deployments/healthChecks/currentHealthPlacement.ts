@@ -1,4 +1,5 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { deploymentControllerMissingFailureV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type {
   DeploymentEnvironmentHeaderV1,
   DeploymentTargetLinkHeaderV1,
@@ -51,7 +52,7 @@ export function readDeploymentHealthCurrentPlacementFailure(
       },
     };
   const controllerMachineId = environment.controllerMachineId;
-  if (!controllerMachineId) return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable', effectAttempted: false };
+  if (!controllerMachineId) return deploymentControllerMissingFailureV1();
   if (controllerMachineId !== request.machineId)
     return {
       ok: false,

@@ -827,6 +827,9 @@ describe('installed deployment storage and target composition', () => {
         detail.environment.controllerMachineId = 'machine-b';
         await expect(deps.deploymentAction('deployments.health.current', input, context)).resolves.toMatchObject({
             ok: false, errorCode: 'target_mismatch', details: { reason: 'controller_placement', controllerMachineId: 'machine-b' } });
+        detail.environment.controllerMachineId = null;
+        await expect(deps.deploymentAction('deployments.health.current', input, context)).resolves.toMatchObject({
+            ok: false, errorCode: 'machine_unavailable', effectAttempted: false, details: { role: 'controller' } });
         detail.environment.controllerMachineId = 'machine-a';
         const logsInput = { serverId: 'home', machineId: target.machineId, installationId: 'installation-a',
             environmentId: detail.environment.id, deploymentId: receipt.deployment.id,
