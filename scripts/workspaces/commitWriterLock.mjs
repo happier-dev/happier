@@ -1,8 +1,74 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
+import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
+import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
+
+const MAX_COMMIT_PREPARATIONS = 4;
+const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
+
+function preparationHolders(dir) {
+  return readdirSync(dir).filter(name => {
+    const pid = Number(preparationOwner.exec(name)?.[1]);
+    if (!pid) return false;
+    const path = join(dir, name);
+    try {
+      const expected = readFileSync(path, 'utf8');
+      const observed = expected && readProcessInstanceFingerprintSync(pid, { expectedFingerprint: expected });
+      if ((observed && observed !== expected) || observePidLiveness(pid).status === 'dead') {
+        rmSync(path, { force: true });
+        return false;
+      }
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  });
+}
+
+export async function withCommitPreparation({ repo, onWait }, run) {
+  const dir = commitGateLockPath(repo) + '.prepare';
+  mkdirSync(dir, { recursive: true });
+  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID());
+  let reported = false;
+  const reportWait = () => {
+    if (reported) return;
+    reported = true;
+    onWait?.();
+  };
+  // Only the FIFO head watches for a free seat. Other packets wait for the
+  // admission lock without creating a candidate capture or entering Git checks.
+  await withJsonOwnerFileLock(async () => {
+    const observer = createFileChangeObserver([dir], {
+      isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
+    });
+    try {
+      const readSnapshot = () => preparationHolders(dir).sort().join('\n');
+      for (;;) {
+        const holders = preparationHolders(dir);
+        if (holders.length < MAX_COMMIT_PREPARATIONS) break;
+        reportWait();
+        await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
+          maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
+      }
+      writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
+    } finally {
+      observer.close();
+    }
+  }, { lockPath: join(dir, 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
+  try {
+    return await run();
+  } finally {
+    rmSync(marker, { force: true });
+  }
+}
+
 
 export function commitGateLockPath(repo) {
   const common = gitIn(repo)(['rev-parse', '--path-format=absolute', '--git-common-dir']).trim();

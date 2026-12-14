@@ -14,7 +14,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { withCommitLock } from './commitWriterLock.mjs';
+import { withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
 
@@ -233,7 +233,17 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 
 export const supportsRollingGeneratedOutputs = true;
 
-export async function finalizeFrozenCommit({
+export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
+  const { repo, candidate, ref = 'HEAD' } = options;
+  const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
+  const run = () => finalizeAdmittedCommit(options, beforePublish, withPublicationLock);
+  if (target !== 'refs/heads/v0.3') return await run();
+  return await withCommitPreparation({ repo, onWait: () => {
+    reportCommitPublicationSegment('preparation-queued', { candidate });
+  } }, run);
+}
+
+async function finalizeAdmittedCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
   rollingGeneratedOutputs = false, rollingGeneratedInputs,
 }, beforePublish, withPublicationLock = withCommitLock) {
@@ -251,7 +261,8 @@ export async function finalizeFrozenCommit({
     } else {
       // An already-running pre-cutover writer can still verify its loaded function.
       if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
-      if (git(['show', `${head}:${gatePath}`]).includes(finalizeFrozenCommit.toString())) return;
+      const source = git(['show', `${head}:${gatePath}`]);
+      if (source.includes(finalizeFrozenCommit.toString()) && source.includes(finalizeAdmittedCommit.toString())) return;
     }
     reportCommitPublicationSegment('stale-tooling', { candidate, head, boundary });
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
