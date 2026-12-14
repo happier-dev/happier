@@ -8,9 +8,10 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
-import { isAccountClassicalSealRetired, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
     type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { readResourceRecipientEnvelopeBindingRejectionV1 } from '@/app/encryption/resourceRecipientEnvelopeBinding';
+import { projectRecipientContentKey, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import type { Tx } from '@/storage/inTx';
 import type { AccountStatus, TeamMembershipStatus } from '@/storage/enums.generated';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isEffectiveTeamMembership, type TeamMembershipLifetimeContext } from './memberships/effectiveMembership';
@@ -714,30 +715,22 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const appliedRecipientAccountIds: string[] = [];
     const skippedRecipientAccountIds: string[] = [];
-    // Check access and both suites against the same transaction snapshot.
+    // Read signed bindings only for admitted recipients supplied with structurally valid OTHER wraps.
     const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
     const tags = new Map(input.recipientKeyEnvelopes.map(envelope => {
         const admitted = facts?.encryptionMode === 'e2ee' && facts.ownerAccountId !== envelope.recipientAccountId
             && resolveResourceGrantAccessFromFacts(facts, envelope.recipientAccountId) !== null;
         return [envelope, admitted ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey) : null] as const;
     }));
-    const getIds = (tag: typeof ENCRYPTED_DATA_KEY_LEGACY_TAG | typeof ENCRYPTED_DATA_KEY_OTHER_TAG) =>
-        [...new Set(input.recipientKeyEnvelopes.filter(envelope => tags.get(envelope) === tag).map(row => row.recipientAccountId))];
-    const current = await readCurrentAccountResourceRecipientsInTx(tx, getIds(ENCRYPTED_DATA_KEY_OTHER_TAG));
-    const legacyIds = [];
-    const legacyAccounts = legacyIds.length ? await tx.account.findMany({
-        where: { id: { in: legacyIds } }, select: { ...RECIPIENT_READINESS_SELECT, pqRecoveryRotationProofV1: true },
-    }) : [];
-    const legacy = new Map(legacyAccounts.flatMap(account => {
-        if (isAccountClassicalSealRetired(account)) return [];
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-        return readiness.status === 'available' ? [[account.id, readiness.binding.contentPublicKeyFingerprint] as const] : [];
-    }));
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, input.recipientKeyEnvelopes
+        .filter(envelope => tags.get(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)
+        .map(envelope => envelope.recipientAccountId));
     for (const envelope of input.recipientKeyEnvelopes) {
-        const tag = tags.get(envelope);
-        const fingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? current.get(envelope.recipientAccountId)?.recipient.bindingFingerprint
-            : tag === ENCRYPTED_DATA_KEY_LEGACY_TAG ? legacy.get(envelope.recipientAccountId) : undefined;
-        if (fingerprint !== envelope.recipientContentPublicKeyFingerprint) {
+        const binding = current.get(envelope.recipientAccountId)?.recipient;
+        if (!binding || readResourceRecipientEnvelopeBindingRejectionV1({
+            encryptedDataKeyTag: tags.get(envelope) ?? null,
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+        }, { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: binding.bindingFingerprint })) {
             skippedRecipientAccountIds.push(envelope.recipientAccountId);
             continue;
         }
