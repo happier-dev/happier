@@ -111,7 +111,7 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
 it('pages a Unicode case-insensitive cross-schema catalog with one native statement per page, including duplicate names', () => {
     const db = openSqliteDatabaseSync(':memory:');
     try {
-        registerSqliteOperationFunctions(db, false);
+        registerSqliteOperationFunctions(db);
         db.exec(`ATTACH DATABASE ':memory:' AS archive;
             CREATE TABLE main.Équipe (id INTEGER);
             CREATE VIEW archive.Équipe AS SELECT 1 AS id;

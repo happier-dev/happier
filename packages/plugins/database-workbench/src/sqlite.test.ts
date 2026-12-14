@@ -41,7 +41,11 @@ describe('SQLite selected-file operations', () => {
     it.each(['UTF-16le', 'UTF-16be'] as const)('reads chained UTF-8 ranges from a %s database', async encoding => {
         const { execute, path } = await fixture(true, encoding);
         const db = openSqliteDatabaseSync(path);
-        try { db.exec('UPDATE records SET label=char(233,128512,0,65279,90) WHERE id=1'); }
+        try {
+            db.exec(`UPDATE records SET label=char(233,128512,0,65279,90) WHERE id=1;
+                UPDATE records SET label=char(65279,233) WHERE id=2;`);
+            expect(db.prepare('SELECT length(CAST(label AS BLOB)) FROM records WHERE id=1').values()).toEqual([[12n]]);
+        }
         finally { db.close(); }
         const input = { operation: 'cell.read', target, relation, column: 'label',
             key: [{ column: 'id', value: { type: 'integer', value: '1' } }] } satisfies Omit<DatabaseCellReadInputV1, 'range'>;
@@ -60,6 +64,9 @@ describe('SQLite selected-file operations', () => {
             completeness: { complete: false, reason: 'page' } });
         expect(await execute({ ...input, range: { offset: 0, length: 11, unit: 'utf8_bytes' } })).toMatchObject({
             ok: true, value: { type: 'text', value: 'é😀\0\uFEFFZ' }, completeness: { complete: true } });
+        expect(await execute({ ...input, key: [{ column: 'id', value: { type: 'integer', value: '2' } }],
+            range: { offset: 0, length: 5, unit: 'utf8_bytes' } })).toMatchObject({
+            ok: true, value: { type: 'text', value: '\uFEFFé' }, completeness: { complete: true } });
         expect(await execute({ ...input, column: 'bytes', range: { offset: 1, length: 1, unit: 'bytes' } })).toMatchObject({
             ok: true, value: { type: 'partial', valueType: 'binary', value: '/w==', range: { offset: 1, length: 1, total: 2 } } });
     });

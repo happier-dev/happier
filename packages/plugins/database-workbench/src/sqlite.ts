@@ -120,14 +120,16 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
     const db = openSqliteDatabaseSync(filePath, { readOnly: options.readOnly });
     // Bun follows SQLite's disabled-by-default FK setting; Node enables it.
     // Workbench mutations honor the same declared constraints on both providers.
-    let setup: { database: string; dbstat: boolean; transcodeCellText: boolean };
+    let setup: { database: string; dbstat: boolean; utf16Encoding: SqliteExecutionOptions['utf16Encoding'] };
     try {
         db.exec('PRAGMA foreign_keys=ON');
         const facts = db.prepare("SELECT file,EXISTS(SELECT 1 FROM pragma_module_list WHERE name='dbstat'),(SELECT encoding FROM pragma_encoding) FROM pragma_database_list WHERE name='main'").values()[0];
         const filename = facts?.[0];
         if (typeof filename !== 'string' || !filename) throw new Error('SQLite did not report the selected database filename');
-        setup = { database: filename, dbstat: facts[1] === 1n, transcodeCellText: facts[2] !== 'UTF-8' };
-        registerSqliteOperationFunctions(db, setup.transcodeCellText);
+        const encoding = facts[2];
+        const utf16Encoding = encoding === 'UTF-16le' || encoding === 'UTF-16be' ? encoding : undefined;
+        setup = { database: filename, dbstat: facts[1] === 1n, utf16Encoding };
+        registerSqliteOperationFunctions(db);
     }
     catch (error) { db.close(); throw error; }
     const databaseIdentity = JSON.stringify({ filePath: setup.database });
@@ -162,7 +164,7 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
                 if (!options.readOnly) db.exec(`PRAGMA query_only=${write ? 'OFF' : 'ON'}`);
                 db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN'); transaction = true;
                 const executionOptions: SqliteExecutionOptions = {
-                    transcodeCellText: setup.transcodeCellText,
+                    utf16Encoding: setup.utf16Encoding,
                     ...(input.operation === 'stats.read' ? { stats: {
                         database: setup.database, dbstat: setup.dbstat,
                         intervalBasis: { databaseIdentity,

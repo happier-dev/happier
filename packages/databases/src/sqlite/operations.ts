@@ -35,7 +35,7 @@ export interface SqliteNativeResult {
 export interface SqliteCompiledStatement { text: string; values: SqliteNativeValue[]; namedParameters?: ReadonlyMap<number, string> }
 export type SqliteQuery = (statement: SqliteCompiledStatement) => SqliteNativeResult;
 export type SqliteExecutionOptions = Readonly<{
-    transcodeCellText?: boolean;
+    utf16Encoding?: 'UTF-16le' | 'UTF-16be' | undefined;
     stats?: DatabaseStatsExecutionContextV1 & SqliteStatsCompilationV1;
 }>;
 
@@ -352,7 +352,11 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
     }
     return statement;
 }
-function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1, transcodeCellText: boolean): DatabaseOperationResultV1 {
+function readCell(
+    query: SqliteQuery,
+    input: DatabaseCellReadInputV1,
+    utf16Encoding: SqliteExecutionOptions['utf16Encoding'],
+): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
     if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
@@ -360,29 +364,33 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1, transcodeC
     const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
     const column = quoteSqliteIdentifier(input.column);
     const storage = `typeof(${column})`;
-    const nativeBytes = `CAST(${column} AS BLOB)`;
-    // CAST to BLOB uses the database encoding. Text ranges always address UTF-8 bytes.
-    const rangeBytes = transcodeCellText
-        ? `CASE WHEN ${storage}='blob' THEN ${nativeBytes} ELSE happier_utf8_blob(CAST(${column} AS TEXT)) END`
-        : nativeBytes;
-    statement.values.push(input.range.offset + 1, input.range.length);
+    const { offset, length } = input.range;
+    statement.values.push(offset + 1, length);
+    const slice = `substr(bytes,?${statement.values.length - 1},?${statement.values.length})`;
+    // Fetch UTF-16 text as bytes to preserve embedded NULs at the native boundary.
+    // UTF-8 text and actual BLOB values can be sliced in SQLite as usual.
+    const page = utf16Encoding ? `CASE WHEN storage='blob' THEN ${slice} ELSE bytes END` : slice;
     statement.text = `WITH cell(bytes, storage) AS MATERIALIZED (
-        SELECT ${rangeBytes},${storage} FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
-    ) SELECT substr(bytes,?${statement.values.length - 1},?${statement.values.length}),length(bytes),storage FROM cell`;
+        SELECT CAST(${column} AS BLOB),${storage} FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
+    ) SELECT ${page},length(bytes),storage FROM cell`;
     const row = query(statement).rows[0]; if (!row) unavailable('row_missing');
     if (row[0] === null) return { ok: true, operation: input.operation, value: { type: 'null' }, completeness: { complete: true } };
     // SQLite's actual storage class can differ from the declared affinity.
     const binary = row[2] === 'blob';
     if (input.range.unit !== (binary ? 'bytes' : 'utf8_bytes')) invalid('invalid_cell_range_unit');
     if (!(row[0] instanceof Uint8Array)) throw new Error('SQLite returned invalid binary data');
-    return projectDatabaseCellRange(input, Buffer.from(row[0]), Number(row[1]),
-        binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
+    const valueType = binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text';
+    if (!binary && utf16Encoding) {
+        const text = new TextDecoder(utf16Encoding, { ignoreBOM: true }).decode(row[0]);
+        const utf8 = Buffer.from(text);
+        return projectDatabaseCellRange(input, utf8.subarray(offset, offset + length), utf8.length, valueType, invalid);
+    }
+    return projectDatabaseCellRange(input, Buffer.from(row[0]), Number(row[1]), valueType, invalid);
 }
 
-export function registerSqliteOperationFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>, transcodeCellText: boolean) {
+export function registerSqliteOperationFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>) {
     // Match catalog names with the same Unicode casing used for the search term.
     database.registerTextFunction('happier_catalog_lower', name => name.toLowerCase());
-    if (transcodeCellText) database.registerTextFunction('happier_utf8_blob', value => Buffer.from(value, 'utf8'));
 }
 
 /** Pure dialect semantics; the transport owns the containing atomic transaction. */
@@ -411,7 +419,7 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: structure(query, input.relation, true) };
         case 'rows.read': return readRows(query, input);
-        case 'cell.read': return readCell(query, input, options.transcodeCellText === true);
+        case 'cell.read': return readCell(query, input, options.utf16Encoding);
         case 'statement.run': {
             const statements = input.mode === 'read' ? [input.statement] : input.statements;
             const results: DatabaseStatementResultV1[] = [];
