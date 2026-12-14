@@ -1064,6 +1064,21 @@ test('app freshness alerts once until the oldest unchecked commit is fresh again
   assert.equal(posts.length, 2, 'catching up permits a later episode to alert');
 });
 
+test('generated freshness alerts before the expanded writer has a checkpoint', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git');
+  const { syncRollingFreshness } = await import('./commitPackageTypecheck.mjs');
+  const basis = await commit('doc-a', 'a');
+  const head = await commit('doc-b', 'b');
+  await writeFile(join(state, 'rolling-head-generated'), basis);
+  const committedAt = Number(execFileSync('git', ['show', '-s', '--format=%ct', head], { cwd: repo })) * 1000;
+  const posts = [];
+  syncRollingFreshness({ repo, state, scope: 'generated-outputs', head, now: committedAt + 2 * 60 * 60 * 1000,
+    post: (...args) => posts.push(args) });
+  assert.equal(posts.length, 1);
+  assert.match(posts[0][3], new RegExp(basis, 'u'));
+});
+
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {
   const { repo, commit } = await workspace(t);
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
@@ -1854,39 +1869,6 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
     assert.deepEqual(rows.get(dir), []);
   }
   assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
-});
-
-test('a publication render sends the exact tree and receives one terminal result', async t => {
-  const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
-  const { repo, commit } = await workspace(t);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const toolingTree = git('rev-parse', 'HEAD^{tree}');
-  await commit('shared.txt', 'replayed source');
-  const tree = git('rev-parse', 'HEAD^{tree}');
-  const transferred = [];
-  const generated = [
-    ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
-    ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
-  ];
-  const generatedPaths = ['packages/protocol/src/actions'];
-  const transport = {
-    ssh: worker => ({ alias: worker, config: '/dev/null' }),
-    listRefs: () => '',
-    push: (_ssh, candidate) => {
-      transferred.push(git('rev-parse', `${candidate}^{tree}`));
-      return { status: 0 };
-    },
-    dispatch(_worker, args, _ssh, _tooling, _signal, { request }) {
-      assert.ok(args.includes('--render-publication'));
-      assert.ok(args.includes(`--tree=${tree}`));
-      assert.deepEqual(request.generatedPaths, generatedPaths);
-      return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}\n` };
-    },
-  };
-  const rendered = await renderCommitPublicationOnWorker({ repo, toolingTree, tree, generatedPaths, publication: {}, transport,
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } });
-  assert.deepEqual(rendered, { generated });
-  assert.deepEqual(transferred, [tree]);
 });
 
 test('rolling transport failures try the next executor-ranked worker', async t => {
@@ -2942,71 +2924,6 @@ test('entry-load worker executes in its admitted exact slot', { skip: process.pl
   }, { lockPath: join(state, 'worktree-2.lock') });
 });
 
-test('a retained publication worker renders twice under one native grant and refuses changed installation inputs', {
-  skip: process.platform === 'win32',
-}, async t => {
-  const { createInterface } = await import('node:readline');
-  const home = await mkdtemp(join(tmpdir(), 'entry-load-retained-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const worker = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
-  const pool = join(worker, 'lane-entryloads');
-  const worktree = join(pool, 'worktree');
-  const repo = join(worker, 'repo.git');
-  const request = join(home, 'publication-request.json');
-  await mkdir(join(worktree, 'scripts/workspaces'), { recursive: true });
-  await mkdir(join(worktree, 'node_modules'));
-  execFileSync('git', ['init', '--quiet', '--bare', repo]);
-  const git = (args, input) => execFileSync('git', ['--git-dir', repo, ...args], { input, encoding: 'utf8' }).trim();
-  const toolingTree = git(['mktree'], '');
-  const nextBlob = git(['hash-object', '-w', '--stdin'], '{"name":"changed-install-input"}');
-  const changedTooling = git(['mktree'], `100644 blob ${nextBlob}\tpackage.json\n`);
-  await writeFile(join(pool, 'worktree-tree'), toolingTree);
-  await writeFile(join(pool, 'dependencies-generation'), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
-  await writeFile(request, '{"paths":["first"]}');
-  await writeFile(join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'), `
-    import { readFileSync } from 'node:fs';
-    const { paths } = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST));
-    console.log(JSON.stringify({ paths, slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT }));
-  `);
-  const env = { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_GIT_WORKER_REQUEST: request };
-  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT;
-  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
-  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
-  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-  const child = spawn(process.execPath, [
-    fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--worker-runtime-entry-loads',
-    '--slug=fixture', '--ref=rolling-entryloads', `--base=${toolingTree}`, `--tree=${toolingTree}`,
-    `--tooling-tree=${toolingTree}`, '--graphs=[]', '--render-publication', '--retain-publication-worker',
-  ], { env, stdio: ['pipe', 'pipe', 'pipe'], signal: t.signal });
-  child.stdin.on('error', () => {});
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const ended = once(child, 'close');
-  const frames = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const rows = frames[Symbol.asyncIterator]();
-  try {
-    const first = await rows.next();
-    assert.equal(first.done, false, stderr);
-    const initial = JSON.parse(first.value);
-    assert.deepEqual(initial.paths, ['first']);
-    assert.ok(initial.slot, 'the real worker has a native admission slot');
-
-    child.stdin.write(JSON.stringify({ tree: changedTooling, toolingTree, request: { paths: ['second'] } }) + '\n');
-    const second = await rows.next();
-    assert.equal(second.done, false, 'the native grant must still carry the next render');
-    assert.deepEqual(JSON.parse(second.value), { paths: ['second'], slot: initial.slot });
-    child.stdin.write(JSON.stringify({
-      tree: changedTooling, toolingTree: changedTooling, request: { paths: ['cannot-run-with-old-install'] },
-    }) + '\n');
-    assert.equal((await ended)[0], 75, stderr);
-    assert.match(stderr, /HSTACK_PUBLICATION_WORKER_PREREQUISITE/u);
-    assert.equal((await rows.next()).done, true);
-  } finally {
-    child.stdin.end();
-    frames.close();
-    await ended;
-  }
-});
 
 test('exact gate worktree jobs can hold four distinct turns at once', async t => {
   const state = await mkdtemp(join(tmpdir(), 'exact-commit-pool-'));
@@ -3028,35 +2945,6 @@ test('exact gate worktree jobs can hold four distinct turns at once', async t =>
     await Promise.all(jobs);
   }
   assert.deepEqual(queue(), []);
-});
-
-test('a direct publication render keeps its arrival after a worker disk refusal', async t => {
-  const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
-  const { repo, commit } = await workspace(t);
-  const commitId = await commit('README.md', 'publication fixture');
-  const tree = execFileSync('git', ['rev-parse', `${commitId}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
-  const env = {
-    HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state'),
-    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 windows2-linux',
-  };
-  const attempts = [];
-  const transport = {
-    ssh: worker => ({ alias: worker }),
-    listRefs: () => '',
-    push: () => ({ status: 0 }),
-    async dispatch(worker, _args, _ssh, _toolingTree, _signal, options) {
-      attempts.push({ worker, arrival: (options.env ?? env).HAPPIER_COMMIT_GATE_ARRIVED_AT });
-      if (worker === 'nl3') return { status: 75, refusal: { code: 'HSTACK_DISK_UNAVAILABLE' } };
-      return { status: 0, stdout: 'HAPPIER_BUNDLED_MANIFEST_PUBLICATION {"generated":[]}' };
-    },
-  };
-  const result = await renderCommitPublicationOnWorker({
-    repo, env, toolingTree: tree, tree, publication: {}, generatedPaths: ['README.md'], transport,
-  });
-  assert.deepEqual(result, { generated: [] });
-  assert.deepEqual(attempts.map(({ worker }) => worker), ['nl3', 'windows2-linux']);
-  assert.match(attempts[0].arrival ?? '', /^\d+$/u);
-  assert.equal(attempts[1].arrival, attempts[0].arrival);
 });
 
 test('cold entry-load preparation preserves the execution request arrival', async t => {
@@ -3102,104 +2990,31 @@ test('cold entry-load preparation preserves the execution request arrival', asyn
   }
 });
 
-test('an exact worker request reaches SSH stdin while overlap evidence can arrive before exit', async () => {
+test('an exact worker request reaches SSH stdin and returns its terminal output', async () => {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
   });
   const request = { head: 'a'.repeat(40), files: ['quoted name', 'line\nfeed'] };
   const writes = [];
   child.stdin.on('data', chunk => writes.push(chunk.toString()));
-  const overlap = [];
   const { promise: started, resolve: start } = Promise.withResolvers();
   const result = runGitTypecheckWorker({
     ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
     remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
-    args: ['--worker-prepare-packet'], env: {}, request, onStdoutLine: line => overlap.push(line),
+    args: ['--worker-changed-tests'], env: {}, request,
     spawnWorker: () => { start(); return child; },
   });
   await started;
+  const output = '{"checked":1}\n';
   try {
     assert.equal(writes.join(''), JSON.stringify(request) + '\n');
     assert.equal(child.stdin.writableEnded, false);
-    child.stdout.write('HAPPIER_COMMIT_GATE_DISJOINT_INPUTS {"head":"fixture"}\n');
-    assert.deepEqual(overlap, ['HAPPIER_COMMIT_GATE_DISJOINT_INPUTS {"head":"fixture"}']);
   } finally {
-    child.stdout.end();
+    child.stdout.end(output);
     child.emit('close', 0, null);
-    await result;
   }
+  assert.equal((await result).stdout, output);
 });
-
-for (const ending of ['close', 'disconnect', 'disk refusal', 'abort', 'cancel']) {
-  test(`retained publication SSH custody reuses the process and settles on ${ending}`, async () => {
-    const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-    });
-    const abort = new AbortController();
-    const writes = [];
-    let spawns = 0;
-    let control = false;
-    const frame = request => `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ request })}\n`;
-    const finish = status => {
-      child.stdout.end();
-      child.stderr.end();
-      child.emit('close', status, null);
-    };
-    child.stdin.on('end', () => { if (ending === 'abort' || ending === 'cancel') finish(255); });
-    child.stdin.on('data', chunk => {
-      const row = JSON.parse(String(chunk));
-      writes.push(row);
-      if (writes.length === 1) {
-        child.stdout.write(frame(row));
-        if (!control) setImmediate(() => finish(0));
-      } else if (row === null) {
-        finish(0);
-      } else if (ending === 'disconnect') {
-        // SSH can close stdout in the middle of a result before reporting its exit.
-        child.stdout.once('end', () => child.emit('close', 255, null));
-        child.stdout.end(frame(row).slice(0, -6));
-        child.stderr.end();
-      } else if (ending === 'disk refusal') {
-        child.stderr.write('publication generator unavailable: COMMIT_GATE_DISK_LOW: fixture\n');
-        finish(75);
-      } else if (ending === 'close') {
-        child.stdout.write(frame(row));
-      }
-    });
-    const first = await runGitTypecheckWorker({
-      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
-      remoteRepo: 'fixture/repo.git', controllerTree: 'first', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
-      args: ['--worker-runtime-entry-loads', '--render-publication', '--retain-publication-worker'],
-      env: {}, request: { paths: ['initial'] }, signal: abort.signal,
-      spawnWorker: (_file, args) => {
-        spawns++;
-        control = args.at(-1).includes('export HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1');
-        return child;
-      },
-    });
-    assert.ok(first.continuation, 'the first render leaves SSH custody available');
-    const next = { tree: 'f'.repeat(40), toolingTree: 'b'.repeat(40), request: { paths: ['successor'] } };
-    const pending = first.continuation.render(next);
-    if (ending === 'abort') abort.abort();
-    if (ending === 'cancel') {
-      await first.continuation.close({ cancel: true });
-      assert.equal(first.continuation.signal.aborted, true);
-      assert.equal(child.stdin.writableEnded, true);
-    }
-    const result = await pending;
-    if (ending === 'close') {
-      assert.equal(result.stdout, frame(next).trimEnd());
-      await first.continuation.close();
-      assert.equal(child.stdin.writableEnded, true);
-      assert.deepEqual(writes, [{ paths: ['initial'] }, next, null]);
-    } else {
-      assert.equal(result.status, ending === 'disk refusal' ? 75 : 255);
-      if (ending === 'disk refusal') assert.equal(result.refusal?.code, 'COMMIT_GATE_DISK_LOW');
-      assert.deepEqual(writes, [{ paths: ['initial'] }, next]);
-    }
-    assert.equal(spawns, 1);
-  });
-}
 
 test('a Git runtime entry worker exports the ranked host disk floor', async () => {
   const child = Object.assign(new EventEmitter(), {

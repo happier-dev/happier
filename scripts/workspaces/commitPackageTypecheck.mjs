@@ -29,7 +29,7 @@
 // Exit status: 0 no new diagnostics, nothing to check, or warn-only mode (COMMIT_PACKAGE_TYPECHECK_BLOCKING
 // false: would-be refusals print `WARN`); when blocking, 1 for new diagnostics or a candidate compile that
 // did not complete while its parent did, 2 for usage or runtime failure (fail closed).
-import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -49,9 +49,9 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock, 
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { generatedOutputDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
-  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, BUNDLED_MANIFEST_PUBLICATION_RESULT,
-  reportRollingEntryLoadDiskRefusal, renderWebsiteActionCatalog, isWebsiteActionCatalogOutput } from './commitTreeEntryLoads.mjs';
+import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
+  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
+  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, renderBundledManifestPublication, isRollingGeneratedOutput } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -1531,7 +1531,8 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
   const prior = readRollingRuntimeEntryVerdict({ repo, env });
   const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
   const headTree = git(['rev-parse', `${head}^{tree}`]).trim();
-  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree, transport });
+  const rollingOwnsOutputs = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3';
+  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree, transport, rollingOwnsOutputs });
   mkdirSync(state, { recursive: true });
   const episode = error => publishRuntimeEntryLoadEpisode({ repo, state, head, env, error, log, post,
     baseline: prior?.status === 'RED' && !prior.culprit ? prior.base : prior?.revision });
@@ -2150,7 +2151,7 @@ export const GIT_WORKER_TOOL_PATHS = [
 ];
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
-  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, onStdoutLine }) {
+  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
@@ -2159,7 +2160,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const compiler = env.HAPPIER_TYPESCRIPT_COMPILER;
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice('--ref='.length);
   const cleanupRef = exactWorkerTurnRef(ref) ? `git --git-dir "$repository" update-ref -d ${posixQuote(`refs/heads/${ref}`)}; ` : '';
-  const retainedPublication = args.includes('--retain-publication-worker');
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
@@ -2173,7 +2173,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       'printf "%s\\n" "$worker_request" > "$runner/worker-request.json"', 'unset worker_request',
       'export HAPPIER_GIT_WORKER_REQUEST="$runner/worker-request.json"']),
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
-    ...(retainedPublication ? ['export HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1'] : []),
     `export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=${ssh.hostMemoryFloorKiB}`,
     ...(args.includes('--worker-runtime-entry-loads') ? ['export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1'] : []),
     ...(Number.isSafeInteger(ssh.hostDiskFloorBytes)
@@ -2187,22 +2186,18 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     remoteCommand: command, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
   });
   const workerRows = args.includes('--worker-rows');
-  const workerPreparation = args.includes('--worker-prepare-packet');
   const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
-  const capturesRefusal = workerPreparation || workerRuntimeEntries || args.includes('--worker-changed-tests');
+  const capturesRefusal = workerRuntimeEntries || args.includes('--worker-changed-tests');
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
-  const firstRender = retainedPublication ? Promise.withResolvers() : undefined;
   const completion = new Promise(resolveResult => {
     const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', 'pipe', workerRows || capturesRefusal ? 'pipe' : 'inherit'] });
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
     let diagnostic;
-    const finishProgress = workerRows || workerPreparation
-      ? watchGitWorkerTransport(child, { label: workerPreparation
-        ? `worker ${worker} routed preparation${gateArrival ? ` at arrival ${gateArrival}` : ''}`
-        : `worker ${worker} ${scope}`, log, preparation: workerPreparation,
+    const finishProgress = workerRows
+      ? watchGitWorkerTransport(child, { label: `worker ${worker} ${scope}`, log,
         onDiagnostic: line => {
           if (/^(?:\w*Error(?: \[[^\]]+\])?|fatal): /u.test(line)) {
             diagnostic ??= redactFailureDiagnostic(line, env);
@@ -2214,68 +2209,18 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       child.stderr.on('data', chunk => process.stderr.write(chunk));
       createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', line => {
         const detail = line.trim().replace(/^Error: /u, '');
-        const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`)
-          || detail.startsWith(`publication generator unavailable: ${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
+        const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
           : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
             ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
         if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
-        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:')
-          || detail.startsWith('bundled manifest generation unavailable:') || detail.startsWith('publication generator unavailable:')
-          || detail.startsWith('HSTACK_PUBLICATION_WORKER_PREREQUISITE:'))) {
+        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
           diagnostic ??= redactFailureDiagnostic(detail, env);
         }
       });
     }
     const output = [];
     child.stdout.setEncoding('utf8');
-    if (!retainedPublication) child.stdout.on('data', chunk => output.push(chunk));
-    let pending = firstRender;
-    let terminal;
-    const retainedController = retainedPublication ? new AbortController() : undefined;
-    const continuation = retainedPublication ? {
-      signal: retainedController.signal,
-      render(next) {
-        if (terminal) return Promise.resolve(terminal);
-        if (pending) throw new Error('Publication worker already has a render in flight');
-        const rendering = Promise.withResolvers();
-        pending = rendering;
-        child.stdin.write(JSON.stringify(next) + '\n');
-        return rendering.promise;
-      },
-      async close({ cancel = false } = {}) {
-        if (cancel) {
-          retainedController.abort();
-          release();
-        } else if (!terminal) child.stdin.write('null\n');
-        await completion;
-        child.stdin.end();
-      },
-    } : undefined;
-    if (retainedPublication) {
-      // readline emits its trailing fragment at EOF. A result frame is complete
-      // only at a newline, even if SSH closes stdout before reporting failure.
-      let fragments = [];
-      child.stdout.on('data', chunk => {
-        const lines = chunk.split('\n');
-        const tail = lines.pop();
-        if (!lines.length) {
-          fragments.push(tail);
-          return;
-        }
-        lines[0] = fragments.join('') + lines[0];
-        fragments = tail ? [tail] : [];
-        for (const raw of lines) {
-          const line = raw.replace(/\r$/u, '');
-          onStdoutLine?.(line);
-          if (!line.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT) || !pending) continue;
-          const rendering = pending;
-          pending = undefined;
-          rendering.resolve({ status: 0, stdout: line, continuation });
-        }
-      });
-    } else if (onStdoutLine) {
-      createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', onStdoutLine);
-    }
+    child.stdout.on('data', chunk => output.push(chunk));
     child.stdin.on('error', () => {});
     if (request !== undefined) child.stdin.write(JSON.stringify(request) + '\n');
     let failure;
@@ -2283,15 +2228,12 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     child.on('close', (status, exitSignal) => {
       signal?.removeEventListener('abort', release);
       const stalled = finishProgress?.();
-      terminal = { status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic,
-        ...(refusal ? { refusal } : {}) };
-      retainedController?.abort(terminal);
-      pending?.resolve(terminal);
-      resolveResult(terminal);
+      resolveResult({ status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic,
+        ...(refusal ? { refusal } : {}) });
     });
     if (signal?.aborted) release();
   });
-  const result = await (firstRender?.promise ?? completion);
+  const result = await completion;
   signal?.throwIfAborted();
   return result;
 }
@@ -2360,13 +2302,6 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       return spawnSync('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
         { cwd: repo, encoding: 'utf8', env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) } });
     },
-    pushRetained: (ssh, commit, target, signal) => new Promise(resolve => {
-      // The admitted session already initialized the repository. Never enter
-      // the SSH initialization path or its flock from a publication turn.
-      execFile('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
-        { cwd: repo, env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) }, signal },
-        error => resolve({ status: error ? 75 : 0 }));
-    }),
     dispatch: (worker, args, ssh, controllerTree, signal, options) => runGitTypecheckWorker({
       ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths, ...options,
     }),
@@ -2374,7 +2309,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   const refSuffix = lane || publicationScope;
   const ref = refSuffix ? `rolling-${refSuffix}` : 'rolling';
   const git = gitAt(repo);
-  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, onStdoutLine, publication }) => {
+  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request }) => {
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
@@ -2458,7 +2393,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       }
       const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-      { env, request, onStdoutLine });
+      { env, request });
       const scopes = activeWorkers && (activeWorkers.get(worker) ?? new Set());
       if (scopes) {
         scopes.add(rankingScope);
@@ -2470,34 +2405,6 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           : await dispatchTurn(signal);
         signal?.throwIfAborted();
         lastFailure = { ...result, worker };
-        if (publication && result.continuation) {
-          const continuation = result.continuation;
-          publication.renderer = {
-            worker,
-            signal: continuation.signal,
-            get infrastructureFailure() {
-              const reason = publicationWorkerFailureReason(continuation.signal?.reason);
-              return reason && { worker, reason };
-            },
-            async render(next) {
-              const nextTrees = next.toolingTree === next.tree
-                ? [next.tree] : [next.toolingTree, next.tree];
-              let nextCommit = commit;
-              for (const id of nextTrees) {
-                if (git(['rev-parse', `${nextCommit}^{tree}`]).trim() !== id) {
-                  nextCommit = typecheckTreeCommit(git, id, nextCommit);
-                }
-              }
-              const transferred = next.retainedOnly
-                ? await (io.pushRetained ?? io.push)(ssh, nextCommit, `refs/heads/${turnRef}`, continuation.signal)
-                : pushTurn(nextCommit);
-              if (transferred.status !== 0) return unavailable('worker-git-push-failed', worker);
-              commit = nextCommit;
-              return await continuation.render(next);
-            },
-            close: options => continuation.close(options),
-          };
-        }
         if (!retry?.(lastFailure)) return lastFailure;
       } finally {
         if (scopes) {
@@ -2893,54 +2800,6 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
-function publicationWorkerFailureReason(outcome) {
-  const refusal = outcome?.refusal?.code;
-  if (refusal === COMMIT_GATE_DISK_LOW || refusal === 'HSTACK_DISK_UNAVAILABLE') return refusal;
-  if (outcome?.status === 255) return 'ssh-disconnected';
-}
-
-export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths,
-  publication, transport, retainedOnly }) {
-  if (!publication) throw new Error('Publication rendering requires a publication lifetime');
-  const suppliedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
-  publication.arrivedAt ??= Number.isSafeInteger(suppliedArrival) && suppliedArrival > 0 ? suppliedArrival : Date.now();
-  const admissionEnv = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(publication.arrivedAt) };
-  const renderer = publication.renderer;
-  const state = commitPackageTypecheckStateDir(repo, env);
-  mkdirSync(state, { recursive: true });
-  const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_GIT_WORKERS)
-    .filter(worker => LINUX_GIT_WORKERS.includes(worker) && !publication.failedRenderWorkers?.has(worker));
-  const dispatch = gitTreeWorker({ repo, state, env: admissionEnv, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
-    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
-  if (retainedOnly && (!renderer?.signal || renderer.signal.aborted)) {
-    throw Object.assign(new Error('Publication worker lost its admitted turn'), { exitCode: COMMIT_GATE_EXIT.unavailable });
-  }
-  const request = { paths, generatedPaths };
-  const outcome = renderer
-    ? await renderer.render({ tree, toolingTree, request, retainedOnly })
-    : await dispatch([tree], {
-    label: `commit publication render ${tree}`, toolingTree,
-    request, publication,
-    unavailable: code => code,
-    retry: result => result.status === COMMIT_GATE_EXIT.unavailable || result.status === 255,
-    args: ['--worker-runtime-entry-loads', '--render-publication', `--base=${tree}`, `--tree=${tree}`, '--graphs=[]',
-      '--retain-publication-worker'],
-  });
-  const line = outcome?.stdout?.split('\n').find(row => row.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT));
-  if (outcome?.status !== 0 || !line) {
-    const detail = outcome?.diagnostic ?? outcome?.status ?? outcome;
-    const message = `Publication worker unavailable for tree ${tree} (${detail})`;
-    const error = Object.assign(new Error(message), { exitCode: COMMIT_GATE_EXIT.unavailable });
-    const reason = publicationWorkerFailureReason(outcome);
-    if (renderer?.worker && reason) error.publicationWorkerRetry = { worker: renderer.worker, reason };
-    if (typeof detail === 'string' && detail.startsWith('HSTACK_PUBLICATION_WORKER_PREREQUISITE:')) {
-      error.publicationWorkerPrerequisite = { code: 'publication_worker_prerequisite', message, tree, toolingTree };
-    }
-    throw error;
-  }
-  return JSON.parse(line.slice(BUNDLED_MANIFEST_PUBLICATION_RESULT.length));
-}
-
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
 function exactGateWorktreeSlots(state) {
@@ -3004,7 +2863,8 @@ async function prepareExactGateWorktree({ repo, state, ref, tree, entry }) {
   return join(state, 'worktree');
 }
 
-function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit', workers: selectedWorkers, signal }) {
+function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',
+  workers: selectedWorkers, signal, rollingOwnsOutputs = false }) {
   const git = gitAt(repo);
   // These execution targets can run the entry-load payload under Linux's job scope.
   const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_GIT_WORKERS;
@@ -3012,7 +2872,7 @@ function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport,
   return async (base, head, forcedGraphs) => {
     mkdirSync(state, { recursive: true });
     const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase,
-      fullCommitScope: forcedGraphs === 'all' });
+      fullCommitScope: forcedGraphs === 'all', rollingOwnsOutputs });
     const selected = Array.isArray(forcedGraphs) ? plan.graphs.filter(graph => forcedGraphs.includes(graph)) : plan.selected;
     if (!selected.length) return { findings: [], results: [] };
     const trees = git(['rev-parse', `${base}^{tree}`, `${head}^{tree}`]).trim().split('\n');
@@ -3064,8 +2924,6 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const tree = option('tree');
   const controllerTree = option('tooling-tree');
   const graphs = option('graphs');
-  const renderPublication = argv.includes('--render-publication');
-  const retainPublication = renderPublication && argv.includes('--retain-publication-worker');
   const phase = option('phase') ?? 'commit';
   if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, RUNTIME_ENTRY_LANE)
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -3095,59 +2953,15 @@ async function workerRuntimeEntryLoads(argv, entry) {
     }
     if (stage !== 'execute') return 75;
     if (!prepare.prepared(controllerTree)) return EXACT_ENTRY_INSTALL_REQUIRED;
-    // The dependency generation is checked under the selected worktree lease.
-    // The renderer and rolling judge both inherit this admission.
-    const execute = async (judgedBase, judgedTree, toolingTree) => {
-      if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== toolingTree) {
-        moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, toolingTree);
-      }
-      const payload = [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
-        '--repo', repo, '--base', judgedBase, '--tree', judgedTree, '--install-dir', worktree,
-        ...(renderPublication ? ['--render-publication'] : ['--rolling-runtime', '--phase', phase, '--graphs', graphs])];
-      const child = spawn(process.execPath, payload, { cwd: worktree, stdio: ['ignore', 'inherit', 'inherit'] });
-      const [status] = await once(child, 'close');
-      return status ?? 75;
-    };
-    const first = await execute(base, tree, controllerTree);
-    if (!retainPublication || first !== 0) return first;
-
-    const { setCommitAdmissionDiskIdle } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
-    const setDiskIdle = async idle => {
-      try {
-        await setCommitAdmissionDiskIdle(process.env, idle);
-        return true;
-      } catch (error) {
-        if (error.code !== 'HSTACK_DISK_UNAVAILABLE') throw error;
-        console.error(`[preferred-execution] heavyweight admission refused (${error.code}): ${error.message}`);
-        return false;
-      }
-    };
-    if (!await setDiskIdle(true)) return 75;
-
-    const frames = createInterface({ input: process.stdin, crlfDelay: Infinity });
-    try {
-      for await (const line of frames) {
-        const next = JSON.parse(line);
-        if (next === null) return 0;
-        if (!leases.some(lease => callerHoldsWorkspaceBundleLock(slot.lockPath, lease))) return 75;
-        const { tree: nextTree, toolingTree, request } = next;
-        const git = gitAt(repo);
-        if (![nextTree, toolingTree].every(id => typeof id === 'string' && /^[a-f0-9]{40,64}$/u.test(id)
-          && git(['cat-file', '-t', id]).trim() === 'tree') || !request || typeof request !== 'object') return 75;
-        if (!prepare.prepared(toolingTree)) {
-          console.error('HSTACK_PUBLICATION_WORKER_PREREQUISITE: successor tooling requires a different dependency installation');
-          return 75;
-        }
-        if (!await setDiskIdle(false)) return 75;
-        writeFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, JSON.stringify(request));
-        const status = await execute(nextTree, nextTree, toolingTree);
-        if (status !== 0) return status;
-        if (!await setDiskIdle(true)) return 75;
-      }
-    } finally {
-      frames.close();
+    // Keep this rolling runtime check within its admitted worktree lease.
+    if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
+      moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
     }
-    return 0;
+    const payload = [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
+      '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree, '--rolling-runtime', '--phase', phase, '--graphs', graphs];
+    const child = spawn(process.execPath, payload, { cwd: worktree, stdio: ['ignore', 'inherit', 'inherit'] });
+    const [status] = await once(child, 'close');
+    return status ?? 75;
   }
 
   const admissionEnv = {
@@ -3550,9 +3364,8 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   }
   const git = gitAt(repo);
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3'
-    && git(['ls-tree', '--name-only', 'HEAD', '--', 'apps/website/package.json']).trim()
     && git(['ls-tree', '--name-only', 'HEAD', '--', 'scripts/workspaces/commitGate.mjs']).trim()
-    && git(['show', 'HEAD:scripts/workspaces/commitGate.mjs']).includes('export const supportsRollingWebsiteCatalog = true;')) {
+    && git(['show', 'HEAD:scripts/workspaces/commitGate.mjs']).includes('export const supportsRollingGeneratedOutputs = true;')) {
     modes.push('--rolling-generated');
   }
   if (modes.length || changedTestFiles(gitAt(repo), 'HEAD').length) modes.push('--rolling-changed-tests');
@@ -3687,31 +3500,33 @@ async function withRollingLane(state, lane, run) {
   }
 }
 
-const WEBSITE_CATALOG_COMMIT = 'chore(website): regenerate the Action catalog\n\nLane: P03-COMMIT-CHECKS';
+const ROLLING_GENERATED_COMMIT = 'chore(generated): refresh Action and plugin outputs\n\nLane: P03-COMMIT-CHECKS';
 
-function websiteCatalogCommit(git, head, outputs) {
+function treeWithGeneratedOutputs(git, tree, outputs) {
   const dir = mkdtempSync(join(tmpdir(), 'happier-rolling-generated-'));
   try {
     const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
-    git(['read-tree', head], { env });
+    git(['read-tree', tree], { env });
     for (const [path, output] of outputs) {
-      if (!isWebsiteActionCatalogOutput(path)) throw new Error(`Unexpected website catalog output: ${path}`);
+      if (!isRollingGeneratedOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
       if (output === null) git(['update-index', '--force-remove', '--', path], { env });
       else {
         const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
         git(['update-index', '--add', '--cacheinfo', output.mode, blob, path], { env });
       }
     }
-    const tree = git(['write-tree'], { env }).trim();
-    if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return null;
-    const identityEnv = gitEnv();
-    for (const name of Object.keys(identityEnv)) {
-      if (/^GIT_(?:AUTHOR|COMMITTER)_/u.test(name)) delete identityEnv[name];
-    }
-    return git(['commit-tree', tree, '-p', head, '-m', WEBSITE_CATALOG_COMMIT], { env: identityEnv }).trim();
+    return git(['write-tree'], { env }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function generatedFollowupCommit(git, head, tree) {
+  const identityEnv = gitEnv();
+  for (const name of Object.keys(identityEnv)) {
+    if (/^GIT_(?:AUTHOR|COMMITTER)_/u.test(name)) delete identityEnv[name];
+  }
+  return git(['commit-tree', tree, '-p', head, '-m', ROLLING_GENERATED_COMMIT], { env: identityEnv }).trim();
 }
 
 export async function rollingGenerated(repo, { env = process.env, post, log = console.error } = {}) {
@@ -3719,12 +3534,12 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   const ref = 'refs/heads/v0.3';
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() !== ref) return 0;
   const state = commitPackageTypecheckStateDir(repo, env);
-  const checkpoint = rollingHeadPath(state, 'generated');
+  const checkpoint = rollingHeadPath(state, 'generated-outputs');
   const head = () => git(['rev-parse', ref]).trim();
   const pathsBetween = (base, tip) => nulList(git(['diff', '--no-renames', '--name-only', '-z', base, tip]));
   const ledger = join(state, 'verdicts.log');
   const lastGeneratedVerdict = () => existsSync(ledger)
-    ? readFileSync(ledger, 'utf8').split('\n').findLast(line => line.includes(' ROLLING-GENERATED-'))
+    ? readFileSync(ledger, 'utf8').split('\n').findLast(line => / ROLLING-GENERATED-(?:RED|GREEN|LANDED|RECOVERED) /u.test(line))
     : undefined;
   const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
   const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
@@ -3734,27 +3549,46 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
       const revision = attempted = head();
       const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
       if (recorded === revision) return 0;
+      let unresolvedImportsFrom = / importsFrom=([a-f0-9]+) /u.exec(lastGeneratedVerdict() ?? '')?.[1];
       try {
         const hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
           { cwd: repo, env: gitEnv() }).status === 0;
         const paths = pathsBetween(hasBaseline ? recorded : EMPTY_TREE, revision);
-        let outputs;
+        const sourceTree = git(['rev-parse', `${revision}^{tree}`]).trim();
+        let tree = sourceTree;
+        const failures = [];
+        const generatedImportFindings = [];
+        const inputs = new Set();
+        const recordInputs = paths => paths.forEach(path => inputs.add(path));
+        const onFailure = error => failures.push(error.message);
+        const renderOptions = { repo, env, onFailure, recordInputs,
+          onIsolation: error => log(`[rolling-generated] isolating output families: ${redactFailureDiagnostic(error.message, env)}`),
+        };
+        const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
+        if (sdk?.length) tree = treeWithGeneratedOutputs(git, tree, sdk);
+        let manifest;
         try {
-          outputs = await renderWebsiteActionCatalog({ repo, tree: revision, paths, env });
+          manifest = await renderBundledManifestPublication({ repo, tree, paths, env, includeOutputChanges: true, recordInputs });
+          if (manifest?.findings?.length) failures.push(...manifest.findings);
         } catch (error) {
-          if (head() !== revision) continue;
-          throw error;
+          onFailure(error);
         }
-        if (head() !== revision) continue;
+        const manifestOutputs = (manifest?.files ?? []).map(([path, content]) => [path, content === null ? null : { mode: '100644', content }]);
+        if (manifestOutputs.length) tree = treeWithGeneratedOutputs(git, tree, manifestOutputs);
+        const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree,
+          paths: manifestOutputs.length ? [...paths, ...manifestOutputs.map(([path]) => path)] : paths,
+        });
+        const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
         let landed;
-        const candidate = outputs?.length ? websiteCatalogCommit(git, revision, outputs) : null;
-        if (candidate) {
+        if (renderedTree !== sourceTree) {
+          const candidate = generatedFollowupCommit(git, revision, renderedTree);
           let gate;
           const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling) => {
             gate = loaded;
-            if (!loaded.supportsRollingWebsiteCatalog) return;
+            if (!loaded.supportsRollingGeneratedOutputs) return;
             return loaded.finalizeFrozenCommit({
-              repo, candidate, ref, verifyTooling, rollingWebsiteCatalog: true, label: 'rolling-generated',
+              repo, candidate, ref, verifyTooling, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
+              label: 'rolling-generated',
             });
           });
           if (!result) return 0; // A pre-cutover gate does not recognize this writer.
@@ -3764,29 +3598,43 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
               ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
           }
           landed = result.commit;
+          generatedImportFindings.push(...(result.importFindings ?? []));
           try {
             await reconcileExactTreeCheckout({ repo, commit: landed });
           } catch (error) {
-            log(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${landed}: ${error.message}`);
+            log('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ' + landed + ': ' + error.message);
           }
+        }
+        if (unresolvedImportsFrom) {
+          const { commitLocalImportClosure } = await import('./commitProducerClosure.mjs');
+          const checked = landed ?? revision;
+          generatedImportFindings.push(...commitLocalImportClosure({ repo, base: unresolvedImportsFrom, tree: checked, checkUncommitted: false }).findings);
+        }
+        unresolvedImportsFrom = generatedImportFindings.length ? unresolvedImportsFrom ?? revision : undefined;
+        if (failures.length || generatedImportFindings.length) {
+          if (landed) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-PARTIAL head=${revision} commit=${landed}\n`);
+          throw new Error([...new Set([...generatedImportFindings, ...failures])].join('\n'));
         }
         writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
         renameSync(`${checkpoint}.tmp`, checkpoint);
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
-        if (outputs) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        if (sdk || manifest || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
           appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
         }
       } catch (error) {
-        const detail = redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').slice(0, 1000);
-        const line = `ROLLING-GENERATED-RED head=${revision} ${detail}`;
+        const diagnostic = redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').trim();
+        const failure = createHash('sha256').update(diagnostic).digest('hex');
+        const detail = diagnostic.slice(0, 1000);
+        const importBaseline = unresolvedImportsFrom ? ` importsFrom=${unresolvedImportsFrom}` : '';
+        const line = `ROLLING-GENERATED-RED head=${revision} failure=${failure}${importBaseline} ${detail}`;
         log(`[rolling-generated] ${line}`);
-        const alreadyRed = lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ');
+        const sameFailure = lastGeneratedVerdict()?.includes(` failure=${failure} `);
         appendFileSync(ledger, `${new Date().toISOString()} ${line}\n`);
-        if (!alreadyRed) {
+        if (!sameFailure) {
           try {
-            postRollingVerdict({ repo, git, head: revision, kind: 'Website Action catalog', status: 'RED', rows: [detail],
-              subject: `Rolling website Action catalog RED at ${revision.slice(0, 11)}`,
+            postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED', rows: [detail],
+              subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
               body: `${detail}\n\nLane: P03-COMMIT-CHECKS`, post });
           } catch (postError) {
             log(`[rolling-generated] board post failed: ${postError.message}`);
@@ -3952,40 +3800,6 @@ async function rollingAttribution(repo) {
   });
 }
 
-/** Locate origins for the exact-parent drift recorded by published writers. */
-export async function reportInheritedBundledManifestDrift({ repo, env = process.env,
-  post = entry => postBoardEntry(repo, entry), log = console.error }) {
-  const ledger = defaultCommitTreeLedger(repo);
-  if (!existsSync(ledger)) return;
-  const entries = readFileSync(ledger, 'utf8').split('\n');
-  entries.pop(); // A publisher may still be appending the last line.
-  const verdictPath = join(commitPackageTypecheckStateDir(repo, env), 'verdicts.log');
-  const verdicts = existsSync(verdictPath) ? readFileSync(verdictPath, 'utf8') : '';
-  const reported = new Set([...verdicts.matchAll(/^\S+ MANIFEST-ORIGIN (.+)$/gmu)].map(match => match[1]));
-  const git = gitAt(repo);
-  for (const entry of entries) {
-    if (!entry.startsWith('{"kind":"inherited-manifest-drift",')) continue;
-    const { commit, base, drifts } = JSON.parse(entry);
-    for (const drift of drifts) {
-      const key = `${commit} ${drift.path}`;
-      if (reported.has(key)) continue;
-      try {
-        const origin = await locateBundledManifestDrift({ repo, base, drift, env });
-        await postRollingVerdict({ repo, git, head: origin, kind: 'bundled manifest origin',
-          status: 'RECORDED', rows: [drift.path],
-          subject: `Bundled manifest drift introduced by ${origin.slice(0, 11)}`,
-          body: `${inlineCode(drift.path)} was inherited by ${inlineCode(commit)}. The first-parent transition introduced it in ${inlineCode(origin)}.`,
-          post });
-        mkdirSync(dirname(verdictPath), { recursive: true });
-        appendFileSync(verdictPath, `${new Date().toISOString()} MANIFEST-ORIGIN ${key}\n`);
-        reported.add(key);
-      } catch (error) {
-        log(`[rolling-commit-reports] manifest origin pending for ${commit} ${drift.path}: ${redactFailureDiagnostic(error.message, env)}`);
-      }
-    }
-  }
-}
-
 async function rollingReports(repo) {
   const state = commitPackageTypecheckStateDir(repo);
   const { head, recorded } = rollingRevisions(repo, state);
@@ -4006,7 +3820,6 @@ async function rollingReports(repo) {
       } catch (error) {
         console.error(`[rolling-commit-reports] disk advisory unavailable: ${error.message}`);
       }
-      await reportInheritedBundledManifestDrift({ repo });
       return 0;
     });
     if (status !== 0 || attempted === head()) return status;
@@ -4016,6 +3829,7 @@ async function rollingReports(repo) {
 // The scope lease serializes transitions. A new checkpoint is still part of
 // the same episode until the age of the oldest unchecked commit recovers.
 export function syncRollingFreshness({ repo, state, scope, checkpoint, head, now = Date.now(), post = postRollingStall }) {
+  if (!checkpoint && scope === 'generated-outputs') checkpoint = rollingRevisions(repo, state).recorded('generated');
   if (!checkpoint) return;
   const range = `${rollingBase(repo, checkpoint, head)}..${head}`;
   const oldest = checkpoint === head ? 0
@@ -4357,8 +4171,8 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           clearTimeout(freshnessTimer);
           let next = reportStalePackages();
           const observedAt = now();
-          const generatedAgeRemaining = syncRollingFreshness({ repo, state, scope: 'generated',
-            checkpoint: rollingRevisions(repo, state).recorded('generated'), head: head(), now: observedAt });
+          const generatedAgeRemaining = syncRollingFreshness({ repo, state, scope: 'generated-outputs',
+            checkpoint: rollingRevisions(repo, state).recorded('generated-outputs'), head: head(), now: observedAt });
           if (generatedAgeRemaining !== undefined) {
             const due = observedAt + generatedAgeRemaining;
             next = Math.min(next ?? due, due);

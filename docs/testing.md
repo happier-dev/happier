@@ -162,11 +162,11 @@ on that tree and attributes a confirmed regression to the introducing commit.
 The runtime entry log prints the failing graph and its diagnostic on the first
 RED. A worker that cannot complete the check reports `not run`.
 
-The private-index commit publisher uses the rolling freshness check's producer
-selection for generated outputs. It replays the packet's source changes onto
-the publication tip before running the selected generators in an isolated
-worker capture. The website Action catalog runs after bundled manifests so
-it can read the declarations that the same commit publishes.
+On `v0.3`, the private-index publisher renders the Action auto-approval list and
+the SDK root browser barrel from the candidate tree before taking the publication
+lock. Both runtime files publish with their source. The rolling writer handles
+the remaining projections. It renders bundled manifests before the website Action catalog so the catalog
+can read their declarations in the same captured tree.
 
 ### Routed development worktrees
 
@@ -850,13 +850,26 @@ cannot complete, the report names the checked HEAD and leaves the culprit open.
 
 The rolling verifier supports exact compiler deltas and broad entry reports scoped to a landed commit.
 On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
-website Action catalog outputs in a follow-up commit. It renders from the
-newest committed tree, rerenders if the parent advances before publication,
-and leaves the branch alone when the catalog is current. The source commit
-gate drops edits to those generated files from ordinary packets. Generator
-and publication failures appear on the board and in `verdicts.log`. Count
-`ROLLING-GENERATED-GREEN` entries as clean renders. A follow-up publication
-is logged separately as `ROLLING-GENERATED-LANDED`.
+website Action data, Plugin SDK Action DTO types, API documentation, workflow
+starters, and bundled plugin manifest assets in one follow-up commit. It renders from the newest committed
+tree. If the branch advances without changing any generator input, the writer
+applies the finished projections to the newer parent. It renders again if an
+input changed and leaves the branch alone when the projections are current. Its
+expanded checkpoint starts with a full verification. Ordinary source packets
+leave these paths to the writer unless a source change needs a matching generated
+module to pass the import check.
+
+The Action runtime allowlist, synchronous and asynchronous family tables,
+RPC registration table, SDK browser barrel, and public toolchain metadata land
+with the source that changes them. These projections render before the
+publication lock. A failed runtime projection prevents the source commit from
+landing.
+The Protocol package export check remains in source publication. Generator and
+publication failures appear on the board and in `verdicts.log`. Healthy families
+can land during a failed batch, while the checkpoint waits for the failed families.
+An import failure names the importing file. A changed failure posts a new RED.
+Successful rechecks log `ROLLING-GENERATED-GREEN`, and follow-up publications log
+`ROLLING-GENERATED-LANDED`.
 The rolling scheduler alternates one exact request with one pending HEAD scope.
 Green rolling verdicts supersede exact checks when their first-parent ranges
 cover the request and its checked workspaces or broad inputs. The scheduler

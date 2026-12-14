@@ -21,6 +21,7 @@ export function isActionDtoOutput(path) {
 
 export function sdkApiPathsTouched(paths) {
   return paths.some(path => path === SDK_API_CENSUS || path === `${SDK_ROOT}/package.json`
+    || path.startsWith('scripts/api-governance/')
     || (!TEST_OR_DOC.test(path) && path !== SDK_TOOLCHAIN_OUTPUT
       && (path.startsWith(`${SDK_ROOT}/src/`)
         || /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path))));

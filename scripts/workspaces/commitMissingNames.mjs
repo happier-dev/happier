@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join, matchesGlob, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -9,12 +9,12 @@ import { registerCommitIndexScratch } from './commitGateScratch.mjs';
 import { readTreeSourcesBatch } from './commitSourceSyntax.mjs';
 
 const exec = promisify(execFile);
+const ignoredSourcePatterns = ['**/*.generated.*', '**/generated*/**', '**/generatedBundled*'];
 const oxlintConfig = {
   categories: { correctness: 'off' },
   rules: { 'no-undef': 'error' },
   env: { node: true, browser: true, es2024: true },
   globals: { JSX: 'readonly', React: 'readonly', NodeJS: 'readonly', __DEV__: 'readonly' },
-  ignorePatterns: ['**/*.generated.*', '**/generated*/**', '**/generatedBundled*'],
 };
 
 function writeSources(repo, revision, paths, root) {
@@ -60,7 +60,8 @@ function newLocations(before, after) {
 
 /** Compare unresolved value references in the exact parent and candidate blobs. */
 export async function commitMissingNames({ repo, base, tree, paths }) {
-  const sources = paths.filter(({ status, path }) => status !== 'D' && !/\.d\.[cm]?ts$/u.test(path));
+  const sources = paths.filter(({ status, path }) => status !== 'D' && !/\.d\.[cm]?ts$/u.test(path)
+    && !ignoredSourcePatterns.some(pattern => matchesGlob(path, pattern)));
   if (!sources.length) return [];
 
   const scratch = mkdtempSync(join(tmpdir(), 'happier-commit-missing-names-'));

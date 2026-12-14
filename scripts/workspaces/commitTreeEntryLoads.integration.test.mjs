@@ -440,7 +440,7 @@ test('rolling website rendering reproduces the real Action and bundled plugin ca
   const c = await sharedCheckout(t);
   const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
   const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-  const { renderWebsiteActionCatalog } = await import('./commitTreeEntryLoads.mjs');
+  const { renderRollingGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
   await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
   execFileSync(process.execPath, ['--conditions=happier-source',
     '--import', './packages/cli-common/registerSourceRuntime.mjs', generator], { cwd: c.dir });
@@ -451,13 +451,13 @@ test('rolling website rendering reproduces the real Action and bundled plugin ca
   // The writer must read the stale Git tree and leave dirty working bytes alone.
   for (const file of paths) c.write(file, '// dirty shared copy\n');
   const options = { repo: c.dir, paths: [generator], env: process.env };
-  const rendered = new Map(await renderWebsiteActionCatalog({ ...options, tree: stale }));
+  const rendered = new Map(await renderRollingGeneratedOutputs({ ...options, tree: stale }));
   assert.deepEqual([...rendered.keys()].sort(), [...paths].sort());
   for (const file of paths) {
     assert.equal(Buffer.from(rendered.get(file).content, 'base64').toString('utf8'), expected[file]);
     assert.equal(c.read(file), '// dirty shared copy\n');
   }
-  assert.deepEqual(await renderWebsiteActionCatalog({ ...options, tree: c.packet(expected) }), []);
+  assert.deepEqual(await renderRollingGeneratedOutputs({ ...options, tree: c.packet(expected) }), []);
 });
 
 test('post-commit verification catches stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
@@ -818,7 +818,7 @@ test('the synchronous scope ignores a UI-only packet for CLI and daemon and keep
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: ui, tree: cli, phase: 'commit' })).selected, ['cli', 'daemon']);
 });
 
-test('routes bundled manifest projection inputs through the synchronous gate only', async t => {
+test('keeps bundled manifest reports available after the rolling writer takes ownership', async t => {
   const graphId = 'bundled-plugin-manifests';
   const protocolInput = 'packages/protocol/src/usage/usageAnalyticsContracts.ts';
   const pluginInput = 'packages/plugins/telemetry/src/manifest.ts';
@@ -844,6 +844,10 @@ test('routes bundled manifest projection inputs through the synchronous gate onl
   for (const file of [protocolInput, pluginInput, output, 'packages/schema/src/result.ts']) {
     assert.ok((await selected(file)).includes(graphId), file);
   }
+  const rolling = await selectCommitTreeEntryGraphs({ repo, base, tree: 'HEAD', phase: 'commit',
+    rollingOwnsOutputs: true });
+  assert.ok(rolling.graphs.includes(graphId), 'explicit exact-graph checks remain available');
+  assert.ok(!rolling.selected.includes(graphId), 'the automatic runtime verifier leaves freshness to the writer');
   assert.ok(!(await selected('apps/cli/src/daemon/other.ts')).includes(graphId));
   assert.ok(!(await selected('apps/ui/sources/other.ts')).includes(graphId));
   assert.ok(!(await selected('packages/plugins/telemetry/src/manifest.test.ts')).includes(graphId));
