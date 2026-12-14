@@ -121,10 +121,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   } else if (filesBackend === 'local') {
     targetEnv.HAPPIER_SERVER_LIGHT_DATA_DIR = getServerLightDataDirFromEnvOrDefault({
       stackBaseDir: to.baseDir,
-      env: {
-        ...toEnv,
-        HAPPIER_SERVER_LIGHT_DATA_DIR: toEnv.HAPPIER_SERVER_LIGHT_DATA_DIR || toEnv.HAPPY_SERVER_LIGHT_DATA_DIR,
-      },
+      env: toEnv,
     });
   }
   const sourceLayout = resolvePersonalHomeRuntimeLayout({

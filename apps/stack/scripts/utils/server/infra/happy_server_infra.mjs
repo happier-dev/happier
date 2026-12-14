@@ -425,10 +425,7 @@ export async function ensureHappyServerManagedInfra({
       ...(filesBackend === 'local' ? {
         HAPPIER_SERVER_LIGHT_DATA_DIR: getServerLightDataDirFromEnvOrDefault({
           stackBaseDir: baseDir,
-          env: {
-            ...storageEnv,
-            HAPPIER_SERVER_LIGHT_DATA_DIR: storageEnv.HAPPIER_SERVER_LIGHT_DATA_DIR || storageEnv.HAPPY_SERVER_LIGHT_DATA_DIR,
-          },
+          env: storageEnv,
         }),
       } : {}),
       ...(prepareMasterSecret ? { HANDY_MASTER_SECRET: handyMasterSecret } : {}),

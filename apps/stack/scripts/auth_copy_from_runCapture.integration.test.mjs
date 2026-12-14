@@ -88,7 +88,7 @@ test('hstack stack auth copy-from fails closed when the source stack has no reus
   );
 });
 
-test('hstack stack auth copy-from prefers source server-scoped credential over unrelated legacy key', async (t) => {
+test('hstack stack auth copy-from reads the retained legacy data directory and prefers the server-scoped credential', async (t) => {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
   const rootDir = dirname(scriptsDir);
 
@@ -118,10 +118,11 @@ test('hstack stack auth copy-from prefers source server-scoped credential over u
   const serverUrl = `http://127.0.0.1:${serverPort}`;
   const sourceCliHome = join(storageDir, sourceStack, 'cli');
   const targetCliHome = join(storageDir, targetStack, 'cli');
+  const sourceDataDir = join(homeDir, 'retained-source');
+  const targetDataDir = join(storageDir, targetStack, 'server-light');
 
-  const mkStackEnv = async (name, cliHomeDir) => {
+  const mkStackEnv = async (name, cliHomeDir, dataDir, dataDirEnv) => {
     const baseDir = join(storageDir, name);
-    const dataDir = join(baseDir, 'server-light');
     await mkdir(dataDir, { recursive: true });
     await mkdir(cliHomeDir, { recursive: true });
     await writeFile(
@@ -132,7 +133,8 @@ test('hstack stack auth copy-from prefers source server-scoped credential over u
         `HAPPIER_STACK_REPO_DIR=${repoRoot}`,
         `HAPPIER_STACK_CLI_HOME_DIR=${cliHomeDir}`,
         `HAPPIER_STACK_SERVER_PORT=${serverPort}`,
-        `HAPPIER_SERVER_LIGHT_DATA_DIR=${dataDir}`,
+        'HAPPIER_DB_PROVIDER=sqlite',
+        ...dataDirEnv,
         `HAPPIER_SERVER_LIGHT_FILES_DIR=${join(dataDir, 'files')}`,
         `HAPPIER_SERVER_LIGHT_DB_DIR=${join(dataDir, 'pglite')}`,
         '',
@@ -141,9 +143,12 @@ test('hstack stack auth copy-from prefers source server-scoped credential over u
     );
   };
 
-  await mkStackEnv(sourceStack, sourceCliHome);
-  await mkStackEnv(targetStack, targetCliHome);
-  await createReadableSourceSqliteAccountDb({ rootDir, dataDir: join(storageDir, sourceStack, 'server-light') });
+  await mkStackEnv(sourceStack, sourceCliHome, sourceDataDir, [
+    'HAPPIER_SERVER_LIGHT_DATA_DIR=',
+    'HAPPY_SERVER_LIGHT_DATA_DIR=~/retained-source',
+  ]);
+  await mkStackEnv(targetStack, targetCliHome, targetDataDir, [`HAPPIER_SERVER_LIGHT_DATA_DIR=${targetDataDir}`]);
+  await createReadableSourceSqliteAccountDb({ dataDir: sourceDataDir });
 
   const sourceCred = resolveStackCredentialPaths({
     cliHomeDir: sourceCliHome,
@@ -156,6 +161,12 @@ test('hstack stack auth copy-from prefers source server-scoped credential over u
 
   const env = {
     ...process.env,
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    DATABASE_URL: '',
+    DIRECT_URL: '',
+    HAPPIER_DB_PROVIDER: 'sqlite',
+    HAPPIER_SERVER_LIGHT_DATA_DIR: targetDataDir,
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
     HAPPIER_STACK_HOME_DIR: homeDir,
     HAPPIER_STACK_STORAGE_DIR: storageDir,

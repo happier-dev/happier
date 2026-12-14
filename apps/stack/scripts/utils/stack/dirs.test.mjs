@@ -31,3 +31,22 @@ test('getServerLightDataDirFromEnvOrDefault expands ~/ overrides against HOME', 
     '/scoped/home/server-light',
   );
 });
+
+test('getServerLightDataDirFromEnvOrDefault resolves a legacy directory and prefers the current name', () => {
+  const legacyEnv = {
+    HOME: '/scoped/home',
+    USERPROFILE: '/scoped/home',
+    HAPPY_SERVER_LIGHT_DATA_DIR: '~/retained-server',
+  };
+  assert.equal(
+    getServerLightDataDirFromEnvOrDefault({ stackBaseDir: '/stack/base', env: legacyEnv }),
+    '/scoped/home/retained-server',
+  );
+  assert.equal(
+    getServerLightDataDirFromEnvOrDefault({
+      stackBaseDir: '/stack/base',
+      env: { ...legacyEnv, HAPPIER_SERVER_LIGHT_DATA_DIR: '~/current-server' },
+    }),
+    '/scoped/home/current-server',
+  );
+});

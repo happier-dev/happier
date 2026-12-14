@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 
+import { getEnvValue } from '../env/values.mjs';
 import { expandHome } from '../paths/canonical_home.mjs';
 import { getDefaultAutostartPaths } from '../paths/paths.mjs';
 
@@ -9,8 +10,8 @@ export function getCliHomeDirFromEnvOrDefault({ stackBaseDir, env }) {
 }
 
 export function getServerLightDataDirFromEnvOrDefault({ stackBaseDir, env }) {
-  const fromEnv = expandHome((env?.HAPPIER_SERVER_LIGHT_DATA_DIR ?? '').trim(), env);
-  return fromEnv || join(stackBaseDir, 'server-light');
+  const override = getEnvValue(env, 'HAPPIER_SERVER_LIGHT_DATA_DIR') || getEnvValue(env, 'HAPPY_SERVER_LIGHT_DATA_DIR');
+  return override ? expandHome(override, env) : join(stackBaseDir, 'server-light');
 }
 
 export function resolveCliHomeDir(env = process.env, options = {}) {

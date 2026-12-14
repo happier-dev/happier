@@ -57,15 +57,6 @@ async function startDisposablePostgres(t) {
   };
 }
 
-async function startDisposableRedis(t) {
-  const container = await checkedDocker(['run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:7-alpine']);
-  t.after(() => checkedDocker(['rm', '-f', '-v', container]));
-  await waitForContainer(['exec', container, 'redis-cli', 'ping']);
-  const binding = parseDockerPortLine(await checkedDocker(['port', container, '6379/tcp']));
-  assert.equal(binding.host, '127.0.0.1', 'The fixture Redis must bind to loopback');
-  return `redis://127.0.0.1:${binding.port}`;
-}
-
 test('Light database copy to PostgreSQL derives generated values and commits all rows together', {
   skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
 }, async t => {
@@ -382,8 +373,6 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     assert.equal(JSON.parse(migrated.stdout).migrated.accounts, 4);
     const bootEnv = await readEnvObjectFromFile(destinationEnvPath);
     assert.ok(bootEnv.DATABASE_URL === target.url, 'The named target must retain its disposable database');
-    const redisUrl = await startDisposableRedis(t);
-    bootEnv.REDIS_URL = redisUrl;
     await import('../../../packages/cli-common/registerSourceRuntime.mjs');
     const { startServerLight } = await import('../../../packages/tests/src/testkit/process/serverLight.ts');
     const full = await startServerLight({ testDir: join(temp, 'boot'), dbProvider: 'postgres',

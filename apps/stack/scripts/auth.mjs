@@ -585,7 +585,7 @@ function resolveDatabaseUrlFromEnvOrThrow({ env, stackName, label, provider }) {
 }
 
 function resolveLightDirsForStack({ env, baseDir }) {
-  const dataDir = (env.HAPPIER_SERVER_LIGHT_DATA_DIR ?? env.HAPPY_SERVER_LIGHT_DATA_DIR ?? '').toString().trim() || join(baseDir, 'server-light');
+  const dataDir = getServerLightDataDirFromEnvOrDefault({ stackBaseDir: baseDir, env });
   const filesDir = (env.HAPPIER_SERVER_LIGHT_FILES_DIR ?? env.HAPPY_SERVER_LIGHT_FILES_DIR ?? '').toString().trim() || join(dataDir, 'files');
   const dbDir = (env.HAPPIER_SERVER_LIGHT_DB_DIR ?? env.HAPPY_SERVER_LIGHT_DB_DIR ?? '').toString().trim() || join(dataDir, 'pglite');
   return { dataDir, filesDir, dbDir };
