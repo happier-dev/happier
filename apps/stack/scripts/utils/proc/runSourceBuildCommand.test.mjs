@@ -1,5 +1,7 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { access, chmod, cp, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { Writable } from 'node:stream';
@@ -156,3 +158,31 @@ test('finite source preparation uses the native memory queue and releases it on 
     await cancellationPressureOwner.release();
     await assertIdle();
   });
+
+test('source reload priority reaches the native broker', { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-source-reload-priority-' });
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  await native.setMemoryObservation({ totalMemoryKiB: 32 * 1024 * 1024, availableMemoryKiB: 1 });
+  const controller = new AbortController();
+  const child = spawn(native.launcher, ['--heavyweight-admission', `--admission-root=${native.admissionRoot}`,
+    '--class=source-reload', '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'], {
+    env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' },
+    signal: AbortSignal.any([controller.signal, t.signal]), stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.on('error', () => {}); // The controller aborts our queued launcher after reading its request.
+  try {
+    let snapshot;
+    do {
+      assert.equal(child.exitCode, null, stderr);
+      await delay(10, undefined, { signal: t.signal });
+      snapshot = await native.brokerStatus();
+    } while (snapshot.waitingCount === 0);
+    assert.equal(snapshot.head?.queueFirst, true);
+  } finally {
+    controller.abort();
+    await exited;
+  }
+});

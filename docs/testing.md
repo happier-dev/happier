@@ -323,6 +323,10 @@ reservation and a three-worker ceiling. Under CPU pressure the broker can grant
 fewer workers, and the esbuild Go service receives exactly the reserved count
 through `GOMAXPROCS`. Priority never preempts active work. Reload coordinators
 still delegate admission to finite producers.
+For reloads approved to go first, add `--queue-first` to the source reload
+command. It places its finite source preparation ahead of waiting work on the
+target, subject to resource admission. Already queued reloads retain their
+submitted priority.
 The repo-dev producer's own current-checkout server and default-daemon startups
 inherit that precedence with their existing `source-bundle` resource envelope.
 A queued client retains its submitted class: relaunch it to adopt a changed
