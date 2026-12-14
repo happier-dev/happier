@@ -974,7 +974,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             .then((shouldWake) => (shouldWake ? ('preempt' as const) : ('abort' as const)))
             .catch((error: unknown) => {
                 if (controller.signal.aborted || abortSignal.aborted) return 'abort' as const;
-                logger.debug('[claudeRemoteAgentSdk] Deferred preemption wake failed (non-fatal)', { error });
+                logger.warnFile('[claudeRemoteAgentSdk] Deferred preemption wake failed (non-fatal)', { error });
                 return 'failed' as const;
             })
             .finally(() => {
@@ -1155,30 +1155,47 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             return orderedIds;
         };
 
+        const resolveProviderStopTaskFn = (): ((taskId: string) => Promise<void>) | null => {
+            if (!isRecordObject(response) || typeof response.stopTask !== 'function') return null;
+            return response.stopTask as (taskId: string) => Promise<void>;
+        };
+
+        const stopProviderTask = async (
+            stopTaskFn: (taskId: string) => Promise<void>,
+            taskId: string,
+            context: 'turn-interrupt' | 'interrupt_and_send',
+        ): Promise<boolean> => {
+            try {
+                await stopTaskFn.call(response, taskId);
+                stoppedProviderTaskIds.add(taskId);
+                return true;
+            } catch (error) {
+                logger.warnFile(`[claudeRemoteAgentSdk] stopTask failed during ${context} (non-fatal)`, {
+                    taskId,
+                    error,
+                });
+                return false;
+            }
+        };
+
 	        const interruptTurn = async (): Promise<void> => {
                 let stopTaskSucceeded = false;
 	            try {
-                    const stopTask = (response as any)?.stopTask;
+                    const stopTaskFn = resolveProviderStopTaskFn();
                     const taskIdsToStop = collectActiveStopTaskIds();
                     const foregroundTaskAlreadyStopRequested =
                         foregroundTaskInterruptId !== null && stoppedProviderTaskIds.has(foregroundTaskInterruptId);
-                    if (typeof stopTask === 'function' && taskIdsToStop.length > 0) {
+                    if (stopTaskFn && taskIdsToStop.length > 0) {
                         let stoppedAnyTask = false;
                         let stopTaskFailed = false;
                         didRequestTurnInterrupt = true;
                         deferredInterruptedReason = deferredInterruptedReason ?? 'turn-interrupt';
                         awaitingRequestedTurnInterruptResult = true;
                         for (const taskId of taskIdsToStop) {
-                            try {
-                                await stopTask.call(response, taskId);
-                                stoppedProviderTaskIds.add(taskId);
+                            if (await stopProviderTask(stopTaskFn, taskId, 'turn-interrupt')) {
                                 stoppedAnyTask = true;
-                            } catch (error) {
+                            } else {
                                 stopTaskFailed = true;
-                                logger.debug('[claudeRemoteAgentSdk] stopTask failed during turn interrupt (non-fatal)', {
-                                    taskId,
-                                    error,
-                                });
                             }
                         }
                         if (!stoppedAnyTask) {
@@ -1820,18 +1837,9 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 didRequestTurnInterrupt = true;
                                 deferredInterruptedReason = deferredInterruptedReason ?? 'pending-interrupt-and-send';
                                 awaitingRequestedTurnInterruptResult = true;
-                                const stopTask = (response as any)?.stopTask;
-                                if (typeof stopTask === 'function' && foregroundTaskInterruptId) {
-                                    const taskId = foregroundTaskInterruptId;
-                                    try {
-                                        await stopTask.call(response, taskId);
-                                        stoppedProviderTaskIds.add(taskId);
-                                    } catch (error) {
-                                        logger.debug('[claudeRemoteAgentSdk] stopTask failed during interrupt_and_send (non-fatal)', {
-                                            taskId,
-                                            error,
-                                        });
-                                    }
+                                const stopTaskFn = resolveProviderStopTaskFn();
+                                if (stopTaskFn && foregroundTaskInterruptId) {
+                                    await stopProviderTask(stopTaskFn, foregroundTaskInterruptId, 'interrupt_and_send');
                                 }
                                 await interrupt.call(response);
                                 cleanupBufferedAssistantMessages?.(null);
