@@ -159,7 +159,8 @@ export type SessionsDomain = {
      * its owner but not for this viewer), and an exact session fetch answering `not_found`. Those
      * are the same grounds the session route states as "deleted, or you may no longer have
      * access". Anything that must distinguish gone from not-cached — a durable pointer such as a
-     * transcript session reference — reads this map rather than inferring absence.
+     * transcript session reference — reads this map rather than inferring absence. Fresh session
+     * data for the id through `applySessions` (for example a share granted again) clears it.
      */
     deletedSessionIds: Record<string, true>;
     sessionListRenderableDelta: import('./sessionListRenderableCommit').SessionListRenderableDelta;
@@ -349,6 +350,19 @@ function saveWarmSessionCacheForState(state: SessionsDomain & SessionsDomainDepe
 
 function buildSessionListViewDataForState(state: SessionsDomain & SessionsDomainDependencies): SessionListViewItem[] {
     return buildSessionListViewDataForRenderableState(state);
+}
+
+// Fresh session data for an id means this viewer can read it again (for example after a
+// revoked share is granted again), so the "gone" marker no longer applies.
+function clearRestoredSessionDeletionMarkers(
+    deletedSessionIds: Record<string, true> | undefined,
+    sessions: readonly { id: string }[],
+): Record<string, true> {
+    const current = deletedSessionIds ?? {};
+    if (!sessions.some((session) => current[session.id] === true)) return current;
+    const next = { ...current };
+    for (const session of sessions) delete next[session.id];
+    return next;
 }
 
 export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDependencies>({
@@ -1166,6 +1180,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
 
             const nextState = {
                 ...nextStateBase,
+                deletedSessionIds: clearRestoredSessionDeletionMarkers(state.deletedSessionIds, sessions),
                 sessionsData: null,
                 sessionListViewData,
                 sessionListViewDataByServerId: (needsSessionListViewDataRebuild || sessionListViewData !== state.sessionListViewData) && sessionListViewData

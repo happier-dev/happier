@@ -133,6 +133,23 @@ describe('sessions domain: deleteSession transcript memory release', () => {
     expect(get().sessionListRenderables.s_kept).toBeDefined();
   });
 
+  /**
+   * A revoked share marks the session gone for this viewer. Sharing it again delivers the
+   * session through `applySessions`; the marker must clear so the browser title, references
+   * and neighbor navigation treat it as available again.
+   */
+  it('clears the deletion marker when fresh session data restores the session', () => {
+    const { get, domain } = createHarness();
+    domain.applySessions([createSessionFixture({ id: 's_reshared' })]);
+    domain.deleteSession('s_reshared');
+    expect(get().deletedSessionIds.s_reshared).toBe(true);
+
+    domain.applySessions([createSessionFixture({ id: 's_reshared' })]);
+
+    expect(get().sessions.s_reshared).toBeDefined();
+    expect(get().deletedSessionIds.s_reshared).toBeUndefined();
+  });
+
   it.each([false, true])('deletes only the owning Home cache with an identity alias: %s', (useIdentityAlias) => {
     const remote = upsertServerProfile({ serverUrl: 'https://delete-remote.example' });
     const remoteServerId = useIdentityAlias
