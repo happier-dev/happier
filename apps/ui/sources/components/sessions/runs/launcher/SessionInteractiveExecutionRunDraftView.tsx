@@ -4,7 +4,7 @@ import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker
 import { presentReviewLauncherReviewer } from './reviewLauncherReviewerPresentation';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
@@ -338,7 +338,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved'>('idle');
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error) : null;
-    const errorMessage = typeof error === 'string' ? error : failurePresentation?.reason ?? null;
+    // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
+    const failureReason = props.sessionId !== null && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
+        ? t('sessionDrafts.executionRunStart.submittedUnknown') : failurePresentation?.reason ?? null;
+    const errorMessage = typeof error === 'string' ? error : failureReason;
     const launcherDraftKey = executionRunLauncherDraftKey({
         intent,
         roleId: props.roleId,
@@ -1474,7 +1477,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ) : null}
             {failurePresentation && error && typeof error !== 'string' ? (
                 <SurfaceStateCard testID="execution-run-conversation-error" kind="error" size="line"
-                    title={t('common.error')} reason={failurePresentation.reason} diagnosticCode={error.errorCode}
+                    title={t('common.error')} reason={errorMessage ?? failurePresentation.reason} diagnosticCode={error.errorCode}
                     diagnosticDetail={failurePresentation.technicalDetails.filter(detail => detail.key !== 'code')
                         .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
                     accessibilitySemantics="alert" />

@@ -2695,6 +2695,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await settle();
         expect(relayedReviewStarts).toHaveLength(1);
     });
+    it('keeps the shared unconfirmed sentence for a Start that has no Session to resume', async () => {
+        loseReviewStartAcknowledgement = true;
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, comparisonReview: { cwd: '/repo',
+            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+        await reviewers(['claude']);
+        await settle();
+        await send('Keep this review request');
+        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
+        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(input().props.value).toBe('Keep this review request');
+    });
     it.each([
         { detached: false, findingsOnly: false },
         { detached: true, findingsOnly: false },
