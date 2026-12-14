@@ -80,10 +80,11 @@ export function CaptureFindingBrief({ finding }: Readonly<{ finding: DatabaseCap
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, lead }: Readonly<{
+export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, lead, selectedAdvice }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
   sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
   finding?: DatabaseFindingV1; lead?: React.ReactNode;
+  selectedAdvice?: Omit<Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>, 'target'>;
 }>) {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
@@ -93,6 +94,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   const [error, setError] = React.useState<BriefError>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
   const prepareInput = async (baseline?: DatabaseFindingBaselineV1, useMountedConnection = true) => {
+    if (selectedAdvice) return projectNativeJsonValueForTransport({ target, ...selectedAdvice });
     if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
       ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
     const subscriptionId = useMountedConnection ? await client.readDemandSubscriptionId?.(target) : undefined;
@@ -202,7 +204,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
       <Action.Control {...directCompose}
         title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
-      {!sourceSelection ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
+      {!sourceSelection && !selectedAdvice ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
         title={finding
           ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
           : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} /> : null}

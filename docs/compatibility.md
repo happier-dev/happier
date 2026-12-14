@@ -90,6 +90,18 @@ to Team-only code after writing a direct or Group restriction would widen the
 effective class. Keep a Home that understands those restrictions on the
 authorization path once they are written.
 
+## Index-advice briefs (unreleased 0.3)
+
+The existing brief-building Action accepts a closed selected-advice operand
+with the target, exact index-advice request, and displayed planner observation.
+The Action admits the target through its existing read owner and formats the
+observation without opening the database. The existing Session handoff carries
+its descriptive evidence and verification request. Existing brief operands
+remain valid. Matching development UI, SDK, and daemon builds understand the
+new operand under the unpublished 0.3 direct cut. The wire epoch is V1 and
+there is no persisted advice format. The inspected `../0.2` basis
+`6367a7eeadf` has no database brief operand.
+
 ## Capture endpoint requests (unreleased 0.3)
 
 The closed Capture Trace-list input accepts an optional `endpoint` with the existing service, method and route key. The selected collector filters before paging; omission keeps the existing all-requests list. This selector is not safely ignorable: matching 0.3 SDK, collector and UI readers load together under the unpublished direct cut. Earlier development readers reject it rather than show unrelated requests. Source admission, stored capture formats and wire epoch V1 are unchanged. The inspected `../0.2` basis `6b38678be9e0c65582054006fde3a65144d63ee2` has no Capture operand module.

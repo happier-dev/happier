@@ -15,8 +15,8 @@ import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protoc
 import { DatabaseStatsCoverageV1Schema, DatabaseStatsGroupV1Schema, DatabaseStatsIntervalBasisV1Schema,
     DatabaseStatsSizeV1Schema, DatabaseStatsStatementV1Schema,
     DatabaseStatsTableV1Schema, DatabaseStatsIndexV1Schema, DatabaseStatsActivityV1Schema,
-    DatabaseStatsReasonV1Schema } from './databaseStats.js';
-import { DatabaseStatsReadV1Schema, DatabaseStatsOperationInputV1Schema } from './databaseOperands.js';
+    DatabaseStatsReasonV1Schema, DatabaseIndexAdviceObservationV1Schema } from './databaseStats.js';
+import { DatabaseStatsReadV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseIndexAdviceReadV1Schema } from './databaseOperands.js';
 import { DatabaseCaptureEnvironmentSourceV1Schema } from '../databaseCaptureSource.js';
 import { DatabaseCaptureFindingVerificationV1Schema } from '../databaseCaptureOperands.js';
 
@@ -172,6 +172,11 @@ const sourceBriefBaseline = z.strictObject({
 export const DatabaseInsightBriefBuildInputV1Schema = z.union([
     DatabaseFindingBriefBuildInputV1Schema, DatabaseTaskBriefBuildInputV1Schema, z.extend(selectedSourceDetailInput, {
         baseline: z.optional(sourceBriefBaseline),
+    }),
+    z.strictObject({
+        target: DatabaseTargetV1Schema,
+        request: DatabaseIndexAdviceReadV1Schema,
+        indexAdvice: DatabaseIndexAdviceObservationV1Schema,
     }),
 ]);
 export type DatabaseInsightBriefBuildInputV1 = z.infer<typeof DatabaseInsightBriefBuildInputV1Schema>;

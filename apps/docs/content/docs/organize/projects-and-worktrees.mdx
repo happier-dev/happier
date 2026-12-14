@@ -332,6 +332,9 @@ A suggestion names the table and column and shows the estimated planner cost
 before and after the hypothetical index. The check tests one B-tree at a time
 and shows candidates that at least halve that cost. Planner costs can differ
 from actual latency. The check leaves the database's indexes intact.
+In 0.3, choose **Send brief** below the suggestions to review those estimates in
+an existing Session. The brief includes the selected statement so the agent can
+repeat the check when you ask.
 
 If Insights shows **Index suggestions need the hypopg extension**, ask a
 database administrator to set it up in the selected database, then choose

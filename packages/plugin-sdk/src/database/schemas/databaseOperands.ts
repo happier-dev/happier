@@ -88,6 +88,9 @@ const relationSelection = z.union([
     z.strictObject({ relation: DatabaseStatsRelationV1Schema }),
     z.strictObject({ schema: name, page, search: z.optional(z.string()) }),
 ]);
+export const DatabaseIndexAdviceReadV1Schema = z.strictObject({
+    kind: z.literal('stats.read'), group: z.literal('indexAdvice'), selection: z.strictObject({ statementKey: name }),
+});
 export const DatabaseStatsReadV1Schema = z.discriminatedUnion('group', [
     z.strictObject({ kind: z.literal('stats.read'), group: z.literal('statements'), selection: z.strictObject({
         page, order: z.enum(['totalTime', 'calls', 'rows']), statementKey: z.optional(name),
@@ -96,7 +99,7 @@ export const DatabaseStatsReadV1Schema = z.discriminatedUnion('group', [
     z.strictObject({ kind: z.literal('stats.read'), group: z.literal('indexes'), selection: relationSelection }),
     z.strictObject({ kind: z.literal('stats.read'), group: z.literal('activity'), selection: z.strictObject({ page, activityKey: z.optional(name) }) }),
     z.strictObject({ kind: z.literal('stats.read'), group: z.literal('size'), selection: z.strictObject({ relation: z.optional(DatabaseStatsRelationV1Schema) }) }),
-    z.strictObject({ kind: z.literal('stats.read'), group: z.literal('indexAdvice'), selection: z.strictObject({ statementKey: name }) }),
+    DatabaseIndexAdviceReadV1Schema,
 ]);
 export type DatabaseStatsReadV1 = z.infer<typeof DatabaseStatsReadV1Schema>;
 

@@ -67,15 +67,18 @@ const common = {
 };
 const available = { ...common, status: z.literal('available'), coverage: DatabaseStatsCoverageV1Schema,
     completeness: DatabaseCompletenessV1Schema };
+export const DatabaseIndexAdviceObservationV1Schema = z.strictObject({
+    ...available, group: z.literal('indexAdvice'), data: z.array(z.strictObject({
+        relation: DatabaseStatsRelationV1Schema, column: name, baselineCost: nonnegative, candidateCost: nonnegative,
+    })),
+});
 export const DatabaseStatsObservationV1Schema = z.union([
     z.strictObject({ ...available, group: z.literal('statements'), data: z.array(DatabaseStatsStatementV1Schema) }),
     z.strictObject({ ...available, group: z.literal('tables'), data: z.array(DatabaseStatsTableV1Schema) }),
     z.strictObject({ ...available, group: z.literal('indexes'), data: z.array(DatabaseStatsIndexV1Schema) }),
     z.strictObject({ ...available, group: z.literal('activity'), data: z.array(DatabaseStatsActivityV1Schema) }),
     z.strictObject({ ...available, group: z.literal('size'), data: DatabaseStatsSizeV1Schema }),
-    z.strictObject({ ...available, group: z.literal('indexAdvice'), data: z.array(z.strictObject({
-        relation: DatabaseStatsRelationV1Schema, column: name, baselineCost: nonnegative, candidateCost: nonnegative,
-    })) }),
+    DatabaseIndexAdviceObservationV1Schema,
     z.strictObject({ ...common, status: z.literal('unavailable'), group: DatabaseStatsGroupV1Schema,
         reason: DatabaseStatsReasonV1Schema, remediation: z.optional(z.string()) }),
 ]);

@@ -1,15 +1,18 @@
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { selectDatabaseStatement } from '../../../plugins/database-workbench/src/insights/presentation';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { ProjectDefinitionInspectInputSchema, ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectRepositoryObservationV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
+import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { SessionInputResultGetResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
-import { SessionArchiveActionResultV1Schema, SessionCreateEnvelopeSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionArchiveActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -32,6 +35,8 @@ import {
 import { DatabaseStatsReasonV1Schema } from '@happier-dev/plugin-sdk/database';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '../../../../apps/cli/src/api/session/pendingQueueV2Transport';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import type { ComposerPresentationAttachmentComposition } from '../../../../apps/ui/sources/components/sessions/presentation/sessionComposerPresentationTargets';
+import type { ServerAccountScope } from '../../../../apps/ui/sources/sync/domains/scope/serverAccountScope';
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
@@ -40,6 +45,58 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+type F8Fixture = Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>;
+
+async function createF8Session(fixture: F8Fixture) {
+  const launch = await fixture.createSessionFromArgv(fixture.machine, [
+    '--machine-id', fixture.machine.target.machineId, '--agent', 'claude',
+    '--permission-mode', 'read-only', '--approval-profile', 'null',
+  ], 'f8-known-good-session');
+  const created = isRecord(launch.data) && launch.data.created === true ? launch.data.session : null;
+  if (!launch.ok || launch.kind !== 'session_create' || !isRecord(created) || typeof created.id !== 'string' || !created.id) {
+    const code = isRecord(launch.error) && typeof launch.error.code === 'string' ? launch.error.code : launch.kind;
+    throw new Error(`F8 enrolled CLI did not create its brief recipient (${code})`);
+  }
+  expect(await fixture.owner.readSessionMetadata(created.id)).toMatchObject({
+    machineId: fixture.machine.target.machineId, permissionMode: 'read-only',
+  });
+  return { sessionId: created.id };
+}
+
+async function readF8UserMessages(fixture: F8Fixture, sessionId: string) {
+  const arrival = await fixture.owner.execute('session.transcript.get', {
+    sessionId, roles: ['user'], includeStructuredPayload: true });
+  if (!arrival.ok) throw new Error(`Session transcript refused (${arrival.errorCode})`);
+  const transcript = SessionTranscriptGetResultSchema.parse(arrival.result);
+  if (!transcript.ok || 'projection' in transcript) throw new Error('Session semantic transcript unavailable');
+  return transcript.items;
+}
+
+async function mountF8Composer(scope: ServerAccountScope, sessionId: string,
+  catalog: ComposerPresentationAttachmentComposition['composerAttachmentsById']) {
+  const [{ createExistingSessionComposerDocumentOwner }, { projectComposerDocumentSnapshot },
+    { registerSessionComposerPresentationTarget }] = await Promise.all([
+    import('../../../../apps/ui/sources/components/sessions/composer/existingSessionComposerDocumentOwner'),
+    import('../../../../apps/ui/sources/components/sessions/composer/composerSnapshotProjection'),
+    import('../../../../apps/ui/sources/components/sessions/presentation/sessionComposerPresentationTargets'),
+  ]);
+  const ref = { kind: 'session', sessionId } as const;
+  const existingComposer = createExistingSessionComposerDocumentOwner({ scope, ref });
+  const unmount = registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId }, {
+    readScope: () => scope,
+    readAttachmentComposition: () => ({ composerAttachmentsById: catalog }),
+    readRevision: () => existingComposer.read().revision,
+    replace: text => existingComposer.replaceDocument({ ...existingComposer.read().document, text }),
+    readSnapshot: () => projectComposerDocumentSnapshot({ owner: existingComposer,
+      attachmentCatalog: { entriesById: catalog }, presentation: { layout: 'wrap', focused: false,
+        editable: true, submittable: true, submitting: false, running: false } }),
+    commitDocument: ({ expectedRevision, mutation }) => existingComposer.apply(expectedRevision, mutation),
+    commitDocumentEmitsChange: true,
+    createAttachmentInstanceId: randomUUID,
+  });
+  return { ref, existingComposer, unmount };
+}
 
 // The positive delivery is the G1 control. Setup/registration failures before
 // that marker are prerequisites, never evidence for a negative behavior RED.
@@ -52,24 +109,8 @@ it('P4-F8-known-good-brief-delivery', async () => {
     NODE_ENV: process.env.NODE_ENV, HAPPIER_CLAUDE_PATH: claude.executablePath,
   } });
   try {
-    // Use the fixture's enrolled Machine Home for the ordinary CLI launch.
-    const launch = await fixture.createSessionFromArgv(fixture.machine, [
-      '--machine-id', fixture.machine.target.machineId, '--agent', 'claude',
-      '--permission-mode', 'read-only', '--approval-profile', 'null',
-    ], 'f8-known-good-session');
-    const { data: { session: createdSession } } = SessionCreateEnvelopeSchema.parse(launch);
-    const session = { sessionId: createdSession.id };
-    expect(await fixture.owner.readSessionMetadata(session.sessionId)).toMatchObject({
-      machineId: fixture.machine.target.machineId, permissionMode: 'read-only',
-    });
-    async function sessionUserMessages() {
-      const arrival = await fixture.owner.execute('session.transcript.get', {
-        sessionId: session.sessionId, roles: ['user'], includeStructuredPayload: true });
-      if (!arrival.ok) throw new Error(`Session transcript refused (${arrival.errorCode})`);
-      const transcript = SessionTranscriptGetResultSchema.parse(arrival.result);
-      if (!transcript.ok || 'projection' in transcript) throw new Error('Session semantic transcript unavailable');
-      return transcript.items;
-    }
+    const session = await createF8Session(fixture);
+    const sessionUserMessages = () => readF8UserMessages(fixture, session.sessionId);
     const target = (await fixture.connectDatabase(fixture.postgres.selectedDatabaseUrl, 'F8 selected')).target;
     const targetScope = fixture.scope;
     const targetsArrival = await fixture.executeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1,
@@ -82,9 +123,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
     // platform boundary; draft admission, persistence and editing stay real.
     const [{ connectUiActionClient }, { getActiveServerAccountScope }, { createFrontDoorActionExecute },
       { readNewSessionDraftProjectionFromRepository }, { createNewSessionComposerDocumentOwner },
-      { composerAttachmentDraftToView }, { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS },
-      { createExistingSessionComposerDocumentOwner }, { projectComposerDocumentSnapshot },
-      { registerSessionComposerPresentationTarget }] = await Promise.all([
+      { composerAttachmentDraftToView }, { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS }] = await Promise.all([
       import('@happier-tests/ui-action-client'),
       import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
       import('../../../../apps/ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor'),
@@ -93,9 +132,6 @@ it('P4-F8-known-good-brief-delivery', async () => {
       import('../../../../apps/ui/sources/components/sessions/composer/composerScopeAdapters'),
       import('../../../../apps/ui/sources/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
       import('../../../../apps/ui/sources/sync/domains/plugins/ui/projectionSections'),
-      import('../../../../apps/ui/sources/components/sessions/composer/existingSessionComposerDocumentOwner'),
-      import('../../../../apps/ui/sources/components/sessions/composer/composerSnapshotProjection'),
-      import('../../../../apps/ui/sources/components/sessions/presentation/sessionComposerPresentationTargets'),
     ]);
     const ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: fixture.owner.uiCredentials });
     try {
@@ -164,7 +200,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
         dependencies: { next: '*' }, scripts: { start: 'next start --port 3000' },
       }));
       const inspectedArrival = await fixture.owner.execute('projects.inspect', ProjectDefinitionInspectInputSchema.parse({
-        workspace: target.workspace, read: { kind: 'applications' },
+        workspace: targetScope.workspace, read: { kind: 'applications' },
       }), { presentUserConfirmation: { actionId: 'projects.inspect' } });
       if (!inspectedArrival.ok) throw new Error(`Telemetry stack inspection refused (${inspectedArrival.errorCode})`);
       const detection = ProjectDefinitionInspectOutputSchema.parse(inspectedArrival.result).detection;
@@ -250,7 +286,8 @@ it('P4-F8-known-good-brief-delivery', async () => {
         return SessionInputHandoffResultV1Schema.parse(arrival.result);
       }
       const delivered = await send();
-      expect(delivered).toMatchObject({ kind: 'sendResult', session: { serverId: fixture.serverId, sessionId: session.sessionId },
+      expect(delivered, JSON.stringify(delivered)).toMatchObject({
+        kind: 'sendResult', session: { serverId: fixture.serverId, sessionId: session.sessionId },
         result: { status: 'accepted' } });
       if (delivered.kind !== 'sendResult' || !('status' in delivered.result) || delivered.result.status !== 'accepted') {
         throw new Error('F8 edited Send did not return an accepted Pending identity');
@@ -379,22 +416,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
       expect(await fixture.postgres.sql('happier', 'SELECT count(*) FROM "Session"')).toBe(sessionsBefore);
       expect(await sessionUserMessages()).toEqual(deliveredBefore);
 
-      // Mount the real document and daemon attachment catalog. Supply the
-      // platform UUID allocator used by the mounted attachment transaction.
-      const ref = { kind: 'session', sessionId: session.sessionId } as const;
-      const existingComposer = createExistingSessionComposerDocumentOwner({ scope, ref });
-      const unmount = registerSessionComposerPresentationTarget({ serverId: ui.serverId, sessionId: session.sessionId }, {
-        readScope: () => scope,
-        readAttachmentComposition: () => ({ composerAttachmentsById: catalog }),
-        readRevision: () => existingComposer.read().revision,
-        replace: text => existingComposer.replaceDocument({ ...existingComposer.read().document, text }),
-        readSnapshot: () => projectComposerDocumentSnapshot({ owner: existingComposer,
-          attachmentCatalog: { entriesById: catalog }, presentation: { layout: 'wrap', focused: false,
-            editable: true, submittable: true, submitting: false, running: false } }),
-        commitDocument: ({ expectedRevision, mutation }) => existingComposer.apply(expectedRevision, mutation),
-        commitDocumentEmitsChange: true,
-        createAttachmentInstanceId: randomUUID,
-      });
+      const { ref, existingComposer, unmount } = await mountF8Composer(scope, session.sessionId, catalog);
       try {
         const composerControl = await execute('composer.transaction.apply', { scope, ref,
           transaction: { expectedRevision: existingComposer.read().revision,
@@ -561,6 +583,215 @@ it('P4-F8-known-good-brief-delivery', async () => {
         kind: 'sendResult', result: { status: 'rejected', code: 'session_input_target_unavailable' },
       });
       expect(await sessionUserMessages()).toEqual(beforeArchive);
+    } finally {
+      await ui.close();
+    }
+  } finally {
+    await fixture.stop();
+  }
+}, 0);
+
+it('P4-F8 composes a selected statement finding when Side Chat cannot claim the route', async () => {
+  const testDir = run.testDir('dbw-f8-ready-session');
+  const claude = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false,
+    scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: join(testDir, 'release-active-turn') });
+  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir, daemonEnv: {
+    NODE_ENV: process.env.NODE_ENV, HAPPIER_CLAUDE_PATH: claude.executablePath,
+  } });
+  try {
+    const { sessionId } = await createF8Session(fixture);
+    const target = (await fixture.connectDatabase(fixture.postgres.selectedDatabaseUrl, 'F8 ready Session')).target;
+    await fixture.postgres.sql('dbw_selected', `CREATE TABLE dbw_f8_recipient (id integer);
+      INSERT INTO dbw_f8_recipient VALUES (1);
+      SELECT sum(id) FROM dbw_f8_recipient;`);
+    const request = { kind: 'stats.read', group: 'statements', selection: { page: { rows: 80 }, order: 'totalTime' } } as const;
+    const arrival = await fixture.executeDatabase(DATABASE_STATS_READ_ACTION_ID_V1, { operation: 'stats.read', target, request });
+    if (!arrival.ok) throw new Error(`F8 statement list refused (${arrival.errorCode})`);
+    const stats = DatabaseOperationResultV1Schema.parse(arrival.result);
+    if (!stats.ok || stats.operation !== 'stats.read' || stats.observation.status !== 'available'
+      || stats.observation.group !== 'statements') throw new Error('F8 statements unavailable');
+    const selected = stats.observation.data.find(row => row.shape?.includes('dbw_f8_recipient') && /^select\b/iu.test(row.shape));
+    if (!selected) throw new Error('F8 did not observe the selected statement');
+    const build = await fixture.executeDatabase(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
+      { target, request: selectDatabaseStatement(request, selected.key), recordKey: selected.key });
+    if (!build.ok) throw new Error(`F8 finding brief refused (${build.errorCode})`);
+    const built = DatabaseFindingBriefBuildResultV1Schema.parse(build.result);
+    if (!built.ok) throw new Error(`F8 finding brief unavailable (${built.code})`);
+    const [{ connectUiActionClient }, { captureActiveServerAccountScopeLifetime }, { createSessionSelectionPageReader },
+      { createSideChatPresentation }, { registerSideChatActionOwner }, { claimSideChatCurrentUiRoute }, { sync },
+      { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS },
+      { composerAttachmentDraftToView }, { createDatabaseBriefHandoffControl }] = await Promise.all([
+      import('@happier-tests/ui-action-client'),
+      import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
+      import('../../../../apps/ui/sources/components/sessions/selection/readSessionSelectionPage'),
+      import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatPresentation'),
+      import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatActionOwner'),
+      import('../../../../apps/ui/sources/components/appShell/currentUiContext/sideChatCurrentUiRoute'),
+      import('../../../../apps/ui/sources/sync/sync'),
+      import('../../../../apps/ui/sources/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
+      import('../../../../apps/ui/sources/sync/domains/plugins/ui/projectionSections'),
+      import('../../../../apps/ui/sources/components/sessions/composer/composerScopeAdapters'),
+      import('../../../plugins/database-workbench/src/insights/findingBrief'),
+    ]);
+    const ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: fixture.owner.uiCredentials });
+    try {
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      if (!lifetime) throw new Error('F8 recipient Account scope unavailable');
+      const { scope } = lifetime;
+      const signal = new AbortController().signal;
+      const page = await createSessionSelectionPageReader(scope, { workspace: 'any' })(null, signal);
+      const recipient = page.rows.find(row => row.address.sessionId === sessionId);
+      if (!recipient) throw new Error('F8 enrolled Session is missing from the writable picker');
+      const catalog = await loadDaemonMergedProjectionCacheEntry({
+        machineId: fixture.machine.target.machineId, serverId: scope.serverId, sections: COMPOSER_HOST_PROJECTION_SECTIONS,
+      });
+      if (catalog?.kind !== 'ready') throw new Error(`F8 Composer projection unavailable (${catalog?.kind ?? 'absent'})`);
+      const entriesById = catalog.inputs.pluginUiProjection.composerAttachmentsById;
+      const before = await readF8UserMessages(fixture, sessionId);
+      await sync.patchSessionMetadataWithRetry(sessionId, metadata => ({ ...metadata,
+        sideChatUiRouteV1: { rendererId: 'original-f8-renderer' },
+      }), { accountLifetime: lifetime });
+      const presentation = createSideChatPresentation(scope.serverId, true);
+      let composer: Awaited<ReturnType<typeof mountF8Composer>> | undefined;
+      const unregister = registerSideChatActionOwner({ lifetime, presentation, isWindowPresented: () => true,
+        open: async (address, recordRef, isCurrent) => {
+          const result = await presentation.openExisting(address, recordRef, {
+            isCurrent: isCurrent ?? lifetime.isCurrent,
+            resolve: async ({ serverId, sessionId }) => (await sync.ensureSessionVisibleForMessageRoute(sessionId,
+              { serverId, forceRefresh: true })).kind === 'available' ? null : 'session_unavailable',
+            claim: (target, recordPin) => claimSideChatCurrentUiRoute({ ...target, accountId: scope.accountId,
+              ...(recordPin ? { recordPin } : {}) }),
+          });
+          // Substitute the renderer mount. The selected Session, route claim, draft and transport are real.
+          if (presentation.read().some(chat => chat.address.sessionId === address.sessionId)) {
+            composer = await mountF8Composer(scope, address.sessionId, entriesById);
+          }
+          return result;
+        }, close: presentation.close,
+      });
+      try {
+        const { brief } = built;
+        const control = createDatabaseBriefHandoffControl(() => brief, { idempotencyKey: randomUUID,
+          handoff: { v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [recipient.address] } },
+            delivery: 'compose' },
+        });
+        const prepared = await control.controller.prepare({ signal });
+        if (!prepared) throw new Error('F8 Workbench could not prepare the selected statement');
+        const result = await ui.execute(ActionIdSchema.parse('session.input.handoff'), prepared.input, {
+          surface: 'ui', authority: 'present_user', serverId: ui.serverId, expectedAccountId: scope.accountId,
+          actionCaller: { kind: 'host' },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'composed',
+          destination: { kind: 'existing', session: recipient.address } } });
+        if (!composer) throw new Error('F8 did not mount the selected Session Composer');
+        const { document, revision } = composer.existingComposer.read();
+        expect(document.text).toBe(brief.text);
+        expect(document.composerAttachments.map(item => readSessionInputForgeEvidenceAttachmentV1(item.value))).toContainEqual(brief.evidence);
+        expect(await fixture.owner.readSessionMetadata(sessionId)).toMatchObject({
+          sideChatUiRouteV1: { rendererId: 'original-f8-renderer' },
+        });
+        const text = `${document.text}\n\nF8_READY_SESSION_EDITOR_REVIEW`;
+        composer.existingComposer.apply(revision, { text, references: [],
+          attachments: document.composerAttachments.map(item => composerAttachmentDraftToView(item, { entriesById })),
+        });
+        const edited = composer.existingComposer.read().document;
+        expect(edited.text).toBe(text);
+        expect(edited.composerAttachments.map(item => readSessionInputForgeEvidenceAttachmentV1(item.value))).toContainEqual(brief.evidence);
+        expect(await readF8UserMessages(fixture, sessionId)).toEqual(before);
+      } finally {
+        composer?.unmount();
+        unregister();
+      }
+    } finally {
+      await ui.close();
+    }
+  } finally {
+    await fixture.stop();
+  }
+}, 0);
+
+it('P4-F8-composes-selected-index-advice-from-the-displayed-estimates', async () => {
+  const testDir = run.testDir('dbw-index-advice-f8');
+  const claude = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false,
+    scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: join(testDir, 'release-active-turn') });
+  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir, daemonEnv: {
+    NODE_ENV: process.env.NODE_ENV, HAPPIER_CLAUDE_PATH: claude.executablePath,
+  } });
+  try {
+    const { sessionId } = await createF8Session(fixture);
+    const target = (await fixture.connectDatabase(fixture.postgres.selectedDatabaseUrl, 'F8 index advice')).target;
+    await fixture.postgres.sql('dbw_selected', `CREATE TABLE dbw_f8_advice (id integer);
+      INSERT INTO dbw_f8_advice VALUES (1);
+      SELECT * FROM public.dbw_f8_advice WHERE id = 1;`);
+    const stats = await fixture.executeDatabase(DATABASE_STATS_READ_ACTION_ID_V1, {
+      operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements',
+        selection: { page: { rows: 80 }, order: 'totalTime' } },
+    });
+    if (!stats.ok) throw new Error(`F8 index advice stats refused (${stats.errorCode})`);
+    const result = DatabaseOperationResultV1Schema.parse(stats.result);
+    if (!result.ok || result.operation !== 'stats.read' || result.observation.status !== 'available'
+      || result.observation.group !== 'statements') throw new Error('F8 index advice stats unavailable');
+    const { observation } = result;
+    const statement = observation.data.find(row => /^select\b/iu.test(row.shape ?? '') && row.shape?.includes('dbw_f8_advice'));
+    if (!statement) throw new Error('F8 did not observe the selected query');
+
+    // The disposable stock server provides the selected statement and scope.
+    // Supply the rendered HypoPG estimates at the evidence boundary.
+    const request = { kind: 'stats.read', group: 'indexAdvice', selection: { statementKey: statement.key } } as const;
+    const indexAdvice = { v: 1, engineId: 'postgresql', group: 'indexAdvice', status: 'available',
+      scope: observation.scope, observedAtMs: observation.observedAtMs, intervalBasis: observation.intervalBasis,
+      coverage: { status: 'complete' }, completeness: { complete: true },
+      data: [{ relation: { schema: 'public', name: 'dbw_f8_advice' }, column: 'id', baselineCost: 1440, candidateCost: 390 }],
+    } as const;
+    const [{ connectUiActionClient }, { getActiveServerAccountScope }, { createFrontDoorActionExecute },
+      { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS }] = await Promise.all([
+      import('@happier-tests/ui-action-client'),
+      import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
+      import('../../../../apps/ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+      import('../../../../apps/ui/sources/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
+      import('../../../../apps/ui/sources/sync/domains/plugins/ui/projectionSections'),
+    ]);
+    const ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: fixture.owner.uiCredentials });
+    try {
+      await waitFor(() => ui.isAccountReady(), { context: 'F8 advice UI Account is ready' });
+      const scope = getActiveServerAccountScope();
+      if (!scope) throw new Error('F8 advice UI Account scope unavailable');
+      const projection = await loadDaemonMergedProjectionCacheEntry({
+        machineId: fixture.machine.target.machineId, serverId: ui.serverId, sections: COMPOSER_HOST_PROJECTION_SECTIONS });
+      if (projection?.kind !== 'ready') throw new Error(`F8 advice attachment projection unavailable (${projection?.kind ?? 'absent'})`);
+      const { existingComposer, unmount } = await mountF8Composer(scope, sessionId,
+        projection.inputs.pluginUiProjection.composerAttachmentsById);
+      try {
+        const before = await readF8UserMessages(fixture, sessionId);
+        // A preview still works when the selected database refuses new connections.
+        await fixture.postgres.sql('happier', 'ALTER DATABASE dbw_selected ALLOW_CONNECTIONS false');
+        try {
+          const arrival = await fixture.executeDatabase(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, { target, request, indexAdvice });
+          if (!arrival.ok) throw new Error(`Selected index advice brief refused (${arrival.errorCode})`);
+          const advice = DatabaseFindingBriefBuildResultV1Schema.parse(arrival.result);
+          if (!advice.ok) throw new Error(`Selected index advice brief unavailable (${advice.code})`);
+          expect(advice.brief.evidence.items.map(item => JSON.parse(item.text))).toContainEqual(
+            expect.objectContaining({ currentDetail: indexAdvice,
+              verification: { action: DATABASE_STATS_READ_ACTION_ID_V1, input: { operation: 'stats.read', target, request } } }));
+          const execute = createFrontDoorActionExecute();
+          const authored = await execute(ActionIdSchema.parse('session.input.handoff'), SessionInputHandoffInputV1Schema.parse({
+            v: 1, sessionChoice: { kind: 'existing', session: sessionId }, delivery: 'compose',
+            input: { text: advice.brief.text, forgeEvidence: advice.brief.evidence }, idempotencyKey: 'dbw-f8-index-advice',
+          }), { surface: 'ui', authority: 'present_user', serverId: ui.serverId,
+            expectedAccountId: scope.accountId, actionCaller: { kind: 'host' } });
+          expect(authored, JSON.stringify(authored)).toMatchObject({ ok: true, result: { kind: 'composed',
+            destination: { kind: 'existing', session: { sessionId } } } });
+          const { document } = existingComposer.read();
+          expect(document.text).toContain(advice.brief.text);
+          expect(document.composerAttachments.map(attachment => readSessionInputForgeEvidenceAttachmentV1(attachment.value)))
+            .toContainEqual(advice.brief.evidence);
+          expect(await readF8UserMessages(fixture, sessionId)).toEqual(before);
+        } finally {
+          await fixture.postgres.sql('happier', 'ALTER DATABASE dbw_selected ALLOW_CONNECTIONS true');
+        }
+      } finally {
+        unmount();
+      }
     } finally {
       await ui.close();
     }

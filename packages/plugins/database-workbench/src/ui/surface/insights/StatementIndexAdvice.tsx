@@ -12,6 +12,8 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { Action, Button, ErrorState, Metric, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 
+import { FindingBrief } from './FindingBrief.js';
+
 const action = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
 const cost = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
@@ -47,11 +49,11 @@ export function StatementIndexAdvice({ target, statementKey }: Readonly<{ target
     lifetime.current?.abort();
     lifetime.current = null;
   }, []);
+  const request = { kind: 'stats.read', group: 'indexAdvice', selection: { statementKey } } as const;
   const run = async () => {
     lifetime.current ??= new AbortController();
     await execute(projectNativeJsonValueForTransport({
-      operation: 'stats.read', target,
-      request: { kind: 'stats.read', group: 'indexAdvice', selection: { statementKey } },
+      operation: 'stats.read', target, request,
     }), { signal: lifetime.current.signal });
   };
   const checkLabel = t('plugins.database.insights.adviceCheck', 'Check for index suggestions');
@@ -100,6 +102,7 @@ export function StatementIndexAdvice({ target, statementKey }: Readonly<{ target
       ))}
       <Text variant="meta" tone="secondary" value={t('plugins.database.insights.adviceCaveat',
         'PostgreSQL planner estimates can differ from actual query latency.')} />
+      <FindingBrief target={target} recordKey={statementKey} selectedAdvice={{ request, indexAdvice: observation }} />
     </Stack>
   );
 }

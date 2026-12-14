@@ -85,10 +85,23 @@ export function planDatabaseFindingSessionInputV1(finding: DatabaseFindingV1 | D
 /** One immutable brief survives leaving the pane. Evidence remains descriptive;
  * the Session host owns framing, admission and delivery. */
 export function buildDatabaseFindingBriefV1(
-    finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1 | SelectedFinding | CaptureFinding,
+    finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1 | SelectedFinding | CaptureFinding
+        | Extract<DatabaseInsightBriefBuildInputV1, { indexAdvice: unknown }>,
     baseline?: DatabaseFindingBaselineV1,
     wranglerDestinations?: readonly TelemetryDestination[],
 ): Brief {
+    if ('indexAdvice' in finding) {
+        const { target, request, indexAdvice } = finding;
+        return findingBrief([
+            'Review these PostgreSQL index suggestions for the selected statement and propose the smallest justified improvement.',
+            describeObservation({ summary: { records: indexAdvice.data.length }, coverage: indexAdvice.coverage,
+                observedWindow: { fromMs: indexAdvice.observedAtMs, toMs: indexAdvice.observedAtMs } }),
+            'Use the table, column and before/after planner costs in the evidence. These are hypothetical estimates. Prepare any proposed migration for review before changing the database.',
+            `Use ${DATABASE_STATS_READ_ACTION_ID_V1} with the exact input in the evidence to revisit the same statement. Compare measured latency under the same workload and report incomplete coverage. A planner estimate or a missing candidate does not prove a latency improvement.`,
+        ], FINDING_LABEL.indexAdvice, { currentDetail: indexAdvice,
+            verification: { action: DATABASE_STATS_READ_ACTION_ID_V1, input: { operation: 'stats.read', target, request } },
+        });
+    }
     const selectedSource = 'sourceInput' in finding;
     if (selectedSource || 'title' in finding) {
         const detail = selectedSource ? finding.finding : finding;
