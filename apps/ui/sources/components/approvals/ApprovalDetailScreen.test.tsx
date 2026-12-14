@@ -314,6 +314,20 @@ async function createBuiltInApprovalArtifact(
   }>,
 ) {
   await prepareApprovalFixture();
+  if (input.actionId === 'deployments.bindings.set' || input.actionId === 'deployments.deploy') {
+    const environmentId = typeof (input.actionArgs as { environmentId?: unknown })?.environmentId === 'string'
+      ? (input.actionArgs as { environmentId: string }).environmentId : null;
+    if (environmentId) {
+      const { DeploymentEnvironmentGetResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+      const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+      // Approval creation reads the Environment header to resolve its approval scope.
+      homes.answer(account.serverId, `GET /v1/deployments/environments/${environmentId}`, {
+        body: DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, targetLinks: [],
+          environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: account.serverId,
+            owner: { kind: 'account', accountId: 'account-1' } }) }),
+      });
+    }
+  }
   if (input.actionId === 'machines.presets.archive') {
     const { MachinePresetActionInputSchemasV1, machinePresetActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
     const { ManagedMachinePresetGetResultV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
@@ -1147,19 +1161,23 @@ describe('ApprovalDetailScreen', () => {
     await prepareApprovalFixture();
     const selected = { ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 3 };
     const selectedName = 'Application API credential';
-    const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
-    applySavedSecretCatalogPage({
-      scope: { serverId: resolveServerProfileScopeIdForIdentifier(account.serverId), accountId: 'account-1' },
-      observedAt: 1,
-      entries: [SavedSecretCatalogEntryV1Schema.parse({ ref: selected.ref, name: selectedName,
-        source: 'shared_resource', relationship: 'recipient', kind: 'apiKey', revision: selected.resourceRevision,
-        materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } })],
-    });
     const actionArgs = { serverId: account.serverId, environmentId: 'environment', expectedRevision: 7,
       set: [{ purpose: 'variable', name: 'API_TOKEN', phase: 'runtime',
         source: { kind: 'secret', ref: 'person_selects' } }], remove: [] };
     currentArtifact = await createBuiltInApprovalArtifact({ actionId: 'deployments.bindings.set', actionArgs,
       summary: 'Choose the application credential' });
+    // The approval producer retires its source fixture. Install the receiver's Saved Secret catalog afterwards.
+    await prepareApprovalFixture();
+    const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+    const savedSecretEntry = SavedSecretCatalogEntryV1Schema.parse({ ref: selected.ref, name: selectedName,
+      source: 'shared_resource', relationship: 'recipient', kind: 'apiKey', revision: selected.resourceRevision,
+      materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } });
+    applySavedSecretCatalogPage({
+      scope: { serverId: resolveServerProfileScopeIdForIdentifier(account.serverId), accountId: 'account-1' },
+      observedAt: 1,
+      entries: [savedSecretEntry],
+    });
+    homes.answer(account.serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: [savedSecretEntry] } });
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.show).mockClear();
     const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
