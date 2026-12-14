@@ -11570,7 +11570,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       defaultDescription: "Stosuje ustawienia CLI agenta",
       readOnlyDescription: "Tylko czyta i planuje; edycje są odrzucane",
       safeYoloDescription: "Edytuje pliki bez pytania; nadal pyta przed bardziej ryzykownymi poleceniami",
-      yoloDescription: "Edytuje pliki i uruchamia polecenia bez pytania",
+      yoloDescription: "Zezwala na edycję i uruchamianie poleceń. Otwarte prośby agenta o zgodę nadal wymagają odpowiedzi.",
     },
     codexModel: {
       title: "MODEL CODEX",

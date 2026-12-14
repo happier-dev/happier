@@ -11569,7 +11569,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       defaultDescription: "Suit les paramètres CLI propres à l’agent",
       readOnlyDescription: "Lit et planifie uniquement ; les modifications sont refusées",
       safeYoloDescription: "Modifie les fichiers sans demander ; demande toujours avant les commandes plus risquées",
-      yoloDescription: "Modifie les fichiers et exécute les commandes sans demander",
+      yoloDescription: "Autorise les modifications et les commandes. Les demandes d’approbation déjà affichées par l’agent attendent toujours une réponse.",
     },
     codexModel: {
       title: "MODÈLE CODEX",

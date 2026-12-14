@@ -135,8 +135,9 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
   (which asks before edits and commands), and Auto and YOLO use Auto when `agy`
   offers it for your account and platform and Accept edits otherwise. Auto approves
   workspace edits and runs commands in Antigravity's terminal sandbox. Antigravity
-  has no read-only mode, so Read only still asks you about each edit or command; in
-  YOLO, Happier approves the requests Antigravity still makes. A session saved with
+  has no read-only mode, so Read only still asks you about each edit or command.
+  When you switch to a more permissive mode, it applies to new requests. A native
+  approval prompt that's already waiting still needs your answer. A session saved with
   an approval mode picked in an earlier version's mode control resumes in Build.
   In development builds, when Antigravity's auto-review decides a request, the tool
   card says whether it was auto-approved or Antigravity asked you, including when no

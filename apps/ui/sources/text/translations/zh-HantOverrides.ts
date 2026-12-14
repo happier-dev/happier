@@ -9538,7 +9538,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             defaultDescription: '遵循代理程式自身的 CLI 設定',
             readOnlyDescription: '僅讀取與規劃，編輯會被拒絕',
             safeYoloDescription: '無需詢問即可編輯檔案，風險較高的指令仍會詢問',
-            yoloDescription: '無需詢問即可編輯檔案與執行指令',
+            yoloDescription: '允許編輯檔案和執行指令。代理程式已發出的核准要求仍需你回覆。',
         },
         codexModel: {
             title: 'CODEX 模型',

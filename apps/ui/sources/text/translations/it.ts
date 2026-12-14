@@ -11961,7 +11961,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       defaultDescription: "Segue le impostazioni CLI dell’agente",
       readOnlyDescription: "Legge e pianifica soltanto; le modifiche vengono negate",
       safeYoloDescription: "Modifica i file senza chiedere; chiede comunque prima dei comandi più rischiosi",
-      yoloDescription: "Modifica i file ed esegue comandi senza chiedere",
+      yoloDescription: "Consente modifiche e comandi. Le richieste di approvazione già aperte dall’agente richiedono ancora una risposta.",
     },
     codexModel: {
       title: "MODELLO CODEX",

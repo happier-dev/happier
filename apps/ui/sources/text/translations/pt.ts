@@ -11849,7 +11849,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       defaultDescription: "Segue as configurações de CLI do próprio agente",
       readOnlyDescription: "Apenas lê e planeja; edições são negadas",
       safeYoloDescription: "Edita arquivos sem perguntar; ainda pergunta antes de comandos mais arriscados",
-      yoloDescription: "Edita arquivos e executa comandos sem perguntar",
+      yoloDescription: "Permite editar arquivos e executar comandos. As solicitações de aprovação do agente que já estão abertas ainda precisam de resposta.",
     },
     codexModel: {
       title: "MODELO CODEX",

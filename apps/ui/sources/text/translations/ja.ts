@@ -12040,7 +12040,7 @@ localTailscale: {
       defaultDescription: "エージェント自身の CLI 設定に従います",
       readOnlyDescription: "読み取りと計画のみ。編集は拒否されます",
       safeYoloDescription: "ファイルの編集は確認なしで行い、リスクの高いコマンドは引き続き確認します",
-      yoloDescription: "ファイルの編集もコマンドの実行も確認なしで行います",
+      yoloDescription: "ファイルの編集とコマンドの実行を許可します。エージェントの確認画面がすでに表示されている場合は、引き続き回答が必要です。",
     },
     codexModel: {
       title: "CODEXモデル",

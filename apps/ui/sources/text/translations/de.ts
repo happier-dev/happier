@@ -11724,7 +11724,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             defaultDescription: 'Folgt den CLI-Einstellungen des Agenten',
             readOnlyDescription: 'Liest und plant nur; Änderungen werden abgelehnt',
             safeYoloDescription: 'Bearbeitet Dateien ohne Rückfrage; fragt bei riskanteren Befehlen weiterhin nach',
-            yoloDescription: 'Bearbeitet Dateien und führt Befehle ohne Rückfrage aus',
+            yoloDescription: 'Erlaubt Dateiänderungen und Befehle. Offene Freigabeanfragen des Agenten brauchen weiterhin eine Antwort.',
         },
         codexModel: {
             title: 'CODEX-MODELL',

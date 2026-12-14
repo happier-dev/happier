@@ -12817,7 +12817,7 @@ const enAgentInput = {
     defaultDescription: 'Follows the agent’s own CLI settings',
     readOnlyDescription: 'Reads and plans only; edits are denied',
     safeYoloDescription: 'Edits files without asking; still asks before riskier commands',
-    yoloDescription: 'Edits files and runs commands without asking',
+    yoloDescription: 'Allows edits and commands. Open native prompts still need an answer.',
   },
   codexModel: {
     title: 'CODEX MODEL',

@@ -11736,7 +11736,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       defaultDescription: "Sigue la configuración de CLI del propio agente",
       readOnlyDescription: "Solo lee y planifica; se deniegan las ediciones",
       safeYoloDescription: "Edita archivos sin preguntar; sigue preguntando antes de comandos más arriesgados",
-      yoloDescription: "Edita archivos y ejecuta comandos sin preguntar",
+      yoloDescription: "Permite editar archivos y ejecutar comandos. Las solicitudes de aprobación del agente que ya están abiertas siguen necesitando respuesta.",
     },
     codexModel: {
       title: "MODELO CODEX",

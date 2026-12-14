@@ -11387,7 +11387,7 @@ export const zhHans: TranslationStructure = {
       defaultDescription: "遵循代理自身的 CLI 设置",
       readOnlyDescription: "仅读取和规划，编辑会被拒绝",
       safeYoloDescription: "无需询问即可编辑文件，风险较高的命令仍会询问",
-      yoloDescription: "无需询问即可编辑文件和运行命令",
+      yoloDescription: "允许编辑文件和运行命令。智能体已发出的审批请求仍需你回应。",
     },
     codexModel: {
       title: "CODEX 模型",

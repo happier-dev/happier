@@ -11040,7 +11040,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             defaultDescription: 'Segueix la configuració de CLI de l’agent',
             readOnlyDescription: 'Només llegeix i planifica; es denieguen les edicions',
             safeYoloDescription: 'Edita fitxers sense preguntar; continua preguntant abans d’ordres més arriscades',
-            yoloDescription: 'Edita fitxers i executa ordres sense preguntar',
+            yoloDescription: 'Permet editar fitxers i executar ordres. Encara cal respondre a les sol·licituds d’aprovació de l’agent que ja són obertes.',
         },
         codexModel: {
             title: 'MODEL CODEX',
