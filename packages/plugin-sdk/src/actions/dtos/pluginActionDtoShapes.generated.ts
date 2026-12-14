@@ -12532,12 +12532,6 @@ export type ActionDtoShape_3345b6b24f5dc88f = [
         projectSourceId: string;
     }
 ][0];
-export type ActionDtoShape_33465207a9bc3668 = [
-    {
-        kind: 'broker' | 'device' | 'hosted';
-        scope: 'own' | 'team';
-    }
-][0];
 export type ActionDtoShape_3346b7573837b4d3 = [
     undefined | ActionDtoShape_57e0f6704c581510
 ][0];
@@ -12949,6 +12943,12 @@ export type ActionDtoShape_3578f7d52f09d269 = [
 ][0];
 export type ActionDtoShape_358816a63a691cdd = [
     null | ActionDtoShape_8a9d9bf1e862b7c5
+][0];
+export type ActionDtoShape_358d8c718383628d = [
+    {
+        kind: 'device' | 'hosted';
+        scope: 'own' | 'team';
+    }
 ][0];
 export type ActionDtoShape_3592fb21803c5e75 = [
     {
@@ -17372,9 +17372,6 @@ export type ActionDtoShape_4a216e4b621a4ece = [
         service: 'always_on' | 'hosted_home' | 'voice';
         purpose: 'api_deploy' | 'channel_status_notice' | 'cloud_machine_wake' | 'data_view_query' | 'growth_bluesky_publish' | 'growth_devto_publish' | 'growth_facebook_pages_publish' | 'growth_gsc_sync' | 'growth_instagram_publish' | 'growth_linkedin_publish' | 'growth_threads_publish' | 'growth_x_publish' | 'hosted_home_provision' | 'telegram_automation_result' | 'voice_mint' | 'webhook_ingress';
     }
-][0];
-export type ActionDtoShape_4a2e3690c36f8e3e = [
-    undefined | ActionDtoShape_33465207a9bc3668
 ][0];
 export type ActionDtoShape_4a30bd1934e19701 = [
     undefined | ActionDtoShape_6a736b122b4ce1ee
@@ -53716,6 +53713,9 @@ export type ActionDtoShape_e738063f234578a0 = [
         expectedPolicy: ActionDtoShape_e2a1ba209b0b0f1c;
         review?: ActionDtoShape_374854c4ad14bd88;
     }
+][0];
+export type ActionDtoShape_e738b076095bd223 = [
+    undefined | ActionDtoShape_358d8c718383628d
 ][0];
 export type ActionDtoShape_e740ad9f7412e503 = [
     undefined | ActionDtoShape_ce8a9bb379d82c4b

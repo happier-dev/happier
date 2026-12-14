@@ -30,17 +30,12 @@ function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hoste
 }
 
 /**
- * A hosted Workflow arm hands this Home content it could not read before, so the person's own Allow is read
- * from their encrypted settings before anything is opened or sent. The Home's word alone is not enough: both
- * must hold. The Home checks its own setting again when it stores the arm.
+ * An arm held by Happier hands content to a service the person's devices don't control: this Home, or their
+ * private Broker. So the person's own Allow is read from their encrypted settings before anything is opened,
+ * asked for or sent. The Home's word alone is not enough: both must hold. The Home checks its own setting
+ * again when it stores the arm.
  */
-async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
-    // A Home without a storage keyring publishes `workflows.hostedEscrow` off; nothing is read or sent to it.
-    const [snapshot, settings] = await Promise.all([getServerFeaturesSnapshot({ serverId: account.serverId }), account.readSettings()]);
-    account.assertCurrent();
-    const hostedEscrow = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'workflows.hostedEscrow', settings, snapshot });
-    if (hostedEscrow?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) refuse('storage_unavailable');
-    if (hostedEscrow?.state !== 'enabled') refuse('automation_hosted_escrow_not_supported');
+async function requireHeldByHappierAllowed(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
     const choice = await readHostedWorkflowCustody(account, signal).catch((error: unknown) => {
         signal?.throwIfAborted();
         account.assertCurrent();
@@ -51,10 +46,22 @@ async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signa
     if (choice !== 'on') refuse('automation_hosted_escrow_not_enabled');
 }
 
+/** A Home-sealed arm also needs a Home that can seal it, then the same Allow. */
+async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
+    // A Home without a storage keyring publishes `workflows.hostedEscrow` off; nothing is read or sent to it.
+    const [snapshot, settings] = await Promise.all([getServerFeaturesSnapshot({ serverId: account.serverId }), account.readSettings()]);
+    account.assertCurrent();
+    const hostedEscrow = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'workflows.hostedEscrow', settings, snapshot });
+    if (hostedEscrow?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) refuse('storage_unavailable');
+    if (hostedEscrow?.state !== 'enabled') refuse('automation_hosted_escrow_not_supported');
+    await requireHeldByHappierAllowed(account, signal);
+}
+
 /**
  * The UI's arm for one exact trigger definition. It reads the current facts the
  * arm pins (the preset row, the owner's Run recipient census and launch
- * settings). A hosted arm needs the Account's opt-in, then goes through the hosted preset custody adapter; a
+ * settings). A hosted arm, Home-sealed or for the private Broker, needs the Account's opt-in; a Home-sealed one
+ * then goes through the hosted preset custody adapter; a
  * device arm goes to the captured Account with the preset's controller, which
  * verifies that installation and decides personal or Team. Both sign through
  * the captured Account. Hosted Channels opens just the selected connection
@@ -69,6 +76,8 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     const { account, runStorage, prepareBrokerArm } = params;
     return async (input, signal) => {
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
+            // The Broker's keys are held by Happier too: the same Allow decides before its package is asked for.
+            await requireHeldByHappierAllowed(account, signal);
             return await prepareBrokerArm(input, signal);
         }
         if (!input.presetTarget) {

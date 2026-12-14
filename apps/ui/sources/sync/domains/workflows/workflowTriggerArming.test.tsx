@@ -138,14 +138,14 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     });
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
-    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }] },
         funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
         launch: { provider: PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, schemaVersion: 1, name: 'Scoped preset', choices: {} } };
     const sealed = await sealManagedMachinePresetContentV1({
         homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
         actor: { accountId, readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret)) },
         recipientCensus: [{
-            account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: accountId, avatarUrl: null },
+            account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, name: null, username: accountId, avatarUrl: null },
             readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
             envelopeStatus: 'prepared', recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient,
@@ -267,7 +267,7 @@ function readHostedArm(input: Record<string, unknown>) {
 
 /** The Sentence view with its real When clause. */
 function SentenceWithTriggers(props: Readonly<{
-    project: React.ComponentProps<typeof WorkflowSentenceView>['place']['target'];
+    project: React.ComponentProps<typeof WorkflowTriggerSection>['whereTarget'];
     draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'];
 }>) {
     const draftStore = useControlledWorkflowEditorDraftStore(React.useMemo(() => ({
@@ -731,7 +731,7 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
-    it('seals one signed occurrence for a funded preset to the enrolled broker', async () => {
+    it('seals one signed occurrence for a funded preset to the enrolled broker once the person lets Happier hold it', async () => {
         const home = await createArmingHome();
         answerHostedEscrow(home.serverId, { body: { enabled: false } });
         const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
@@ -743,11 +743,19 @@ describe('saving an unattended trigger held by Happier', () => {
                 brokerId: 'broker-test', fundingGrantId: 'funded-test', accountSigningPublicKey: home.accountSigningPublicKey,
                 wrappingKey: { keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') },
             }));
-            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+            const request = { target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-            }) }, project, trigger, armingCustody: 'hosted', ...{ armingIssuer: 'private_provision_broker' as const } });
+            }) }, project, trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
 
-            expect(harness.requestsFor(hostedEscrowPath)).toEqual([]);
+            // A Broker's keys are held by Happier too: the same opt-in decides, before any package is asked for.
+            const refused = await addWorkflowTrigger(request).then(() => null, (error: unknown) => error);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_hosted_escrow_not_enabled');
+            expect(prompt).not.toHaveBeenCalled();
+            expectNoMaterialSent();
+            expect(home.writes).toEqual([]);
+
+            answerHostedEscrow(home.serverId, { body: { enabled: true } });
+            const added = await addWorkflowTrigger(request);
             expect(home.writes.map(write => write.method)).toEqual(['POST']);
             const created = home.writes[0]!.input;
             const grant = AutomationArmingGrantV1Schema.parse(created.restrictedArmingGrant);

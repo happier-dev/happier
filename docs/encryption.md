@@ -4769,7 +4769,10 @@ resource revisions and first Run. Restricted installation and Run proofs still
 bind the exact guest keys for verification by the guest and other clients.
 The Account's server-readable Automation setting defaults to off, including
 when the Account has a retained arm. Enabling it allows controllerless arming
-and start admission. Happier Cloud uses `hosted_secret_delegation` Terms
+and start admission. An arm sealed for the private broker counts as **Held by
+Happier** too: it needs this setting and the person's Allow, the device reads
+both before it asks for the enrollment package, and opt-out withdraws it with
+its queued occurrence. Happier Cloud uses `hosted_secret_delegation` Terms
 acceptance. A self-hosted Home skips that legal confirmation. Both check the
 selected resources' `hostedWorkerConsents`. Account opt-out and retirement
 withdraw the arm through the queued-start owner. The arming device requires
@@ -4795,8 +4798,9 @@ scheduled delivery arms.
 
 Definition details and trigger sets carry an optional `arming` summary, so the
 app can say who keeps a saved set's access. It holds only the arm's kind
-(`hosted`, `broker` or `device`) and scope (own or Team). The arming owner
-derives it from ids; the read returns no grant or sealed bytes.
+(`hosted` or `device`) and scope (own or Team). A private broker's arm reads
+back as `hosted`. The arming owner derives it from ids; the read returns no
+grant or sealed bytes.
 
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting

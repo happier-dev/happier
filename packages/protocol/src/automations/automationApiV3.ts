@@ -709,12 +709,12 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
 });
 
 /**
- * Who keeps a saved definition's arm, read back without any arm bytes: `hosted` is held by the
- * Home's service, `broker` by the person's private Broker, and `device` by a controller computer,
+ * Who keeps a saved definition's arm, read back without any arm bytes: `hosted` is held by Happier,
+ * for the Home's service or the person's private Broker, and `device` by a controller computer,
  * the person's own or a Team's.
  */
 export const AutomationArmingReadbackV1Schema = z.strictObject({
-  kind: z.enum(['hosted', 'broker', 'device']),
+  kind: z.enum(['hosted', 'device']),
   scope: z.enum(['own', 'team']),
 });
 export type AutomationArmingReadbackV1 = z.infer<typeof AutomationArmingReadbackV1Schema>;

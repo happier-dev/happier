@@ -87,8 +87,11 @@ async function readGrantAccountBindingInTx(
             select: { tokenEpoch: true, status: true, automationHostedEscrowEnabled: true } }),
     ]);
     if (!account || account.status !== 'active' || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId) return null;
-    // Scheduled delivery carries its own View consent. Controllerless starts require Account opt-in.
-    if (grant.issuerMode === 'hosted_escrow' && !grant.hostedDelivery && !account.automationHostedEscrowEnabled) return null;
+    // Scheduled delivery carries its own View consent. Controllerless starts held by Happier, sealed for
+    // this Home or for the person's private Broker, require Account opt-in.
+    const heldByHappier = grant.issuerMode === 'private_provision_broker'
+        || (grant.issuerMode === 'hosted_escrow' && !grant.hostedDelivery);
+    if (heldByHappier && !account.automationHostedEscrowEnabled) return null;
     const recipientBindingDigest = computeAccountPqBindingDigestV1(signing.proof);
     if ('recipientBindingDigest' in grant && grant.recipientBindingDigest !== undefined
         && grant.recipientBindingDigest !== recipientBindingDigest) return null;
@@ -692,14 +695,18 @@ export async function withdrawQueuedArmedWorkflowStartsInTx(
     }
 }
 
-function hostedEscrowArmsWhere(accountId: string): Prisma.AutomationWhereInput {
-    return { accountId, armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') };
+/** Arms held by Happier: sealed for this Home or for the person's private Broker. One opt-in admits and withdraws both. */
+function heldByHappierArmsWhere(accountId: string): Prisma.AutomationWhereInput {
+    return { accountId, OR: [
+        { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') },
+        { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'private_provision_broker') },
+    ] };
 }
 
 /**
  * Who keeps each armed definition on this Account's page, read from ids only: no arm bytes leave
- * the database. At most four id reads; all but the first run only when the page has an arm.
- * Hosted means the Home's service holds it, broker that the person's private Broker does, and Team a
+ * the database. At most three id reads; all but the first run only when the page has an arm.
+ * Hosted means Happier holds it, for the Home's service or the person's private Broker, and Team a
  * controller delegate of another Account.
  * Any other arm is on the person's own computer.
  */
@@ -713,27 +720,23 @@ export async function loadAutomationArmingReadbacks(
     });
     if (armed.length === 0) return undefined;
     const ids = { in: armed.map(row => row.id) };
-    const [hosted, broker, team] = await Promise.all([
-        db.automation.findMany({ where: { ...hostedEscrowArmsWhere(accountId), id: ids }, select: { id: true } }),
-        db.automation.findMany({ where: { accountId, id: ids,
-            armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'private_provision_broker') }, select: { id: true } }),
+    const [hosted, team] = await Promise.all([
+        db.automation.findMany({ where: { ...heldByHappierArmsWhere(accountId), id: ids }, select: { id: true } }),
         db.automation.findMany({ where: { accountId, id: ids, AND: [
             { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'kind'], 'teamController') },
             { NOT: { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'accountId'], accountId) } },
         ] }, select: { id: true } }),
     ]);
     const hostedIds = new Set(hosted.map(row => row.id));
-    const brokerIds = new Set(broker.map(row => row.id));
     const teamIds = new Set(team.map(row => row.id));
     return new Map(armed.map(({ id }): [string, AutomationArmingReadbackV1] => [id, hostedIds.has(id)
         ? { kind: 'hosted', scope: 'own' }
-        : brokerIds.has(id) ? { kind: 'broker', scope: 'own' }
         : { kind: 'device', scope: teamIds.has(id) ? 'team' : 'own' }]));
 }
 
 /** The caller holds the exclusive Account fence used by arming and erasure. */
 export async function withdrawHostedEscrowArmsInTx(tx: Tx, accountId: string, now: Date): Promise<void> {
-    const where = hostedEscrowArmsWhere(accountId);
+    const where = heldByHappierArmsWhere(accountId);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
     if (arms.length === 0) return;
     for (const arm of arms) {

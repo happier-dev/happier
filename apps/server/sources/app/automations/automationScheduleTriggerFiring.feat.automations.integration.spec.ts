@@ -303,7 +303,8 @@ describe("Automation schedule trigger firing (integration)", () => {
         await runAutomationScheduleWorkerPass({ now: dueAt });
         const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, select: { id: true, state: true } });
         expect(runs).toEqual([{ id: pinnedRunId, state: 'queued' }]);
-        const { prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx } = await import('./automationArmingGrant');
+        const { loadAutomationArmingReadbacks, prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx } = await import('./automationArmingGrant');
+        const { setAutomationHostedEscrowSetting } = await import('./automationSettingsService');
         await expect(inTx(tx => readArmedWorkflowStartForRunInTx(tx, {
             accountId: account.id, runId: pinnedRunId,
         }))).resolves.toMatchObject({ status: 'automation_rearm_required', privateStartRequired: true });
@@ -317,14 +318,29 @@ describe("Automation schedule trigger firing (integration)", () => {
                 accountId: account.id, automationId: automation.id, enabled: true, scopeSessionId: null,
                 templateVersion: 1, templateCiphertext: recipe, grant: requestArm, ...(termsAcceptance ? { termsAcceptance } : {}),
             }));
-            await expect(admit()).rejects.toThrow('terms_acceptance_required');
             const terms = { version: HAPPIER_CLOUD_TERMS_VERSION } as const;
+            const acceptances = () => db.accountLegalAcceptance.count({ where: { accountId: account.id, context: 'hosted_secret_delegation' } });
+            // A Broker's keys are held by Happier: the Account's hosted opt-in decides before anything is accepted.
+            await expect(admit(terms)).rejects.toThrow('automation_rearm_required');
+            expect(await acceptances()).toBe(0);
+            await expect(setAutomationHostedEscrowSetting(account.id, true)).resolves.toBe(true);
+            await expect(admit()).rejects.toThrow('terms_acceptance_required');
             await expect(admit(terms, JSON.stringify({ ...executionRecipe(), presetTarget: { homeId, presetId: 'other-preset' } })))
                 .rejects.toThrow('automation_rearm_required');
             await expect(admit(terms)).resolves.toMatchObject({
                 issuerMode: 'private_provision_broker', brokerArm: { runId: pinnedRunId },
             });
-            expect(await db.accountLegalAcceptance.count({ where: { accountId: account.id, context: 'hosted_secret_delegation' } })).toBe(1);
+            expect(await acceptances()).toBe(1);
+
+            // It reads back as held by Happier, and the one opt-out withdraws it with its queued occurrence.
+            await expect(loadAutomationArmingReadbacks(account.id, [{ id: automation.id }]))
+                .resolves.toEqual(new Map([[automation.id, { kind: 'hosted', scope: 'own' }]]));
+            await expect(setAutomationHostedEscrowSetting(account.id, false)).resolves.toBe(true);
+            await expect(db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } }))
+                .resolves.toEqual({ armedWorkflowGrant: null });
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: pinnedRunId }, select: { state: true } }))
+                .resolves.not.toEqual({ state: 'queued' });
+            await expect(loadAutomationArmingReadbacks(account.id, [{ id: automation.id }])).resolves.toBeUndefined();
         } finally {
             if (previousCanonicalUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
             else process.env.HAPPIER_CANONICAL_SERVER_URL = previousCanonicalUrl;

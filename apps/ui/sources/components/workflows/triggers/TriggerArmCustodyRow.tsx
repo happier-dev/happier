@@ -74,9 +74,8 @@ function readCustodyCopy(kind: ArmKind | 'device', homeServerUrl: string): Custo
   }
 }
 
-/** The saved arm's kind. Only the Home's own summary says whose computer holds it. A private Broker's arm has no line here. */
-function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind | null {
-  if (arming.kind === 'broker') return null;
+/** The saved arm's kind. Only the Home's own summary says whose computer holds it; a private Broker's arm reads as hosted. */
+function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
   if (arming.kind === 'hosted') return 'hosted-workflow';
   return arming.scope === 'team' ? 'team-device' : 'personal-device';
 }

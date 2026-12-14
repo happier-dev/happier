@@ -99,20 +99,21 @@ describe("saved arm readback", () => {
         return { armReads, sets };
     }
 
-    it.each([1, 3])("states who keeps each saved arm without reading any arm bytes, in four id reads for %i of each", async (copies) => {
+    it.each([1, 3])("states who keeps each saved arm without reading any arm bytes, in three id reads for %i of each", async (copies) => {
         const { accountId, ids } = await createAccountWithDefinitions(
             Array.from({ length: copies }, () => ["none", "hosted", "broker", "own", "team"] as const).flat());
         const { armReads, sets } = await readArmings(accountId);
         const expected = {
             none: undefined,
             hosted: { kind: "hosted", scope: "own" },
-            broker: { kind: "broker", scope: "own" },
+            // A Broker's keys are held by Happier too.
+            broker: { kind: "hosted", scope: "own" },
             own: { kind: "device", scope: "own" },
             team: { kind: "device", scope: "team" },
         } as const;
         expect(ids.size).toBe(copies * 5);
         for (const [id, arm] of ids) expect(sets.get(id), arm).toEqual(expected[arm]);
-        expect(armReads).toBe(4);
+        expect(armReads).toBe(3);
     });
 
     it.each([1, 6])("reads the arm column once for a page of %i definitions with no arm", async (count) => {
