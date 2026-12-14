@@ -1090,12 +1090,12 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         type ForegroundInterrupt = {
             reason: 'turn-interrupt' | 'pending-interrupt-and-send';
             request: Promise<boolean>;
+            observedInterruption: boolean;
         };
         const createForegroundTurn = () => ({
             closing: false,
             released: new AbortController(),
             interrupt: null as ForegroundInterrupt | null,
-            observedInterruption: false,
         });
         let foregroundTurn: ReturnType<typeof createForegroundTurn> | null = createForegroundTurn();
         let idleInput = new AbortController();
@@ -1113,12 +1113,14 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     await response.interrupt();
                     return true;
                 } catch (error) {
-                    if (!turn.observedInterruption) turn.interrupt = null;
+                    if (turn.interrupt?.request === request && !turn.interrupt.observedInterruption) {
+                        turn.interrupt = null;
+                    }
                     logger.warnFile('[claudeRemoteAgentSdk] Turn interrupt failed; the turn may still be running', { error });
                     return false;
                 }
             });
-            turn.interrupt = { reason, request };
+            turn.interrupt = { reason, request, observedInterruption: false };
             return request;
         };
 
@@ -1582,6 +1584,21 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             foregroundTurn = createForegroundTurn();
         };
 
+        const parseLocalPromptCommand = (message: string, special = parseSpecialCommand(message)) =>
+            special.type === 'clear' ? { type: 'clear' } as const
+                : parseCheckpointsCommand(message) ?? parseRewindCommand(message);
+
+        const configurePrompt = async (prompt: ClaudeRemoteProviderAcceptedPrompt): Promise<boolean> => {
+            try {
+                await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(prompt.mode));
+                return true;
+            } catch (error) {
+                reportRuntimeSettingsFailure(error, true);
+                promptSettlements.rejectBeforeEffect(prompt);
+                return false;
+            }
+        };
+
         const scheduleNextMessagePump = () => {
             if (nextMessagePump) return;
 
@@ -1594,7 +1611,13 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             accepts: (action) => !waitingForTurn || action === 'steer' || action === 'interrupt_and_send',
                         };
                         const selected = await Promise.race([
-                            opts.nextMessage(selection),
+                            opts.nextMessage(selection).then((prompt) => {
+                                if (prompt) {
+                                    promptSettlements.track(prompt);
+                                    if (abortSignal.aborted) promptSettlements.rejectBeforeEffect(prompt);
+                                }
+                                return prompt;
+                            }),
                             inputAborted,
                         ]);
                         if (selected === ABORTED || abortSignal.aborted) return;
@@ -1606,43 +1629,52 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 
                         const activeTurn = foregroundTurn;
                         const action = selected.pendingProviderAction;
+                        const steerTargetIsUnavailable = () => !waitingForTurn
+                            || foregroundTurn !== waitingForTurn
+                            || waitingForTurn.closing;
+                        if (action === 'steer' && steerTargetIsUnavailable()) {
+                            promptSettlements.rejectBeforeEffect(selected, 'steering_unavailable');
+                            continue;
+                        }
                         if (activeTurn && action !== 'steer') {
                             const release = waitForForegroundRelease(activeTurn);
-                            if (action === 'interrupt_and_send') {
+                            if (action === 'interrupt_and_send' && (!waitingForTurn || waitingForTurn === activeTurn)) {
+                                // Reject unusable settings before interrupting the selected foreground.
+                                // Reconcile again at submission if metadata changes while it settles.
+                                if (!parseLocalPromptCommand(selected.message) && !await configurePrompt(selected)) continue;
+                                if (abortSignal.aborted) return;
                                 const requested = await Promise.race([
                                     requestForegroundInterrupt(activeTurn, 'pending-interrupt-and-send'),
                                     release,
                                 ]);
                                 if (requested === false && !activeTurn.closing) {
-                                    promptSettlements.track(selected);
                                     promptSettlements.rejectBeforeEffect(selected);
                                     continue;
                                 }
                             }
                             await release;
                         }
-                        if (abortSignal.aborted) {
-                            promptSettlements.track(selected);
-                            return;
-                        }
+                        if (abortSignal.aborted) return;
 
                         const next = selected.prepareForProvider
                             ? await selected.prepareForProvider()
                             : selected;
+                        promptSettlements.replaceUnsubmitted(selected, next);
                         if (!next) {
                             endProviderInput();
                             return;
                         }
-                        promptSettlements.track(next);
                         const startsTurn = next.pendingProviderAction !== 'steer';
                         while (startsTurn && foregroundTurn && !abortSignal.aborted) {
                             await waitForForegroundRelease(foregroundTurn);
                         }
                         if (abortSignal.aborted) return;
+                        if (!startsTurn && steerTargetIsUnavailable()) {
+                            promptSettlements.rejectBeforeEffect(next, 'steering_unavailable');
+                            continue;
+                        }
                         const nextSpecial = parseSpecialCommand(next.message);
-                        const localCommand = nextSpecial.type === 'clear'
-                            ? { type: nextSpecial.type } as const
-                            : parseCheckpointsCommand(next.message) ?? parseRewindCommand(next.message);
+                        const localCommand = parseLocalPromptCommand(next.message, nextSpecial);
                         if (localCommand) {
                             const completesLocalTurn = !foregroundTurn;
                             if (startsTurn) await opts.onProviderPromptStarted?.(next.mode);
@@ -1658,15 +1690,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
 
                         mode = next.mode;
-                        lastTurnFlushSummary = null;
-
-                        try {
-                            await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(mode));
-                        } catch (error) {
-                            reportRuntimeSettingsFailure(error, true);
-                            promptSettlements.rejectBeforeEffect(next);
-                            continue;
-                        }
+                        if (!await configurePrompt(next)) continue;
 
                         if (startsTurn) {
                             await opts.onBeforeProviderPrompt?.();
@@ -1678,6 +1702,11 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             }
                         }
                         if (abortSignal.aborted) return;
+                        if (!startsTurn && steerTargetIsUnavailable()) {
+                            promptSettlements.rejectBeforeEffect(next, 'steering_unavailable');
+                            continue;
+                        }
+                        lastTurnFlushSummary = null;
                         if (startsTurn) startForegroundTurn();
                         if (nextSpecial.type === 'compact') {
                             isCompactCommand = true;
@@ -1765,7 +1794,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 detachedTaskInterruptId = null;
             }
             if (interruptedReason) {
-                didRequestTurnInterrupt = true;
                 lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason);
             } else {
                 updateThinking(false);
@@ -1894,7 +1922,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 && providerActivityLedger.isOwnedSessionId(message.session_id)
                 && isClaudeRequestInterruptedMessage(message)
             ) {
-                foregroundTurn.observedInterruption = true;
+                foregroundTurn.interrupt.observedInterruption = true;
             }
             shapeLogger.log(`inbound:${inboundType}`, message);
             if (inboundType === 'stream_event') {
@@ -2392,15 +2420,22 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 }
                 const failure = readAgentSdkResultFailure(message);
                 const retainForeground = promptSettlements.shouldRetainForegroundForResult(message);
-                const interrupt = foregroundTurn?.interrupt;
-                const interruptedReason = interrupt && (
-                    foregroundTurn?.observedInterruption
-                    || (
+                const resultTurn = foregroundTurn;
+                const interrupt = resultTurn?.interrupt;
+                const interruptedReason = interrupt
+                    && isLivePrimaryClaudeProviderMessage(message, providerActivityLedger.isOwnedSessionId)
+                    && (interrupt.observedInterruption || (
                         message.subtype === 'error_during_execution'
                         && (extractResultText(message)?.split('\n').some(isClaudeSdkInterruptResultText)
                             || (Array.isArray(message.errors) && message.errors.some(isClaudeSdkInterruptResultText)))
                     )
-                ) ? interrupt.reason : undefined;
+                    ) ? interrupt.reason : undefined;
+                if (interruptedReason && resultTurn) {
+                    // This ordered result consumes the evidence even when another submitted
+                    // prompt keeps the foreground active.
+                    didRequestTurnInterrupt = true;
+                    resultTurn.interrupt = null;
+                }
                 if (interruptedReason && !retainForeground) {
                     isCompactCommand = false;
                     activeCompactionLifecycleId = null;
@@ -2415,7 +2450,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 if (failure && !interruptedReason) opts.onCompletionEvent?.(failure);
 
                 const resultText = extractResultText(message);
-                if (!streamedTranscriptWriter && !didPublishAssistantTextThisTurn && resultText) {
+                if (!interruptedReason && !streamedTranscriptWriter && !didPublishAssistantTextThisTurn && resultText) {
                     const { key, sessionId, parentToolUseId } = buildBufferedStreamEventAssistantMessageKey(message);
                     bufferedStreamEventAssistantMessages.set(key, {
                         sessionId,
@@ -2430,8 +2465,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 if (retainForeground) {
                     // Preserve output from earlier or partially answered work until the submitted
                     // prompts have outcomes. Session backlog alone does not identify those prompts.
-                    lastTurnFlushSummary = await flushStreamedTranscriptWriter('turn-end');
-                    maybeEmitResultAssistantFallback(message, resultText);
+                    lastTurnFlushSummary = interruptedReason
+                        ? await flushStreamedTranscriptWriter('abort', interruptedReason)
+                        : await flushStreamedTranscriptWriter('turn-end');
+                    if (!interruptedReason) maybeEmitResultAssistantFallback(message, resultText);
                     if (!didReleaseTurnForResult && !didFinalizeTurn) resetForegroundTurn();
                     if (isCompactCommand) {
                         emitCompactionCompleted();
@@ -2447,7 +2484,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 const publishResultFallback = () => {
                     maybeEmitResultAssistantFallback(message, resultText);
                 };
-                if (didFinalizeTurn) {
+                if (didFinalizeTurn || didReleaseTurnForResult) {
                     publishResultFallback();
                 } else {
                     if (isCompactCommand) {
@@ -2501,6 +2538,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         }
         throw e;
     } finally {
+        abortController.abort();
         disposeProviderMessageObservation?.();
         await opts.setPermissionModeApplier?.(null);
         opts.onInFlightSteerAvailabilityChange?.(false);
@@ -2517,7 +2555,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 
         await flushStreamedTranscriptWriter('abort', 'runner-finalize');
 
-        abortController.abort();
         await swallowOptionalPromise(nextMessagePump);
 
         try {

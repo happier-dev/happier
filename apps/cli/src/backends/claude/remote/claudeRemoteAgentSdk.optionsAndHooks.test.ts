@@ -543,7 +543,9 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         let releaseReplacementResult!: () => void;
         const replacementResultReady = new Promise<void>((resolve) => { releaseReplacementResult = resolve; });
         let reachedInterruptedResult = false;
-        const interrupt = vi.fn(async () => {});
+        let reportInterruptRequested = () => {};
+        const interruptRequested = new Promise<void>((resolve) => { reportInterruptRequested = resolve; });
+        const interrupt = vi.fn(async () => { reportInterruptRequested(); });
         // The SDK control response can acknowledge interrupt before its separate result frame.
         // Keep the real runner, prompt settlement and input iterable beneath that SDK boundary.
         const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
@@ -552,6 +554,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 const first = await input.next();
                 if (first.done) throw new Error('Expected initial prompt');
                 yield { type: 'system', subtype: 'init', session_id: 'interrupted-session' };
+                await interruptRequested;
                 yield { type: 'result', subtype: 'error_during_execution', session_id: 'interrupted-session',
                     errors: ['Interrupted by user'], user_message_uuid: first.value.uuid, queued_turn_count: 0 };
                 const replacement = await input.next();
@@ -2434,6 +2437,50 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         } finally {
             warn.mockRestore();
         }
+    });
+
+    it('keeps the active turn running if Send Now is rejected by a runtime setting', async () => {
+        let finishFirstTurn = () => {};
+        const firstTurnFinished = new Promise<void>((resolve) => { finishFirstTurn = resolve; });
+        const onFailure = vi.fn(() => finishFirstTurn());
+        const interrupt = vi.fn(async () => finishFirstTurn());
+        const createQuery: NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+            async *[Symbol.asyncIterator]() {
+                if (typeof prompt === 'string') throw new Error('Expected streaming input');
+                let submissions = 0;
+                for await (const input of prompt) {
+                    if (submissions++ > 0) throw new Error('Unexpected Send Now submission');
+                    await firstTurnFinished;
+                    yield { type: 'result', subtype: 'success', user_message_uuid: input.uuid };
+                }
+            },
+            interrupt,
+            close() {},
+            async setModel() { throw new Error('Model rejected'); },
+        } as unknown as Query);
+        let promptIndex = 0;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => {
+                promptIndex += 1;
+                if (promptIndex === 1) return { message: 'initial', mode: makeMode({ model: 'original' }) };
+                if (promptIndex === 2) return {
+                    message: 'replacement',
+                    mode: makeMode({ model: 'rejected' }),
+                    pendingProviderAction: 'interrupt_and_send',
+                    userMessageLocalIds: ['replacement'],
+                };
+                return null;
+            },
+            onReady: () => {}, onSessionFound: () => {}, onMessage: () => {}, createQuery,
+            onPromptTransportFailure: onFailure,
+        });
+        expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'rejected_before_effect',
+            userMessageLocalIds: ['replacement'],
+        }));
+        expect(interrupt).not.toHaveBeenCalled();
     });
 
     it('applies live setModel, setPermissionMode, and setMaxThinkingTokens before the next queued message of a daemon-started session', async () => {

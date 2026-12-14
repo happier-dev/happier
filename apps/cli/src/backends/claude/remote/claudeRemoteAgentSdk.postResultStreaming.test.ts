@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
+import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
@@ -10,6 +11,175 @@ import { makeMode } from './claudeRemoteAgentSdk.testkit';
 type CreateQuery = NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']>;
 
 describe('claudeRemoteAgentSdk post-result streaming', () => {
+    it('does not classify a successful steer as interrupted by the preceding prompt result', async () => {
+        const closed = createDeferred<void>();
+        const onReady = vi.fn();
+        let interrupt: (() => Promise<void>) | null = null;
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                yield { type: 'system', subtype: 'init', session_id: 'native-steer-result' };
+                const steer = await input.next();
+                if (first.done || steer.done || !interrupt) throw new Error('Expected initial and steering prompts and an interrupt');
+                await interrupt();
+                yield {
+                    type: 'user', session_id: 'native-steer-result', parent_tool_use_id: null,
+                    message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+                };
+                yield {
+                    type: 'result', subtype: 'error_during_execution', session_id: 'native-steer-result',
+                    user_message_uuid: first.value.uuid, queued_turn_count: 0, errors: ['Claude execution interrupted'],
+                };
+                yield {
+                    type: 'result', subtype: 'success', session_id: 'native-steer-result',
+                    user_message_uuid: steer.value.uuid, queued_turn_count: 0, result: 'steer succeeded',
+                };
+                await closed.promise;
+            },
+            async interrupt() {},
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        let reads = 0;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async (selection) => {
+                if (reads++ === 0) return { message: 'initial', mode: makeMode() };
+                if (reads === 2) return { message: 'steer', mode: makeMode(), pendingProviderAction: 'steer' };
+                if (selection && !selection.accepts('send') && !selection.signal.aborted) {
+                    await new Promise<void>((resolve) => selection.signal.addEventListener('abort', () => resolve(), { once: true }));
+                }
+                return null;
+            },
+            onReady, onSessionFound() {}, onMessage() {}, createQuery,
+            setTurnInterrupt: (handler) => { interrupt = handler; },
+        });
+        expect(onReady).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('reports an unavailable steer if the selected foreground ends during preparation', async () => {
+        type RunnerOptions = Parameters<typeof claudeRemoteAgentSdk>[0];
+        const preparing = createDeferred<void>();
+        const finishPreparation = createDeferred<void>();
+        const closed = createDeferred<void>();
+        const transportFailure = vi.fn<NonNullable<RunnerOptions['onPromptTransportFailure']>>();
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                const initial = await input.next();
+                if (initial.done) throw new Error('Expected initial prompt');
+                await preparing.promise;
+                yield { type: 'result', subtype: 'success', user_message_uuid: initial.value.uuid };
+                await closed.promise;
+            },
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        let reads = 0;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => {
+                if (reads++ === 0) return { message: 'initial', mode: makeMode() };
+                if (reads > 2) return null;
+                const prompt = {
+                    message: 'stale steer', mode: makeMode(), pendingProviderAction: 'steer' as const,
+                    userMessageLocalIds: ['stale'],
+                };
+                return {
+                    ...prompt,
+                    prepareForProvider: async () => {
+                        preparing.resolve();
+                        await finishPreparation.promise;
+                        return prompt;
+                    },
+                };
+            },
+            onReady() { finishPreparation.resolve(); }, onSessionFound() {}, onMessage() {},
+            onPromptTransportFailure: transportFailure, createQuery,
+        });
+        expect(transportFailure).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'rejected_before_effect', reason: 'steering_unavailable', userMessageLocalIds: ['stale'],
+        }));
+    });
+
+    it('publishes a result-only task reaction after the last foreground has already settled', async () => {
+        const closed = createDeferred<void>();
+        const resultPublished = vi.fn();
+        const onReady = vi.fn();
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                for await (const input of prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>) {
+                    yield { type: 'system', subtype: 'init', session_id: 'native-result-only' };
+                    yield { type: 'result', subtype: 'success', session_id: 'native-result-only', user_message_uuid: input.uuid };
+                    yield {
+                        type: 'result', subtype: 'success', session_id: 'native-result-only',
+                        origin: { kind: 'task-notification' }, result: 'completion report',
+                    };
+                    await closed.promise;
+                }
+            },
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        const streamedTranscriptWriter = createStreamedTranscriptWriter({
+            provider: 'claude',
+            session: { sendAgentMessageCommitted: async () => {} },
+        });
+        let reads = 0;
+        await claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => reads++ === 0 ? { message: 'initial', mode: makeMode() } : null,
+            onReady, onSessionFound() {}, onMessage: resultPublished, createQuery, streamedTranscriptWriter,
+        });
+        expect(resultPublished).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'assistant',
+            message: expect.objectContaining({ content: [{ type: 'text', text: 'completion report' }] }),
+        }));
+        expect(onReady).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles a selected Pending prompt when shutdown wins before SDK submission', async () => {
+        type RunnerOptions = Parameters<typeof claudeRemoteAgentSdk>[0];
+        const controller = new AbortController();
+        const selected = createDeferred<Awaited<ReturnType<RunnerOptions['nextMessage']>>>();
+        const reading = createDeferred<void>();
+        const stopped = createDeferred<void>();
+        const transportFailure = vi.fn<NonNullable<RunnerOptions['onPromptTransportFailure']>>();
+        let reads = 0;
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                await input.next();
+                await stopped.promise;
+            },
+            close() { stopped.resolve(); },
+        })) as unknown as CreateQuery;
+        const runner = claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            signal: controller.signal,
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: () => {
+                if (reads++ === 0) return Promise.resolve({ message: 'initial', mode: makeMode() });
+                reading.resolve();
+                return selected.promise;
+            },
+            onReady() {}, onSessionFound() {}, onMessage() {}, onPromptTransportFailure: transportFailure, createQuery,
+        });
+        await reading.promise;
+        selected.resolve({
+            message: 'selected',
+            mode: makeMode(),
+            pendingProviderAction: 'interrupt_and_send',
+            userMessageLocalIds: ['selected'],
+        });
+        queueMicrotask(() => controller.abort());
+        stopped.resolve();
+        await runner;
+        expect(transportFailure.mock.calls.filter(([failure]) => failure.userMessageLocalIds.includes('selected')))
+            .toEqual([[expect.objectContaining({ kind: 'rejected_before_effect' })]]);
+    });
+
     it.each(['/checkpoints', '/rewind'])('keeps the provider turn active while handling %s as an explicit action', async (command) => {
         const lifecycle = createSessionTurnLifecycle({ sessionId: 'active-local-command', enqueueSessionTurn: async () => {} });
         const commandHandled = createDeferred<void>();
