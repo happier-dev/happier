@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { createPluginSurfaceHostReadStore } from '@/components/plugins/surfaces/pluginSurfaceHostReadStore';
+import { executeUsageAction } from '@happier-dev/protocol/actions/executor/usageActions';
 import { UsageRecapComposeResultSchema } from '@happier-dev/protocol/usage/usageRecap';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -10799,15 +10800,26 @@ describe('usage query captured Resource adapter', () => {
       if (scenario === 'unwatch and revisit' && exactRequests === 3) return response;
       throw new Error('Unexpected repeating Session acquisition');
     });
-    const query = normalizeUsageQuery({ session: [id], period: { relative: 'all' },
-      includeQuota: false, includeQuotaHistory: scenario !== 'replacement 503', includeComparison: false,
-      includeSessionEvidence: true, includeTranscriptEvidence: scenario === 'replacement 503',
-      includeWorkEvidence: false, includeCoach: false,
-      ...(scenario === 'replacement 503' ? {
-        breakdown: [], workProjection: 'detail', includeSeries: false, includeContributions: false,
-        deferUnconvertedTranscripts: true,
-        includeInsights: false, includeActivity: false, includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
-      } : {}) });
+    const recapInput = {
+      query: normalizeUsageQuery({ session: [id], period: { relative: 'all' }, deferUnconvertedTranscripts: true }),
+      selectedFields: ['tokens', 'parallel'],
+    };
+    const actionContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    let query = normalizeUsageQuery({ session: [id], period: { relative: 'all' }, includeQuota: false,
+      includeComparison: false, includeSessionEvidence: true, includeTranscriptEvidence: false,
+      includeWorkEvidence: false, includeCoach: false });
+    if (scenario === 'replacement 503') {
+      // Subscribe to the same Resource that the real outward Action will read.
+      const admitted: typeof query[] = [];
+      await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, recapInput, {
+        query: async ({ queries }) => {
+          admitted.push(...queries);
+          return { ok: false, errorCode: 'test_read_not_executed', error: 'test_read_not_executed' };
+        },
+      }, actionContext);
+      expect(admitted).toHaveLength(1);
+      query = admitted[0]!;
+    }
     const store = getUsageQueryResourceStore(captured);
     const referenceFor = (operand: typeof query) => ({ hostRead: 'usage.query' as const,
       input: projectNativeJsonValueForTransport({ queries: [operand] }) });
@@ -10826,9 +10838,7 @@ describe('usage query captured Resource adapter', () => {
     };
     const account = await captureLazyActionAccountContext(captured.accountLifetime.scope.serverId);
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ usageActions: createUiUsageActionPorts(account) }));
-    const readForRecap = () => executor.execute(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, {
-      query, selectedFields: ['tokens', 'parallel'],
-    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    const readForRecap = () => executor.execute(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, recapInput, actionContext);
     let stop = original.subscribe(observe, true);
     let stopLate: (() => void) | undefined;
     let stopPlugin: (() => void) | undefined;
