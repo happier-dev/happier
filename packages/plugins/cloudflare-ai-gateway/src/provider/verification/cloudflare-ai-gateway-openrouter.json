@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "contributionKey": "happier.provider.cloudflare-ai-gateway/cloudflare-ai-gateway-openrouter",
+  "reviewedAt": "2026-12-14",
+  "sources": [
+    { "id": "billing", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/features/unified-billing/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
+    { "id": "caching", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/features/caching/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
+    { "id": "gateway-auth", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/configuration/authentication/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
+    { "id": "logging", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/observability/logging/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
+    { "id": "openrouter-chat", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "openrouter-gateway", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/usage/providers/openrouter/", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "route-conformance", "kind": "repository-history", "locator": "packages/plugins/cloudflare-ai-gateway/src/cloudflareProtocolConformance.test.ts", "accessedAt": "2026-12-14", "revision": "d1f718250faafa34bf0d0a3613e873f75f980b35" }
+  ],
+  "facts": [
+    { "path": "catalog.source", "sourceIds": ["openrouter-gateway", "route-conformance"], "status": "experimental" },
+    { "path": "credential.keyUrl", "sourceIds": ["openrouter-gateway", "gateway-auth", "route-conformance", "openrouter-chat"], "status": "experimental" },
+    { "path": "credential.kind", "sourceIds": ["openrouter-gateway", "gateway-auth", "route-conformance", "openrouter-chat"], "status": "experimental" },
+    { "path": "credential.required", "sourceIds": ["openrouter-gateway", "gateway-auth", "route-conformance", "openrouter-chat"], "status": "experimental" },
+    { "path": "credential.transports.cloudflare-openrouter-bearer", "sourceIds": ["openrouter-gateway", "gateway-auth", "route-conformance", "openrouter-chat"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.capabilities.statefulResponses", "sourceIds": ["openrouter-gateway", "route-conformance"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.capabilities.streaming", "sourceIds": ["openrouter-gateway", "openrouter-chat"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.protocol", "sourceIds": ["openrouter-gateway", "route-conformance"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.publicHeaders.cf-aig-collect-log", "sourceIds": ["logging", "route-conformance"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.publicHeaders.cf-aig-no-wholesale", "sourceIds": ["billing", "route-conformance"], "status": "experimental" },
+    { "path": "endpointTemplates.cloudflare-openrouter-chat.publicHeaders.cf-aig-skip-cache", "sourceIds": ["caching", "route-conformance"], "status": "experimental" },
+    { "path": "kind", "sourceIds": ["openrouter-gateway"], "status": "experimental" },
+    { "path": "websiteUrl", "sourceIds": ["openrouter-gateway"], "status": "experimental" }
+  ]
+}

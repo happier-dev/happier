@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.cloudflare-ai-gateway/cloudflare-ai-gateway",
-  "reviewedAt": "2026-10-28",
+  "reviewedAt": "2026-12-14",
   "sources": [
     { "id": "anthropic-native", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/usage/providers/anthropic/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
     { "id": "gateway-auth", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/configuration/authentication/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
@@ -12,11 +12,13 @@
     { "id": "native-characterization", "kind": "repository-history", "locator": ".project/tmp/cloudflare/claude-native-am-cf1.log", "accessedAt": "2026-10-27", "revision": "installed-Claude-2.1.302-Linux-loopback-2026-10-27T17:11:02Z" },
     { "id": "openai-gateway", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/usage/providers/openai/", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
     { "id": "account-rest-api", "kind": "official-doc", "url": "https://developers.cloudflare.com/ai-gateway/usage/rest-api/", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
+    { "id": "account-catalog-probe-test", "kind": "repository-history", "locator": "apps/cli/src/providers/probe/contributedCatalogFormat.test.ts", "accessedAt": "2026-12-14", "revision": "43c603275d952cfb704114b739c0e4e504bdadaf" },
     { "id": "workers-ai-openai-compat", "kind": "official-doc", "url": "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" }
   ],
   "facts": [
     { "path": "kind", "sourceIds": ["anthropic-native"], "status": "verified" },
     { "path": "websiteUrl", "sourceIds": ["anthropic-native"], "status": "verified" },
+    { "path": "catalog.probes.cloudflare-chat.cloudflare-ai-catalog", "sourceIds": ["account-catalog-probe-test"], "status": "experimental" },
     { "path": "catalog.source", "sourceIds": ["am-cf1"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["gateway-auth", "am-cf1"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["gateway-auth", "am-cf1"], "status": "verified" },
