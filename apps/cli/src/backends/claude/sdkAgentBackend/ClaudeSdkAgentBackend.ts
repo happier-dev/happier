@@ -16,7 +16,7 @@ import {
   createClaudeProviderActivityLedger,
   normalizeClaudeProviderTaskEvent,
 } from '@/backends/claude/providerActivity/createClaudeProviderActivityLedger';
-import { hasClaudeQueuedUserTurns, readClaudeResultUserMessageUuids } from '@/backends/claude/remote/resultTurnBoundary';
+import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeResultUserMessageUuids } from '@/backends/claude/remote/resultTurnBoundary';
 
 /**
  * One prompt this backend sent, settled by Claude's own result attribution.
@@ -596,13 +596,13 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       this.emitTokenCountTelemetry(result);
       this.claudeTurnPending = hasClaudeQueuedUserTurns(result);
 
-      // Claude names the prompts a result answers. Results of turns Claude ran on its own (task
-      // reports) and late results of earlier prompts name other prompts; only producers without
-      // attribution fall back to "the next result answers the pending prompt".
+      // Claude names the prompts a result answers. Older producers can omit the UUID;
+      // a known task reaction never supplies that fallback evidence.
       const pending = this.pendingTurn;
       const answeredUuids = readClaudeResultUserMessageUuids(result);
       const namesPending = pending !== null && answeredUuids.includes(pending.uuid);
-      const answersPending = pending !== null && !pending.answered && (namesPending || answeredUuids.length === 0);
+      const answersPending = pending !== null && !pending.answered
+        && (namesPending || (answeredUuids.length === 0 && !isClaudeTaskNotificationResult(result)));
 
       if (result.subtype === 'success') {
         if (answersPending) pending.answered = true;

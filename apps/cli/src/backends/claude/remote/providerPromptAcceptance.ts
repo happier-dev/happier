@@ -1,5 +1,5 @@
 import type { EnhancedMode } from '../loop';
-import { hasClaudeQueuedUserTurns, readClaudeResultUserMessageUuids } from './resultTurnBoundary';
+import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeResultUserMessageUuids } from './resultTurnBoundary';
 import { randomUUID } from 'node:crypto';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import type { PendingProviderAction } from '@/agent/runtime/modeMessageQueue';
@@ -161,6 +161,7 @@ export function createClaudeRemotePromptSettlementTracker(options: Readonly<{
             const hasQueuedUserTurns = hasClaudeQueuedUserTurns(message);
             const answeredUuids = readClaudeResultUserMessageUuids(message);
             if (answeredUuids.length === 0) {
+                if (awaitingResultUuids.size > 0 && isClaudeTaskNotificationResult(message)) return true;
                 // Older native producers lack attribution. Preserve their existing queue boundary.
                 if (!hasQueuedUserTurns) {
                     awaitingResultUuids.clear();

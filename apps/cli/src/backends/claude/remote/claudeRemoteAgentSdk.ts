@@ -1498,21 +1498,20 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             }
         };
 
-        const handleFileCheckpointCommand = async (next: ClaudeRemoteProviderAcceptedPrompt<EnhancedMode>): Promise<boolean> => {
-            const checkpointsCommand = parseCheckpointsCommand(next.message);
-            const rewindCommand = parseRewindCommand(next.message);
-            if (!checkpointsCommand && !rewindCommand) return false;
-
+        const handleFileCheckpointCommand = async (
+            next: ClaudeRemoteProviderAcceptedPrompt<EnhancedMode>,
+            command: NonNullable<ReturnType<typeof parseCheckpointsCommand> | ReturnType<typeof parseRewindCommand>>,
+        ): Promise<void> => {
             promptSettlements.accept(next);
-            if (checkpointsCommand) {
+            if (command.type === 'checkpoints') {
                 if (!enableFileCheckpointing) {
                     opts.onCompletionEvent?.('No checkpoints are available unless file checkpointing is enabled.');
-                    return true;
+                    return;
                 }
 
                 if (checkpointIds.length === 0) {
                     opts.onCompletionEvent?.('No checkpoints have been captured yet.');
-                    return true;
+                    return;
                 }
 
                 opts.onCompletionEvent?.(
@@ -1527,54 +1526,49 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         'To rewind: /rewind <checkpoint-id> --confirm',
                     ].join('\n'),
                 );
-                return true;
+                return;
             }
 
-            if (rewindCommand) {
-                if (!enableFileCheckpointing) {
-                    opts.onCompletionEvent?.('Rewind is not available unless file checkpointing is enabled.');
-                    return true;
-                }
-
-                const checkpointId = rewindCommand.checkpointId ?? lastCheckpointId;
-                if (!checkpointId) {
-                    opts.onCompletionEvent?.('No checkpoint id is available yet. Send a normal message first, then try /rewind again.');
-                    return true;
-                }
-
-                if (!rewindCommand.confirmed) {
-                    opts.onCompletionEvent?.(
-                        [
-                            'Rewind is a destructive filesystem operation.',
-                            'It restores files to a previous checkpoint and may discard your local file edits.',
-                            '',
-                            'Important: Agent SDK rewind restores files only; it does not rewind the conversation.',
-                            '',
-                            `To confirm, re-run: /rewind ${checkpointId} --confirm`,
-                        ].join('\n'),
-                    );
-                    return true;
-                }
-
-                const result: unknown = await response.rewindFiles?.(checkpointId, undefined);
-                if (result && typeof result === 'object' && 'canRewind' in result && result.canRewind === false) {
-                    const error = 'error' in result && typeof result.error === 'string' ? result.error : 'Rewind failed';
-                    opts.onCompletionEvent?.(error);
-                    return true;
-                }
-
-                emitMessage({
-                    type: 'system',
-                    subtype: 'happier',
-                    happierTraceMarker: 'checkpoint-rewind',
-                    checkpointId,
-                });
-                recordTraceMarker({ kind: 'checkpoint-rewind', payload: { marker: 'checkpoint-rewind', checkpointId } });
-                opts.onCompletionEvent?.(`Rewound files to checkpoint ${checkpointId}`);
-                return true;
+            if (!enableFileCheckpointing) {
+                opts.onCompletionEvent?.('Rewind is not available unless file checkpointing is enabled.');
+                return;
             }
 
-            return false;
+            const checkpointId = command.checkpointId ?? lastCheckpointId;
+            if (!checkpointId) {
+                opts.onCompletionEvent?.('No checkpoint id is available yet. Send a normal message first, then try /rewind again.');
+                return;
+            }
+
+            if (!command.confirmed) {
+                opts.onCompletionEvent?.(
+                    [
+                        'Rewind is a destructive filesystem operation.',
+                        'It restores files to a previous checkpoint and may discard your local file edits.',
+                        '',
+                        'Important: Agent SDK rewind restores files only; it does not rewind the conversation.',
+                        '',
+                        `To confirm, re-run: /rewind ${checkpointId} --confirm`,
+                    ].join('\n'),
+                );
+                return;
+            }
+
+            const result: unknown = await response.rewindFiles?.(checkpointId, undefined);
+            if (result && typeof result === 'object' && 'canRewind' in result && result.canRewind === false) {
+                const error = 'error' in result && typeof result.error === 'string' ? result.error : 'Rewind failed';
+                opts.onCompletionEvent?.(error);
+                return;
+            }
+
+            emitMessage({
+                type: 'system',
+                subtype: 'happier',
+                happierTraceMarker: 'checkpoint-rewind',
+                checkpointId,
+            });
+            recordTraceMarker({ kind: 'checkpoint-rewind', payload: { marker: 'checkpoint-rewind', checkpointId } });
+            opts.onCompletionEvent?.(`Rewound files to checkpoint ${checkpointId}`);
         };
 
         const waitForForegroundRelease = (turn: NonNullable<typeof foregroundTurn>) =>
@@ -1645,20 +1639,22 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             await waitForForegroundRelease(foregroundTurn);
                         }
                         if (abortSignal.aborted) return;
-                        const completesLocalTurn = !foregroundTurn;
-                        if (await handleFileCheckpointCommand(next)) {
-                            if (completesLocalTurn) {
-                                if (startsTurn) await opts.onProviderPromptStarted?.(next.mode);
-                                await opts.onReady();
-                            }
-                            continue;
-                        }
-
                         const nextSpecial = parseSpecialCommand(next.message);
-                        if (nextSpecial.type === 'clear') {
-                            await completeClaudeRemoteClear(opts, () => promptSettlements.accept(next));
-                            endProviderInput();
-                            return;
+                        const localCommand = nextSpecial.type === 'clear'
+                            ? { type: nextSpecial.type } as const
+                            : parseCheckpointsCommand(next.message) ?? parseRewindCommand(next.message);
+                        if (localCommand) {
+                            const completesLocalTurn = !foregroundTurn;
+                            if (startsTurn) await opts.onProviderPromptStarted?.(next.mode);
+                            if (abortSignal.aborted) return;
+                            if (localCommand.type === 'clear') {
+                                await completeClaudeRemoteClear(opts, () => promptSettlements.accept(next));
+                                endProviderInput();
+                                return;
+                            }
+                            await handleFileCheckpointCommand(next, localCommand);
+                            if (completesLocalTurn && !foregroundTurn) await opts.onReady();
+                            continue;
                         }
 
                         mode = next.mode;
