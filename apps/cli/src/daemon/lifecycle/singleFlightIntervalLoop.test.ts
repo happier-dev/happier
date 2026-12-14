@@ -191,4 +191,59 @@ describe('startSingleFlightIntervalLoop', () => {
       vi.useRealTimers();
     }
   });
+
+  it('runs one follow-up tick for triggers received while a tick is running', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = createDeferred();
+      let callCount = 0;
+      const task = vi.fn(() => {
+        callCount += 1;
+        return callCount === 1 ? first.promise : Promise.resolve();
+      });
+      const loop = startSingleFlightIntervalLoop({ intervalMs: 60_000, task });
+
+      loop.trigger();
+      await Promise.resolve();
+      expect(task).toHaveBeenCalledTimes(1);
+
+      loop.trigger();
+      loop.trigger();
+      expect(task).toHaveBeenCalledTimes(1);
+
+      first.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(2);
+      loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a trigger received during a tick once the loop is paused or stopped', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = createDeferred();
+      let callCount = 0;
+      const task = vi.fn(() => {
+        callCount += 1;
+        return callCount === 1 ? first.promise : Promise.resolve();
+      });
+      const loop = startSingleFlightIntervalLoop({ intervalMs: 60_000, task });
+
+      loop.trigger();
+      await Promise.resolve();
+      loop.trigger();
+      loop.pause();
+      first.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(1);
+      loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

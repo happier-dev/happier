@@ -7129,6 +7129,9 @@ afterEach(() => {
     } as const;
     await coordinator.refreshConnectedServiceCredentialForQuota(automaticQuotaRefresh);
     expect(providerFetch).toHaveBeenCalledTimes(1);
+    // A context lookup for the same near-expiry revision would rotate it, so the same backoff applies.
+    await coordinator.refreshConnectedServiceCredentialForQuota({ ...automaticQuotaRefresh, reason: 'provider_context' });
+    expect(providerFetch).toHaveBeenCalledTimes(1);
 
     await coordinator.refreshConnectedServiceCredentialForQuota({ ...automaticQuotaRefresh, bypassRetryBackoff: true });
     expect(providerFetch).toHaveBeenCalledTimes(2);
@@ -7306,7 +7309,7 @@ afterEach(() => {
     expect(outcome.record?.kind === 'oauth' ? outcome.record.oauth.accessToken : null).toBe('new-access-committed');
   });
 
-  it('exposes the committed storage credential to quota consumers even when runtime target distribution rejects with ENOTDIR', async () => {
+  it('exposes the committed storage credential to concurrent quota callers when runtime auth distribution rejects', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-dist-reject-quota-base-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-dist-reject-quota-server-'));
     const credentials: Credentials = {
@@ -7416,6 +7419,10 @@ afterEach(() => {
       expect(quotaOutcome2.value.record?.kind === 'oauth' ? quotaOutcome2.value.record.oauth.accessToken : null).toBe('new-access-after-reject');
     }
     expect(runtimeOutcome.status).toBe('rejected');
+    if (runtimeOutcome.status === 'rejected') {
+      expect(runtimeOutcome.reason).toBeInstanceOf(Error);
+      expect((runtimeOutcome.reason as Error).message).toBe('distribution_rejected');
+    }
   });
 
   it('retries pending health writes for idle needs_reauth profiles unless the projected credential revision changed', async () => {

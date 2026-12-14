@@ -3793,6 +3793,8 @@ export class ConnectedServiceQuotasCoordinator {
         const refreshed = await awaitWithAbortSignal(
           this.refreshConnectedServiceCredentialForQuota({
             serviceId: input.serviceId, profileId: input.profileId, force: false, reason: 'provider_context',
+            ...(credential.credentialRevision ? { expectedCredentialRevision: credential.credentialRevision } : {}),
+            ...(input.bypassNearExpiryRefreshBackoff ? { bypassRetryBackoff: true } : {}),
           }),
           input.signal,
         );

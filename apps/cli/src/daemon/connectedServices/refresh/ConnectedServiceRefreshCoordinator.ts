@@ -678,7 +678,8 @@ export class ConnectedServiceRefreshCoordinator {
     const binding = { serviceId: input.serviceId, profileId: input.profileId };
     const now = this.params.now();
     const retry = this.scheduledRetryBackoffByKey.get(bindingKey(binding));
-    if (input.reason === 'near_expiry' && !input.force && !input.bypassRetryBackoff
+    // A context lookup for a revision whose rotation is backing off would rotate it again, so it honors the same backoff.
+    if ((input.reason === 'near_expiry' || input.reason === 'provider_context') && !input.force && !input.bypassRetryBackoff
       && retry && retry.credentialRevision === (input.expectedCredentialRevision ?? null) && now < retry.nextRetryAt) {
       return { record: null, reauthRequired: false };
     }

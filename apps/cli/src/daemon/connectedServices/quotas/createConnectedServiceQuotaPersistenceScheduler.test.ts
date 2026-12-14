@@ -34,6 +34,7 @@ describe('createConnectedServiceQuotaPersistenceScheduler', () => {
     maxConsecutiveFailures?: number;
     shouldRetry?: (error: unknown) => boolean;
     shouldPauseAfterFailure?: (error: unknown) => boolean;
+    onEvent?: (event: Readonly<{ type: string; key: string; reason?: string }>) => void;
   }>) {
     return createConnectedServiceQuotaPersistenceScheduler<string, TestPayload>({
       run: input.run,
@@ -52,10 +53,11 @@ describe('createConnectedServiceQuotaPersistenceScheduler', () => {
       }),
       shouldRetry: input.shouldRetry ?? (() => true),
       shouldPauseAfterFailure: input.shouldPauseAfterFailure,
+      onEvent: input.onEvent,
     });
   }
 
-  it('pauses same-fingerprint retries after five retryable failures until material changes', async () => {
+  it('stops automatic retries after five retryable failures and gives each fresh same-fingerprint observation one attempt', async () => {
     vi.useFakeTimers();
     let nowMs = 0;
     const attempts: string[] = [];
@@ -75,18 +77,137 @@ describe('createConnectedServiceQuotaPersistenceScheduler', () => {
     }
 
     expect(attempts).toEqual(['fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old']);
-    expect(scheduler.enqueue('profile', { materialFingerprint: 'fp-old', value: 'same-material' })).toEqual({
-      type: 'suppressed',
-      reason: 'paused_after_failures',
-    });
+    nowMs += 10;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(attempts).toHaveLength(5);
+
+    expect(scheduler.enqueue('profile', { materialFingerprint: 'fp-old', value: 'same-material' }).type).toBe('accepted');
+    await vi.advanceTimersByTimeAsync(0);
+    nowMs += 10;
+    await vi.advanceTimersByTimeAsync(10);
+    // The fresh observation failed once and is paused again without automatic retries.
+    expect(attempts).toEqual(['fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old']);
+
     expect(scheduler.enqueue('profile', { materialFingerprint: 'fp-new', value: 'changed-material' }).type).toBe('accepted');
     nowMs += 1;
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(attempts).toEqual(['fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-new']);
+    expect(attempts).toEqual(['fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-old', 'fp-new']);
   });
 
-  it('allows an explicit flush to retry the paused latest same-fingerprint payload once', async () => {
+  it('writes an unchanged observation once the relay recovers after the retry budget paused it', async () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    let relayUp = false;
+    const writes: string[] = [];
+    const scheduler = createScheduler({
+      now: () => nowMs,
+      run: async (_key, payload) => {
+        if (!relayUp) throw new Error('relay unavailable');
+        writes.push(payload.value);
+      },
+    });
+
+    scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'first-read' });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let index = 1; index < 5; index += 1) {
+      nowMs += 1;
+      await vi.advanceTimersByTimeAsync(1);
+    }
+
+    relayUp = true;
+    expect(scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'next-read' }).type).toBe('accepted');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(writes).toEqual(['next-read']);
+  });
+
+  it('lets a newer same-fingerprint observation replace a retry that is still pending', async () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    let failNext = true;
+    const writes: string[] = [];
+    const scheduler = createScheduler({
+      now: () => nowMs,
+      run: async (_key, payload) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('retryable');
+        }
+        writes.push(payload.value);
+      },
+    });
+
+    scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'older-capture' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scheduler.hasPendingWork('profile')).toBe(true);
+
+    expect(scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'newer-capture' }).type).toBe('coalesced');
+    const flushed = scheduler.flushAll(1_000);
+    nowMs += 1;
+    await vi.runAllTimersAsync();
+
+    await expect(flushed).resolves.toEqual({ timedOut: false, drained: true });
+    expect(writes).toEqual(['newer-capture']);
+  });
+
+  it('reports a resumed write evicted before it starts and does not force the next payload', async () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const busy = createDeferred<void>();
+    const events: string[] = [];
+    const attempts: string[] = [];
+    const scheduler = createScheduler({
+      now: () => nowMs,
+      maxKeys: 2,
+      maxConsecutiveFailures: 2,
+      onEvent: (event) => {
+        if (event.type === 'suppressed') events.push(`${event.key}:${event.reason}`);
+      },
+      run: async (key, payload) => {
+        if (key === 'busy') {
+          await busy.promise;
+          return;
+        }
+        attempts.push(payload.value);
+        throw new Error('retryable');
+      },
+    });
+    try {
+      scheduler.enqueue('profile', { materialFingerprint: 'fp-a', value: 'a' });
+      await vi.advanceTimersByTimeAsync(0);
+      nowMs += 1;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toEqual(['a', 'a']);
+
+      nowMs += 1;
+      scheduler.enqueue('busy', { materialFingerprint: 'busy', value: 'busy' });
+      await vi.advanceTimersByTimeAsync(0);
+      nowMs += 1;
+      expect(scheduler.resumePendingKey('profile')).toBe(true);
+      nowMs += 1;
+      scheduler.enqueue('other', { materialFingerprint: 'other', value: 'other' });
+
+      expect(events).toContain('profile:max_keys');
+
+      busy.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      scheduler.cancelKey('other');
+      attempts.length = 0;
+      nowMs += 1;
+      scheduler.enqueue('profile', { materialFingerprint: 'fp-b', value: 'b' });
+      await vi.advanceTimersByTimeAsync(0);
+      nowMs += 1;
+      await vi.advanceTimersByTimeAsync(1);
+
+      // An ordinary write keeps its own retry budget.
+      expect(attempts).toEqual(['b', 'b']);
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
+  it('allows an explicit flush to retry the paused payload once', async () => {
     vi.useFakeTimers();
     let nowMs = 0;
     let shouldFail = true;
@@ -107,17 +228,13 @@ describe('createConnectedServiceQuotaPersistenceScheduler', () => {
     }
     expect(attempts).toEqual(['initial', 'initial', 'initial', 'initial', 'initial']);
 
-    expect(scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'latest-same-material' })).toEqual({
-      type: 'suppressed',
-      reason: 'paused_after_failures',
-    });
     shouldFail = false;
     const flushedPromise = scheduler.flushKey('profile', 1_000);
     await vi.runAllTimersAsync();
     const flushed = await flushedPromise;
 
     expect(flushed).toBe(true);
-    expect(attempts).toEqual(['initial', 'initial', 'initial', 'initial', 'initial', 'latest-same-material']);
+    expect(attempts).toEqual(['initial', 'initial', 'initial', 'initial', 'initial', 'initial']);
   });
 
   it('resumes the same paused write after another key releases capacity', async () => {

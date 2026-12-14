@@ -69,6 +69,8 @@ export function createConnectedServiceQuotaPersistenceScheduler<
   const pausedByKey = new Map<TKey, PausedQuotaPersistencePayload<TPayload>>();
   const forceFlushKeys = new Set<TKey>();
   let pausedSuppressedCount = 0;
+  // A resume that the inner scheduler rejects on admission keeps its paused payload.
+  let resumingKey: TKey | null = null;
 
   function shouldRetry(error: unknown): boolean {
     if (error instanceof QuotaPersistenceRetryControlError) return error.retry;
@@ -117,7 +119,11 @@ export function createConnectedServiceQuotaPersistenceScheduler<
   const scheduler = createKeyedLatestWorkScheduler<TKey, TPayload>({
     ...options,
     onEvent: (event) => {
-      if (event.type === 'suppressed' && event.reason === 'max_keys' && forceFlushKeys.has(event.key)) return;
+      if (event.type === 'suppressed' && (event.reason === 'max_keys' || event.reason === 'pending_payload_stale')) {
+        if (event.key === resumingKey) return;
+        // The dropped write will never run, so its forced attempt must not carry over to the next payload.
+        forceFlushKeys.delete(event.key);
+      }
       options.onEvent?.(event);
     },
     run: async (key, payload) => {
@@ -155,14 +161,29 @@ export function createConnectedServiceQuotaPersistenceScheduler<
     shouldRetry,
   });
 
-  function enqueuePausedPayloadForFlush(key: TKey, paused: PausedQuotaPersistencePayload<TPayload>): void {
-    if (paused.reason === 'nonretryable_failure' || scheduler.hasPendingWork(key)) return;
+  function enqueuePausedPayloadForFlush(
+    key: TKey,
+    paused: PausedQuotaPersistencePayload<TPayload>,
+  ): KeyedLatestWorkEnqueueResult {
     forceFlushKeys.add(key);
-    if (scheduler.enqueue(key, paused.payload).type === 'suppressed') {
+    resumingKey = key;
+    let result: KeyedLatestWorkEnqueueResult;
+    try {
+      result = scheduler.enqueue(key, paused.payload);
+    } finally {
+      resumingKey = null;
+    }
+    if (result.type === 'suppressed') {
       forceFlushKeys.delete(key);
     } else {
       pausedByKey.delete(key);
     }
+    return result;
+  }
+
+  function flushPausedPayload(key: TKey, paused: PausedQuotaPersistencePayload<TPayload>): void {
+    if (paused.reason === 'nonretryable_failure' || scheduler.hasPendingWork(key)) return;
+    enqueuePausedPayloadForFlush(key, paused);
   }
 
   return {
@@ -171,7 +192,7 @@ export function createConnectedServiceQuotaPersistenceScheduler<
       if (scheduler.hasPendingWork(key)) return true;
       const paused = pausedByKey.get(key);
       if (paused?.reason !== 'retryable_failures') return false;
-      enqueuePausedPayloadForFlush(key, paused);
+      flushPausedPayload(key, paused);
       return true;
     },
     enqueue: (key, payload, opts): KeyedLatestWorkEnqueueResult => {
@@ -179,11 +200,17 @@ export function createConnectedServiceQuotaPersistenceScheduler<
       if (paused && paused.materialFingerprint === payload.materialFingerprint) {
         paused.payload = payload;
         paused.lastTouchedAtMs = now();
-        const reason = paused.reason === 'nonretryable_failure'
-          ? 'paused_after_nonretryable_failure'
-          : 'paused_after_failures';
-        emitSuppressed(key, reason);
-        return { type: 'suppressed', reason };
+        if (paused.reason === 'nonretryable_failure') {
+          const reason = 'paused_after_nonretryable_failure';
+          emitSuppressed(key, reason);
+          return { type: 'suppressed', reason };
+        }
+        // A retry still owned by the inner scheduler takes the newer observation.
+        if (paused.consecutiveFailures < maxConsecutiveFailures || scheduler.hasPendingWork(key)) {
+          return scheduler.enqueue(key, payload, opts);
+        }
+        // Past the retry budget, each fresh observation gets one attempt; a failure pauses it again.
+        return enqueuePausedPayloadForFlush(key, paused);
       }
       if (paused && paused.materialFingerprint !== payload.materialFingerprint) {
         pausedByKey.delete(key);
@@ -193,12 +220,12 @@ export function createConnectedServiceQuotaPersistenceScheduler<
     },
     flushKey: async (key, timeoutMs) => {
       const paused = pausedByKey.get(key);
-      if (paused) enqueuePausedPayloadForFlush(key, paused);
+      if (paused) flushPausedPayload(key, paused);
       return await scheduler.flushKey(key, timeoutMs);
     },
     flushAll: async (timeoutMs) => {
       for (const [key, paused] of pausedByKey) {
-        enqueuePausedPayloadForFlush(key, paused);
+        flushPausedPayload(key, paused);
       }
       await scheduler.flushAll(timeoutMs);
       const stats = scheduler.getStats();

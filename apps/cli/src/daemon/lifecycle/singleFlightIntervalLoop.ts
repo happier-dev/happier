@@ -16,6 +16,8 @@ export function startSingleFlightIntervalLoop(args: Readonly<{
   let stopped = false;
   let inFlight = false;
   let paused = false;
+  // A trigger during a tick asks for state the running tick may already have read.
+  let triggeredDuringRun = false;
   let failureCount = 0;
   let nextAutomaticRunAtMs = 0;
   const intervalMs = Math.max(1, Math.floor(args.intervalMs));
@@ -28,7 +30,10 @@ export function startSingleFlightIntervalLoop(args: Readonly<{
   const runOnce = (options: Readonly<{ force?: boolean }> = {}) => {
     if (stopped) return;
     if (paused) return;
-    if (inFlight) return;
+    if (inFlight) {
+      if (options.force) triggeredDuringRun = true;
+      return;
+    }
     if (!options.force && failureBackoffMs > 0 && Date.now() < nextAutomaticRunAtMs) return;
 
     inFlight = true;
@@ -49,6 +54,9 @@ export function startSingleFlightIntervalLoop(args: Readonly<{
       })
       .finally(() => {
         inFlight = false;
+        if (!triggeredDuringRun) return;
+        triggeredDuringRun = false;
+        runOnce({ force: true });
       });
   };
 
