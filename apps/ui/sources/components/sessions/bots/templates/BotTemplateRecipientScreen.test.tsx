@@ -34,6 +34,7 @@ import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '@/c
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { computeAccountPetPackageDigestV1 } from '@happier-dev/protocol/pets/portablePetV1';
 import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { BotFacePet } from '../face/BotFacePet';
 import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -219,6 +220,9 @@ describe('recipient template page', () => {
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const machine = { ...createPlainMachineRowFixture({ id: 'selected-machine', accountId: 'artifact-account' }),
             installationId: 'selected-machine-installation', installationPublicKey: encodeBase64(installation.publicKey, 'base64') };
+        // A Home names the caller's access class only when the read asks for it, and custody needs that answer.
+        const machineRow = (init?: RequestInit) => new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
+            ? { ...machine, accessClass: 'full' as const } : machine;
         const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
             capabilities: { serverIdentity: { serverIdentityId: 'srv_template_setup' } } });
         home = await createPlainArtifactHomeFixture('https://template-setup-draft.test', { currentAccount: true,
@@ -228,10 +232,10 @@ describe('recipient template page', () => {
                 if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
-                if (path === '/v1/machines') return Response.json([machine]);
+                if (path === '/v1/machines') return Response.json([machineRow(init)]);
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-                    machineId => machineId === machine.id ? machine : null);
-                if (path === '/v1/machines/selected-machine') return Response.json({ machine });
+                    machineId => machineId === machine.id ? machineRow(init) : null);
+                if (path === '/v1/machines/selected-machine') return Response.json({ machine: machineRow(init) });
                 // Requester-local template creation reaches the ordinary Session
                 // birth owner; it does not mint a template root authorization.
                 if (path !== '/v1/sessions') return null;
