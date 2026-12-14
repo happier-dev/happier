@@ -59,12 +59,13 @@ describe('settled worktree removal identity', () => {
    await receive!(event);
    expect(removalReads).toHaveLength(1);
    expect(removalReads[0]).toContain('/physical/project');
-   expect(await restarted.readRuntime()!.store.detail('selected', 'event')).toBeNull();
-   expect(await restarted.readRuntime()!.store.detail('alias', 'event')).toBeNull();
-   expect(await restarted.readRuntime()!.store.detail('sibling', 'event')).toEqual({ body: 'sibling' });
-   expect(await restarted.readRuntime()!.store.detail('unmapped', 'legacy')).toEqual({ body: 'retained before physical-root capture' });
+   expect(restarted.readRuntime()).toBeNull();
+   expect(await store.detail('selected', 'event')).toBeNull();
+   expect(await store.detail('alias', 'event')).toBeNull();
+   expect(await store.detail('sibling', 'event')).toEqual({ body: 'sibling' });
+   expect(await store.detail('unmapped', 'legacy')).toEqual({ body: 'retained before physical-root capture' });
    await receive!(event);
-   expect(await restarted.readRuntime()!.store.list({ worktree: 'sibling', limit: 10 })).toHaveLength(1);
+   expect(await store.list({ worktree: 'sibling', limit: 10 })).toHaveLength(1);
   } finally { lifetime.abort(); secondLifetime.abort(); await running; await second; f.close(); }
  });
 });
