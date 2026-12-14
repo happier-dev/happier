@@ -24,6 +24,7 @@ type ScopedInactiveFixture = Readonly<{
   catalog: ReturnType<typeof createNativeInactiveCatalogAdapter>;
   usage: ReturnType<typeof createNativeInactiveUsageAdapter>;
   inputFor(profile: string): import('@/session/goalControls/sessionGoalControlTypes').SessionGoalControlAdapterParams & Readonly<{ rawSession: RawSessionRecord }>;
+  quotaProbeCount(): Promise<number>;
   set(profile: string): Promise<unknown>;
   resumeGoal(profile: string): Promise<unknown>;
   homeFor(profile: string): string | undefined;
@@ -35,6 +36,7 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
     const root = await createTempDir('inactive-daemon-goal-scope-');
     const hostHome = join(root, 'host-default');
     await mkdir(hostHome);
+    const quotaProbes = join(root, 'quota-probes');
     const script = join(root, 'native.cjs');
     // Third-party native process boundary. All host admission, plugin activation,
     // invocation services, controls, RPC codecs, Exec and persistence stay real.
@@ -60,7 +62,10 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
         }
         if (m.method === 'thread/goal/get') result = { goal: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null };
         if (m.method === 'plugin/list') result = [{ id: 'plugin://' + path.dirname(file), name: path.dirname(file), installed: true, enabled: true }];
-        if (m.method === 'account/rateLimits/read') result = { primary: { usedPercent: fs.existsSync(file) ? 10 : 100 } };
+        if (m.method === 'account/rateLimits/read') {
+          fs.appendFileSync(${JSON.stringify(quotaProbes)}, '.');
+          result = { primary: { usedPercent: fs.existsSync(file) ? 10 : 100 } };
+        }
         if (m.method === 'thread/goal/clear') fs.rmSync(file, { force: true });
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
       });
@@ -139,6 +144,7 @@ async function createScopedInactiveFixture(): Promise<ScopedInactiveFixture & Re
         retireAccountDuringNativePreparation() { retireDuringNativePreparation = true; },
         catalog: createNativeInactiveCatalogAdapter({ agentId: 'codex', native: { vendorPlugins: true, skills: false }, dependencies }),
         usage: createNativeInactiveUsageAdapter({ agentId: 'codex', native: { checkNow: true, consumeResetCredit: false }, dependencies }),
+        async quotaProbeCount() { return existsSync(quotaProbes) ? (await readFile(quotaProbes)).length : 0; },
         async set(profile) {
           admissionError = undefined;
           const result = await routeSessionGoalControl({ ...inputFor(profile), operation: 'set',
@@ -203,6 +209,17 @@ describe('admitted inactive daemon launch scope', () => {
     await expect(fixture.usage.checkNow!(fixture.inputFor('b'))).resolves.toMatchObject({ status: 'ready' });
   });
 
+  it('identifies the stopped Check Now launch input that was refused before probing quota', async () => {
+    if (!fixture) throw new Error('Scope fixture unavailable');
+    const input = fixture.inputFor('b');
+    await expect(fixture.usage.checkNow!({ ...input, cwd: '' })).resolves.toMatchObject({
+      ok: false, errorCode: 'inactive_agent_launch_scope_missing_directory',
+    });
+    await expect(fixture.usage.checkNow!({ ...input, metadata: { ...input.metadata, connectedServices: { v: 99 } } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'inactive_agent_launch_scope_invalid_connected_services' });
+    expect(await fixture.quotaProbeCount()).toBe(0);
+  });
+
   it('refuses native effects when the Account retires after scope preparation', async () => {
     if (!fixture) throw new Error('Scope fixture unavailable');
     const home = fixture.homeFor('a');
@@ -237,6 +254,6 @@ describe('admitted inactive daemon launch scope', () => {
     });
     const corrupt = fixture.inputFor('a');
     await expect(fixture.goal.getGoal!({ ...corrupt, metadata: { ...corrupt.metadata, connectedServices: { v: 99 } } }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'inactive_agent_launch_scope_unavailable' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'inactive_agent_launch_scope_invalid_connected_services' });
   });
 });

@@ -23,6 +23,12 @@ export type ResolveInactiveSessionControlLaunchScope = (input: Readonly<{
   signal: AbortSignal;
 }>) => Promise<InactiveSessionControlLaunchScope>;
 
+export class InactiveSessionControlLaunchInputError extends PluginError {
+  constructor(input: 'missing_directory' | 'missing_backend_target' | 'agent_mismatch' | 'invalid_connected_services') {
+    super({ code: `inactive_agent_launch_scope_${input}`, message: `The Session launch binding was refused (${input})` });
+  }
+}
+
 // The daemon installs its existing admitted Session/Account launch composition.
 // Controls outside that owner have no authority to borrow a host-default home.
 let activeResolver: ResolveInactiveSessionControlLaunchScope | null = null;

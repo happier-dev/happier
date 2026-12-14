@@ -10,7 +10,7 @@ import {
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
+import { InactiveSessionControlLaunchInputError, resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -360,8 +360,9 @@ async function resolveNativeInvocation(params: Readonly<{
       });
     } catch (error) {
       signal.throwIfAborted();
-      return { resolution: { kind: 'unavailable', code: isPluginError(error) && error.code === 'agent_cli_not_runnable'
-        ? error.code : 'inactive_agent_launch_scope_unavailable' }, release };
+      const code = error instanceof InactiveSessionControlLaunchInputError || (isPluginError(error) && error.code === 'agent_cli_not_runnable')
+        ? error.code : 'inactive_agent_launch_scope_unavailable';
+      return { resolution: { kind: 'unavailable', code }, release };
     }
     const built = await buildControlContext({
       registry,

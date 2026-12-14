@@ -26,7 +26,8 @@ import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
-import type { ResolveInactiveSessionControlLaunchScope, InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
+import { InactiveSessionControlLaunchInputError, type ResolveInactiveSessionControlLaunchScope,
+  type InactiveSessionControlLaunchScope } from './inactiveSessionControlLaunchScope';
 import { createAgentIsolationOperationContext, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { projectMemberNativeOperationSnapshot } from '../agentIsolation/agentIsolationLaunchPolicy';
 import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
@@ -69,15 +70,21 @@ export async function prepareInactiveSessionControlLaunchScope(
   const assertCurrent = async () => { signal.throwIfAborted(); await admission.assertCurrent(); signal.throwIfAborted(); };
   try {
     await assertCurrent();
-    let options = buildInactiveSessionResumeSpawnOptions(adapterParams);
+    if (!adapterParams.cwd) throw new InactiveSessionControlLaunchInputError('missing_directory');
     const backendTarget = resolveBackendTargetFromSessionMetadata(adapterParams.metadata);
-    if (!options || !backendTarget || !adapterParams.cwd
-      || resolveAgentIdFromSessionMetadata(adapterParams.metadata) !== agentId) unavailable();
-    if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
+    if (!backendTarget) throw new InactiveSessionControlLaunchInputError('missing_backend_target');
+    if (resolveAgentIdFromSessionMetadata(adapterParams.metadata) !== agentId) {
+      throw new InactiveSessionControlLaunchInputError('agent_mismatch');
+    }
     // Malformed stored selections must not disappear into snapshot omission.
     // The same strict ingress used by ordinary spawn validates them below.
     if (adapterParams.metadata.connectedServices !== undefined
-      && !ConnectedServiceBindingsV2IngressSchema.safeParse(adapterParams.metadata.connectedServices).success) unavailable();
+      && !ConnectedServiceBindingsV2IngressSchema.safeParse(adapterParams.metadata.connectedServices).success) {
+      throw new InactiveSessionControlLaunchInputError('invalid_connected_services');
+    }
+    let options = buildInactiveSessionResumeSpawnOptions(adapterParams);
+    if (!options) unavailable();
+    if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
     const profiles = options.profileId
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
       : undefined;
@@ -230,7 +237,7 @@ export async function prepareInactiveSessionControlLaunchScope(
   } catch (error) {
     await resources.retire();
     signal.throwIfAborted();
-    if (isPluginError(error) && error.code === 'agent_cli_not_runnable') throw error;
+    if (error instanceof InactiveSessionControlLaunchInputError || (isPluginError(error) && error.code === 'agent_cli_not_runnable')) throw error;
     if (error instanceof LaunchSecretReferenceOverlayError) {
       const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
       throw new PluginError({ code: providerError.code, details: { providerError: normalizeStrictJsonValue(providerError) },
