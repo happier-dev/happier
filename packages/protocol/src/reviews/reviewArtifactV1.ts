@@ -12,7 +12,7 @@ import {
   type ReviewReviewerOutcomeV1,
 } from './reviewPublicationEvidence.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SessionRuntimeIssueSourceV1Schema } from '../sessions/control/runtimeIssueV1.js';
+import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ExternalActionTargetV1Schema } from '../actions/externalActionApi.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
@@ -97,7 +97,10 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
     failureCause: ReviewReviewerOutcomeV1Schema.shape.failureCause,
     details: ReviewReviewerOutcomeV1Schema.shape.details,
     effectAttempted: ReviewReviewerOutcomeV1Schema.shape.effectAttempted,
-    runtimeIssue: z.optional(z.strictObject({ source: SessionRuntimeIssueSourceV1Schema, code: z.string().check(z.minLength(1)) })),
+    // The issue's typed failure reason (its phase and reason only, no provider text), so a reader can say the cause.
+    runtimeIssue: z.optional(z.strictObject({ source: SessionRuntimeIssueSourceV1Schema, code: z.string().check(z.minLength(1)),
+      failureCause: z.optional(z.strictObject({ phase: SessionRuntimeFailureCauseV1Schema.shape.phase,
+        failureReason: SessionRuntimeFailureCauseV1Schema.shape.failureReason })) })),
     reviewOutcome: ReviewReviewerOutcomeV1Schema.shape.reviewOutcome,
     materialization: z.optional(z.enum(['partial', 'failed'])),
   })),
@@ -241,7 +244,9 @@ function settleReviewerOutcome(reviewerId: string, displayName: string | undefin
       ...(receipt.failureCause === undefined ? {} : { failureCause: receipt.failureCause }),
       ...(receipt.details === undefined ? {} : { details: receipt.details }),
       ...(receipt.effectAttempted === undefined ? {} : { effectAttempted: receipt.effectAttempted }),
-      ...(receipt.runtimeIssueV1 ? { runtimeIssue: { source: receipt.runtimeIssueV1.source, code: receipt.runtimeIssueV1.code } } : {}),
+      ...(receipt.runtimeIssueV1 ? { runtimeIssue: { source: receipt.runtimeIssueV1.source, code: receipt.runtimeIssueV1.code,
+        ...(receipt.runtimeIssueV1.failureCause ? { failureCause: { phase: receipt.runtimeIssueV1.failureCause.phase,
+          failureReason: receipt.runtimeIssueV1.failureCause.failureReason } } : {}) } } : {}),
       ...(receipt.reviewOutcome && receipt.reviewOutcome !== 'complete' ? { reviewOutcome: receipt.reviewOutcome } : {}),
       ...(receipt.materialization && receipt.materialization.kind !== 'complete' ? { materialization: receipt.materialization.kind } : {}),
     } } : {}),

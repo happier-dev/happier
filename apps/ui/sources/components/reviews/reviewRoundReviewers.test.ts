@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createReviewRecordPortV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
 import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
@@ -152,4 +153,27 @@ it('keeps a scored partial distinct from a failed reviewer and names the typed p
   const reason = reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_model_not_found', runtimeIssue: { source: 'agent_status_error', code: 'provider_model_not_found' } });
   expect(reason).toBe(t('session.startFailure.modelUnavailable'));
   expect(reviewRoundReviewerStateLabel({ outcome: 'failed', reason })).toBe(reason);
+});
+
+it('says a reviewer stopped on its Agent sign-in, from the typed cause its Run settled with', async () => {
+  // The real record port in memory: the Review settles the reviewer's own failed Run receipt (live Review ea34df55).
+  let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+  const records = createReviewRecordPortV1({
+    read: async () => row,
+    create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: row!.revision.bodyVersion + 1 } };
+      return { ok: true, revision: row.revision };
+    },
+  });
+  const { reviewRound } = await records.start({ reviewId: 'auth-review', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
+  await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 9, runs: [], reviewerOutcomes: [ReviewReviewerOutcomeV1Schema.parse({
+    key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'execution_run_failed', runtimeIssueV1: { v: 1, scope: 'primary_session',
+      status: 'failed', code: 'claude_authentication_failed', source: 'auth_error', occurredAt: 5,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'authentication_failed' } },
+  })] });
+  const settled = (await records.read('auth-review'))!.rounds[0]!;
+  const { t } = await import('@/text');
+  expect(projectReviewRoundReviewers(settled, undefined)[0]?.reason).toBe(t('errors.authenticationFailed'));
 });

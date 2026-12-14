@@ -76,7 +76,8 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
     if (message) return message;
   }
   const issue = reason.runtimeIssue ? SessionRuntimeIssueV1Schema.safeParse({ v: 1, scope: 'primary_session', status: 'failed',
-    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code }).data : undefined;
+    occurredAt: 0, source: reason.runtimeIssue.source, code: reason.runtimeIssue.code,
+    ...(reason.runtimeIssue.failureCause ? { failureCause: reason.runtimeIssue.failureCause } : {}) }).data : undefined;
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;
