@@ -23,7 +23,7 @@ test('active release selections share one channel tree and exact source evidence
   for (const environment of ['production', 'dev']) {
     const inputs = { environment };
     const channels = '["' + environment + '"]';
-    const needs = { schedule_admission: { outputs: { channels: '' } }, release_preflight: { outputs: { channels } } };
+    const needs = { release_preflight: { outputs: { channels } } };
     assert.deepEqual(evaluateCondition(publish.strategy.matrix.channel, inputs, needs), [environment]);
   }
   const sourceSha = 'a'.repeat(40);

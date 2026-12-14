@@ -34,7 +34,7 @@ test('unsigned desktop preparation overlaps source validation while each channel
     const channel = jobs.release_channels;
     assert.ok(channel.needs.includes('source_validation'));
     assert.ok(channel.needs.includes(`prepare_desktop_${environment}`));
-    const channelNeeds = Object.fromEntries(Object.keys(jobs).map(id => [id, { result: ['schedule_admission', 'prepare_release_candidate', 'plan_dev', 'verify_source_ci', 'prepare_ui_mobile'].includes(id) || id.endsWith('_dev') ? 'skipped' : 'success' }]));
+    const channelNeeds = Object.fromEntries(Object.keys(jobs).map(id => [id, { result: ['prepare_release_candidate', 'plan_dev', 'verify_source_ci', 'prepare_ui_mobile'].includes(id) || id.endsWith('_dev') ? 'skipped' : 'success' }]));
     assert.equal(evaluate(channel.with.shared_desktop_prepared, inputs, channelNeeds, {}, {}, {}, { channel: environment }), true);
     const preparationAdmitted = needs => evaluate(channel.with.shared_preparation_success, inputs, needs, {}, {}, {}, { channel: environment });
     assert.equal(evaluate(channel.if, inputs, channelNeeds), true);

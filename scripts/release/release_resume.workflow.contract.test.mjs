@@ -163,7 +163,7 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   const channel = workflow('release-channel.yml');
   const plan = workflow('release-channel-plan.yml').jobs.plan;
   assert.ok(parsed.on.workflow_dispatch.inputs.resume_run_id);
-  const inlineResume = parsed.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  const inlineResume = parsed.jobs.prepare_release_candidate.steps.find(step => step.id === 'resolve');
   assert.equal(inlineResume.uses, './.github/actions/resolve-release-resume');
   assert.equal(inlineResume.with.expected_workflow, '.github/workflows/release.yml');
   assert.equal(inlineResume.with.expected_channel, 'dev');
@@ -174,10 +174,10 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   };
   assert.equal(evaluate(plan.steps.find(step => step.id === 'dev_risk').if, { inputs: { environment: 'dev' }, steps }), false);
   assert.equal(evaluate(plan.outputs.verification_risks_json, { steps }), admittedRisks);
-  assert.ok(needs(parsed.jobs.prepare_release_candidate).includes('schedule_admission'));
-  const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));
+  const identity = parsed.jobs.prepare_release_candidate.steps.find((step) => step.id === 'identity');
   const sourceSha = 'a'.repeat(40);
-  assert.equal(evaluate(checkout.with.ref, { needs: { schedule_admission: { outputs: { source_sha: sourceSha } } } }), sourceSha);
+  assert.equal(evaluate(identity.env.SOURCE, { inputs: {}, steps: { resolve: { outputs: { source_sha: sourceSha } } } }), sourceSha);
+  assert.equal(evaluate(identity.env.SOURCE, { inputs: {}, steps: { resolve: { outputs: {} } } }), 'heads/dev');
   assert.equal(parsed.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
   const statusProjection = channel.jobs.release_status.steps.find(step => step.env?.RELEASE_RUN);
   assert.match(statusProjection.run, /project-release-status\.mjs[\s\S]*--mode standard/);

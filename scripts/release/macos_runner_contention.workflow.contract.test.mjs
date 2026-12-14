@@ -1,4 +1,7 @@
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
@@ -14,13 +17,20 @@ assert.ok(job.steps.some(s=>s.uses?.startsWith('actions/upload-artifact@')&&s.wi
 assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);
 });
 test('scheduled admission yields to a running standard release before candidate work',()=>{
-const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.schedule_admission;
-assert.ok(job.needs.includes('release_priority'));assert.match(job.if,/admitted/);
+const {jobs}=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8'));
+const step=jobs.prepare_release_candidate.steps.find(s=>s.id==='release_need');
+assert.equal(step.env.ADMITTED,'${{ steps.release.outputs.admitted }}');
+// No decision output means no planning, build or publication job starts.
+const output=join(mkdtempSync(join(tmpdir(),'nightly-yield-')),'output');writeFileSync(output,'');
+const result=spawnSync('bash',['-c',step.run],{env:{PATH:process.env.PATH,ADMITTED:'false',EVENT_NAME:'schedule',CI_AVAILABLE:'true',GITHUB_OUTPUT:output},encoding:'utf8'});
+assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(output,'utf8'),'');
+assert.match(jobs.plan_dev.if,/release_needed == 'true'/);
 });
 
 test('scheduled admission ignores itself, yields to standard dispatch, and propagates API failure', async () => {
-  const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.release_priority;
+  const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.prepare_release_candidate;
   const step=job.steps.find(s=>s.id==='release');
+  assert.match(step.if,/github\.event_name == 'schedule'/);
   const execute=new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',step.with.script);
   for(const count of [0,1]) {
     const outputs={};

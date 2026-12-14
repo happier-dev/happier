@@ -25,8 +25,7 @@ test('scheduled dev enters release.yml and retires the competing nightly executi
   const github = { event_name: 'schedule' }, matrix = { channel: 'dev' };
   const source = 'a'.repeat(40);
   const context = {
-    schedule_admission: { result: 'success', outputs: { channels: entry.jobs.schedule_admission.outputs.channels } },
-    release_preflight: { result: 'skipped', outputs: { channels: '["production"]' } },
+    release_preflight: { result: 'skipped', outputs: {} },
     plan_production: { result: 'skipped', outputs: { plan_json: '{"source_sha":"standard"}' } },
     plan_dev: { result: 'success', outputs: { plan_json: '{"source_sha":"dev"}' } },
     source_validation: { result: 'success', outputs: { source_sha: source } },
@@ -66,6 +65,19 @@ test('scheduled source selection preserves certified ancestors, forward-only pub
   assert.match(entry.jobs.nightly_waiting_for_ci.steps.map(step => step.run ?? '').join('\n'), /exit 1/);
   assert.match(entry.jobs.nightly_noop.if, /release_needed == 'false'/);
   assert.match(scripts, /Automated nightly dev release/);
+});
+
+test('dev admission queues one runner and binds its source without checking it out', async () => {
+  const { jobs } = await workflow('release.yml');
+  const roots = Object.entries(jobs).filter(([, job]) => needs(job).length === 0).map(([id]) => id).sort();
+  assert.deepEqual(roots, ['prepare_release_candidate', 'release_preflight'], 'each entry admits on its own single runner');
+  assert.deepEqual(needs(jobs.plan_dev), ['prepare_release_candidate']);
+  const { steps, outputs } = jobs.prepare_release_candidate;
+  const checkouts = steps.filter(step => step.uses?.startsWith('actions/checkout@'));
+  assert.deepEqual(checkouts.map(step => step.with.ref), ['${{ job.workflow_sha }}'], 'only trusted control bytes are checked out');
+  const actor = steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
+  for (const id of ['resolve', 'identity', 'ci_evidence', 'release_need']) assert.ok(actor < steps.findIndex(step => step.id === id), `${id} follows actor admission`);
+  assert.deepEqual(Object.keys(outputs).sort(), ['ci_run_id', 'decision', 'head_sha', 'release_message', 'release_needed', 'source_sha', 'waiting_for_ci']);
 });
 
 test('scheduled source decisions distinguish absent CI, certified ancestors, waiting heads and unchanged releases', async (t) => {
@@ -305,7 +317,7 @@ test('manual dev and resume enter the dev plan without standard admission or pro
     const inputs = { channel: 'dev', resume_run_id };
     const github = { event_name: 'workflow_dispatch' };
     assert.equal(evaluate(entry.jobs.release_preflight.if, inputs, {}, github), false);
-    assert.equal(evaluate(entry.jobs.release_priority.if, inputs, {}, github), true);
+    assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, inputs, {}, github), true);
     const context = { prepare_release_candidate: { result: 'success', outputs: { release_needed: 'true', source_sha: 'a'.repeat(40) } },
       plan_dev: { result: 'success', outputs: { plan_json: '{}' } }, release_preflight: { result: 'skipped', outputs: {} } };
     assert.equal(evaluate(entry.jobs.source_validation.if, inputs, context, github), true);
@@ -341,7 +353,7 @@ test('manual dev schema defaults pass the real hosted policy step and preserve r
   const entry = await workflow('release.yml');
   const inputs = Object.fromEntries(Object.entries(entry.on.workflow_dispatch.inputs).map(([key, spec]) => [key, spec.default ?? '']));
   inputs.channel = 'dev'; inputs.resume_run_id = '123';
-  const step = entry.jobs.schedule_admission.steps.find(step => step.name === 'Validate release entry policy');
+  const step = entry.jobs.prepare_release_candidate.steps.find(step => step.name === 'Validate release entry policy');
   execFileSync('bash', ['-c', step.run], { cwd: repoRoot, env: { ...process.env, REQUEST_JSON: JSON.stringify(inputs) } });
   const planner = (await workflow('release-channel-plan.yml')).jobs.plan;
   const compose = planner.steps.find(step => step.id === 'request');
@@ -362,7 +374,7 @@ test('manual dev schema defaults pass the real hosted policy step and preserve r
 
 test('manual dev retains trusted dev control and rejects an actor without release authority', async (t) => {
   const entry = await workflow('release.yml');
-  const admission = entry.jobs.schedule_admission;
+  const admission = entry.jobs.prepare_release_candidate;
   const control = admission.steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
   const env = { ...process.env, CALLER_REPOSITORY: 'happier-dev/happier', WORKFLOW_REPOSITORY: 'happier-dev/happier' };
   for (const ref of ['main', 'preview', 'untrusted']) {
