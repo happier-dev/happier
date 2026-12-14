@@ -1075,6 +1075,52 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: native('actual-provider-model') }), 'runtime_readback');
     await harness.coordinator.dispose();
   });
+  it.each([
+    { observedModel: 'configured', revokeDuringPublication: false, applied: true,
+      events: ['validate:configured', 'publish:configured', 'validate:configured'] },
+    { observedModel: 'reported', revokeDuringPublication: false, applied: true,
+      events: ['validate:configured', 'validate:reported', 'publish:reported', 'validate:configured', 'validate:reported'] },
+    { observedModel: 'configured', revokeDuringPublication: true, applied: false,
+      events: ['validate:configured', 'publish:configured', 'validate:configured'] },
+  ])('validates each readback target once per phase (observed=$observedModel, revoke=$revokeDuringPublication)', async ({
+    observedModel, revokeDuringPublication, applied, events,
+  }) => {
+    const selectionFor = (modelId: string) => provider('pc_work', modelId);
+    const observedEvents: string[] = [];
+    let authorizationCurrent = true;
+    let observe!: (modelId: string) => void;
+    const authorize = (selection: ProviderBoundModelRef): AuthorizedSessionModelTransitionTarget => ({
+      ...authorized(selection),
+      revalidateBeforeEffect: async () => {
+        observedEvents.push(`validate:${selection.modelId}`);
+        return authorizationCurrent;
+      },
+    });
+    const harness = createHarness({
+      initialTarget: authorize(selectionFor('configured')),
+      initialActiveTargetConfirmed: false,
+      authorize: async selection => authorize(selection),
+      readRuntimeModelId: () => observedModel,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; },
+    });
+    harness.publishActive.mockImplementation(async (target, evidence) => {
+      expect(evidence).toBe('runtime_readback');
+      observedEvents.push(`publish:${target.selection.modelId}`);
+      if (revokeDuringPublication) authorizationCurrent = false;
+    });
+    try {
+      observe(observedModel);
+      await vi.waitFor(async () => expect(await harness.coordinator.runWithStableActiveTarget(async () => undefined))
+        .toMatchObject({ status: 'completed' }));
+      expect(observedEvents).toEqual(events);
+      // Reading the applied target has its own authorization check, separate from readback.
+      expect(await harness.coordinator.readAppliedTarget()).toMatchObject(applied
+        ? { status: 'applied', target: { selection: selectionFor(observedModel) } }
+        : { status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+    } finally {
+      await harness.coordinator.dispose();
+    }
+  });
   it('dispatches accepted next-prompt configuration without verifying Running until actual readback', async () => {
     let runtimeModelId = 'old';
     let observe!: (modelId?: string | null) => void;

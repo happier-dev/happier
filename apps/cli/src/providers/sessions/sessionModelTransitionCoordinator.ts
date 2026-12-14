@@ -1727,10 +1727,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       } catch {
         return;
       }
+      const readbackAuthorizationStillCurrent = async (observedTarget: AuthorizedSessionModelTransitionTarget): Promise<boolean> =>
+        (await targetAuthorizationStillCurrent(configuredTarget)).current
+        && (observedTarget === configuredTarget || (await targetAuthorizationStillCurrent(observedTarget)).current);
       if (!sameSelection(target.selection, { ...configuredTarget.selection, modelId: observedModelId })
         || !runtimeModelIdReadbackCanProveTarget(basis, target)
-        || !(await targetAuthorizationStillCurrent(configuredTarget)).current
-        || !(await targetAuthorizationStillCurrent(target)).current
+        || !(await readbackAuthorizationStillCurrent(target))
         || !observationStillCurrent()) return;
       if (observedAppliedTarget && sameAuthorizedTarget(observedAppliedTarget, target)
         && samePublishedActiveFacts(observedAppliedTarget, target)) target = observedAppliedTarget;
@@ -1741,8 +1743,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         if (!alreadyPublished) await requireCurrentPublisherPermit(async () => {
           if (observationStillCurrent()) await publishActive(target, 'runtime_readback');
         });
-        if (!(await targetAuthorizationStillCurrent(configuredTarget)).current
-          || !(await targetAuthorizationStillCurrent(target)).current
+        if (!(await readbackAuthorizationStillCurrent(target))
           || !observationStillCurrent()) return;
         observedAppliedTarget = target;
         if (observedModelId === configuredTarget.selection.modelId) awaitingRuntimeConfirmation = null;
