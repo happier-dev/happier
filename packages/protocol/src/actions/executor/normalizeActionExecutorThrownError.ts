@@ -11,6 +11,7 @@ import { PromptStackPreparationError } from '../../prompts/library/resolvePrompt
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { AccountScopedContentRootRequiredError } from '../../crypto/accountScopedCipher.js';
+import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 import { ActionCatalogUnavailableError } from '../actionCatalogFailure.js';
 import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readSshCommandFailure, readRemoteEnrollmentCommandFailure, readHomeAuthorityMismatchFailure } from '../../ssh/commandFailure.js';
@@ -106,7 +107,7 @@ function classifyActionExecutorThrownError(
   if (error instanceof AccountRecipientKeyUnavailableError) {
     return withClassifiedCause({ errorCode: error.code, error: error.code, details: { reason: error.reason } });
   }
-  if (error instanceof AccountScopedContentRootRequiredError) {
+  if (error instanceof AccountScopedContentRootRequiredError || error instanceof PairingContentRelinkRequiredError) {
     return withClassifiedCause({ errorCode: error.code, error: error.code });
   }
   const pluginFailure = readPluginActionError(error);

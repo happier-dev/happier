@@ -2,6 +2,7 @@ import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from './resolvePubli
 import { z } from '../zodRuntimePolicy.js';
 import { isRecord } from '../common/records.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actions/actionRefusalDiagnostic.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../crypto/pairingProvisioning.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectActionFailureRecoveryV1, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectInputV1 } from '../projects/openProjectV1.js';
@@ -61,6 +62,10 @@ function dockerSocketAccessRecovery(endpoint?: string) {
 }
 
 const recoveries = {
+    [PAIRING_CONTENT_RELINK_REQUIRED]: recovery(
+        "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
+        'machines', 'Review Machine access',
+    ),
     cloudflare_build_token_missing: recovery('Create a Workers Builds token in Cloudflare, then try again.', 'connectedAccounts', 'Check Cloudflare connection'),
     cloudflare_build_token_choice_required: recovery('Choose a build token in More settings.', 'settings', 'Open settings'),
     cloudflare_build_token_choice_unavailable: recovery('Choose an available build token in More settings.', 'settings', 'Open settings'),

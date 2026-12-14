@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -219,6 +220,64 @@ const resolveOwnerRequesterIdentity = async (context: import('@happier-dev/proto
 };
 
 describe('installed deployment storage and target composition', () => {
+    it('preserves the Account re-link cause through Deploy preparation and receipt investigation', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const machineKey = new Uint8Array(32).fill(23);
+        const encryption = { type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) };
+        const pairedCredentials = { token, encryption: { ...encryption, contentRoot: new Uint8Array(32).fill(19) } };
+        const key = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials: pairedCredentials, mode: 'e2ee' });
+        if (key.mode !== 'e2ee') throw new Error('Expected the receipt to be encrypted');
+        const encode = (value: unknown) => Buffer.from(encryptWithDataKey(value, key.dataKey)).toString('base64');
+        const deployment = { ...receipt.deployment, state: 'failed' as const };
+        const privateTitle = 'private deployment receipt title';
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200,
+                data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+            if (path !== `/v1/artifacts/${deployment.contentArtifactId}`) return { status: 404, data: {} };
+            return { status: 200, data: { id: deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
+                header: encode({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: privateTitle }),
+                body: encode({ body: JSON.stringify(receipt.content) }), headerVersion: deployment.contentHeaderVersion,
+                bodyVersion: deployment.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 1 } };
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async request => {
+            expect(request.method).toBe('GET');
+            const path = new URL(request.url!).pathname;
+            if (path.endsWith(`/receipts/${deployment.id}`)) return { status: 200, data: { ok: true, deployment } };
+            if (path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
+            return { status: 200, data: { ok: true, environment: detail.environment,
+                targetLinks: detail.targetLinks.map(row => row.targetLink), secretScope: detail.secretScope } };
+        });
+        const acquire = vi.fn(async () => { throw new Error('Missing content custody cannot acquire native deployment runtime'); });
+        const make = (credentials: StoredCredentials) => createDaemonDeploymentActionDeps({ credentials, serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a', resolveRequesterIdentity: resolveOwnerRequesterIdentity,
+            runtime: { acquire } });
+        const read = (deps: ReturnType<typeof make>) => deps.deploymentAction('deployments.receipts.get',
+            { serverId: 'home', environmentId: deployment.environmentId, deploymentId: deployment.id, projection: 'investigation' }, {});
+        await expect(read(make(pairedCredentials))).resolves.toMatchObject({ ok: true, investigation: expect.any(Object) });
+
+        const deps = make({ token, encryption });
+        const link = detail.targetLinks[0]!.targetLink;
+        const results = [await read(deps), await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', context: ownerContext,
+            input: { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+                targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'receipt-content-relink',
+                contentArtifactId: deployment.contentArtifactId, contentHeaderVersion: deployment.contentHeaderVersion,
+                contentBodyVersion: deployment.contentBodyVersion } })];
+        const required = new PairingContentRelinkRequiredError();
+        for (const result of results) {
+            expect(result).toMatchObject({ ok: false, errorCode: required.code, error: required.code,
+                failureCause: { phase: 'deployment.failure', errorCode: required.code },
+                details: { remedy: "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now." } });
+            expect(JSON.stringify(result)).not.toContain(privateTitle);
+            expect(JSON.stringify(result)).not.toContain(key.dataEncryptionKey);
+        }
+        expect(acquire).not.toHaveBeenCalled();
+    });
+
     it.each(['plain', 'git'] as const)('reviews files from the selected Machine folder before creating an Environment (%s)', async kind => {
         const rootPath = await mkdtemp(join(tmpdir(), 'folder-create-review-'));
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
