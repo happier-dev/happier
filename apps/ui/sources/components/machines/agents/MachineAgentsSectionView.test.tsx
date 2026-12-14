@@ -82,7 +82,7 @@ describe('machine agent inventory recovery', () => {
 
     it('says once that the machine is offline: its agent rows keep only what they last reported', async () => {
         const { t } = await import('@/text');
-        const offline = ['signedIn', 'signedOut'].map((status, index) => projectMachineAgent({
+        const offline = ['signedIn', 'signedOut', 'unknown'].map((status, index) => projectMachineAgent({
             agentId: `agent-${index}`, title: `Agent ${index}`, checking: false, stale: true, staleReason: 'offline',
             connectedServices: [], job: null,
             facts: MachineAgentInventoryItemSchema.parse({ agentId: `agent-${index}`, title: `Agent ${index}`,
@@ -100,6 +100,9 @@ describe('machine agent inventory recovery', () => {
         expect(text).not.toContain(t('machineAgents.offlineSignedOut'));
         expect(text).toContain(t('machineAgents.lastSeenSignedIn'));
         expect(text).toContain(t('machineAgents.lastSeenSignedOut'));
+        // Installed, its sign-in never read (Grok, Kilo): its one known fact stands on the line, never an empty one (D6-8).
+        expect(screen.findByTestId(`machine-agents.${buildMachineAgentInventoryKey(offline[2]!)}.status`)).not.toBeNull();
+        expect(text).toContain(t('machineAgents.signInUnknown'));
     });
 
     it('hosts the section under a page that already says Agents without repeating the title', async () => {
@@ -181,7 +184,7 @@ describe('machine agent inventory recovery', () => {
 
     it('lets installed rows that are being checked say so themselves: no second loader in the section head (R3-17, D5-8)', async () => {
         const checking = definitions.map(agent => ({ ...agent, installed: true, state: 'checking' as const }));
-        const render = (agents: typeof checking) => renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView
+        const render = (agents: typeof definitions) => renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView
             testID="machine-agents" agents={agents} status="loading" lastCheckedAt={1} machineName="Workstation"
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
             expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
