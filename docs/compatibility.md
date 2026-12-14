@@ -12536,6 +12536,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a V1 Happier app catalog entry can carry `unlisted: true`
+beside `itemId` and `app`. The catalog list omits the entry. Exact reads use
+the same descriptor content digest and installed source reference. Older
+strict development readers need a matching catalog build for entries that
+use the field. Omission retains ordinary list behavior. Stored template
+pins and Registry Action request and response shapes stay the same.
+
 In unreleased 0.3, the Local History sessions-list Action can return an
 optional `unavailableSources` array alongside sessions from available Agent
 sources. A closed row carries the Machine source key, its display label, the

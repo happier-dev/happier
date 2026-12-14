@@ -14,7 +14,11 @@ import type { RegistryPackagedSourceDescriptorV1 } from '../registrySourcesV1.js
 export const HappierAppCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1), apps: z.array(z.unknown()),
 }));
-const EntryV1Schema = lazyZodSchema(() => z.strictObject({ itemId: z.string().check(z.minLength(1)), app: z.unknown() }));
+const EntryV1Schema = lazyZodSchema(() => z.strictObject({
+  itemId: z.string().check(z.minLength(1)),
+  app: z.unknown(),
+  unlisted: z.optional(z.literal(true)),
+}));
 export type HappierAppCatalogV1 = z.infer<typeof HappierAppCatalogV1Schema>;
 type AppReadInputV1 = Readonly<{
   sourceId: string; fetchedAt: number; version?: string; ref?: RegistryContentRefV1;
@@ -63,7 +67,7 @@ export function listHappierAppCatalogV1(input: Readonly<{
   const counts = new Map<string, number>();
   for (const entry of selected) counts.set(entry.itemId, (counts.get(entry.itemId) ?? 0) + 1);
   const query = input.query?.trim().toLocaleLowerCase();
-  const items = selected.map(entry => {
+  const items = selected.filter(entry => !('unlisted' in entry && entry.unlisted)).map(entry => {
     const diagnostics = counts.get(entry.itemId)! > 1
       ? [...entry.diagnostics, { field: 'itemId', reason: 'duplicate_item' }] : entry.diagnostics;
     return { ...summary(input.sourceId, entry), ...(diagnostics.length

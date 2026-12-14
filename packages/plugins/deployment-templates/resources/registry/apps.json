@@ -3,6 +3,7 @@
   "apps": [
     {
       "itemId": "telemetry-collector",
+      "unlisted": true,
       "app": {
         "schemaVersion": 1,
         "title": "Telemetry collector",

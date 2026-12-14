@@ -10,14 +10,31 @@ import { createPluginRegistrySourceDescriptorV1, createRegistryHostV1 } from '@h
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 
 describe('bundled data-service registry source', () => {
-  it('excludes duplicate bundled app descriptors (uptime-kuma, coder) from the packaged data-service catalog (P45-R42)', async () => {
-    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
-      apps: { itemId: string; app: unknown }[];
-    };
-    const itemIds = catalog.apps.map(entry => entry.itemId);
-    expect(itemIds).not.toContain('uptime-kuma');
-    expect(itemIds).not.toContain('coder');
-    expect(itemIds).toEqual(expect.arrayContaining(['postgresql', 'mysql', 'mariadb', 'redis', 'mongodb', 'pgweb', 'adminer']));
+  it('lists only data services and consoles while keeping the enrollment template readable by exact selection (P45-R42)', async () => {
+    const definition = PLUGIN_MANIFEST.contributes?.registrySources?.find(source => source.id === 'data-services');
+    if (!definition) throw new Error('Missing installed data-services declaration');
+    const source = createPluginRegistrySourceDescriptorV1({
+      pluginId: PLUGIN_MANIFEST.id, pluginVersion: PLUGIN_MANIFEST.version, occurrenceId: 'bundled-data-services',
+      definition, suppliers: [],
+    });
+    const unexpectedHttp = async (): Promise<never> => { throw new Error('Unexpected HTTP for a packaged catalog'); };
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+      http: { getJson: unexpectedHttp, getText: unexpectedHttp, getBytes: unexpectedHttp },
+      packageContent: { read: async descriptor => ({
+        text: await readFile(new URL(`../${descriptor.packageContent.path}`, import.meta.url), 'utf8'), fetchedAt: 1,
+      }) },
+    });
+    const list = { op: 'list', sourceId: source.id, kind: 'app' } as const;
+    const response = await host.fetchRequest(list);
+    if (response.op !== 'list' || response.page.status.state !== 'ok') throw new Error('Packaged catalog did not list');
+    expect(response.page.items.map(item => item.itemId).sort())
+      .toEqual(['adminer', 'mariadb', 'mongodb', 'mysql', 'pgweb', 'postgresql', 'redis']);
+    await expect(host.fetchRequest({ ...list, query: 'telemetry collector' }))
+      .resolves.toMatchObject({ op: 'list', page: { status: { state: 'ok' }, items: [] } });
+    await expect(host.fetchRequest({ op: 'read', sourceId: source.id, kind: 'app', itemId: 'telemetry-collector' }))
+      .resolves.toMatchObject({ op: 'read', item: { payload: { kind: 'app', state: 'ready',
+        app: { compose: { primaryService: 'collector' } }, ref: { kind: 'packageContent', path: 'resources/registry/apps.json' },
+      } } });
   });
 
   it.each(['mysql', 'mariadb'])('declares the scoped %s backup database', async itemId => {

@@ -1282,8 +1282,11 @@ registrySources: {
 },
 ```
 
-The file contains `{schemaVersion: 1, apps: [{itemId, app}]}`; `app` is the
-strict normalized deployment template descriptor. See the maintained
+The file contains `{schemaVersion: 1, apps: [{itemId, app}]}`. The `app` field
+is the strict normalized deployment template descriptor. An entry can set
+`unlisted: true` alongside `itemId` to omit it from browsing and search while
+keeping exact reads available to a workflow that already knows its ID.
+See the maintained
 `appRegistrySourceAuthoring` example in the public SDK conformance companion.
 The path must stay within the package. This arm has no URL, token, Git ref,
 or resolver callback. The host reads through the installed supplier, binds
