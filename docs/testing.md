@@ -2215,11 +2215,13 @@ Named Vitest files must execute at least one test each, and RED must include a
 failed test. An unsuccessful preparation or collection fails the run.
 
 The controller sends Git objects to an eligible Linux worker. It builds patched
-trees in a private index from the named base. The worker checks out the selected
-trees, verifies the component's dependency resolution, generates the selected
-Protocol policies and prepares CLI native helpers before asking for a test slot.
-Output includes the worker, tree IDs and timings for transfer, checkout,
-admission wait and tests. The worker's scratch owner reclaims the checkouts.
+trees in a private index from the named base. The worker checks the named files
+and verifies the frozen lockfile from Git before asking for a test slot. Once
+admitted, it checks out one phase, mounts the dependencies, generates Protocol
+policies and prepares native helpers as needed. It removes that checkout before
+requesting a slot for the next phase. Output includes the worker, tree IDs and
+timings for transfer, admission wait, checkout and tests. The worker's scratch
+owner also reclaims the checkout if the run is killed.
 
 ## TypeScript toolchain
 

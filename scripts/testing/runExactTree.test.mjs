@@ -16,8 +16,9 @@ function fixture(t, { component = 'component', setupSource } = {}) {
   git('init', '-q');
   mkdirSync(join(repo, component), { recursive: true });
   writeFileSync(join(repo, 'package.json'), '{"private":true}');
-  writeFileSync(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
-  writeFileSync(join(repo, 'pnpm-lock.yaml'), '# exact tree fixture\n');
+  writeFileSync(join(repo, 'pnpm-workspace.yaml'), `packages:\n  - '${component}'\n`);
+  writeFileSync(join(repo, 'pnpm-lock.yaml'),
+    `lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n  ${component}: {}\n`);
   const source = join(repo, component, 'value');
   const bytes = Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]);
   writeFileSync(source, 'old\n');
@@ -81,7 +82,7 @@ test('rejects a patch that cannot apply exactly and a component outside the tree
   assert.equal(git('write-tree'), inheritedIndex);
 });
 
-async function workerFixture(t, { component = 'component', setupSource, workspaceLinks } = {}) {
+async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [] } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...command]);
@@ -110,7 +111,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   const start = (testCommand, signal, onData = () => {}) => runGitTypecheckWorker({
     ssh: { alias: 'linux-fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), hostMemoryFloorKiB: 0 },
     remoteRepo: relative(homedir(), remote), controllerTree: toolingTree, entry: 'scripts/testing/runExactTree.mjs',
-    args: ['--worker', `--ref=${ref}`], cwd: toolingRoot, env, request: { ...request, command: testCommand },
+    args: ['--worker', `--ref=${ref}`], cwd: toolingRoot, env, request: { ...request, command: testCommand, tests },
     streamOutput: true, signal,
     // Substitute the SSH connection. The real worker shell, Git checkout,
     // dependency view, admission launcher, and scratch owner still run.
@@ -153,7 +154,16 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   let output = '';
   const result = await start([process.execPath, '-e', `
     const fs = require('node:fs');
+    const path = require('node:path');
+    const assert = require('node:assert/strict');
     const bytes = fs.readFileSync('value');
+    const otherPhase = bytes.toString() === 'red\\n' ? 'GREEN' : 'RED';
+    if (fs.existsSync(path.join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, otherPhase))) {
+      throw Object.assign(new Error('Other phase was materialized'), { code: 'OTHER_PHASE_EXISTS' });
+    }
+    const loader = path.join(path.dirname(process.env.HAPPIER_GIT_WORKER_REQUEST),
+      'apps/stack/scripts/utils/cli/cliDistBuildManifestLoader.mjs');
+    import(loader).then(() => console.log('COLD_INSTALL_TOOLING_READY'), error => { console.error(error); process.exitCode = 2; });
     const policy = fs.readFileSync('../../../packages/protocol/src/features/embeddedFeaturePolicies.generated.ts', 'utf8');
     console.log('PREP=' + fs.readFileSync('../natives-prepared', 'utf8'));
     console.log('POLICY=' + policy.match(/(?:red|green)-policy/)[0]);
@@ -163,7 +173,10 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   `], undefined, data => { output += data; });
   assert.equal(result.status, 0, output);
   assert.match(output, /PREP=fixture native owner ran\nPOLICY=red-policy\nBYTES=7265640a[\s\S]*PREP=fixture native owner ran\nPOLICY=green-policy\nBYTES=00ff100d0a/u);
-  assert.ok(output.indexOf(`GREEN tree=${request.green} checkout=`) < output.indexOf('RED wait='), output);
+  assert.equal(output.match(/^COLD_INSTALL_TOOLING_READY$/gmu)?.length, 2, output);
+  for (const [phase, tree] of [['RED', request.red], ['GREEN', request.green]]) {
+    assert.match(output, new RegExp(`\\[exact-tree\\] ${phase} wait=[^\\n]*\\n[\\s\\S]*?\\[exact-tree\\] ${phase} tree=${tree} checkout=`, 'u'));
+  }
   const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
   assert.ok(scratch, output);
   assert.equal(existsSync(scratch), false);
@@ -210,7 +223,7 @@ workerTest('generates Server provider outputs from each mounted judgment tree', 
     process.exitCode = bytes.toString() === 'red\\n' ? 1 : 0;
   `], undefined, data => { output += data; });
   assert.equal(result.status, 0, output);
-  assert.match(output, /^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] RED wait=[\s\S]*^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] GREEN wait=/mu);
+  assert.match(output, /^\[exact-tree\] RED wait=[\s\S]*^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] GREEN wait=[\s\S]*^SERVER_PROVIDER_READY$/mu);
 });
 
 workerTest('losing the controller lifetime stream stops the worker and retires its scratch', async t => {
@@ -232,16 +245,65 @@ workerTest('losing the controller lifetime stream stops the worker and retires i
   assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
 });
 
-test('does not count a test collection failure as RED', t => {
-  const { repo } = fixture(t);
-  const entry = new URL('./runExactTree.mjs', import.meta.url).pathname;
-  const report = join(repo, 'results.json');
-  assert.throws(() => execFileSync(process.execPath, [
-    entry, '--admitted', 'RED', '1', String(Date.now()), repo, report, '["missing.test.ts"]',
-    process.execPath, '-e', `require('node:fs').writeFileSync(process.argv[1],
-      JSON.stringify({ numFailedTests: 0, testResults: [] })); process.exitCode = 1;`, report,
-  ], { encoding: 'utf8' }), error =>
-    error.status === 1 && /RED did not run the expected tests/u.test(error.stderr));
+workerTest('rejects a missing named test before queuing either checkout', async t => {
+  const { start } = await workerFixture(t, { tests: ['missing.test.ts'] });
+  let output = '';
+  const result = await start([process.execPath, '-e', 'throw new Error("the payload must not run")'],
+    undefined, data => { output += data; });
+  assert.equal(result.status, 1, output);
+  assert.match(output, /Test file component\/missing.test.ts is absent/u);
+  assert.doesNotMatch(output, /wait=|checkout=|the payload must not run/u);
+});
+
+workerTest('rejects manifest and lockfile drift already present in the named base before admission', async t => {
+  const { start } = await workerFixture(t, {
+    setupSource(repo) {
+      writeFileSync(join(repo, 'component/package.json'), JSON.stringify({
+        name: 'exact-component', dependencies: { 'missing-exact-package': '1.0.0' },
+      }));
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', 'throw new Error("the payload must not run")'],
+    undefined, data => { output += data; });
+  assert.equal(result.status, 1, output);
+  assert.match(output, /dependency inputs failed:.*ERR_PNPM_OUTDATED_LOCKFILE/u);
+  assert.doesNotMatch(output, /wait=|checkout=|the payload must not run/u);
+});
+
+workerTest('rejects a selected tree without its pnpm lockfile before admission', async t => {
+  const { start } = await workerFixture(t, {
+    setupSource(repo) {
+      rmSync(join(repo, 'pnpm-lock.yaml'));
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', 'throw new Error("the payload must not run")'],
+    undefined, data => { output += data; });
+  assert.equal(result.status, 1, output);
+  assert.match(output, /dependency inputs failed:.*missing pnpm-lock.yaml/u);
+  assert.doesNotMatch(output, /wait=|checkout=|the payload must not run/u);
+});
+
+workerTest('does not count a test collection failure as RED', async t => {
+  const { start } = await workerFixture(t, {
+    tests: ['probe.test.ts'],
+    setupSource(repo) {
+      writeFileSync(join(repo, 'component/probe.test.ts'), '// synthetic collection result\n');
+      const target = join(repo, 'apps/stack/scripts/utils/dev_targets');
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, 'remote_validation_workspace.mjs'), 'export async function prepareRemoteValidationWorkspace() {}');
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const report = process.argv.find(arg => arg.startsWith('--outputFile.json=')).split('=')[1];
+    require('node:fs').writeFileSync(report, JSON.stringify({ numFailedTests: 0, testResults: [] }));
+    process.exitCode = 1;
+  `, '--'], undefined, data => { output += data; });
+  assert.equal(result.status, 1, output);
+  assert.match(output, /RED did not run the expected tests/u);
+  assert.doesNotMatch(output, /GREEN checkout=|GREEN wait=/u);
 });
 
 workerTest('reports a lost worker and retires only that isolated turn', async t => {

@@ -33,12 +33,12 @@ function untrackedImporters(git, rev) {
   return importers.filter(dir => !tracked.has(packagePath(dir)));
 }
 
-function frozen(repo, rev) {
+function frozen(repo, rev, scratchRoot = tmpdir()) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, maxBuffer: 2 ** 31 });
   const files = git('ls-tree', '-r', '--name-only', '-z', rev).toString().split('\0')
     .filter(path => path && DEPENDENCY_INPUT.test(path) && !`/${path}`.includes('/node_modules/'));
   if (!files.includes('pnpm-lock.yaml')) return { status: 'no-lockfile' };
-  const dir = mkdtempSync(join(tmpdir(), 'happier-commit-lockfile-'));
+  const dir = mkdtempSync(join(scratchRoot, 'happier-commit-lockfile-'));
   try {
     execFileSync('tar', ['-x', '-C', dir], { input: git('archive', '--format=tar', rev, '--', ...files), maxBuffer: 2 ** 31 });
     const run = spawnSync('pnpm', ['install', '--frozen-lockfile', '--lockfile-only', '--ignore-scripts', '--offline'],
@@ -103,10 +103,10 @@ function hasHeaderlessSectionInMultiFilePatch(patch) {
   return plainSections > 0 && gitSections + plainSections > 1;
 }
 
-/** Report newly introduced lockfile drift. A frozen check without a verdict must be retried. */
-export function commitLockfile({ repo, base, tree }) {
-  const changedInputs = changedCommitDependencyInputs({ repo, base, tree });
-  if (!changedInputs.length) {
+/** Report newly introduced lockfile drift, or check the whole tree when no base is supplied. */
+export function commitLockfile({ repo, base, tree, scratchRoot }) {
+  const changedInputs = base ? changedCommitDependencyInputs({ repo, base, tree }) : [];
+  if (base && !changedInputs.length) {
     return { findings: [], note: 'the packet changes no dependency input' };
   }
   const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -120,24 +120,27 @@ export function commitLockfile({ repo, base, tree }) {
   }
   const untracked = untrackedImporters(git, tree);
   if (untracked.length) {
-    const inherited = new Set(untrackedImporters(git, base));
+    const inherited = new Set(base ? untrackedImporters(git, base) : []);
     const findings = untracked.filter(dir => !inherited.has(dir)).map(dir => {
       const label = isPublicRuntimeImportDiagnostic(dir) && /^[\w@./*+ {},$>-]+$/u.test(dir) ? dir : '[redacted import]';
       return `lockfile importer without a tracked package.json: ${label}`;
     });
     if (findings.length) return { findings, note: '' };
   }
-  const candidate = frozen(repo, tree);
+  const candidate = frozen(repo, tree, scratchRoot);
   if (candidate.status === 'ok') return { findings: [], note: 'the candidate passes pnpm’s frozen check' };
   if (candidate.status === 'no-lockfile') {
+    if (!base) return { findings: ['missing pnpm-lock.yaml'], note: '' };
     if (git(['ls-tree', '--name-only', base, '--', 'pnpm-lock.yaml']).trim()) {
       return { findings: ['candidate removed pnpm-lock.yaml'], note: '' };
     }
     return { findings: [], note: 'this checkout uses no pnpm lockfile' };
   }
   if (candidate.status === 'unavailable') throw new Error(`candidate frozen check unavailable: ${candidate.detail}`);
-  const previous = frozen(repo, base);
-  if (previous.status === 'unavailable') throw new Error(`base frozen check unavailable: ${previous.detail}`);
-  if (previous.status === 'drift') return { findings: [], note: `frozen check fails at the base too (pre-existing, not refused): ${candidate.detail}` };
+  if (base) {
+    const previous = frozen(repo, base, scratchRoot);
+    if (previous.status === 'unavailable') throw new Error(`base frozen check unavailable: ${previous.detail}`);
+    if (previous.status === 'drift') return { findings: [], note: `frozen check fails at the base too (pre-existing, not refused): ${candidate.detail}` };
+  }
   return { findings: [`lockfile out of date with the candidate's manifests: ${candidate.detail}`], note: '' };
 }

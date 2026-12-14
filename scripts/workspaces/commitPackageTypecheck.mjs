@@ -2132,6 +2132,8 @@ function filterExecutionWorkers(workers, env) {
 // Copy only the gate and executor tools. The compiler and npm inputs are taken
 // from each judged tree in the existing warm worktree.
 export const GIT_WORKER_TOOL_PATHS = [
+  // The thin runner's cold installer and manifest loader use the source layout.
+  'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
   'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
   'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
   'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',

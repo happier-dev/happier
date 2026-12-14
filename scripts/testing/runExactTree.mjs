@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -19,56 +20,49 @@ const run = async (command, args, options) => {
   return result.status;
 };
 
-async function runAdmittedTest([phase, expected, requestedAt, cwd, report, selected, command, ...args], signal) {
+async function runTest({ phase, expected, cwd, report, tests, command, env, signal }) {
   const started = Date.now();
-  console.log(`[exact-tree] ${phase} wait=${seconds(started - Number(requestedAt))}s`);
-  const status = await run(command, args, { cwd, signal });
+  const status = await run(command[0], command.slice(1), { cwd, env, signal });
   console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s`);
-  if (status !== Number(expected)) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
+  if (status !== expected) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
   if (report) {
     const result = await readFile(report, 'utf8').then(JSON.parse, () => undefined);
     const executed = new Set(result?.testResults
       ?.filter(file => file.assertionResults?.some(test => ['passed', 'failed'].includes(test.status)))
       .map(file => resolve(cwd, file.name)));
-    const untested = JSON.parse(selected).filter(file => !executed.has(resolve(cwd, file)));
+    const untested = tests.filter(file => !executed.has(resolve(cwd, file)));
     if (untested.length || (phase === 'RED' ? !result?.numFailedTests : !result?.numPassedTests)) {
       throw new Error(`${phase} did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
     }
   }
 }
 
-async function runWorker({ ref, repository, scratch, component, preparationComponent, resourceClass, requiredTools, red, green, command, tests }, signal) {
-  if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
-    throw new Error('Exact tree testing requires Linux worker scratch custody');
-  }
+function readWorkerRequest() {
+  return readFile(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8').then(JSON.parse);
+}
+
+async function assertWorkerDisk(scratch) {
   const floor = Number(process.env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
-  if (floor > 0) {
-    const { observeWorkerFilesystem } = await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
-    const { availableBytes } = observeWorkerFilesystem(scratch);
-    if (availableBytes < floor) throw new Error(`Worker scratch has ${availableBytes} bytes free; ${floor} required`);
-  }
-  const { withExactGateWorktree, prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
-  const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
-    .split('\n').map(line => line.split(' ')));
-  const phases = [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
-  for (const phase of phases) {
-    signal.throwIfAborted();
-    const revision = commits.get(phase.tree);
-    if (!revision) throw new Error(`${phase.name} tree ${phase.tree} is absent from the transferred Git ref`);
-    const started = performance.now();
-    await withExactGateWorktree(undefined, state =>
-      prepareExactGateWorktree({ repo: repository, state, ref: revision, tree: phase.tree, entry, signal,
-        scratchCheckout: true }), { executionScratch: join(scratch, phase.name) });
-    console.log(`[exact-tree] ${phase.name} tree=${phase.tree} checkout=${seconds(performance.now() - started)}s`);
-  }
-  for (const { name, tree, expected } of phases) {
-    const source = join(scratch, name);
-    const cwd = join(source, component);
-    for (const file of tests) {
-      if (!await stat(join(cwd, file)).then(info => info.isFile(), () => false)) {
-        throw new Error(`${name} test file ${file} is absent from ${tree}`);
-      }
-    }
+  if (floor <= 0) return;
+  const { observeWorkerFilesystem } = await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
+  const { availableBytes } = observeWorkerFilesystem(scratch);
+  if (availableBytes < floor) throw new Error(`Worker scratch has ${availableBytes} bytes free; ${floor} required`);
+}
+
+async function runAdmittedPhase([name, tree, revision, expected, requestedAt], signal) {
+  const { component, preparationComponent, requiredTools, command, tests } = await readWorkerRequest();
+  const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
+  const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const source = join(scratch, name);
+  const cwd = join(source, component);
+  const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
+  console.log(`[exact-tree] ${name} wait=${seconds(Date.now() - Number(requestedAt))}s`);
+  await assertWorkerDisk(scratch);
+  const started = performance.now();
+  try {
+    await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, entry, signal,
+      scratchCheckout: true });
+    console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true, signal }, async ({ borrowed, env }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
@@ -83,21 +77,60 @@ async function runWorker({ ref, repository, scratch, component, preparationCompo
       const report = tests.length ? join(scratch, `${name}.json`) : '';
       const argv = report
         ? [...command, '--reporter=default', '--reporter=json', '--outputFile.json=' + report] : command;
-      const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
-        '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
-        `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
-        `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
-        process.execPath, entry, '--admitted', name, String(expected), String(Date.now()), cwd, report, JSON.stringify(tests), ...argv,
-      ], { cwd, env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
-      if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
+      await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command: argv,
+        env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
     });
+  } finally {
+    // Drop this phase's bytes before the next phase can wait for admission.
+    // The existing command scratch owner also covers a killed payload.
+    await rm(source, { recursive: true, force: true });
+  }
+}
+
+async function runWorker({ ref, repository, scratch, component, resourceClass, red, green, command, tests }, signal) {
+  if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
+    throw new Error('Exact tree testing requires Linux worker scratch custody');
+  }
+  await assertWorkerDisk(scratch);
+  const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
+    .split('\n').map(line => line.split(' ')));
+  const phases = [...(red ? [{ name: 'RED', tree: red, expected: 1 }] : []), { name: 'GREEN', tree: green, expected: 0 }];
+  // Judge both sets of inputs from the transferred objects before either phase
+  // queues. The frozen lockfile check materializes only dependency inputs.
+  let checkedDependencyTree;
+  for (const tree of new Set(phases.map(phase => phase.tree))) {
+    signal.throwIfAborted();
+    if (!commits.has(tree)) throw new Error(`Tree ${tree} is absent from the transferred Git ref`);
+    if (tests.length) {
+      const paths = tests.map(file => join(component, file));
+      const rows = git(repository, ['--literal-pathspecs', 'ls-tree', '-r', '-z', tree, '--', ...paths]).split('\0');
+      const files = new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
+      const missing = paths.find(path => !files.has(path));
+      if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
+    }
+    if (!checkedDependencyTree || git(repository, ['diff', '--name-only', '--no-renames', '-z', checkedDependencyTree, tree])
+      .split('\0').some(file => DEPENDENCY_INPUT.test(file))) {
+      const { findings } = commitLockfile({ repo: repository, tree, scratchRoot: scratch });
+      if (findings.length) throw new Error(`Exact tree ${tree} dependency inputs failed: ${findings.join('; ')}`);
+      checkedDependencyTree = tree;
+    }
+  }
+  for (const { name, tree, expected } of phases) {
+    signal.throwIfAborted();
+    const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
+      '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
+      `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
+      `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
+      process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),
+    ], { cwd: toolingRoot, signal });
+    if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
   }
 }
 
 async function main(argv, signal) {
-  if (argv[0] === '--admitted') return await runAdmittedTest(argv.slice(1), signal);
+  if (argv[0] === '--admitted') return await runAdmittedPhase(argv.slice(1), signal);
   if (argv[0] === '--worker') {
-    const request = JSON.parse(await readFile(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+    const request = await readWorkerRequest();
     return await runWorker({ ...request, ref: argv.find(arg => arg.startsWith('--ref='))?.slice(6),
       repository: process.env.HAPPIER_GIT_WORKER_REPOSITORY, scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP }, signal);
   }
