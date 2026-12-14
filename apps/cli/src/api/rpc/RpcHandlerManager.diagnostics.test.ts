@@ -338,12 +338,14 @@ describe('RPC completion diagnostics', () => {
             if (lifetime === 'cancel') socket.trigger('rpc-cancel', { requestId: 'held-admission' });
             if (lifetime === 'disconnect') rpc.onSocketDisconnect();
             await vi.waitFor(() => expect(result).toBeDefined());
-            expect(result).toEqual({ error: lifetime === 'deadline' ? 'RPC request timed out'
-                : lifetime === 'cancel' ? 'RPC request cancelled by caller' : 'RPC target transport disconnected',
+            if (lifetime === 'cancel') expect(result).toMatchObject({ errorCode: 'SOCKET_RPC_ABORTED',
+                failureCause: { errorCode: 'SOCKET_RPC_ABORTED' } });
+            else expect(result).toEqual({ error: lifetime === 'deadline' ? 'RPC request timed out' : 'RPC target transport disconnected',
                 ...(lifetime === 'deadline' ? { errorCode: 'MACHINE_RPC_TIMEOUT' } : {}) });
             expect(dispatched).toBe(false);
             expect(logger).toHaveBeenLastCalledWith('[RPC] Request completed', expect.objectContaining({
                 ...(lifetime === 'deadline' ? { outcomeCode: 'RPC_REQUEST_TIMEOUT' } : {}),
+                ...(lifetime === 'cancel' ? { outcomeCode: 'SOCKET_RPC_ABORTED' } : {}),
                 failedPhase: 'authorize_request', cancelled: true,
                 phaseDurationsMs: expect.objectContaining({ authorize_request: expect.any(Number) }),
             }));

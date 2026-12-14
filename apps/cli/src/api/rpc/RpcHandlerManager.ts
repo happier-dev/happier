@@ -2,7 +2,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } f
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { isPluginError, type PluginErrorContractData } from '@happier-dev/protocol/plugins/errors';
-import { createSocketRpcContinuation, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
+import { createSocketRpcAbortError, createSocketRpcContinuation, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { SocketRpcContinuationReturnV1Schema, SocketRpcRegistrationBatchReceiptV1Schema, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
 import { openWorkspaceSyncTargetOperationContinuation } from './workspaceSyncOperationContinuation';
 import { isExecutionRunStartRpcPurpose, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1570,7 +1570,12 @@ export class RpcHandlerManager {
             const failedPhase = phase;
             nextPhase('response');
             const causeCode = error instanceof Error && error.cause ? readOutcomeCode(error.cause, true) : 'unclassified_error';
-            diagnostic.failure = { failedPhase, cancelled: controller.signal.aborted,
+            // An abort signals the handler. Only an abort rejection settles it as cancellation.
+            const { aborted, reason } = controller.signal;
+            const cancelled = aborted && (error === reason || (error instanceof Error && readRpcErrorCode(error) === undefined
+                && (error.cause === reason || error.name === 'AbortError' || ('code' in error && error.code === 'ERR_CANCELED'))));
+            const settledError = cancelled ? reason : error;
+            diagnostic.failure = { failedPhase, cancelled,
                 ...(['RPC_REQUEST_TIMEOUT', 'ERR_CANCELED', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT']
                     .includes(causeCode) ? { causeCode } : {}),
                 ...diagnostic.failure,
@@ -1581,8 +1586,7 @@ export class RpcHandlerManager {
             if (confidential) {
                 return await respond(request, { error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
             }
-            const rpcErrorCode = readRpcErrorCode(controller.signal.aborted ? controller.signal.reason : error)
-                ?? readRpcErrorCode(error);
+            const rpcErrorCode = readRpcErrorCode(settledError);
             if (rpcContent.mode === 'e2ee' && callId === null) {
                 // Content acquisition can fail before an encrypted request is opened.
                 // Its only valid reply is a typed refusal without private resolver details.
@@ -1599,16 +1603,16 @@ export class RpcHandlerManager {
             );
             const errorResponse = {
                 error: redactBugReportSensitiveText(capabilityDetails ? readOutcomeCode(error, true)
-                    : error instanceof Error ? error.message : 'Unknown error'),
+                    : settledError instanceof Error ? settledError.message : 'Unknown error'),
                 ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
                 ...(error && typeof error === 'object' && 'requestId' in error && typeof error.requestId === 'string'
                     ? { requestId: error.requestId } : {}),
                 ...(error && typeof error === 'object' && 'effectAttempted' in error && typeof error.effectAttempted === 'boolean'
                     ? { effectAttempted: error.effectAttempted } : {}),
                 ...(capabilityDetails || finiteDetails ? { details: capabilityDetails ?? finiteDetails } : {}),
-                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(error, 'rpc.handler'),
+                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(settledError, 'rpc.handler'),
             };
-            const outcomeCode = readOutcomeCode(controller.signal.aborted ? controller.signal.reason : error, true);
+            const outcomeCode = readOutcomeCode(settledError, true);
             const response = await respond(request, pluginError ? {
                 name: 'PluginError', code: pluginError.code, message: errorResponse.error,
                 retryable: pluginError.retryable, failureCause: errorResponse.failureCause,
@@ -1889,7 +1893,7 @@ export class RpcHandlerManager {
     cancelTransportRequest(requestId: string): void {
         this.activeTransportRequestControllersByRequestId
             .get(requestId)
-            ?.abort(new Error('RPC request cancelled by caller'));
+            ?.abort(createSocketRpcAbortError());
     }
 
     /** The admitted native owner can consume one observed transport loss. */

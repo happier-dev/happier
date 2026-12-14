@@ -245,7 +245,7 @@ describe('ApiMachineClient reconnect race handling', () => {
         if (outcome === 'changed key') {
             await expect(settled.promise).resolves.toMatchObject({ code: 'machine_setup_record_not_saved' });
         } else if (outcome === 'caller stop') {
-            await expect(settled.promise).resolves.toMatchObject({ message: 'RPC request cancelled by caller' });
+            await expect(settled.promise).resolves.toMatchObject({ name: 'AbortError', code: 'SOCKET_RPC_ABORTED' });
         } else if (outcome === 'second drop' || outcome === 'failed reconnect') {
             await expect(settled.promise).resolves.toMatchObject({ code: 'RPC_TARGET_TRANSPORT_DISCONNECTED', transportReason: 'transport close' });
         } else {
