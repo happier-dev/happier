@@ -86,6 +86,7 @@ const responsiveState = vi.hoisted(() => ({ deviceType: 'phone' as 'phone' | 'ta
 const windowDimensionsState = vi.hoisted(() => ({ width: 800, height: 600 }));
 const executionRunsFeatureState = vi.hoisted(() => ({ enabled: false }));
 const browserFeatureState = vi.hoisted(() => ({ enabled: false }));
+const localServicesFeatureState = vi.hoisted(() => ({ enabled: false }));
 const backendCatalogEntriesState = vi.hoisted(() => ({
   entries: [] as ResolvedBackendCatalogEntry[],
 }));
@@ -604,7 +605,10 @@ beforeEach(async () => {
     if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
-      features: { browser: { enabled: browserFeatureState.enabled, viewTargets: { enabled: browserFeatureState.enabled } } },
+      features: {
+        browser: { enabled: browserFeatureState.enabled, viewTargets: { enabled: browserFeatureState.enabled } },
+        localServices: { enabled: localServicesFeatureState.enabled },
+      },
     }));
     if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
     if (path.endsWith('/pending')) return Response.json({ pending: [] });
@@ -827,8 +831,9 @@ describe('SessionView header action menu visibility', () => {
     responsiveState.deviceType = 'phone';
     responsiveState.isLandscape = false;
     executionRunsFeatureState.enabled = false;
-    if (browserFeatureState.enabled) {
+    if (browserFeatureState.enabled || localServicesFeatureState.enabled) {
       browserFeatureState.enabled = false;
+      localServicesFeatureState.enabled = false;
       const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
       deleteServerFeaturesSnapshot({ serverId: account.home.id });
     }
@@ -1558,6 +1563,23 @@ describe('SessionView header action menu visibility', () => {
     expect(extraIds).toContain('header.openAttachedSessionTerminal');
     expect(props?.onSelectExtraItem?.('header.openAttachedSessionTerminal')).toBe(true);
     expect(attachedTerminalState.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the empty Programs panel from Session overflow while leaving the header quiet', async () => {
+    localServicesFeatureState.enabled = true;
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    expect(await getServerFeaturesSnapshot({ serverId: account.home.id, force: true })).toMatchObject({
+      status: 'ready', features: { features: { localServices: { enabled: true } } },
+    });
+    sessionMachineControlTargetState.target = { machineId: 'machine-1', basePath: '/repo', confidence: 'reachable' };
+    const screen = await renderSessionView();
+    expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
+    expect(screen.findByTestId('session-running-programs-popover')).toBeNull();
+    const props = headerActionMenuSpy.mock.calls.at(-1)?.[0];
+    expect((props?.extraItems ?? []).map((item: { id: string }) => item.id)).toContain('header.openRunningPrograms');
+    await act(async () => { expect(props.onSelectExtraItem('header.openRunningPrograms')).toBe(true); });
+    expect(screen.findByTestId('session-running-programs-empty')).not.toBeNull();
+    expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
   });
 
   it('keeps an empty Board reachable from overflow without spending a direct header slot', async () => {

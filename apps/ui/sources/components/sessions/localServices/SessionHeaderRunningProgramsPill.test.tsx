@@ -53,9 +53,6 @@ vi.mock('@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSu
 vi.mock('@/components/sessions/model/useMachinePresenceSummary', () => ({
     useMachinePresenceSummary: () => machinePresence,
 }));
-vi.mock('./useLocalServicePublicPreviewFeature', () => ({
-    useLocalServicePresentationFeatures: () => ({ localServicesArm: 'available' }),
-}));
 vi.mock('./useLocalServiceLiveFeeds', () => ({
     useLocalServiceLiveFeeds: (input: { observe?: boolean }) => useLiveFeedsMock(input),
 }));
@@ -101,6 +98,13 @@ vi.mock('@/sync/domains/local/services/serviceRow', async (importOriginal) => {
 
 const { SessionHeaderRunningProgramsPill } = await import('./SessionHeaderRunningProgramsPill');
 
+function ProgramsHeader(props: Omit<React.ComponentProps<typeof SessionHeaderRunningProgramsPill>, 'available' | 'open' | 'onOpenChange' | 'fromOverflow'>) {
+    const [open, setOpen] = React.useState(false);
+    return <SessionHeaderRunningProgramsPill {...props} available open={open}
+        onOpenChange={setOpen} fromOverflow={false} />;
+}
+
+
 describe('SessionHeaderRunningProgramsPill', () => {
     beforeEach(() => {
         sessionSummaryMock.mockReset();
@@ -126,7 +130,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
     it('renders null and mounts zero live feeds when no services are running', async () => {
         sessionSummaryMock.mockReturnValue({ runningCount: 0, ports: [] });
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill
+            <ProgramsHeader
                 sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
@@ -161,7 +165,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         ]);
 
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill
+            <ProgramsHeader
                 sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
@@ -185,7 +189,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
         backgroundPrograms = [{ id: 'worker-occurrence', sessionId: 'sess-1', pid: 4101, command: 'sleep 600', label: 'Worker', status: 'running', workspacePath: '/repo', ports: [] }];
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill
+            <ProgramsHeader
                 sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
@@ -258,7 +262,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         ]);
 
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill
+            <ProgramsHeader
                 sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
@@ -332,7 +336,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         );
 
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill
+            <ProgramsHeader
                 sessionId="sess-1" paneScopeId="session:sess-1"
                 serverId="server-1"
                 machineId="machine-1"
@@ -353,8 +357,10 @@ describe('SessionHeaderRunningProgramsPill', () => {
             kind: 'background_program', id: 'native-detected-1', sessionId: 'sess-1',
         });
 
-        resolveManaged();
-        resolveDetected();
+        await act(async () => {
+            resolveManaged();
+            resolveDetected();
+        });
     });
 
     it('opens the listening program before scheme detection and stops the exact Session program', async () => {
@@ -378,7 +384,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 { port: 9090, inventoryId: 'listener-2', address: '127.0.0.1', addressLabel: ':9090', protocol: 'tcp' }] },
         { id: 'bg:raw', sessionId: 'sess-1', terminalId: 'raw', workspacePath: '/repo', pid: 7722, command: 'node raw.js',
             label: 'Raw worker', status: 'running', ports: [] }];
-        const screen = await renderScreen(<SessionHeaderRunningProgramsPill
+        const screen = await renderScreen(<ProgramsHeader
             sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1"
         />);
 
@@ -424,7 +430,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
             },
         ];
         const screen = await renderScreen(
-            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
         );
 
         // Pill renders for the Session's non-listening background process even with 0 listening services

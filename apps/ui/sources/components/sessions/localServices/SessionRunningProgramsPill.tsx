@@ -52,6 +52,8 @@ export type SessionRunningProgramsPillProps = Readonly<{
     lastSeenAt?: number | null;
     /** When true (e.g. opened from the Session "..." menu), renders the empty-state popover. */
     forceOpenEmpty?: boolean;
+    /** Overflow opens this panel even when the pill has no measurable anchor. */
+    overflowAnchorRef?: React.RefObject<React.ComponentRef<typeof View> | null>;
     /** Optional controlled popover open state. */
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
@@ -693,7 +695,7 @@ export function SessionRunningProgramsPill(
 
             <Popover
                 open={isOpen}
-                anchorRef={anchorRef}
+                anchorRef={props.overflowAnchorRef ?? anchorRef}
                 onRequestClose={() => setOpen(false)}
                 placement="bottom"
                 gap={8}

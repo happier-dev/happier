@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { View } from 'react-native';
 import type { LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -14,7 +15,6 @@ import {
 } from './SessionRunningProgramsPill';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
-import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
 import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import { useServicesOpenInBrowser } from './useServicesOpenInBrowser';
 
@@ -23,6 +23,11 @@ export type SessionHeaderRunningProgramsPillProps = Readonly<{
     paneScopeId: string;
     serverId: string | null;
     machineId: string | null;
+    available: boolean;
+    open: boolean;
+    fromOverflow: boolean;
+    overflowAnchorRef?: React.RefObject<React.ComponentRef<typeof View> | null>;
+    onOpenChange(open: boolean): void;
 }>;
 
 function mapRowStatus(status: ServiceRow['status']): SessionRunningProgramStatus | null {
@@ -83,10 +88,7 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
 export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeaderRunningProgramsPill(
     props: SessionHeaderRunningProgramsPillProps,
 ): React.ReactElement | null {
-    const { sessionId, serverId, machineId } = props;
-    const { localServicesArm } = useLocalServicePresentationFeatures(serverId);
-    const available = localServicesArm === 'available' && Boolean(serverId && machineId);
-    const [open, setOpen] = React.useState(false);
+    const { sessionId, serverId, machineId, available, open } = props;
     const machine = useMachinePresenceSummary(serverId, machineId);
     const reachable = machine.reachability !== 'unreachable';
     const summary = useLocalServiceSessionProgramSummary({
@@ -105,7 +107,9 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
             machineId={machineId}
             machine={machine}
             open={open}
-            onOpenChange={setOpen}
+            fromOverflow={props.fromOverflow}
+            overflowAnchorRef={props.overflowAnchorRef}
+            onOpenChange={props.onOpenChange}
             summary={summary}
         />
     );
@@ -119,6 +123,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         machineId: string;
         machine: MachinePresenceSummary;
         open: boolean;
+        fromOverflow: boolean;
+        overflowAnchorRef?: SessionHeaderRunningProgramsPillProps['overflowAnchorRef'];
         onOpenChange: (open: boolean) => void;
         summary: LocalServiceSessionProgramSummaryV1 | null;
     }>,
@@ -131,6 +137,16 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         sessionId,
         scope: 'workspace',
     });
+    const refreshRequested = React.useRef(false);
+    const refresh = feeds.refresh;
+    React.useEffect(() => {
+        if (!props.fromOverflow) {
+            refreshRequested.current = false;
+        } else if (!refreshRequested.current && refresh) {
+            refreshRequested.current = true;
+            if (machine.reachability !== 'unreachable' && !props.summary?.runningCount) void refresh();
+        }
+    }, [machine.reachability, props.fromOverflow, props.summary?.runningCount, refresh]);
 
     const rows = React.useMemo(() => {
         if (!open) return [];
@@ -251,6 +267,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 open={open}
                 onOpenChange={props.onOpenChange}
                 forceOpenEmpty={open}
+                overflowAnchorRef={props.fromOverflow ? props.overflowAnchorRef : undefined}
                 connectionState={machine.reachability === 'unreachable' ? 'disconnected' : 'connected'}
                 lastSeenAt={machine.lastSeenAt}
                 onOpenPreview={handleOpenPreview}

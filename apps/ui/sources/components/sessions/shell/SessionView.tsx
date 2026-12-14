@@ -22,6 +22,7 @@ import { getRightSidebarBuiltinTab } from "@/components/appShell/rightSidebar/ri
 import { PaneHeaderScrollScope } from "@/components/appShell/panes/paneHeaderScroll";
 import { SessionHeaderSandboxChip } from '@/components/sessions/shell/view/SessionHeaderSandboxChip';
 import { SessionHeaderRunningProgramsPill } from '@/components/sessions/localServices/SessionHeaderRunningProgramsPill';
+import { useLocalServicePresentationFeatures } from '@/components/sessions/localServices/useLocalServicePublicPreviewFeature';
 import { SessionLineageBreadcrumb } from "@/components/sessions/work/SessionLineageBreadcrumb";
 import { PhoneOpenTabsRail } from "@/components/appShell/workspace/PhoneOpenTabsRail";
 import { SessionAllTabsOpenerBridge } from "@/components/sessions/shell/useSessionAllTabsOpener";
@@ -201,7 +202,7 @@ import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountSc
 import { readExternalSessionOperationPresentationFromMetadata } from "../transcript/items/externalSessionOperationMetadata";
 import { resolveSessionWorkspaceDisplayPresentation } from "@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation";
 import { useSessionReachableMachineTarget } from "../model/useSessionMachineReachability";
-import { useSessionMachineControlTarget } from "../model/useSessionMachineTarget";
+import { useSessionMachineControlTarget, useSessionMachineDisplayIdentity } from "../model/useSessionMachineTarget";
 import { resolveSessionAuthSurfaceState, type SessionAuthSurfaceState } from "./sessionAuthSurfaceState";
 import { resolveSessionBlockedSurfaceState, type SessionBlockedSurfaceActionIntent } from "./sessionBlockedSurfaceState";
 import { SessionBlockedSurfaceCard } from "./SessionBlockedSurfaceCard";
@@ -1275,6 +1276,19 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const currentSessionMachineId = statusControlMachineTarget?.machineId
         ?? headerMachineTarget?.machineId
         ?? null;
+    const programsMachineIdentity = useSessionMachineDisplayIdentity(sessionId, currentSessionRouteServerId);
+    const programsMachineId = currentSessionMachineId ?? programsMachineIdentity.machineId;
+    const { localServicesArm } = useLocalServicePresentationFeatures(currentSessionRouteServerId, {
+        enabled: showTopHeader && Boolean(programsMachineId),
+    });
+    const programsAvailable = showTopHeader && Boolean(session && currentSessionRouteServerId && programsMachineId)
+        && localServicesArm === 'available';
+    const programsKey = JSON.stringify([currentSessionRouteServerId, sessionId, programsMachineId]);
+    const programsOverflowAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+    const [programsPanel, setProgramsPanel] = React.useState<Readonly<{ key: string; fromOverflow: boolean }> | null>(null);
+    const programsOpen = programsAvailable && programsPanel?.key === programsKey;
+    const setProgramsOpen = React.useCallback((open: boolean) => setProgramsPanel(open
+        ? { key: programsKey, fromOverflow: false } : null), [programsKey]);
     const sessionRunnerRuntimeStatusRetention = useSessionRunnerRuntimeStatusRetention({
         enabled: Boolean(session),
         active: surfacePresentedSignal,
@@ -1459,6 +1473,10 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const boardDestinationAvailable = useSessionBoardFeatureEnabled(currentSessionRouteServerId);
     const repeatableWorkflow = useWorkflowMakeRepeatable({ sessionId, serverId: currentSessionRouteServerId });
     const handleHeaderExtraItemSelect = React.useCallback((actionId: string) => {
+        if (actionId === 'header.openRunningPrograms' && programsAvailable) {
+            setProgramsPanel({ key: programsKey, fromOverflow: true });
+            return true;
+        }
         if (actionId === 'header.makeRepeatable') {
             repeatableWorkflow.openRepeatable();
             return true;
@@ -1528,6 +1546,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         }
         return false;
     }, [
+        programsAvailable,
+        programsKey,
         repeatableWorkflow.openRepeatable,
         openSessionCollaboration,
         openSessionAccess,
@@ -1544,6 +1564,13 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
 
     const headerMenuExtraItems = React.useMemo(() => {
         const items: DropdownMenuItem[] = [];
+        if (programsAvailable) {
+            items.push({
+                id: 'header.openRunningPrograms',
+                title: t('localServices.runningPrograms.title'),
+                icon: <Icon name="list-bullets" size={16} color={theme.colors.text.secondary} />,
+            });
+        }
         if (repeatableWorkflow.available) {
             items.push({
                 id: 'header.makeRepeatable',
@@ -1575,7 +1602,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             });
         }
         return items.length > 0 ? items : undefined;
-    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, repeatableWorkflow.available, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, workspaceExperienceToggleLabelKey]);
+    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, repeatableWorkflow.available, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, workspaceExperienceToggleLabelKey]);
 
     const headerWorkspaceDisplay = React.useMemo(() => resolveSessionWorkspaceDisplayPresentation({
         serverId: currentSessionRouteServerId,
@@ -1821,7 +1848,12 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 sessionId={sessionId}
                 paneScopeId={paneScopeId}
                 serverId={currentSessionRouteServerId || null}
-                machineId={headerMachineTarget?.machineId ?? null}
+                machineId={programsMachineId}
+                available={programsAvailable}
+                open={programsOpen}
+                fromOverflow={programsOpen && programsPanel?.fromOverflow === true}
+                overflowAnchorRef={programsOverflowAnchorRef}
+                onOpenChange={setProgramsOpen}
             />
             {headerProps.rightElement}
             <PaneMainHideButton color={theme.colors.chrome.header.foreground} />
@@ -1832,7 +1864,11 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId,
         paneScopeId,
         currentSessionRouteServerId,
-        headerMachineTarget?.machineId,
+        programsMachineId,
+        programsAvailable,
+        programsOpen,
+        programsPanel?.fromOverflow,
+        setProgramsOpen,
     ]);
 
     // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
@@ -1841,7 +1877,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const openAllTabsRef = React.useRef<(() => void) | null>(null);
     const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
     const sessionHeader = React.useMemo(() => showTopHeader ? (
-        <View style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
+        <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
             {isTablet ? null : (
                 <SessionAllTabsOpenerBridge sessionId={sessionId} serverId={currentSessionRouteServerId || null} openRef={openAllTabsRef} />
             )}
