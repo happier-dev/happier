@@ -1,3 +1,5 @@
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -241,6 +243,37 @@ describe('signed native setup child admission', () => {
     expect(await invokeAdmittedReviewedChild({ actionId, actionInput: { ...actionInput, machineId: 'other' }, context,
       requesterOwnedReview: false, execute })).toBeNull();
   });
+});
+
+it('leaves a confirmed saved Workflow Start addressed to itself with the ordinary Workflow owner', async () => {
+  const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+  const target = { kind: 'machine' as const, machineId: 'shared-machine' };
+  const runId = '11111111-1111-4111-8111-111111111111';
+  const actionInput = WorkflowRunStartRequestV1Schema.parse({
+    runId,
+    source: { kind: 'saved', definitionId: 'requester-workflow', revision: { headerVersion: 1, bodyVersion: 1 } },
+    executionTarget: { kind: 'detached_run' }, inputs: {},
+  });
+  const authorization = retainVerifiedExternalActionRequester({ isCurrent: async () => true,
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-saved-workflow-start', binding: {
+      actionId, accountId: 'requester', custodianAccountId: 'machine-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      machineId: target.machineId, installationId: 'shared-installation', serverIdentityId: 'home', target,
+      requestId: 'reviewed-start', requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+      workflowRequesterConfirmation: { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, actionInput),
+        requesterDisclosure: { custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' } },
+    } }),
+  });
+  const context: ActionExecutorContext = { externalActionExecutionAuthorization: authorization,
+    externalActionTarget: target, runtimeAccountId: 'requester', defaultSessionMachineId: target.machineId,
+    serverIdentityId: 'home', actionRequestId: 'reviewed-start', surface: 'ui' };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const request = { parent: { actionId, input: actionInput }, actionId, actionInput, context, requesterOwnedReview: true, execute };
+
+  await expect(invokeAdmittedReviewedChild(request)).resolves.toBeNull();
+  await expect(invokeAdmittedReviewedChild({ ...request, actionInput: { ...actionInput,
+    managedCreation: { homeId: 'home', managedId: 'managed', controller: { machineId: 'controller', installationId: 'other' } },
+  } })).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
+  expect(execute).not.toHaveBeenCalled();
 });
 
 describe('sealed preset creation child admission', () => {

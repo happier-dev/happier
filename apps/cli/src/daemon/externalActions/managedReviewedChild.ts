@@ -55,14 +55,17 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   if (parent?.actionId === 'projects.service.relocate') return invokeMoveReviewedChild(input, parent);
   const continuation = binding?.managedContinuation;
   if (parent?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
-    if (!verified || !binding || !continuation?.controller
-      || input.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || binding.actionId !== input.actionId
-      || !readRequesterAccountActionContext(context.externalActionExecutionAuthorization))
+    if (!verified || !binding || input.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || binding.actionId !== input.actionId)
       return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
     const original = WorkflowRunStartRequestV1Schema.safeParse(parent.input);
     const child = WorkflowRunStartRequestV1Schema.safeParse(input.actionInput);
-    if (!original.success || original.data.managedCreation || original.data.managedProjectFiles || !child.success
-      || original.data.runId !== continuation.creationRequestId)
+    if (!original.success || original.data.managedCreation || original.data.managedProjectFiles || !child.success)
+      return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
+    // The requester's own review can carry the unchanged root Start as its
+    // parent. Leave that Start with ordinary Workflow admission.
+    if (!continuation && input.requesterOwnedReview && sameStrictJsonValue(original.data, child.data)) return null;
+    if (!continuation?.controller || original.data.runId !== continuation.creationRequestId
+      || !readRequesterAccountActionContext(context.externalActionExecutionAuthorization))
       return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
     const expected = { ...original.data, managedCreation: { homeId: binding.serverIdentityId,
       managedId: continuation.managedId, controller: continuation.controller },
