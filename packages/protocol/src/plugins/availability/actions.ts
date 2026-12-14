@@ -109,7 +109,7 @@ export const PluginAvailabilityIntentReadActionInputV1Schema = lazyZodSchema(() 
 export type PluginAvailabilityIntentReadActionInputV1 = z.infer<typeof PluginAvailabilityIntentReadActionInputV1Schema>;
 
 export const PluginAvailabilityIntentReadActionOutputV1Schema: typeof PluginAccountAvailabilityIntentReadResponseV1Schema =
-  PluginAccountAvailabilityIntentReadResponseV1Schema;
+  lazyZodSchema(() => PluginAccountAvailabilityIntentReadResponseV1Schema);
 export const PluginAvailabilityIntentReadErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.enum(['plugin_availability_invalid_request', 'plugin_account_not_found']),
 }));
@@ -138,8 +138,8 @@ export const PluginAvailabilityIntentsListActionInputV1Schema = lazyZodSchema(()
 })));
 export type PluginAvailabilityIntentsListActionInputV1 = z.infer<typeof PluginAvailabilityIntentsListActionInputV1Schema>;
 
-export const PluginAvailabilityIntentsListActionOutputV1Schema =
-  PluginAccountAvailabilityIntentsListResponseV1Schema;
+export const PluginAvailabilityIntentsListActionOutputV1Schema: typeof PluginAccountAvailabilityIntentsListResponseV1Schema =
+  lazyZodSchema(() => PluginAccountAvailabilityIntentsListResponseV1Schema);
 export type PluginAvailabilityIntentsListActionOutputV1 = z.infer<typeof PluginAvailabilityIntentsListActionOutputV1Schema>;
 
 /**
@@ -324,7 +324,7 @@ export type PluginAvailabilityReleaseReadActionInputV1 =
 
 export type PluginAvailabilityReleaseReadActionOutputV1 = PluginAccountAvailabilityReleaseReadResponseV1;
 export const PluginAvailabilityReleaseReadActionOutputV1Schema: z.ZodMiniType<PluginAvailabilityReleaseReadActionOutputV1> =
-  PluginAccountAvailabilityReleaseReadResponseV1Schema;
+  lazyZodSchema(() => PluginAccountAvailabilityReleaseReadResponseV1Schema);
 
 export const PluginAvailabilityMaterializationsReportActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
@@ -344,8 +344,8 @@ export const PluginAvailabilityMaterializationsReadActionInputV1Schema = lazyZod
 }));
 export type PluginAvailabilityMaterializationsReadActionInputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionInputV1Schema>;
 
-export const PluginAvailabilityMaterializationsReadActionOutputV1Schema =
-  PluginAccountAvailabilityMaterializationsReadResponseV1Schema;
+export const PluginAvailabilityMaterializationsReadActionOutputV1Schema: typeof PluginAccountAvailabilityMaterializationsReadResponseV1Schema =
+  lazyZodSchema(() => PluginAccountAvailabilityMaterializationsReadResponseV1Schema);
 export type PluginAvailabilityMaterializationsReadActionOutputV1 = z.infer<typeof PluginAvailabilityMaterializationsReadActionOutputV1Schema>;
 
 /**

@@ -8,7 +8,7 @@ const policyTargetVisibleWhen = { op: 'not', predicate: { op: 'or', any: [
   { op: 'truthy', path: 'profileChange' }, { op: 'truthy', path: 'profiles' },
 ] } } as const;
 
-export const ACTION_POLICY_SPECS = Object.freeze([
+export const ACTION_POLICY_SPECS = lazyActionSpecArray(() => Object.freeze([
   ...(ACTION_POLICY_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
     id, title: id === 'actions.policy.get' ? 'Read Action policy' : id === 'actions.policy.reset' ? 'Reset Action policy' : 'Change Action policy',
     description: 'Read or change one exact Action policy preference. Default and reset restore inherited audience policy; unrelated preferences remain intact. Policy changes require human authority. With session {sessionId}, read or change that Session\'s own "allow for this Session" rows (optionally on one Machine or Environment scope); {session} alone lists them. Approval-rule changes always ask inside a Session.',
@@ -35,7 +35,7 @@ export const ACTION_POLICY_SPECS = Object.freeze([
     ] },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   })) satisfies readonly PreNormalizedActionSpec[]),
-] as const);
+] as const));
 
 
 const settingsExecutionPlacementForInput = (id: typeof SETTINGS_DECLARATION_ACTION_IDS_V1[number], input: unknown) => {
