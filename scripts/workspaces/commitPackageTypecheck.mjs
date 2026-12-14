@@ -2328,7 +2328,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths, ...options,
     }),
   };
-  const refSuffix = lane || publicationScope;
+  // Named app replays may compile on the same host concurrently. Keep
+  // their published revisions independent as well as their worktree locks.
+  const refSuffix = lane === 'replay' && publicationScope ? `replay-${publicationScope}` : lane || publicationScope;
   const ref = refSuffix ? `rolling-${refSuffix}` : 'rolling';
   const git = gitAt(repo);
   return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request }) => {
@@ -2348,12 +2350,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
-      // Rolling turns on one host share the slug's worktree, despite their separate refs.
-      // Keep CLI alone on its worktree while preserving the other scopes' overflow.
-      const eligible = [...remaining].filter(worker => {
-        const scopes = activeWorkers?.get(worker);
-        return !scopes || (!rollingCli && !scopes.has('apps/cli'));
-      });
+      // Prefer idle hosts, but another scope on this host uses a different lock.
+      const eligible = [...remaining].filter(worker => !activeWorkers?.get(worker)?.has(rankingScope));
       if (!eligible.length) break;
       const idle = activeWorkers ? eligible.filter(worker => !activeWorkers.has(worker)) : eligible;
       const excluded = [...(connections?.keys() ?? pool)].filter(worker => !eligible.includes(worker));
@@ -2366,7 +2364,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       if (!remaining.delete(worker)) break;
       const ssh = transport ? io.ssh(worker) : connections.get(worker);
       if (!ssh) continue;
-      // Claim the shared worktree before any Git I/O can yield to another scope.
+      // Claim the scope before Git I/O yields to another worker selection.
       const scopes = activeWorkers && (activeWorkers.get(worker) ?? new Set());
       if (scopes) {
         scopes.add(rankingScope);
@@ -3179,6 +3177,15 @@ async function workerChangedTests(argv, entry) {
   }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
 }
 
+export function workerRowsWorktreeState(slugState, lane, scope) {
+  // Keep the existing package worktree warm. App slots are sibling lanes
+  // so the existing worker retention scan can retire their payloads.
+  if ((!lane || lane === 'replay') && isAppScope(scope)) {
+    return join(slugState, `lane-${lane || 'rolling'}-${scope.slice('apps/'.length)}`);
+  }
+  return lane ? join(slugState, `lane-${lane}`) : slugState;
+}
+
 async function workerRows(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
     console.error('[rolling-head-typecheck] --worker-rows runs only on an execution host (hstack-exec --allow-target --target=<worker>)');
@@ -3197,12 +3204,12 @@ async function workerRows(argv, entry) {
     try { setPriority(0, osConstants.priority.PRIORITY_LOW); }
     catch (error) { console.error(`[rolling-head-typecheck] could not lower attribution priority: ${error.message}`); }
   }
-  const state = lane ? join(slugState, `lane-${lane}`) : slugState;
+  const scope = option('scope') || 'packages';
+  const state = workerRowsWorktreeState(slugState, lane, scope);
   const retireOnFinish = lane && lane !== GATE_LANE && lane !== ATTRIBUTION_LANE;
   const request = { trees: option('tree').split(',').filter(Boolean), packages: option('packages').split(',').filter(Boolean),
     sides: option('side').split(','), repo: join(slugState, 'repo.git'), ref: option('ref') || 'rolling',
     gate: lane === GATE_LANE, verifyInstalledLockfile: !lane };
-  const scope = option('scope') || 'packages';
   if (!request.trees.length || !request.packages.length) { console.error('[rolling-head-typecheck] --worker-rows needs --slug, --tree and --packages'); return 2; }
   // A scoped Git runner has a temporary root. Keep the broker's entry identity stable.
   const workerEntry = relative(process.cwd(), entry);

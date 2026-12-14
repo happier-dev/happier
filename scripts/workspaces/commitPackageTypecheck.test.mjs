@@ -1866,7 +1866,7 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
-test('a live rolling UI turn leaves CLI on a different Linux worktree', async t => {
+test('rolling CLI prefers an idle Linux worker and can share UI’s host when needed', async t => {
   const { repo } = await workspace(t);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
@@ -1904,17 +1904,17 @@ test('a live rolling UI turn leaves CLI on a different Linux worktree', async t 
   let cli;
   try {
     await uiStarted.promise;
-    const unavailable = await run('apps/cli');
-    assert.deepEqual(dispatched, [['apps/ui', 'nl1']], 'CLI must not dispatch to the held host');
-    assert.equal(unavailable.failures.get('apps/cli'), 'worker-unavailable');
+    assert.deepEqual((await run('apps/cli')).get('apps/cli'), []);
+    assert.deepEqual(dispatched, [['apps/ui', 'nl1'], ['apps/cli', 'nl1']]);
     ranked = ['mac-host', 'windows2-linux', 'nl1'];
     cli = run('apps/cli');
     const outcome = await Promise.race([cliStarted.promise.then(() => 'running'), cli.then(() => 'finished')]);
     assert.equal(outcome, 'running', 'CLI must select the other Linux worker, even with Darwin ranked first');
     ranked = ['windows2-linux'];
     const packages = await run('packages', 'packages/protocol');
-    assert.equal(packages.failures.get('packages/protocol'), 'worker-unavailable');
-    assert.deepEqual(dispatched, [['apps/ui', 'nl1'], ['apps/cli', 'windows2-linux']]);
+    assert.deepEqual(packages.get('packages/protocol'), []);
+    assert.deepEqual(dispatched, [['apps/ui', 'nl1'], ['apps/cli', 'nl1'], ['apps/cli', 'windows2-linux'],
+      ['packages', 'windows2-linux']]);
   } finally {
     finishUi.resolve();
     finishCli.resolve();
@@ -1922,6 +1922,23 @@ test('a live rolling UI turn leaves CLI on a different Linux worktree', async t 
     if (cli) assert.deepEqual((await cli).get('apps/cli'), []);
   }
   assert.deepEqual((await run('packages', 'packages/protocol')).get('packages/protocol'), []);
+});
+
+test('different compiler scopes keep separate worktree locks for rolling and replay', async t => {
+  const state = await mkdtemp(join(tmpdir(), 'happier-worker-scope-slots-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const { workerRowsWorktreeState } = await import('./commitPackageTypecheck.mjs');
+  for (const lane of ['', 'replay']) {
+    const lock = scope => join(workerRowsWorktreeState(state, lane, scope), 'worktree.lock');
+    await mkdir(dirname(lock('apps/cli')), { recursive: true });
+    await mkdir(dirname(lock('apps/server')), { recursive: true });
+    await withWorkspaceBundleLock(async () => {
+      await assert.rejects(withWorkspaceBundleLock(() => assert.fail('same scope ran concurrently'), {
+        lockPath: lock('apps/cli'), wait: false,
+      }), { code: 'EWORKSPACEBUNDLELOCKBUSY' });
+      await withWorkspaceBundleLock(() => {}, { lockPath: lock('apps/server'), wait: false });
+    }, { lockPath: lock('apps/cli') });
+  }
 });
 
 test('rolling scopes use executor ranking rather than dedicated hosts', async t => {
