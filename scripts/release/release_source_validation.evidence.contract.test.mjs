@@ -258,7 +258,7 @@ test('one publisher phase admission rejects mixed unsigned, prepared, retry and 
     assert.ok(steps.findIndex(step => step.uses?.startsWith('actions/setup-node@')) < guardIndex);
     assert.ok(guardIndex < steps.findIndex(step => step.name === 'Authorize release actor'));
     for (const [id, job] of Object.entries(jobs).filter(([id]) => id.startsWith('promote_existing'))) {
-      assert.equal(evaluate(job.if, { retry_version: '0.2.0', resume_version: '' }, { prepare: { result: 'failure' } }), false, `${file}/${id} cannot publish after rejected preparation`);
+      assert.equal(evaluate(job.if, { retry_version: '0.2.0', resume_version: '' }, { trusted_ref_guard: { result: 'failure' }, prepare: { result: 'failure' }, promote_existing: { result: 'failure', outputs: {} } }), false, `${file}/${id} cannot publish after rejected admission`);
     }
   }
 });

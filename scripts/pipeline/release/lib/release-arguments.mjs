@@ -42,9 +42,13 @@ export function normalizeChannel(raw) {
 /**
  * Admit the same-run unsigned/finalization phase before publisher effects.
  * Existing retry and resume publication modes keep their own product contracts.
- * @param {{ preparationOnly?: boolean, preparedVersion?: string, retryVersion?: string, resumeVersion?: string, authorizedSha?: string }} options
+ * @param {{ preparationOnly?: boolean, preparedVersion?: string, retryVersion?: string, resumeVersion?: string, authorizedSha?: string, channel?: string }} options
  */
-export function validatePublisherPhaseInputs({ preparationOnly = false, preparedVersion = '', retryVersion = '', resumeVersion = '', authorizedSha = '' }) {
+export function validatePublisherPhaseInputs({ preparationOnly = false, preparedVersion = '', retryVersion = '', resumeVersion = '', authorizedSha = '', channel }) {
+  // Publisher concurrency groups key on the raw channel, so an alias would escape them.
+  if (channel !== undefined && !['stable', 'preview', 'dev'].includes(channel)) {
+    throw new Error(`Noncanonical publisher channel: ${channel}`);
+  }
   if ((retryVersion && resumeVersion) || ((preparationOnly || preparedVersion) && (retryVersion || resumeVersion)) || (preparationOnly && preparedVersion)) {
     throw new Error('Unsigned preparation, prepared finalization, retry and resume are mutually exclusive.');
   }
@@ -60,5 +64,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     retryVersion: process.env.RETRY_VERSION,
     resumeVersion: process.env.RESUME_VERSION,
     authorizedSha: process.env.AUTHORIZED_SHA,
+    channel: process.env.CHANNEL ?? '',
   });
 }

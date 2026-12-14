@@ -139,7 +139,7 @@ jobs:
     if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && !(inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
       - trusted_ref_guard
     runs-on: ubuntu-24.04
@@ -153,15 +153,6 @@ jobs:
       embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
       resume_version: ${{ steps.resume.outputs.resume_version }}
     steps:
-      - name: Validate publisher inputs
-        env:
-          CHANNEL: ${{ inputs.channel }}
-        run: |
-          set -euo pipefail
-          case "$CHANNEL" in
-            stable|preview|dev) ;;
-            *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -175,6 +166,7 @@ jobs:
           node-version-file: .node-version
       - name: Validate same-run unsigned phase inputs
         env:
+          CHANNEL: ${{ inputs.channel }}
           PREPARATION_ONLY: ${{ inputs.preparation_only }}
           PREPARED_VERSION: ${{ inputs.prepared_version }}
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
@@ -190,7 +182,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
       - name: Re-verify reusable immutable CLI candidate
         id: resume
-        if: ${{ inputs.resume_version != '' && inputs.retry_version == '' }}
+        if: ${{ inputs.resume_version != '' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -206,19 +198,8 @@ jobs:
             --candidate-product cli \
             --candidate-version "$RESUME_VERSION"
           echo "resume_version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Verify immutable CLI tag matches caller authorization
-        if: ${{ inputs.retry_version != '' && inputs.resume_version == '' }}
-        env:
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/github/resolve-authorized-release-source.mjs \
-            --source-ref "refs/tags/cli-v${RETRY_VERSION}" \
-            --authorized-sha "$AUTHORIZED_SHA" \
-            --remote origin
       - name: Enforce stable publishing gate
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
+        if: ${{ inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
         run: |
           echo "Stable CLI binary publishing is disabled. Re-run with allow_stable=true if intentional." >&2
           exit 1
@@ -233,7 +214,7 @@ jobs:
             --channel "$CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.resume_version == '' }}
       - name: Checkout exact source as inert data
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -242,15 +223,15 @@ jobs:
           path: .candidate-source
           fetch-depth: 1
           persist-credentials: false
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.resume_version == '' }}
       - name: Freeze source SHA
         id: source
         run: |
           set -euo pipefail
           echo "source_sha=$(git -C .candidate-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.resume_version == '' }}
       - name: Enforce caller-authorized source SHA
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.authorized_sha != '') }}
+        if: ${{ inputs.resume_version == '' && (inputs.authorized_sha != '') }}
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
         run: |
@@ -269,7 +250,7 @@ jobs:
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
           '
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.resume_version == '' }}
       - name: Package exact candidate source as inert transport data
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -279,7 +260,7 @@ jobs:
             --format=tar.gz \
             --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
             HEAD
-        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.resume_version == '' }}
       - name: Upload exact candidate source transport
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -287,7 +268,7 @@ jobs:
           path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
           if-no-files-found: error
           retention-days: 2
-        if: ${{ inputs.prepared_version == '' && inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.prepared_version == '' && inputs.resume_version == '' }}
       - name: Allocate immutable version
         id: version
         env:
@@ -312,7 +293,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --run-contracts false \
             --check-installers false
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
+        if: ${{ inputs.resume_version == '' }}
     name: Prepare authorized publisher source and version
 
   build_windows_service_launcher:
@@ -749,9 +730,9 @@ jobs:
 
   promote_existing:
     name: Recover rolling CLI projection
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '') }}
+    if: ${{ !cancelled() && (inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
-      - prepare
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release-shared
@@ -769,6 +750,22 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Validate same-run unsigned phase inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
+      - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
       - name: Enable trusted control Yarn
         uses: ./.github/actions/enable-corepack-yarn
       - name: Install isolated signing dependencies
