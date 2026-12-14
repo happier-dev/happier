@@ -256,6 +256,13 @@ jobs:
             --summary-file "$GITHUB_STEP_SUMMARY"
         working-directory: release-source
         if: ${{ !(inputs.environment == 'dev' || inputs.environment == 'alpha') && (true) }}
+      - name: Require consolidated 0.3 server migrations
+        run: |
+          set -euo pipefail
+          node scripts/release/server-migration-consolidation-admission.mjs \
+            --candidate-ref HEAD \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+        working-directory: release-source
       - name: Compute changed components (current target..release source)
         id: plan
         env:
