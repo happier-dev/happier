@@ -2522,7 +2522,7 @@ describe('SessionsList (native virtualization)', () => {
         await waitForHomeGovernance(() => expect(organizationRequestsFor('pin')).toHaveLength(1));
 
         expect(organizationRequestsFor('pin')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: home.findByServerUrl('https://server-a.example.test')?.token,
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'pin', request: { pinned: true } } }, token: connection!.credentials.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
         await waitForHomeGovernance(() => {
@@ -2939,7 +2939,7 @@ describe('SessionsList (native virtualization)', () => {
         await waitForHomeGovernance(() => expect(organizationRequestsFor('tags')).toHaveLength(1));
 
         expect(organizationRequestsFor('tags')).toEqual([expect.objectContaining({
-            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } }, token: home.findByServerUrl('https://server-a.example.test')?.token,
+            serverId: homeA, serverUrl: 'https://server-a.example.test', input: { sessionIds: ['sess_a'], op: { kind: 'tags', request: { addTagIds: ['fixture-tag-2'], removeTagIds: ['fixture-tag-1'] } } }, token: connection!.credentials.token,
         })]);
         const { storage } = await import('@/sync/domains/state/storageStore');
         expect(storage.getState().sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey('srv_server_a', 'sess_a')]).toEqual({

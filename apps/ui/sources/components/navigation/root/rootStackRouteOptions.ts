@@ -23,7 +23,7 @@ const MAIN_TAB_STACK_SCREEN_OPTIONS = { animation: 'none' } as const;
 const TAB_DESTINATION_ROUTES: ReadonlySet<string> = new Set([
     'index', 'inbox/index', 'friends/index', 'settings', 'home',
     'workflows/index', 'projects/index', 'projects/deployments', 'discussions/index', 'boards/index', 'artifacts/index',
-    'plugins/index', 'machines/index', 'monitoring/index',
+    'reviews/index', 'plugins/index', 'machines/index', 'monitoring/index',
     ...PROJECT_PAGE_ROUTE_NAMES,
 ]);
 

@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
-import { Text } from '@/components/ui/text/Text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
@@ -39,8 +38,9 @@ it('clears the surface-owned announcement when its real move settles without cha
         return <SessionSurfaceEntityFeedback kind="home-section" scope={SCOPE} address={null} testID="surface" />;
     }
     const screen = await renderScreen(<Surface />);
-    const announcement = () => screen.findByTestId('surface-live-region')!.findAllByType(Text)
-        .map(node => node.props.children).join('');
+    // The shared presentation owner renders the status with its own text primitive; read the host text it paints.
+    const announcement = () => screen.findByTestId('surface-live-region')!.findAll(node => typeof node.type === 'string')
+        .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
     let move: Promise<unknown> | undefined;
     try {
         await act(async () => { move = drag!.runtime.perform(drag!.sourceId, drag!.targetId); });
