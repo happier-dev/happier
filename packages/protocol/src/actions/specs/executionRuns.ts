@@ -32,6 +32,7 @@ import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Sch
 import { NativePermissionChoiceAnswerV1Schema } from '../../sessions/permissions/respondRpcParamsV1.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
 
 
@@ -245,6 +246,7 @@ export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictO
   message: z.string().check(z.minLength(1)),
   localInputId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   resultContract: z.optional(ExecutionRunResultContractV1Schema),
+  structuredInput: z.optional(HappierStructuredInputV1Schema),
   resume: z.optional(z.boolean()),
   delivery: z.optional(z.enum(['prompt', 'steer_if_supported', 'interrupt'])),
 }).check(z.superRefine((value, ctx) => {

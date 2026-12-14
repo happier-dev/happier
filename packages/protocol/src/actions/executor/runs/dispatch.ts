@@ -337,6 +337,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             ...(detachedInput.resume === true ? { resume: true } : {}),
             ...(detachedInput.localInputId ? { localInputId: detachedInput.localInputId } : {}),
             ...(detachedInput.resultContract ? { resultContract: detachedInput.resultContract } : {}),
+            ...(detachedInput.structuredInput ? { structuredInput: detachedInput.structuredInput } : {}),
           }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }

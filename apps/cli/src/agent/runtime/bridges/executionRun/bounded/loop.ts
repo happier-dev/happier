@@ -29,6 +29,8 @@ import { logger } from '@/ui/logger';
 import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 
 export async function executeBoundedBackendRun(args: Readonly<{
@@ -120,7 +122,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     async function sendTurnPrompt(
-      turnPrompt: string,
+      input: AgentSessionInput,
       causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1,
       exactInput?: Readonly<{
         localInputId: string;
@@ -137,7 +139,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.sidechainStreamKey = '';
       const result = await backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
-        { text: turnPrompt, ...(outputSchema ? { outputSchema } : {}) },
+        { ...input, ...(outputSchema ? { outputSchema } : {}) },
         causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined
           ? {
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
@@ -182,7 +184,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    async function runTurnWithLiveInterventions(turnPrompt: string): Promise<void> {
+    async function runTurnWithLiveInterventions(input: AgentSessionInput): Promise<void> {
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
       const readTurnCancellation = () => ({
@@ -190,7 +192,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         epoch: backendCtrl.turnCancelEpoch,
       });
       const sendPromptPromise = sendTurnPrompt(
-        turnPrompt,
+        input,
         params.causalPermissionAuthority,
         params.localInputId
           ? {
@@ -257,7 +259,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
           try {
             const result = await backendCtrl.backend.steerInput!(
               backendCtrl.runtimeId!,
-              { text: next.message },
+              {
+                text: next.message,
+                ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
+              },
               next.causalPermissionAuthority || next.effectiveCallerPermissionMode !== undefined
                 ? { ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
                     ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
@@ -305,6 +310,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             : `User update:\n${updateText}`;
         }
         const updatedPrompt = profile.buildPrompt({ ...start, instructions: effectiveInstructions });
+        const structuredInput = next.structuredInput ?? params.structuredInput;
         // ACK as soon as the bounded runtime adopts the replacement turn. Waiting for the backend
         // send promise to settle can incorrectly surface "Run is busy" even though the follow-up
         // prompt has already been accepted into the run state machine.
@@ -312,7 +318,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
         retireLiveIntervention();
         await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
         if (backendCtrl.cancelled) return;
-        const updatedSendPromise = sendTurnPrompt(updatedPrompt, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode);
+        const updatedSendPromise = sendTurnPrompt({
+          text: updatedPrompt,
+          ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
+        }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode);
         void updatedSendPromise.catch((error) => {
           logger.debug('[ExecutionRuns] replacement turn send rejected after external ACK', error);
         });
@@ -353,7 +362,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
       args.onPublicStateUpdated?.(runId);
     }
-    const runPromise = runTurnWithLiveInterventions(prompt);
+    const runPromise = runTurnWithLiveInterventions({
+      text: prompt,
+      ...(params.structuredInput ? { structuredInput: normalizeStrictJsonValue(params.structuredInput) } : {}),
+    });
 
     async function probeTurnLiveness(): Promise<unknown> {
       if (!backendCtrl.runtimeId || typeof backendCtrl.backend.probeTurnLiveness !== 'function') {
@@ -470,7 +482,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.sidechainStreamKey = '';
       backendCtrl.turnInFlight = false;
 
-      await runTurnWithLiveInterventions(repairPrompt);
+      await runTurnWithLiveInterventions({ text: repairPrompt });
 
       const repairedRawText = backendCtrl.buffer.trim();
       completion = profile.onBoundedComplete({

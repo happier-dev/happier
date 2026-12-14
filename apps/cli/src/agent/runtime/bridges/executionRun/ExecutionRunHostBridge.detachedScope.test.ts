@@ -10,9 +10,12 @@ import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOc
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type {
   AgentExecutionRunEvent,
+  AgentExecutionRunConversationEventV1,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentRuntime,
+  AgentSessionExecutionRunRuntimeFactoryV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import {
@@ -28,14 +31,14 @@ import { createWorkflowInteractionCapacityError } from '@/agent/permissions/inte
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
-import { createActionExecutor, StrictJsonValueSchema, waitForExecutionRunTerminal } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, createActionExecutor, StrictJsonValueSchema, waitForExecutionRunTerminal } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { freezeActionCompletionContractV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
-import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
+import { createWorkflowCoordinator, type WorkflowStepExecutor } from '@/daemon/workflows/coordinator';
 import { evaluateWorkflowCondition } from '@/daemon/workflows/input';
 import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createConnectedAccountCredentialRedaction } from '@happier-dev/cli-common/connectedAccounts';
@@ -60,6 +63,7 @@ vi.mock('./createExecutionRunBridgeRuntime', () => ({
 }));
 
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { createTestExecutionRunHostRuntime as createProviderHarness } from './testkit/runtime';
 
 const TEST_BACKEND_ID = `${'task'}.${'backend'}` as never;
 let directory: string;
@@ -75,6 +79,187 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     vi.stubEnv('HAPPIER_HOME_DIR', directory);
     reloadConfiguration();
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReset();
+  });
+
+  it.each(['warm', 'reopened'] as const)('delivers only each Workflow Action input’s attachments on a %s retained Run', async lifecycle => {
+    const { createWorkflowDetachedExecutionRunStepExecutor } = await import('@/daemon/workflows/executionRunStepExecutor');
+    const { createWorkflowProducerBinding } = await import('@/daemon/workflows/workflowScopeBinding');
+    const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
+    const sent: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0][] = [];
+    const opens: Parameters<AgentSessionExecutionRunRuntimeFactoryV1['openConversation']>[0][] = [];
+    let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+    const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
+      async openConversation(request) {
+        opens.push(request);
+        return {
+          watch(listener) {
+            publish = listener;
+            listener({ kind: 'provider-session-id', providerSessionId: 'workflow-native-session' });
+            return { dispose() { publish = undefined; } };
+          },
+          async send(input) {
+            sent.push(input);
+            const { turnId } = input.delivery;
+            publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ turn: sent.length }) });
+            publish?.({ kind: 'turn-complete', turnId });
+            return { status: 'admitted' };
+          },
+          async dispose() {},
+        };
+      },
+    };
+    const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) =>
+      createNativeAgentExecutionRunHostRuntime({
+        runtime: {}, options, executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+        lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
+          localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true },
+      });
+    // The existing fixture substitutes the loaded plugin/provider boundary.
+    // Both Action dispatch and the detached Run receiver use their real owners.
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(createNativeRuntime);
+    const manager = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: directory, sendAcp: async () => {} });
+    const actionExecutor = createActionExecutor(createExecutionRunRpcActionDeps({
+      manager, context: { sessionId: null, cwd: directory }, isExecutionRunsEnabled: () => true,
+      policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) },
+    }));
+    type Step = Parameters<WorkflowStepExecutor>[0];
+    type Detached = Extract<Parameters<Step['onInputAccepted']>[0], { kind: 'detached_run' }>;
+    const conversation: { basis?: Detached } = {};
+    const workspace = { machineId: 'machine-1', directory, checkoutRootPath: directory };
+    const requester = { accountId: 'workflow-owner', serverId: 'test-home', machineId: workspace.machineId, installationId: 'installation-1' };
+    const execution: Step['execution'] = {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'read-only', conversation: { kind: 'shared_run' },
+    };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0,
+      buildActionContext: () => ({
+        surface: 'agent', authority: 'account_automation', callerPermissionMode: 'read_only',
+        requesterWorkAttributionV1: requester,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read_only' },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+          'execution.run.start': ['agent'], 'execution.run.send': ['agent'],
+        } }),
+      }),
+      resolveSharedRunConversation: async () => {
+        const basis = conversation.basis;
+        if (!basis) return null;
+        return { ...workspace, runId: basis.runId, runtimeSelection: basis.runtimeSelection,
+          providerResumeIdentity: basis.providerResumeIdentity };
+      },
+      resolveProducerConversation: async () => null,
+    });
+    const attachment = (id: string) => ({
+      v: 1 as const, instanceId: id, attachment: { pluginId: 'acme.review', localId: 'comment' },
+      key: id, value: { comment: id }, presentation: { label: 'Review', typeLabel: 'Comment' },
+    });
+    const first = attachment('first');
+    const third = attachment('third');
+    const runId = 'workflow-per-input';
+    const producerBinding = createWorkflowProducerBinding({
+      runId, store: createInMemoryWorkflowCoordinatorStore(), frame: { blocks: [], scope: [] },
+    });
+    const runStep = (id: string, text: string, attachments: ReturnType<typeof attachment>[]) => execute({
+      runId, execution, workspace, producerBinding, executionTarget: { kind: 'detached_run' },
+      authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } },
+      step: { kind: 'step', id, document: { text, references: [], attachments }, input: [], result: { kind: 'json', schema: { type: 'object' } } },
+      invocation: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: id, scope: [] }, blockKind: 'step',
+        attempt: '0', logicalInvocationRecordId: id },
+      input: { text, references: [], attachments, values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async admission => {
+        if (admission.kind === 'detached_run') conversation.basis = admission;
+      },
+      onExecutionObservation: async observation => {
+        if (observation.execution.kind === 'detached_run' && observation.execution.providerResumeIdentity) {
+          conversation.basis = observation.execution;
+        }
+      },
+    });
+    try {
+      await expect(runStep('first', 'Start with the first attachment', [first])).resolves.toEqual({ kind: 'completed', result: { turn: 1 }, resultEncoding: 'typed' });
+      await expect(runStep('second', 'Text only', [])).resolves.toEqual({ kind: 'completed', result: { turn: 2 }, resultEncoding: 'typed' });
+      if (lifecycle === 'reopened') {
+        const retainedRunId = conversation.basis!.runId;
+        publish?.({ kind: 'runtime-ended', cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
+        await manager.waitForTerminal(retainedRunId);
+        // The Run is gone while the Workflow's admitted provider witness
+        // survives. Send must get a real not-found before the Workflow resumes it.
+        await expect(manager.deleteForRequest(retainedRunId, requester)).resolves.toEqual({ success: true });
+      }
+      await expect(runStep('third', 'Use the third attachment', [third])).resolves.toEqual({ kind: 'completed', result: { turn: 3 }, resultEncoding: 'typed' });
+      expect(sent.map(({ input }) => input.structuredInput)).toEqual([
+        { v: 1, composerAttachments: [first] }, undefined, { v: 1, composerAttachments: [third] },
+      ]);
+      expect(new Set(sent.flatMap(input => input.inputIds)).size).toBe(3);
+      expect(opens.map(request => request.kind)).toEqual(lifecycle === 'warm' ? ['create'] : ['create', 'resume']);
+    } finally { await manager.dispose(); }
+  });
+
+  it.each([
+    { delivery: 'steer_if_supported', withUpdateAttachment: true },
+    { delivery: 'interrupt', withUpdateAttachment: true },
+    { delivery: 'interrupt', withUpdateAttachment: false },
+  ] as const)('delivers attachments on a busy bounded Run ($delivery, update attachments=$withUpdateAttachment)', async ({ delivery, withUpdateAttachment }) => {
+    const attachment = (id: string) => ({
+      v: 1 as const, instanceId: id, attachment: { pluginId: 'acme.review', localId: 'comment' },
+      key: id, value: { comment: id }, presentation: { label: 'Review', typeLabel: 'Comment' },
+    });
+    const opening = { v: 1 as const, composerAttachments: [attachment('opening')] };
+    const update = { v: 1 as const, composerAttachments: [attachment('update')] };
+    type Input = Parameters<ExecutionRunHostRuntime['deliverInput']>[1];
+    const delivered: Input[] = [];
+    const steered: Input[] = [];
+    const opened = Promise.withResolvers<void>();
+    const firstTerminal = Promise.withResolvers<void>();
+    const provider = createProviderHarness({
+      async deliverInput(_runtimeId, input) {
+        delivered.push(input);
+        if (delivered.length === 1) opened.resolve();
+        else provider.emit({ type: 'model-output', fullText: 'Finished the updated task.' });
+        return { status: 'admitted' };
+      },
+      async steerInput(_runtimeId, input) {
+        steered.push(input);
+        return { status: 'admitted' };
+      },
+      cancel() { firstTerminal.resolve(); },
+      async waitForTurnCompletion() {
+        if (delivered.length === 1) await firstTerminal.promise;
+      },
+    });
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(provider.runtime);
+    const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: directory, sendAcp: async () => {} });
+    try {
+      const started = await manager.start({ sessionId: null, intent: 'agent', modelSelection: null,
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Open the bounded task.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        structuredInput: opening });
+      await opened.promise;
+      expect(await manager.send(started.runId, {
+        message: 'Continue the task with this update.', delivery,
+        ...(withUpdateAttachment ? { structuredInput: update } : {}),
+      })).toMatchObject({ ok: true });
+      if (delivery === 'steer_if_supported') {
+        expect(delivered.map(input => input.structuredInput)).toEqual([opening]);
+        expect(steered).toMatchObject([{ text: 'Continue the task with this update.', structuredInput: update }]);
+        provider.emit({ type: 'model-output', fullText: 'Finished the steered task.' });
+        firstTerminal.resolve();
+      } else {
+        await manager.waitForTerminal(started.runId);
+        expect(steered).toEqual([]);
+        expect(delivered.map(input => input.structuredInput)).toEqual([opening, withUpdateAttachment ? update : opening]);
+        expect(delivered[1]?.text).toContain('Open the bounded task.');
+        expect(delivered[1]?.text).toContain('Continue the task with this update.');
+      }
+      await manager.waitForTerminal(started.runId);
+      expect(manager.get(started.runId)?.status).toBe('succeeded');
+    } finally {
+      firstTerminal.resolve();
+      await manager.dispose();
+    }
   });
 
   it('admits a detached plan at the profile owner and retains its structured result without Session facts', async () => {

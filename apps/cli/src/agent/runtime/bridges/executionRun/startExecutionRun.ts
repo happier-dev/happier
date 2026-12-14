@@ -1728,6 +1728,7 @@ async function startAdmittedExecutionRunInWorkspace(
             message: profile.buildPrompt({ ...start, resultContract: undefined }),
             ...(args.params.localInputId ? { localInputId: args.params.localInputId } : {}),
             ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}),
+            ...(args.params.structuredInput ? { structuredInput: args.params.structuredInput } : {}),
             ...(args.params.causalPermissionAuthority
               ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
               : {}),

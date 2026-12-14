@@ -222,6 +222,10 @@ runtime still publishes exactly one terminal Run event under the contract above.
 See [retained interaction](/development/architecture/runtime/execution-runs#turn-completion-and-run-completion-differ)
 for the host's admission and observation boundary.
 
+`execution.run.send` accepts optional `structuredInput` in the same format as
+`execution.run.start`. It applies to that input only, including after a
+retained Run reopens. Omit it for a text-only input.
+
 Workflow Agent steps pass their frozen text, JSON, or decision result contract
 to that host path. The shared result codec parses raw JSON text once, validates
 already decoded values directly, and reports typed failures with schema paths.

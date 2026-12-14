@@ -1057,7 +1057,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
-    const structuredInput = params.options.start?.structuredInput
+    const initialStructuredInput = params.options.start?.structuredInput
         ?? (!params.executionRunContextV1 && !params.sessionTurnRecoveryOwned
             ? params.options.start?.intentInput : undefined);
 
@@ -1794,7 +1794,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     const input = await resolveInputForDispatch(
                         buildInput(
                             options.initialPrompt,
-                            structuredInput,
+                            initialStructuredInput,
                         ),
                         localId,
                     );
@@ -1831,10 +1831,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             await provisionPromise;
             if (terminal) throw new Error(`Native Agent execution run '${runId}' has already terminated`);
             const localId = meta?.localId ?? params.options.start?.localInputId ?? `${runId}-input`;
-            const carriedInput = admittedInput.structuredInput === undefined
+            // Only deferred creation may use the Start payload. An opened
+            // conversation, including a resume, consumes this input's payload.
+            const carriedInput = openRequest === null && admittedInput.structuredInput === undefined
                 ? { ...admittedInput, ...buildInput(
                     admittedInput.text,
-                    structuredInput,
+                    initialStructuredInput,
                 ) }
                 : admittedInput;
             let input: AgentSessionInput;

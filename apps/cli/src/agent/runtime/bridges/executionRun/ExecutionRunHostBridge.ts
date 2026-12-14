@@ -3615,6 +3615,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         };
         const queuedMessage = {
           message: params.message,
+          ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
           delivery: (normalized === 'prompt' || normalized === 'steer_if_supported' || normalized === 'interrupt')
             ? normalized
             : 'prompt',

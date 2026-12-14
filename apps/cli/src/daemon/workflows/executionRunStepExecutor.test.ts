@@ -8,6 +8,7 @@ import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
@@ -1478,22 +1479,22 @@ describe('workflow detached Execution Run step executor', () => {
       backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const },
       providerSessionId: 'provider-session-1',
     };
-    const actionExecutor = {
-      execute: vi.fn(async (actionId: string, value: unknown) => {
-        const input = requireActionInput(value);
-        if (actionId === 'execution.run.send') {
-          localInputId = String(input.localInputId);
-          return { ok: true as const, result: { ok: true } };
-        }
-        if (actionId === 'execution.run.get') {
-          return { ok: true as const, result: completedRun('run-shared', localInputId, 'second turn') };
-        }
-        throw new Error(`unexpected action ${actionId}`);
-      }),
-    };
+    const sent: ReturnType<typeof ExecutionRunSendRequestSchema.parse>[] = [];
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      // Capture the lower request at the Machine transport. The actual step
+      // producer, strict public Action schema and dispatch stay in the test.
+      detachedExecutionRunSend: async (_sessionId, request) => {
+        sent.push(ExecutionRunSendRequestSchema.parse(request));
+        localInputId = request.localInputId ?? '';
+        return { ok: true };
+      },
+      executionRunGet: async () => completedRun('run-shared', localInputId, 'second turn'),
+    });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor,
-      workDepth: 0, buildActionContext,
+      workDepth: 0, buildActionContext: () => ({ ...buildActionContext(),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) }),
       resolveSharedRunConversation: async () => ({
         runId: 'run-shared',
         machineId: 'machine-1',
@@ -1527,8 +1528,7 @@ describe('workflow detached Execution Run step executor', () => {
     });
 
     await expect(execute(params as never)).resolves.toEqual({ kind: 'completed', result: 'second turn', resultEncoding: 'typed' });
-    expect(actionExecutor.execute).toHaveBeenNthCalledWith(1, 'execution.run.send', {
-      sessionId: null,
+    expect(sent).toEqual([{
       runId: 'run-shared',
       message: 'Implement it',
       delivery: 'prompt',
@@ -1536,7 +1536,7 @@ describe('workflow detached Execution Run step executor', () => {
       localInputId,
       resultContract: { kind: 'json', schema: { type: 'object' } },
       structuredInput: { v: 1, mentions: [reference], composerAttachments: [attachment] },
-    }, expect.anything());
+    }]);
     expect(onInputAccepted).toHaveBeenCalledWith(expect.objectContaining({
       runId: 'run-shared',
       providerResumeIdentity,

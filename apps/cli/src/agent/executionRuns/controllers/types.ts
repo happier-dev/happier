@@ -36,6 +36,7 @@ export type ExecutionRunSendDelivery = 'prompt' | 'steer_if_supported' | 'interr
 
 export type ExecutionRunLiveIntervention = Readonly<{
   message: string;
+  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
   delivery: ExecutionRunSendDelivery;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;

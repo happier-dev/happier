@@ -13,6 +13,7 @@ import type {
     AgentExecutionRunConversationRuntimeV1,
     AgentRuntime,
     AgentRuntimeContext,
+    AgentSessionInput,
     AgentSessionOpenRequest,
     AgentSessionRuntimeEvent,
     AgentSessionRuntime,
@@ -46,7 +47,7 @@ import { buildStandardReviewPrompt } from '@/agent/reviews/prompt/buildStandardR
 import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { finishExecutionRun } from './finishExecutionRun';
-import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
+import { createExecutionRunControllerMessageHandler, readProviderSessionId } from './messages/sessionStateEmission';
 import { createPiRuntimeEventProjector } from '@happier-dev/plugins-pi/agent/runtime/rpc/events';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { readExecutionRunErrorCode } from './errors';
@@ -323,6 +324,74 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
     },
 );
 
+it.each(['warm', 'reopened'] as const)('uses only each admitted input’s structured content on a %s detached Run', async (lifecycle) => {
+    const first = { v: 1, imageInputs: [{ id: 'first-image', kind: 'localImage', path: '/repo/first.png' }] } as const;
+    const third = { v: 1, imageInputs: [{ id: 'third-image', kind: 'localImage', path: '/repo/third.png' }] } as const;
+    HappierStructuredInputV1Schema.parse(first);
+    HappierStructuredInputV1Schema.parse(third);
+    const sent: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0][] = [];
+    const opens: AgentExecutionRunOpenRequest[] = [];
+    const executionRunContextV1 = { async openConversation(request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> {
+        opens.push(request);
+        let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        return {
+            async send(input) {
+                sent.push(input);
+                publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                return { status: 'admitted' };
+            },
+            watch(listener) {
+                publish = listener;
+                listener({ kind: 'provider-session-id', providerSessionId: 'native-checkpoint' });
+                return { dispose() { publish = undefined; } };
+            },
+            async dispose() {},
+        };
+    } };
+    const createHost = () => createNativeAgentExecutionRunHostRuntime({
+        runtime: {}, executionRunContextV1, retainedConversation: true, supportsResume: true,
+        lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
+            localAgentId: 'default', occurrenceId: 'input-fixture', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'input-run', scope: 'detached', backendId: 'acme.native/default',
+            permissionMode: 'read_only', start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable',
+                localInputId: 'first', structuredInput: first } },
+    });
+    const original = createHost();
+    let active = original;
+    try {
+        let checkpoint: string | null = null;
+        original.subscribeMessages(message => {
+            if (message.type === 'event' && message.name === 'provider_session_id') {
+                checkpoint = readProviderSessionId(message.payload);
+            }
+        });
+        await original.provisionRuntime();
+        await expect(original.deliverInput('input-run', { text: 'First input' }, { localId: 'first' }))
+            .resolves.toMatchObject({ status: 'admitted' });
+        await original.waitForTurnCompletion?.();
+        if (lifecycle === 'reopened') {
+            if (!checkpoint) throw new Error('Native adapter did not publish the first input’s checkpoint');
+            await original.dispose();
+            active = createHost();
+            await active.provisionRuntime({ resumeRuntimeId: checkpoint });
+            expect(opens.at(-1)).toMatchObject({ kind: 'resume', checkpointId: checkpoint });
+        }
+        await expect(active.deliverInput('input-run', { text: 'Text only' }, { localId: 'second' }))
+            .resolves.toMatchObject({ status: 'admitted' });
+        await active.waitForTurnCompletion?.();
+        await expect(active.deliverInput('input-run', { text: 'Third input', structuredInput: third }, { localId: 'third' }))
+            .resolves.toMatchObject({ status: 'admitted' });
+        await active.waitForTurnCompletion?.();
+        expect(sent.map(({ input, inputIds }) => ({ input, inputIds }))).toEqual([
+            { input: { text: 'First input', structuredInput: first }, inputIds: ['first'] },
+            { input: { text: 'Text only' }, inputIds: ['second'] },
+            { input: { text: 'Third input', structuredInput: third }, inputIds: ['third'] },
+        ]);
+    } finally { await active.dispose(); }
+});
+
 it.each(['provider-secret-value', 'https://example.test/provider-secret'])(
 'redacts Provider secrets quoted by native conversation end before Run subscribers retain it (%s)', async (secret) => {
     let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
@@ -546,7 +615,10 @@ async function createUnexpectedAgentRuntimeSurfaceInvocationContext(): Promise<n
 it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the real Session runtime factory', async intent => {
     const runId = 'host-voice-run';
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-    const prompts: string[] = [];
+    const prompts: AgentSessionInput[] = [];
+    const structuredInput = HappierStructuredInputV1Schema.parse({
+        v: 1, imageInputs: [{ id: 'authored-image', kind: 'localImage', path: '/repo/authored.png' }],
+    });
     let sequence = 0;
     const repaired = intent === 'plan'
         ? { summary: 'Child replied', sections: [{ title: 'Result', items: ['Reply received'] }], risks: [], milestones: [] }
@@ -556,7 +628,7 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     const runtime: AgentRuntime = { sessions: { async open() { return {
         watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
         async send(request) {
-            prompts.push(request.input.text);
+            prompts.push(request.input);
             const publish = (event: UnsequencedSessionEvent<AgentSessionRuntimeEvent>) => {
                 for (const listener of listeners) listener({ ...event, sequence: ++sequence,
                     sessionId: 'session-parent', emittedAtMs: sequence } as AgentSessionRuntimeEvent);
@@ -596,13 +668,15 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     }));
     try {
         await executeBoundedBackendRun({ runId, callId: state.callId, sidechainId: state.sidechainId, startedAtMs: 1,
-            params: state, controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
+            params: { ...state, structuredInput }, controllers, runs, sendAcp: async () => {}, parentProvider: 'claude',
             getNowMs: () => 2, boundedTimeoutMs: null,
             finishRun: async (_id, next) => { runs.set(runId, { ...runs.get(runId)!, ...next }); },
         });
         expect(runs.get(runId)).toMatchObject({ status: 'succeeded', summary: 'Child replied' });
         expect(prompts).toHaveLength(2);
-        expect(prompts[1]).toContain('QA_CHILD_OK');
+        expect(prompts[0]?.structuredInput).toEqual(structuredInput);
+        expect(prompts[1]?.text).toContain('QA_CHILD_OK');
+        expect(prompts[1]?.structuredInput).toBeUndefined();
     } finally { unsubscribe(); await host.dispose(); }
 });
 
