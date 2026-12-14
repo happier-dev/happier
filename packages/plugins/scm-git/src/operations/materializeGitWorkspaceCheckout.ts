@@ -16,7 +16,12 @@ import {
 } from '@happier-dev/plugin-sdk/scm';
 
 import { getScmCommandIndeterminateErrorCode, normalizeCommitRef, runScmCommand } from '../runtime.js';
-import { inspectGitCheckoutIdentity, isGitLinkedWorktreeIdentity } from '../checkoutIdentity.js';
+import {
+    inspectGitCheckoutIdentity,
+    inspectGitCheckoutPaths,
+    isGitLinkedWorktreeIdentity,
+    type GitCheckoutIdentity,
+} from '../checkoutIdentity.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
@@ -499,9 +504,9 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
 async function resolveGitMaterializedWorktreeTargetPath(input: Readonly<{
     targetPath: string;
 }>): Promise<string> {
-    const identity = await inspectGitCheckoutIdentity({ cwd: input.targetPath });
-    if (!identity) return input.targetPath;
-    const path = identity.registeredWorktreePath;
+    const paths = await inspectGitCheckoutPaths({ cwd: input.targetPath });
+    if (!paths) return input.targetPath;
+    const path = paths.registeredWorktreePath;
     return readRepositoryFileSystem().commandPaths?.fromCommandPath(path) ?? path;
 }
 
@@ -509,25 +514,44 @@ async function inspectReusableGitWorktree(input: Readonly<{
     repoRoot: string;
     targetPath: string;
     branchName: string;
-}>) {
+}>): Promise<GitCheckoutIdentity | null> {
     if (!await pathExists(input.targetPath)) {
         return null;
     }
-    const [repoIdentity, targetIdentity] = await Promise.all([
-        inspectGitCheckoutIdentity({ cwd: input.repoRoot }),
+    const [repoPaths, targetIdentity] = await Promise.all([
+        inspectGitCheckoutPaths({ cwd: input.repoRoot }),
         inspectGitCheckoutIdentity({ cwd: input.targetPath }),
     ]);
     if (
-        !repoIdentity
+        !repoPaths
         || !targetIdentity
         || !isGitLinkedWorktreeIdentity(targetIdentity)
-        || targetIdentity.commonDirPath !== repoIdentity.commonDirPath
+        || targetIdentity.commonDirPath !== repoPaths.commonDirPath
         || targetIdentity.branchName !== input.branchName
     ) {
         return null;
     }
 
     return targetIdentity;
+}
+
+async function reuseExistingGitWorktree(input: Readonly<{
+    targetIdentity: GitCheckoutIdentity;
+    targetPath: string;
+}>): Promise<string> {
+    const files = readRepositoryFileSystem();
+    const commandTargetPath = files.commandPaths?.toCommandPath(input.targetPath) ?? input.targetPath;
+    if (input.targetIdentity.registeredWorktreePath === commandTargetPath) {
+        const path = input.targetIdentity.registeredWorktreePath;
+        return files.commandPaths?.fromCommandPath(path) ?? path;
+    }
+
+    await repairGitWorktreeAdminReference({
+        identity: input.targetIdentity,
+        targetPath: input.targetPath,
+    });
+
+    return await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath });
 }
 
 async function tryReuseExistingGitWorktree(input: Readonly<{
@@ -538,12 +562,67 @@ async function tryReuseExistingGitWorktree(input: Readonly<{
     const targetIdentity = await inspectReusableGitWorktree(input);
     if (!targetIdentity) return null;
 
-    await repairGitWorktreeAdminReference({
-        identity: targetIdentity,
+    return await reuseExistingGitWorktree({
+        targetIdentity,
         targetPath: input.targetPath,
     });
+}
 
-    return await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath });
+type GitWorktreeBranchRegistration = Readonly<{
+    existingPath: string | null;
+    missingAtTarget: boolean;
+}>;
+
+type GitWorkspaceCheckoutMutationPathObservation = Readonly<{
+    inspectedReusable: boolean;
+    reusableIdentity: GitCheckoutIdentity | null;
+    branchRegistration: GitWorktreeBranchRegistration | null;
+}>;
+
+async function inspectAndAuthorizeGitWorkspaceCheckoutMutationPaths(input: Readonly<{
+    repoRoot: string;
+    targetPath: string;
+    branchName: string;
+    branchMode: 'new' | 'existing';
+    assertFilesystemPathAuthorized?: (targetPath: string) => void;
+}>): Promise<GitWorkspaceCheckoutMutationPathObservation> {
+    const assertAuthorized = input.assertFilesystemPathAuthorized;
+    if (!assertAuthorized) {
+        return {
+            inspectedReusable: false,
+            reusableIdentity: null,
+            branchRegistration: null,
+        };
+    }
+    assertAuthorized(input.targetPath);
+    const reusableIdentity = await inspectReusableGitWorktree(input);
+    if (reusableIdentity) {
+        return {
+            inspectedReusable: true,
+            reusableIdentity,
+            branchRegistration: null,
+        };
+    }
+    let branchRegistration: GitWorktreeBranchRegistration | null = null;
+    if (input.branchMode === 'existing') {
+        branchRegistration = await inspectGitWorktreeBranchRegistration(input);
+        if (branchRegistration.existingPath) {
+            assertAuthorized(branchRegistration.existingPath);
+            return {
+                inspectedReusable: true,
+                reusableIdentity: null,
+                branchRegistration,
+            };
+        }
+    }
+    if (!await isDirectoryEmpty(input.targetPath)) {
+        assertAuthorized(dirname(input.targetPath));
+    }
+    return {
+        inspectedReusable: true,
+        reusableIdentity: null,
+        branchRegistration,
+    };
 }
 
 export async function assertGitWorkspaceCheckoutMutationPathsAuthorized(input: Readonly<{
@@ -553,30 +632,14 @@ export async function assertGitWorkspaceCheckoutMutationPathsAuthorized(input: R
     branchMode: 'new' | 'existing';
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<void> {
-    const assertAuthorized = input.assertFilesystemPathAuthorized;
-    if (!assertAuthorized) return;
-    assertAuthorized(input.targetPath);
-    if (await inspectReusableGitWorktree(input)) return;
-    if (input.branchMode === 'existing') {
-        const registration = await inspectGitWorktreeBranchRegistration(input);
-        if (registration.existingPath) {
-            assertAuthorized(registration.existingPath);
-            return;
-        }
-    }
-    if (!await isDirectoryEmpty(input.targetPath)) {
-        assertAuthorized(dirname(input.targetPath));
-    }
+    await inspectAndAuthorizeGitWorkspaceCheckoutMutationPaths(input);
 }
 
 async function inspectGitWorktreeBranchRegistration(input: Readonly<{
     repoRoot: string;
     targetPath: string;
     branchName: string;
-}>): Promise<Readonly<{
-    existingPath: string | null;
-    missingAtTarget: boolean;
-}>> {
+}>): Promise<GitWorktreeBranchRegistration> {
     const listed = await runScmCommand({
         bin: 'git',
         cwd: input.repoRoot,
@@ -637,33 +700,40 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
     const branchName = resolveWorktreeBranchName(input.displayName);
-    await assertGitWorkspaceCheckoutMutationPathsAuthorized({ ...input, branchName });
+    const observation = await inspectAndAuthorizeGitWorkspaceCheckoutMutationPaths({ ...input, branchName });
 
-    const reusedTargetPath = await tryReuseExistingGitWorktree({
-        repoRoot: input.repoRoot,
-        targetPath: input.targetPath,
-        branchName,
-    });
-    if (reusedTargetPath) {
+    const reusableIdentity = observation.inspectedReusable
+        ? observation.reusableIdentity
+        : await inspectReusableGitWorktree({
+            repoRoot: input.repoRoot,
+            targetPath: input.targetPath,
+            branchName,
+        });
+    if (reusableIdentity) {
         return {
-            targetPath: reusedTargetPath,
+            targetPath: await reuseExistingGitWorktree({
+                targetIdentity: reusableIdentity,
+                targetPath: input.targetPath,
+            }),
             branchName,
             reused: true,
         };
     }
 
-    const branchRegistration = await inspectGitWorktreeBranchRegistration({
+    const branchRegistration = observation.branchRegistration ?? await inspectGitWorktreeBranchRegistration({
         repoRoot: input.repoRoot,
         targetPath: input.targetPath,
         branchName,
     });
     if (input.branchMode === 'existing' && branchRegistration.existingPath) {
+        if (!observation.branchRegistration) {
             input.assertFilesystemPathAuthorized?.(branchRegistration.existingPath);
-            return {
-                targetPath: branchRegistration.existingPath,
-                branchName,
-                reused: true,
-            };
+        }
+        return {
+            targetPath: branchRegistration.existingPath,
+            branchName,
+            reused: true,
+        };
     }
 
     const normalizedBaseRef = input.branchMode === 'existing'
@@ -761,7 +831,11 @@ export async function prepareGitReviewWorkspace(
         throw new Error('The requested source branch is checked out in the selected live workspace');
     }
 
-    const resolvedHeadSha = await readGitRevision({
+    throwIfAborted(input.signal);
+    const identityHeadRevision = identity.headRevision && /^[0-9a-fA-F]{40,64}$/.test(identity.headRevision)
+        ? identity.headRevision.toLowerCase()
+        : null;
+    const resolvedHeadSha = identityHeadRevision ?? await readGitRevision({
         cwd: materialized.targetPath,
         signal: input.signal,
     });

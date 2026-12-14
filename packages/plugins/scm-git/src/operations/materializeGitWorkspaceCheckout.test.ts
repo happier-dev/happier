@@ -739,4 +739,213 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
             await rm(join(targetRoot, '..'), { recursive: true, force: true });
         }
     });
+
+    it('enforces real-Git subprocess spawn budgets on warm worktree reuse and cold create (W100B-2)', async () => {
+        const root = await realpath(await makeTempDir('git-materialize-spawn-budget-'));
+        const repoRoot = join(root, 'repo');
+
+        try {
+            await mkdir(repoRoot, { recursive: true });
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await writeTrackedFile(repoRoot, 'README.md', 'main\n');
+            await runGit(repoRoot, ['commit', '-m', 'initial']);
+            await runGit(repoRoot, ['branch', 'existing-cold']);
+            await runGit(repoRoot, ['branch', 'warm-reuse']);
+            await runGit(repoRoot, ['branch', 'elsewhere-branch']);
+
+            const elsewherePath = join(root, 'elsewhere-wt');
+            await runGit(repoRoot, ['worktree', 'add', elsewherePath, 'elsewhere-branch']);
+
+            const warmTargetPath = join(root, 'worktrees', 'warm-reuse');
+            const coldExistingPath = join(root, 'worktrees', 'existing-cold');
+            const coldNewPath = join(root, 'worktrees', 'new-cold');
+            const elsewhereRequestedPath = join(root, 'worktrees', 'elsewhere-requested');
+
+            const real = createRealGitScmBackendRuntimeServices();
+            const authorizedPaths: string[] = [];
+            const assertFilesystemPathAuthorized = (targetPath: string) => {
+                authorizedPaths.push(targetPath);
+                if (!targetPath.startsWith(root)) {
+                    throw new Error(`Unauthorized path: ${targetPath}`);
+                }
+            };
+
+            const measureSpawns = async <T>(label: string, fn: () => Promise<T>) => {
+                const calls: string[][] = [];
+                const result = await runWithGitScmCommandRunner(async (input) => {
+                    calls.push([...input.args]);
+                    return await real.runCommand(input);
+                }, fn);
+                const worktreeListCount = calls.filter(
+                    (args) => args[0] === 'worktree' && args[1] === 'list',
+                ).length;
+                console.log(
+                    `[W100B-2 telemetry] ${label}: totalGitSpawns=${calls.length} worktreeList=${worktreeListCount}`
+                    + ` cmds=${JSON.stringify(calls.map((args) => args.slice(0, 3).join(' ')))}`,
+                );
+                return { result, calls, worktreeListCount };
+            };
+
+            // Seed warm worktree first via cold existing create so we test real on-disk state.
+            const seeded = await runWithRealGitScmRuntime(() => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: warmTargetPath,
+                displayName: 'warm-reuse',
+                baseRef: null,
+                branchMode: 'existing',
+                assertFilesystemPathAuthorized,
+            }));
+            expect(seeded).toMatchObject({ branchName: 'warm-reuse', reused: false });
+
+            // (a) Warm worktree reuse at targetPath
+            const warmReuse = await measureSpawns('warm-reuse', () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: warmTargetPath,
+                displayName: 'warm-reuse',
+                baseRef: null,
+                branchMode: 'existing',
+                assertFilesystemPathAuthorized,
+            }));
+            expect(warmReuse.result).toMatchObject({
+                targetPath: await realpath(warmTargetPath),
+                branchName: 'warm-reuse',
+                reused: true,
+            });
+
+            // (b) Cold existing branch worktree create
+            const coldExisting = await measureSpawns('cold-existing', () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: coldExistingPath,
+                displayName: 'existing-cold',
+                baseRef: null,
+                branchMode: 'existing',
+                assertFilesystemPathAuthorized,
+            }));
+            expect(coldExisting.result).toMatchObject({
+                targetPath: await realpath(coldExistingPath),
+                branchName: 'existing-cold',
+                reused: false,
+            });
+            await expect(runGit(coldExistingPath, ['branch', '--show-current'])).resolves.toBe('existing-cold');
+
+            // (c) Cold new branch worktree create
+            const coldNew = await measureSpawns('cold-new', () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: coldNewPath,
+                displayName: 'new-cold',
+                baseRef: 'main',
+                branchMode: 'new',
+                assertFilesystemPathAuthorized,
+            }));
+            expect(coldNew.result).toMatchObject({
+                targetPath: await realpath(coldNewPath),
+                branchName: 'new-cold',
+                reused: false,
+            });
+            await expect(runGit(coldNewPath, ['branch', '--show-current'])).resolves.toBe('new-cold');
+
+            // (d) Reuse existing branch already checked out at a non-default path
+            const elsewhereReuse = await measureSpawns('existing-elsewhere-reuse', () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: elsewhereRequestedPath,
+                displayName: 'elsewhere-branch',
+                baseRef: null,
+                branchMode: 'existing',
+                assertFilesystemPathAuthorized,
+            }));
+            expect(elsewhereReuse.result).toMatchObject({
+                targetPath: await realpath(elsewherePath),
+                branchName: 'elsewhere-branch',
+                reused: true,
+            });
+
+            expect(warmReuse.calls.length).toBeLessThanOrEqual(6);
+            expect(warmReuse.worktreeListCount).toBe(0);
+            expect(coldExisting.calls.length).toBeLessThanOrEqual(4);
+            expect(coldExisting.worktreeListCount).toBe(1);
+            expect(coldNew.calls.length).toBeLessThanOrEqual(4);
+            expect(coldNew.worktreeListCount).toBe(1);
+            expect(elsewhereReuse.worktreeListCount).toBe(1);
+            expect(authorizedPaths.length).toBeGreaterThan(0);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('preserves unauthorized mutation-path refusal across direct, existing-branch, and populated-directory paths', async () => {
+        const root = await realpath(await makeTempDir('git-materialize-auth-refusal-'));
+        const allowedRoot = join(root, 'allowed');
+        const forbiddenRoot = join(root, 'forbidden');
+        const repoRoot = join(allowedRoot, 'repo');
+
+        try {
+            await mkdir(repoRoot, { recursive: true });
+            await mkdir(forbiddenRoot, { recursive: true });
+            await runGit(repoRoot, ['init', '-b', 'main']);
+            await configureGitRepo(repoRoot);
+            await writeTrackedFile(repoRoot, 'README.md', 'main\n');
+            await runGit(repoRoot, ['commit', '-m', 'initial']);
+            await runGit(repoRoot, ['branch', 'outside-branch']);
+            const outsideWorktree = join(forbiddenRoot, 'outside-wt');
+            await runGit(repoRoot, ['worktree', 'add', outsideWorktree, 'outside-branch']);
+
+            const real = createRealGitScmBackendRuntimeServices();
+            const assertOnlyAllowed = (targetPath: string) => {
+                if (!targetPath.startsWith(allowedRoot)) {
+                    throw new Error(`Path outside allowed root: ${targetPath}`);
+                }
+            };
+
+            // 1. Direct unauthorized targetPath refuses immediately with 0 git spawns.
+            const directCalls: string[][] = [];
+            await expect(runWithGitScmCommandRunner(async (input) => {
+                directCalls.push([...input.args]);
+                return await real.runCommand(input);
+            }, () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: join(forbiddenRoot, 'new-wt'),
+                displayName: 'direct-denied',
+                baseRef: 'main',
+                branchMode: 'new',
+                assertFilesystemPathAuthorized: assertOnlyAllowed,
+            }))).rejects.toThrow('Path outside allowed root');
+            expect(directCalls).toHaveLength(0);
+
+            // 2. Existing branch checked out outside allowedRoot refuses before reuse.
+            const outsideCalls: string[][] = [];
+            await expect(runWithGitScmCommandRunner(async (input) => {
+                outsideCalls.push([...input.args]);
+                return await real.runCommand(input);
+            }, () => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: join(allowedRoot, 'wt-outside-branch'),
+                displayName: 'outside-branch',
+                baseRef: null,
+                branchMode: 'existing',
+                assertFilesystemPathAuthorized: assertOnlyAllowed,
+            }))).rejects.toThrow('Path outside allowed root');
+            expect(outsideCalls.filter((args) => args[0] === 'worktree' && args[1] === 'list')).toHaveLength(1);
+
+            // 3. Populated target directory whose parent is unauthorized refuses before mkdtemp.
+            const populatedTarget = join(allowedRoot, 'populated-target');
+            await mkdir(populatedTarget, { recursive: true });
+            await writeFile(join(populatedTarget, 'existing.txt'), 'keep\n', 'utf8');
+            await expect(runWithRealGitScmRuntime(() => materializeGitWorkspaceCheckoutAtPath({
+                repoRoot,
+                targetPath: populatedTarget,
+                displayName: 'populated-denied',
+                baseRef: 'main',
+                branchMode: 'new',
+                assertFilesystemPathAuthorized: (targetPath) => {
+                    if (targetPath === allowedRoot) {
+                        throw new Error('Parent directory unauthorized');
+                    }
+                },
+            }))).rejects.toThrow('Parent directory unauthorized');
+            await expect(access(join(populatedTarget, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 });

@@ -43,16 +43,21 @@ export async function inspectGitMainWorktreePath(input: Readonly<{
     return resolveGitMainWorktreePath({ ...input, worktreesOutput: listed.stdout });
 }
 
-export type GitCheckoutIdentity = Readonly<{
-    branchName: string | null;
-    headRevision: string | null;
+export type GitCheckoutPaths = Readonly<{
     gitDirPath: string;
     commonDirPath: string;
     worktreePath: string;
     registeredWorktreePath: string;
 }>;
 
-export function isGitLinkedWorktreeIdentity(identity: GitCheckoutIdentity): boolean {
+export type GitCheckoutIdentity = GitCheckoutPaths & Readonly<{
+    branchName: string | null;
+    headRevision: string | null;
+}>;
+
+export function isGitLinkedWorktreeIdentity(
+    identity: Pick<GitCheckoutPaths, 'gitDirPath' | 'commonDirPath'>,
+): boolean {
     return identity.gitDirPath !== identity.commonDirPath;
 }
 
@@ -103,6 +108,83 @@ async function readGitAbsolutePathValue(input: Readonly<{
     return isAbsolute(fallbackValue) ? fallbackValue : resolve(toGitCommandPath(input.cwd), fallbackValue);
 }
 
+const CHECKOUT_PATH_ARGS = ['--git-dir', '--git-common-dir', '--show-toplevel'] as const;
+
+type RawGitCheckoutPaths = Readonly<{
+    gitDirPath: string;
+    commonDirPath: string;
+    worktreePath: string;
+}>;
+
+function parseCombinedGitCheckoutPaths(
+    stdout: string,
+    resolveRelativeToCwd: string | null,
+): RawGitCheckoutPaths | null {
+    const output = readGitPathOutput(stdout);
+    if (!output) {
+        return null;
+    }
+
+    const lines = output.split('\n');
+    if (lines.length !== CHECKOUT_PATH_ARGS.length) {
+        return null;
+    }
+
+    const [rawGitDir, rawCommonDir, rawWorktreePath] = lines;
+    if (!rawGitDir || !rawCommonDir || !rawWorktreePath) {
+        return null;
+    }
+
+    if (resolveRelativeToCwd === null) {
+        return {
+            gitDirPath: rawGitDir,
+            commonDirPath: rawCommonDir,
+            worktreePath: rawWorktreePath,
+        };
+    }
+
+    return {
+        gitDirPath: isAbsolute(rawGitDir) ? rawGitDir : resolve(resolveRelativeToCwd, rawGitDir),
+        commonDirPath: isAbsolute(rawCommonDir) ? rawCommonDir : resolve(resolveRelativeToCwd, rawCommonDir),
+        worktreePath: isAbsolute(rawWorktreePath) ? rawWorktreePath : resolve(resolveRelativeToCwd, rawWorktreePath),
+    };
+}
+
+async function readGitCheckoutRawPathsSeparately(cwd: string): Promise<RawGitCheckoutPaths | null> {
+    const [gitDirPath, commonDirPath, worktreePath] = await Promise.all([
+        readGitAbsolutePathValue({ cwd, pathArgs: ['--git-dir'] }),
+        readGitCommonDirPath({ cwd }),
+        readGitAbsolutePathValue({ cwd, pathArgs: ['--show-toplevel'] }),
+    ]);
+    return gitDirPath && commonDirPath && worktreePath
+        ? { gitDirPath, commonDirPath, worktreePath }
+        : null;
+}
+
+async function readGitCheckoutRawPaths(cwd: string): Promise<RawGitCheckoutPaths | null> {
+    const absoluteResult = await readGitCommand(cwd, ['rev-parse', '--path-format=absolute', ...CHECKOUT_PATH_ARGS]);
+    if (absoluteResult.success) {
+        return parseCombinedGitCheckoutPaths(absoluteResult.stdout, null)
+            ?? await readGitCheckoutRawPathsSeparately(cwd);
+    }
+
+    if (
+        getScmCommandIndeterminateErrorCode(absoluteResult)
+        || /not a git repository|must be run in a work tree/i.test(absoluteResult.stderr)
+    ) {
+        return null;
+    }
+
+    // Older Git (< 2.31) does not support `--path-format=absolute`.
+    const fallbackResult = await readGitCommand(cwd, ['rev-parse', ...CHECKOUT_PATH_ARGS]);
+    if (!fallbackResult.success) {
+        return null;
+    }
+
+    return parseCombinedGitCheckoutPaths(fallbackResult.stdout, toGitCommandPath(cwd))
+        ?? await readGitCheckoutRawPathsSeparately(cwd);
+}
+
 export async function readGitCommonDirPath(params: Readonly<{ cwd: string }>): Promise<string | null> {
     return readGitAbsolutePathValue({ cwd: params.cwd, pathArgs: ['--git-common-dir'] });
 }
@@ -145,7 +227,7 @@ export function resolveGitAdminPath(cwd: string, rawGitFileContents: string): st
     return isAbsolute(gitDirValue) ? gitDirValue : resolve(cwd, gitDirValue);
 }
 
-async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<GitCheckoutIdentity | null> {
+async function inspectGitCheckoutPathsFromAdminFiles(cwd: string): Promise<GitCheckoutPaths | null> {
     try {
         const worktreePath = toGitCommandPath(cwd);
         const gitFileContents = await readGitAdminFile(join(worktreePath, '.git'));
@@ -158,15 +240,6 @@ async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<Gi
         const commonDirPath = commonDirValue
             ? (isAbsolute(commonDirValue) ? commonDirValue : resolve(gitDirPath, commonDirValue))
             : gitDirPath;
-        const headValue = (await readGitAdminFile(join(gitDirPath, 'HEAD'))).trim();
-        const branchName = headValue.startsWith('ref: refs/heads/')
-            ? headValue.slice('ref: refs/heads/'.length)
-            : null;
-        const headRevision = branchName
-            ? (await readGitAdminFile(join(commonDirPath, 'refs', 'heads', branchName))).trim() || null
-            : /^[0-9a-f]{40}$/i.test(headValue)
-                ? headValue
-                : null;
         const registeredWorktreePath = await readRegisteredWorktreePath({
             gitDirPath,
             commonDirPath,
@@ -174,8 +247,6 @@ async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<Gi
         });
 
         return {
-            branchName,
-            headRevision,
             gitDirPath,
             commonDirPath,
             worktreePath,
@@ -186,35 +257,70 @@ async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<Gi
     }
 }
 
+async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<GitCheckoutIdentity | null> {
+    try {
+        const paths = await inspectGitCheckoutPathsFromAdminFiles(cwd);
+        if (!paths) {
+            return null;
+        }
+
+        const headValue = (await readGitAdminFile(join(paths.gitDirPath, 'HEAD'))).trim();
+        const branchName = headValue.startsWith('ref: refs/heads/')
+            ? headValue.slice('ref: refs/heads/'.length)
+            : null;
+        const headRevision = branchName
+            ? (await readGitAdminFile(join(paths.commonDirPath, 'refs', 'heads', branchName))).trim() || null
+            : /^[0-9a-f]{40}$/i.test(headValue)
+                ? headValue
+                : null;
+
+        return {
+            branchName,
+            headRevision,
+            ...paths,
+        };
+    } catch {
+        return null;
+    }
+}
+
+export async function inspectGitCheckoutPaths(params: Readonly<{
+    cwd: string;
+}>): Promise<GitCheckoutPaths | null> {
+    const rawPaths = await readGitCheckoutRawPaths(params.cwd);
+    if (!rawPaths) {
+        return await inspectGitCheckoutPathsFromAdminFiles(params.cwd);
+    }
+
+    const registeredWorktreePath = await readRegisteredWorktreePath(rawPaths);
+
+    return {
+        ...rawPaths,
+        registeredWorktreePath,
+    };
+}
+
 export async function inspectGitCheckoutIdentity(params: Readonly<{
     cwd: string;
 }>): Promise<GitCheckoutIdentity | null> {
-    const [head, branch, gitDirPath, commonDirPath, worktreePath] = await Promise.all([
+    const [head, branch, rawPaths] = await Promise.all([
         readGitCommand(params.cwd, ['rev-parse', '--verify', 'HEAD']),
         readGitCommand(params.cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
-        readGitAbsolutePathValue({ cwd: params.cwd, pathArgs: ['--git-dir'] }),
-        readGitCommonDirPath(params),
-        readGitAbsolutePathValue({ cwd: params.cwd, pathArgs: ['--show-toplevel'] }),
+        readGitCheckoutRawPaths(params.cwd),
     ]);
     // A command that never completed cannot establish an unborn or detached checkout.
     if (getScmCommandIndeterminateErrorCode(head) || getScmCommandIndeterminateErrorCode(branch)) return null;
 
-    if (!gitDirPath || !commonDirPath || !worktreePath) {
+    if (!rawPaths) {
         return await inspectGitCheckoutIdentityFromAdminFiles(params.cwd);
     }
 
-    const registeredWorktreePath = await readRegisteredWorktreePath({
-        gitDirPath,
-        commonDirPath,
-        worktreePath,
-    });
+    const registeredWorktreePath = await readRegisteredWorktreePath(rawPaths);
 
     return {
         branchName: branch.success ? branch.stdout.trim() || null : null,
         headRevision: head.success ? head.stdout.trim() || null : null,
-        gitDirPath,
-        commonDirPath,
-        worktreePath,
+        ...rawPaths,
         registeredWorktreePath,
     };
 }

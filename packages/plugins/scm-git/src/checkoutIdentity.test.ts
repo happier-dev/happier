@@ -7,8 +7,12 @@ import { promisify } from 'node:util';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { describe, expect, it } from 'vitest';
 
-import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
-import { createRealGitScmBackendRuntimeServices, runWithRealGitScmRuntime } from './testkit/scmRuntime.test-support.js';
+import { inspectGitCheckoutIdentity, inspectGitCheckoutPaths } from './checkoutIdentity.js';
+import {
+    createRealGitScmBackendRuntimeServices,
+    runWithGitScmCommandRunner,
+    runWithRealGitScmRuntime,
+} from './testkit/scmRuntime.test-support.js';
 
 const execFile = promisify(execFileCallback);
 
@@ -211,10 +215,95 @@ exec "${gitBinaryPath}" "$@"
                 worktreePath: fallbackWorktreePath,
                 registeredWorktreePath: fallbackWorktreePath,
             });
+            await expect(runWithRealGitScmRuntime(() => inspectGitCheckoutPaths({ cwd: repoRoot }))).resolves.toEqual({
+                gitDirPath: join(repoRoot, '.git'),
+                commonDirPath: join(repoRoot, '.git'),
+                worktreePath: fallbackWorktreePath,
+                registeredWorktreePath: fallbackWorktreePath,
+            });
         } finally {
             process.env.PATH = originalPath;
             await rm(repoRoot, { recursive: true, force: true });
             await rm(wrapperRoot, { recursive: true, force: true });
+        }
+    });
+
+    it('collapses rev-parse path reads into one git spawn for inspectGitCheckoutIdentity and inspectGitCheckoutPaths', { timeout: 20_000 }, async () => {
+        const repoRoot = await makeTempDir('git-checkout-identity-spawn-budget-');
+        const worktreeRoot = await makeTempDir('git-checkout-identity-spawn-wt-');
+        const bareRoot = await makeTempDir('git-checkout-identity-spawn-bare-');
+        const unbornRoot = await makeTempDir('git-checkout-identity-spawn-unborn-');
+
+        try {
+            await runGit(repoRoot, ['init']);
+            await configureGitRepo(repoRoot);
+            await runGit(repoRoot, ['branch', '-M', 'main']);
+            await writeFile(join(repoRoot, 'README.md'), 'hello\n', 'utf8');
+            await runGit(repoRoot, ['add', 'README.md']);
+            await runGit(repoRoot, ['commit', '-m', 'initial']);
+            await runGit(repoRoot, ['branch', 'feature']);
+            await runGit(repoRoot, ['worktree', 'add', worktreeRoot, 'feature']);
+            await runGit(bareRoot, ['init', '--bare']);
+            await runGit(unbornRoot, ['init']);
+            await runGit(unbornRoot, ['branch', '-M', 'unborn-main']);
+
+            const real = createRealGitScmBackendRuntimeServices();
+            const countSpawns = async <T>(fn: () => Promise<T>) => {
+                const calls: string[][] = [];
+                const result = await runWithGitScmCommandRunner(async (input) => {
+                    calls.push([...input.args]);
+                    return await real.runCommand(input);
+                }, fn);
+                return { result, calls };
+            };
+
+            const attached = await countSpawns(() => inspectGitCheckoutIdentity({ cwd: repoRoot }));
+            expect(attached.result?.branchName).toBe('main');
+            expect(attached.calls).toHaveLength(3);
+            expect(attached.calls.filter((args) => args[0] === 'rev-parse' && args.includes('--git-dir'))).toHaveLength(1);
+
+            const linked = await countSpawns(() => inspectGitCheckoutIdentity({ cwd: worktreeRoot }));
+            expect(linked.result?.branchName).toBe('feature');
+            expect(linked.result?.gitDirPath).not.toBe(linked.result?.commonDirPath);
+            expect(linked.calls).toHaveLength(3);
+
+            const unborn = await countSpawns(() => inspectGitCheckoutIdentity({ cwd: unbornRoot }));
+            expect(unborn.result).toMatchObject({ branchName: 'unborn-main', headRevision: null });
+            expect(unborn.calls).toHaveLength(3);
+
+            const headSha = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+            await runGit(worktreeRoot, ['checkout', '--detach', headSha]);
+            const detached = await countSpawns(() => inspectGitCheckoutIdentity({ cwd: worktreeRoot }));
+            expect(detached.result).toMatchObject({ branchName: null, headRevision: headSha });
+            expect(detached.calls).toHaveLength(3);
+            await runGit(worktreeRoot, ['checkout', 'feature']);
+
+            const pathsAttached = await countSpawns(() => inspectGitCheckoutPaths({ cwd: repoRoot }));
+            expect(pathsAttached.result).toEqual({
+                gitDirPath: attached.result!.gitDirPath,
+                commonDirPath: attached.result!.commonDirPath,
+                worktreePath: attached.result!.worktreePath,
+                registeredWorktreePath: attached.result!.registeredWorktreePath,
+            });
+            expect(pathsAttached.calls).toHaveLength(1);
+
+            const pathsLinked = await countSpawns(() => inspectGitCheckoutPaths({ cwd: worktreeRoot }));
+            expect(pathsLinked.result).toEqual({
+                gitDirPath: linked.result!.gitDirPath,
+                commonDirPath: linked.result!.commonDirPath,
+                worktreePath: linked.result!.worktreePath,
+                registeredWorktreePath: linked.result!.registeredWorktreePath,
+            });
+            expect(pathsLinked.calls).toHaveLength(1);
+
+            const pathsBare = await countSpawns(() => inspectGitCheckoutPaths({ cwd: bareRoot }));
+            expect(pathsBare.result).toBeNull();
+            expect(pathsBare.calls.length).toBeLessThanOrEqual(2);
+        } finally {
+            await rm(repoRoot, { recursive: true, force: true });
+            await rm(worktreeRoot, { recursive: true, force: true });
+            await rm(bareRoot, { recursive: true, force: true });
+            await rm(unbornRoot, { recursive: true, force: true });
         }
     });
 });
