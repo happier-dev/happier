@@ -1513,8 +1513,12 @@ describe('accepted Project Service declaration starter', () => {
         let content: WorkspaceExecutionConfigContentV1 | null = null;
         let revision = 0;
         // Account row persistence is a network boundary; canonical compare/rebase and Action dispatch stay real.
+        // The Move's placement write is an admitted effect, so its Before-Action index read is part of the same boundary.
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const path = new URL(String(config.url)).pathname;
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/projects/execution/config/read') return { status: 200, data: content
                 ? { status: 'present', revision, content } : { status: 'absent' } };
@@ -1524,6 +1528,7 @@ describe('accepted Project Service declaration starter', () => {
             content = mutation.content;
             return { status: 200, data: { status: 'updated', revision: ++revision, cursor: revision } };
         });
+        reconnectCliActionAutomationsV1({ token: f.runtime.credentials!.token, serverHttpBaseUrl: 'https://home.example' });
         const relocateService = createProjectServiceRelocationRoute({ serverBaseUrl: 'https://home.example',
             credentials: f.runtime.credentials!, projectManagedServices: f.owner, resolveWorkspaceSyncHandoffAdapter: () => null });
         const executor = createCliActionExecutor({ token: f.runtime.credentials!.token, credentials: f.runtime.credentials!,
