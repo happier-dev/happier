@@ -7,6 +7,8 @@ import { PEER_MEDIATION_RECEIPTS} from '@happier-dev/protocol/machines/peer/medi
 import {
     PeerLoopbackEndpointCandidateV1Schema } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { PEER_MACHINE_RPC_DIRECT_PATH_V2, PeerMachineRpcDirectRequestV2Schema,
     PeerMachineRpcDirectResponseV2Schema } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
@@ -252,6 +254,93 @@ it('issues a cold scoped cancel ahead of held bulk openings and never reopens it
         for (const worker of workers) for (const deliver of worker.pendingReplies.splice(0)) await deliver();
         await bulk;
         for (const worker of workers) worker.onerror?.({ error: new Error('Owned test Worker retired'), preventDefault() {} } as ErrorEvent);
+        await serverScopedRpcSocketPool.stopAll();
+        await new Promise<void>(resolve => relay.close(() => resolve()));
+    }
+});
+
+it.each(['caller lifetime', 'bounded operation', 'typed callback failure'] as const)('acknowledges an encrypted inventory continuation after the setup budget has elapsed (%s)', async mode => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const secret = new Uint8Array(32).fill(41), key = new Uint8Array(32).fill(42);
+    const encryption = await Encryption.create(secret);
+    const envelope = Buffer.from(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' })).toString('base64');
+    await encryption.initializeMachines(new Map([['inventory-machine', key]]));
+    const cipher = encryption.getMachineEncryption('inventory-machine');
+    if (!cipher) throw new Error('Expected real Machine cipher');
+    const content = { mode: 'e2ee' as const, cipher };
+    const callbackFailure = createRpcCallError({ error: 'Private callback detail', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+        failureCause: projectActionFailureCauseV1({ code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }, 'voice.inventory.follow') });
+    const started = createDeferred<void>(), releaseUpdate = createDeferred<void>();
+    const http = createHomeServer((request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/health' || request.url === '/v1/auth/ping') response.end('{}');
+        else if (request.url === '/v1/machines/read-batch') response.end(serializeMachineReadFixture(request, {
+            id: 'inventory-machine', dataEncryptionKey: envelope,
+            access: { custodian: { accountId: 'inventory-account', displayName: '' }, role: 'manage',
+                resourceMode: 'e2ee', accessState: 'ready' },
+        }));
+        else { response.statusCode = 404; response.end('{}'); }
+    });
+    // The genuine network boundary speaks the relay/daemon wire; the client,
+    // continuation codec and captured Machine cipher are production owners.
+    const relay = new Server(http, { path: '/v1/updates/' });
+    relay.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL,
+        async (packet: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
+            const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+            const callId = 'a'.repeat(32);
+            const reply = createDeferred<unknown>();
+            socket.on(SOCKET_RPC_EVENTS.CONTINUATION, frame => {
+                if (frame.requestId === packet.requestId && frame.callId === callId && frame.reply) reply.resolve(frame.params);
+            });
+            socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: packet.requestId, selectedSocketId: 'inventory-daemon' });
+            started.resolve();
+            await releaseUpdate.promise;
+            socket.emit(SOCKET_RPC_EVENTS.CONTINUATION, { requestId: packet.requestId, senderSocketId: 'inventory-daemon', callId,
+                params: await socketRpcCodec.encodeParams(content, { kind: 'snapshot', models: [] }, { method: packet.method, callId }) });
+            let result: unknown;
+            try {
+                result = { acknowledged: true, reply: await socketRpcCodec.decodeResult(content, await reply.promise, callId) };
+            } catch (error) {
+                result = { acknowledged: false, errorCode: readRpcErrorCode(error),
+                    failureCause: projectActionFailureCauseV1(error, 'fixture.continuation') };
+            }
+            ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) });
+        }));
+    const caller = new AbortController();
+    try {
+        const port = await listen(http);
+        credentials.token = `header.${Buffer.from(JSON.stringify({ sub: 'inventory-account' })).toString('base64url')}.signature`;
+        credentials.secret = Buffer.from(secret).toString('base64url');
+        const home = await upsertServerProfile({ serverUrl: `http://127.0.0.1:${port}`, name: 'Encrypted inventory continuation' });
+        const updates: unknown[] = [];
+        const pending = machineRpcWithServerScope({ serverId: home.id, accountId: 'inventory-account',
+            machineId: 'inventory-machine', method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
+            payload: {}, preferScoped: true, signal: caller.signal,
+            ...(mode === 'bounded operation' ? { timeoutMs: 30_000 } : {}),
+            onContinuation: async update => {
+                updates.push(update);
+                if (mode === 'typed callback failure') throw callbackFailure;
+                return null;
+            },
+        }).then(value => ({ value }), (error: unknown) => ({ error }));
+        await Promise.race([started.promise, pending.then(result => { throw new Error(`RPC settled before continuation: ${JSON.stringify(result)}`); })]);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 31_000);
+        releaseUpdate.resolve();
+        const result = await pending;
+        if (mode === 'bounded operation') {
+            expect(updates).toEqual([]);
+            expect(result).toMatchObject({ error: { code: 'MACHINE_RPC_TIMEOUT' } });
+        } else {
+            expect(updates).toEqual([{ kind: 'snapshot', models: [] }]);
+            expect(result).toEqual({ value: mode === 'typed callback failure'
+                ? { acknowledged: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, failureCause: projectActionFailureCauseV1(callbackFailure) }
+                : { acknowledged: true, reply: null } });
+        }
+    } finally {
+        releaseUpdate.resolve();
+        caller.abort();
+        vi.useRealTimers();
         await serverScopedRpcSocketPool.stopAll();
         await new Promise<void>(resolve => relay.close(() => resolve()));
     }

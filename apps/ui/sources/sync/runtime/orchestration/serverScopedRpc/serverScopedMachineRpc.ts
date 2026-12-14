@@ -659,7 +659,7 @@ async function machineRpcWithServerTransport<R, A>(
                                     mode: 'e2ee',
                                     responseContentVersion: 1,
                                     cipher: {
-                                        encryptRaw: async (payload) => await timeoutBudget.runWithinTimeout(
+                                        encryptRaw: async (payload) => await runOperation(
                                             'scoped',
                                             async () => await measureMachineEncryptRawAttribution(
                                                 resolveScopedMachineRpcEncryptRawAttributionEvent(params.method),

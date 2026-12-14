@@ -11,7 +11,8 @@ import { createSocketRpcAbortError, createSocketRpcRequestId, issueSocketRpcCall
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
-import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readOriginalActionEnvelopeMachineRpcKindV1, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
   type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
@@ -93,7 +94,13 @@ export function createSocketRpcContinuation(input: Readonly<{
       if (decoded.callId !== null && decoded.callId !== frame.callId) throw new Error('RPC continuation correlation mismatch');
       const result = await input.onRequest(decoded.params, call);
       if (!disposed && !frame.notification) send(frame.callId, { ok: true, result: await socketRpcCodec.encodeResponse(input.content, result, decoded.callId) }, true);
-    })().catch(() => { if (!disposed && !frame.notification) send(frame.callId, { ok: false, error: 'RPC continuation failed', errorCode: RPC_ERROR_CODES.FORBIDDEN }, true); });
+    })().catch(error => {
+      if (disposed || frame.notification) return;
+      const failureCause = projectActionFailureCauseV1(error, 'rpc.continuation');
+      const errorCode = readRpcErrorCode(error) ?? failureCause.errorCode;
+      send(frame.callId, { ok: false, error: 'RPC continuation failed',
+        ...(errorCode ? { errorCode } : {}), failureCause }, true);
+    });
   };
   const cancel = () => { for (const waiter of pending.values()) waiter.reject(createSocketRpcAbortError()); pending.clear(); };
   input.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, listener);
