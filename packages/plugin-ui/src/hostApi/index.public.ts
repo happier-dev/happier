@@ -229,12 +229,12 @@ export function useLivePluginResourceProjection<T, Selected>(
   return useMemo(() => ({ value, getSnapshot: selected.getSnapshot, refresh }), [value, selected, refresh]);
 }
 
-type ReviewPublicationEvidence = Readonly<{ roundOrdinal: number | undefined }> & (
-  | Readonly<{ status: 'current'; reviewedHead: string; blockedReason?: undefined;
+type ReviewPublicationEvidence =
+  | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
       quality?: ReviewPrRoundQualityV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
-  | Readonly<{ status: 'moved'; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; walkthrough?: undefined }>
-  | Readonly<{ status: 'unknown'; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown'; quality?: undefined; walkthrough?: undefined }>
-);
+  | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; walkthrough?: undefined }>
+  | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown';
+      quality?: undefined; walkthrough?: undefined }>;
 
 function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined) {
   return useLivePluginResourceProjection(
