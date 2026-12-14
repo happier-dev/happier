@@ -4,14 +4,17 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, readDeploymentAccountChangeV1,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
@@ -153,7 +156,7 @@ describe('admitted deployment settlement', () => {
         });
     });
 
-    it.each(['matches', 'mismatch', 'missing', 'disabled', 'settlement interrupted'] as const)(
+    it.each(['matches', 'mismatch', 'missing', 'disabled', 'settlement interrupted', 'critical regression', 'critical regression with IndexNow'] as const)(
         'settles one offline deploy IndexNow receipt through the hosted worker with key case %s', async mode => {
             const f = await fixture();
             await db.account.update({ where: { id: f.requester.id }, data: { plan: 'pro' } });
@@ -163,16 +166,19 @@ describe('admitted deployment settlement', () => {
             const baseUrl = 'http://93.184.216.34/';
             const indexNowKey = 'fixture-indexnow-key';
             const keyFile = '/' + indexNowKey + '.txt';
-            let keyMatches = mode === 'matches' || mode === 'settlement interrupted';
+            const hasCriticalRegression = mode === 'critical regression' || mode === 'critical regression with IndexNow';
+            let keyMatches = mode === 'matches' || mode === 'settlement interrupted' || mode === 'critical regression with IndexNow';
             const shouldSend = keyMatches;
+            const indexNowEnabled = mode !== 'disabled' && mode !== 'critical regression';
             let title = 'Before deployment';
+            let noindex = false;
             let extraPage = false;
             const requested: string[] = [];
             const site = vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) => {
                 const path = options.path ?? '';
                 const request = Object.assign(new EventEmitter(), { end() {
                     requested.push(path);
-                    const body = path === '/' ? `<html><title>${title}</title>${extraPage ? '<a href="/new-page">New page</a>' : ''}</html>`
+                    const body = path === '/' ? `<html><title>${title}</title>${noindex ? '<meta name="robots" content="noindex">' : ''}${extraPage ? '<a href="/new-page">New page</a>' : ''}</html>`
                         : path === '/new-page' && extraPage ? '<html><title>New page</title></html>'
                         : path === keyFile && mode !== 'missing' ? keyMatches ? indexNowKey + '\n' : 'different key' : null;
                     receive(Object.assign(Readable.from(body ? [Buffer.from(body)] : []), {
@@ -192,6 +198,9 @@ describe('admitted deployment settlement', () => {
             vi.stubGlobal('fetch', provider);
             let worker: ReturnType<typeof startGrowthWorker> | undefined;
             let stopFailure: (() => void) | undefined;
+            let stopHistoryObservation: (() => void) | undefined;
+            let headerReads = 0;
+            let pageReads = 0;
             try {
                 const { crawlSite, cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                 const controller = new AbortController();
@@ -204,12 +213,13 @@ describe('admitted deployment settlement', () => {
                     receiptRevision: 3, deploymentObservedAt: prior, commitSha: null, startedAt: prior, finishedAt: prior,
                 }, baseline)))).resolves.toEqual({ ok: true });
                 title = 'After deployment';
+                noindex = hasCriticalRegression;
                 const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
                 const automation = await db.automation.create({ data: {
                     name: 'Crawl deployed site', accountId: f.requester.id, templateCiphertext: '{}',
                     deploymentEnvironmentId: f.environment.id, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
                     cloudGrowthTarget: { jobKind: 'seo_crawl', siteId, baseUrl, maxPages: 2,
-                        ...(mode === 'disabled' ? {} : { indexNowKey }) },
+                        ...(indexNowEnabled ? { indexNowKey } : {}) },
                     triggers: { create: { kind: 'pluginEvent', eventPluginId: event.pluginId, eventLocalId: event.localId,
                         sourceSelectorId: crypto.randomUUID(), sourceContractVersion: 1,
                         observationTransport: 'checkpointedPull', definitionEnvelope: '{}' } },
@@ -237,6 +247,16 @@ describe('admitted deployment settlement', () => {
                         throw new Error('injected_terminal_crawl_write_failure');
                     } });
                 }
+                if (mode === 'critical regression with IndexNow') {
+                    stopHistoryObservation = observeSqliteRequests({ before(request) {
+                        if (request.model !== 'UserKVStore' || request.action !== 'findMany') return;
+                        const { where } = request.args as { where?: { accountId?: string; key?: { startsWith?: string } } };
+                        if (where?.accountId !== f.requester.id) return;
+                        const prefix = where.key?.startsWith;
+                        if (prefix?.endsWith('/crawl/')) headerReads++;
+                        if (prefix?.includes('/crawlPage/')) pageReads++;
+                    } });
+                }
                 const startWorker = () => startGrowthWorker({ env: {
                     ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
                 } });
@@ -258,7 +278,7 @@ describe('admitted deployment settlement', () => {
                     const runs = await db.automationRun.findMany({ where: { automationId: automation.id } });
                     expect(runs).toEqual([expect.objectContaining({ state: 'succeeded' })]);
                 }, { timeout: 5000 });
-                if (mode !== 'disabled') {
+                if (indexNowEnabled) {
                     await vi.waitFor(async () => {
                         const receipts = await store.listSiteRows(siteId, 'seoHistory', { take: 10 });
                         expect(receipts).toHaveLength(1);
@@ -270,11 +290,37 @@ describe('admitted deployment settlement', () => {
                         expect(JSON.parse(receipt.value.row.result)).toMatchObject({ status: shouldSend ? 'accepted' : 'refused' });
                     }, { timeout: 5000 });
                 }
+                const readNotices = () => db.artifact.findMany({ where: {
+                    accountId: { in: [f.requester.id, f.custodian.id] },
+                    kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }),
+                }, select: { id: true, accountId: true } });
+                if (hasCriticalRegression) {
+                    await vi.waitFor(async () => expect(await readNotices()).toHaveLength(1), { timeout: 5000 });
+                }
                 await worker.stop();
+                if (mode === 'critical regression with IndexNow') {
+                    expect({ headerReads, pageReads }).toEqual({ headerReads: 1, pageReads: 1 });
+                }
                 await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
                 expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
-                expect(requested.filter(path => path === keyFile)).toHaveLength(mode === 'disabled' ? 0 : 1);
+                expect(requested.filter(path => path === keyFile)).toHaveLength(indexNowEnabled ? 1 : 0);
                 expect(provider).toHaveBeenCalledTimes(shouldSend ? 1 : 0);
+                expect(await store.readSiteRow(siteId, 'crawl', run.id)).toMatchObject({ id: run.id });
+                const notices = await readNotices();
+                expect(notices).toHaveLength(hasCriticalRegression ? 1 : 0);
+                if (hasCriticalRegression) {
+                    const notice = notices[0]!;
+                    expect(notice.accountId).toBe(f.requester.id);
+                    const read = await inReadSnapshot(tx => readArtifactHeaderForCallerInTx(tx, {
+                        actorAccountId: f.requester.id, artifactId: notice.id,
+                    }));
+                    if (!read.ok) throw new Error(read.error);
+                    const header = AccountNoticeArtifactHeaderV1Schema.parse(
+                        decodePlainArtifactStoredContent(read.artifact.header),
+                    );
+                    expect(header).toMatchObject({ source: { kind: 'plugin', pluginId: 'happier.seo', itemId: run.id },
+                        status: 'open', type: 'update', resolved: false });
+                }
                 if (shouldSend) {
                     expect(stateAtProvider).toMatchObject([{ runState: 'succeeded', crawl: { id: run.id, value: {
                         header: { deploymentId: admitted.deploymentId, receiptRevision: settled.deploymentRevision },
@@ -289,8 +335,8 @@ describe('admitted deployment settlement', () => {
                     });
                 }
                 const hostResults = await store.listSiteRows(siteId, 'seoHistory', { take: 10 });
-                expect(hostResults).toHaveLength(mode === 'disabled' ? 0 : 1);
-                if (mode !== 'disabled') {
+                expect(hostResults).toHaveLength(indexNowEnabled ? 1 : 0);
+                if (indexNowEnabled) {
                     const row = hostResults[0];
                     expect(row).toMatchObject({ value: { table: 'indexnow_results',
                         row: { deployment_id: admitted.deploymentId, host: new URL(baseUrl).host } } });
@@ -352,6 +398,7 @@ describe('admitted deployment settlement', () => {
             } finally {
                 await worker?.stop();
                 stopFailure?.();
+                stopHistoryObservation?.();
                 site.mockRestore();
                 vi.unstubAllGlobals();
             }
@@ -372,29 +419,29 @@ describe('admitted deployment settlement', () => {
             expect(admitted).toMatchObject({ ok: true, state: 'queued' });
             if (!admitted.ok || !('deploymentId' in admitted)) throw new Error('Missing receipt');
             expect(audienceReads).toBe(1);
-            const expectPublishedFacts = async (environmentChanged: boolean) => {
+            const expectPublishedFacts = async (environmentChanged: boolean, revision: number) => {
                 const changes = await db.accountChange.findMany({ where: { accountId: f.requester.id, kind: 'account',
                     cursor: { gt: observedCursor } } });
                 const facts = changes.map(change => readDeploymentAccountChangeV1(change)).filter(Boolean);
                 if (environmentChanged) expect(facts).toContainEqual({ projectSourceId: f.source.id, environmentId: f.environment.id });
                 expect(facts).toContainEqual({ projectSourceId: f.source.id, environmentId: f.environment.id,
-                    deploymentId: admitted.deploymentId });
+                    deploymentId: admitted.deploymentId, revision });
                 observedCursor = (await db.account.findUniqueOrThrow({ where: { id: f.requester.id } })).seq;
             };
-            await expectPublishedFacts(true);
+            await expectPublishedFacts(true, 1);
             audienceReads = 0;
             expect(await inTx(tx => requestCancelDeploymentInTx(tx, f.requester.id, { serverId,
                 environmentId: f.environment.id, deploymentId: admitted.deploymentId, expectedReceiptRevision: 1 })))
                 .toMatchObject({ ok: true, state: 'outcome_unknown' });
             expect(audienceReads).toBe(1);
-            await expectPublishedFacts(true);
+            await expectPublishedFacts(true, 2);
             audienceReads = 0;
             expect(await inTx(tx => transitionDeploymentInTx(tx, f.requester.id, f.sign({ serverId,
                 environmentId: f.environment.id, deploymentId: admitted.deploymentId,
                 actionOperationId: f.input.actionOperationId, machineId: f.machineId, installationId: f.installationId,
                 expectedRevision: 2, kind: 'settle', state: 'cancelled' })))).toMatchObject({ ok: true, state: 'cancelled' });
             expect(audienceReads).toBe(1);
-            await expectPublishedFacts(false);
+            await expectPublishedFacts(false, 3);
         } finally { stop(); }
     });
 

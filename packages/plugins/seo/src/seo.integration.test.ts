@@ -912,6 +912,8 @@ it('writes measured Search Console changes for an eligible deployment and expose
         await action(SEO_ACTION_IDS.crawlRun, {
             siteId: site.id, deploymentId: 'baseline', deploymentObservedAt: now - 40 * 86_400_000,
         });
+        // Keep the observations distinct under the fixed reporting clock.
+        clock.mockReturnValue(now + 1);
         web.regress();
         await action(SEO_ACTION_IDS.crawlRun, {
             siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: now - 21 * 86_400_000,

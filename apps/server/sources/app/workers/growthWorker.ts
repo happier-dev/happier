@@ -192,19 +192,58 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 if (signal.aborted) return;
                 const deployment = claim.deployment;
                 const indexNowKey = result.ok ? result.indexNowKey : null;
-                const onCommitted = result.ok && deployment && indexNowKey ? async () => {
-                    try {
-                        controller.signal.throwIfAborted();
-                        const { publishHostedDeployIndexNow } = await import('@/app/growth/hostedIndexNow');
-                        await publishHostedDeployIndexNow({ accountId: attempt.accountId, siteId: claim.siteId,
-                            placementRevision: claim.placementRevision, deploymentId: deployment.deploymentId,
-                            crawl: result.crawl,
-                            baseUrl: claim.seoTarget.baseUrl, key: indexNowKey, signal: controller.signal });
-                    } catch (error) {
-                        if (controller.signal.aborted) return;
-                        warn({ module: 'growth-worker', runId: claim.runId,
-                            errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not settle IndexNow receipt');
-                    }
+                const onCommitted = result.ok && deployment ? async () => {
+                    const postCommitSignal = controller.signal;
+                    if (postCommitSignal.aborted) return;
+                    const retained = await (async () => {
+                        try {
+                            const [{ createHostedGrowthStore }, seo] = await Promise.all([
+                                import('@/app/growth/growthStore'), import('@happier-dev/plugins-seo/hosted'),
+                            ]);
+                            const comparison = await seo.readHostedDeployComparison(claim.siteId, result.crawl,
+                                createHostedGrowthStore(attempt.accountId), postCommitSignal);
+                            return { comparison, projectNotice: seo.projectHostedCriticalRegressionNotice };
+                        } catch (error) {
+                            if (!postCommitSignal.aborted) warn({ module: 'growth-worker', runId: claim.runId,
+                                errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not compare the retained SEO crawl');
+                            return null;
+                        }
+                    })();
+                    if (!retained || postCommitSignal.aborted) return;
+                    const { comparison, projectNotice } = retained;
+                    const notify = async () => {
+                        try {
+                            const notice = projectNotice(comparison);
+                            if (!notice || postCommitSignal.aborted) return;
+                            const [{ writeAccountNotice }, { SEO_PLUGIN_ID }] = await Promise.all([
+                                import('@/app/activity/writeAccountNotice'), import('@happier-dev/seo-protocol/v1'),
+                            ]);
+                            await writeAccountNotice({
+                                accountId: attempt.accountId, title: notice.title, logModule: 'growth-worker',
+                                body: { v: 1, source: { kind: 'plugin', pluginId: SEO_PLUGIN_ID, itemId: notice.itemId },
+                                    type: notice.type, resolved: false, body: notice.body },
+                            });
+                        } catch (error) {
+                            if (postCommitSignal.aborted) return;
+                            warn({ module: 'growth-worker', runId: claim.runId,
+                                errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not deliver critical SEO notice');
+                        }
+                    };
+                    const indexNow = async () => {
+                        if (!result.indexNowKey) return;
+                        try {
+                            const { publishHostedDeployIndexNow } = await import('@/app/growth/hostedIndexNow');
+                            await publishHostedDeployIndexNow({ accountId: attempt.accountId, siteId: claim.siteId,
+                                placementRevision: claim.placementRevision, deploymentId: deployment.deploymentId,
+                                comparison, baseUrl: claim.seoTarget.baseUrl, key: result.indexNowKey,
+                                signal: postCommitSignal });
+                        } catch (error) {
+                            if (postCommitSignal.aborted) return;
+                            warn({ module: 'growth-worker', runId: claim.runId,
+                                errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not settle IndexNow receipt');
+                        }
+                    };
+                    await Promise.all([notify(), indexNow()]);
                 } : undefined;
                 await settleCloudAutomationRun({ ...attempt, outcome: result.ok
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }

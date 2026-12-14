@@ -1,7 +1,7 @@
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import type { GrowthIndexNowRetryInput } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt, submitHostedDeployIndexNow,
-    type createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+    type HostedDeployComparison } from '@happier-dev/plugins-seo/hosted';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -15,7 +15,7 @@ export async function publishHostedDeployIndexNow(input: {
     deploymentId: string;
     key: string;
     baseUrl: string;
-    crawl: ReturnType<typeof createCrawlRecord>;
+    comparison: HostedDeployComparison;
     signal: AbortSignal;
 }) {
     return submit(input);
@@ -39,7 +39,7 @@ export async function retryHostedDeployIndexNow(input: GrowthIndexNowRetryInput 
 }
 
 function submit(input: Pick<Parameters<typeof submitHostedDeployIndexNow>[0],
-    'baseUrl' | 'crawl' | 'deploymentId' | 'host' | 'key' | 'receiptRevision' | 'retry' | 'signal' | 'siteId'> & {
+    'baseUrl' | 'comparison' | 'deploymentId' | 'host' | 'key' | 'receiptRevision' | 'retry' | 'signal' | 'siteId'> & {
     accountId: string; placementRevision: number;
 }) {
     const { accountId, siteId, placementRevision, deploymentId, signal } = input;

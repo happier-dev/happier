@@ -289,6 +289,13 @@ export async function listCloudCrawls(service: CloudHistoryReader, siteId: strin
 
 type CloudCrawlSelection = Awaited<ReturnType<typeof cloudCrawlHeaders>>[number];
 
+export function previousSuccessfulCloudCrawl(
+    headers: readonly CloudCrawlSelection[], crawlId: string, startedAt: number,
+) {
+    return headers.find(({ row }) => row.state === 'succeeded'
+        && (row.started_at < startedAt || (row.started_at === startedAt && row.id < crawlId)));
+}
+
 function projectCloudCrawlPages(pageRows: readonly GrowthRow[], siteId: string, crawlId: string) {
     const pages = new Map<string, PageRow>();
     for (const item of pageRows) {

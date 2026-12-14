@@ -9,8 +9,8 @@ import { crawlSite, noindex, type Page } from './crawler.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
     cloudCrawlHeaders, createCrawlRecord, persistMachineCrawl, projectCrawl, projectPage,
-    crawlMemberPrefix, readCloudCrawlPage, readCrawlPages, readPage, transferPrefix,
-    type CloudHistoryReader, type Crawl, type PageRow,
+    crawlMemberPrefix, previousSuccessfulCloudCrawl, readCloudCrawlPage, readCloudCrawlPageRows, readCrawlPages,
+    readPage, transferPrefix, type CloudHistoryReader, type Crawl, type CrawlRecord, type PageRow,
 } from './crawlRepository.js';
 import { httpUrl, integer, readHistoryPlacement, readSite, text, writeSiteHistory, type Site } from './sites.js';
 
@@ -165,20 +165,27 @@ type DiffRow = { url: string; current: PageRow | null; previous: PageRow | null 
 const canCompare = (header: DiffHeader) => header.currentState === 'succeeded' && Boolean(header.previousId)
     && !header.currentPruned && !header.previousPruned;
 
+function diffChanges(
+    header: Pick<DiffHeader, 'truncated' | 'currentSitemap' | 'previousSitemap'>,
+    previous: Page | null, current: Page | null,
+) {
+    const incompleteSitemap = header.previousSitemap === 'present' && header.currentSitemap !== 'present';
+    return classifyPageChange(previous, current).map((change): Change => {
+        const downgraded = (change.code === 'page_missing' && (header.truncated || incompleteSitemap))
+            || (change.code === 'dropped_from_sitemap' && incompleteSitemap);
+        return downgraded ? { ...change, severity: 'Info' } : change;
+    });
+}
+
 function projectDiffPage(header: DiffHeader, page: { items: DiffRow[]; hasMore: boolean }) {
-    const { truncated, currentSitemap, previousSitemap } = header;
     const counts = { critical: 0, warning: 0, info: 0 };
     const changes: (Change & { url: string; previous: ReturnType<typeof projectPage> | null; current: ReturnType<typeof projectPage> | null })[] = [];
-    const incompleteSitemap = previousSitemap === 'present' && currentSitemap !== 'present';
     for (const row of page.items) {
         const cur = row.current ? readPage(row.current) : null;
         const prev = row.previous ? readPage(row.previous) : null;
-        for (const change of classifyPageChange(prev, cur)) {
-            const downgraded = (change.code === 'page_missing' && (truncated || incompleteSitemap))
-                || (change.code === 'dropped_from_sitemap' && incompleteSitemap);
-            const severity = downgraded ? 'Info' : change.severity;
-            counts[severity === 'Critical' ? 'critical' : severity === 'Warning' ? 'warning' : 'info']++;
-            changes.push({ ...change, severity, url: row.url,
+        for (const change of diffChanges(header, prev, cur)) {
+            counts[change.severity === 'Critical' ? 'critical' : change.severity === 'Warning' ? 'warning' : 'info']++;
+            changes.push({ ...change, url: row.url,
                 previous: prev ? projectPage(prev) : null, current: cur ? projectPage(cur) : null });
         }
     }
@@ -213,10 +220,9 @@ export async function diffCloudCrawl(siteId: string, crawlId: string,
     service: CloudHistoryReader & Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'countSiteRows'>,
     signal: AbortSignal, after = '') {
     const crawls = await cloudCrawlHeaders(service, siteId, signal);
-    const index = crawls.findIndex(({ row }) => row.id === crawlId);
-    const selection = crawls[index];
+    const selection = crawls.find(({ row }) => row.id === crawlId);
     if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
-    const previous = crawls.slice(index + 1).find(({ row }) => row.state === 'succeeded');
+    const previous = previousSuccessfulCloudCrawl(crawls, crawlId, selection.row.started_at);
     const [currentPage, previousPage, currentCount, previousCount] = await Promise.all([
         readCloudCrawlPage(service, siteId, selection, signal, after,
             PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows),
@@ -249,6 +255,51 @@ export async function diffCloudCrawl(siteId: string, crawlId: string,
         : { items: [], hasMore: false }) };
 }
 
+function criticalRegressionNotice(crawlId: string) {
+    return {
+        itemId: crawlId,
+        type: 'update' as const,
+        title: 'Critical search regressions',
+        body: 'The deployment crawl found critical search regressions. Open the crawl diff to inspect them.',
+    };
+}
+
+type HostedDeployCrawl = Pick<CrawlRecord, 'crawlId' | 'pages'> & {
+    header: Pick<CrawlRecord['header'], 'servingUrl' | 'startedAt' | 'receiptRevision'>;
+    summary: Pick<CrawlRecord['summary'], 'truncated'> & { sitemapStatus: Crawl['sitemap_status'] };
+};
+
+export async function readHostedDeployComparison(
+    siteId: string, crawl: HostedDeployCrawl, service: CloudHistoryReader, signal: AbortSignal,
+    headers?: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
+) {
+    const previous = previousSuccessfulCloudCrawl(headers ?? await cloudCrawlHeaders(service, siteId, signal),
+        crawl.crawlId, crawl.header.startedAt);
+    if (!previous) return { status: 'no_baseline' as const };
+    const previousPages = await readCloudCrawlPageRows(service, siteId, previous, signal);
+    if (previousPages.length < previous.row.pages_total) return { status: 'no_changes' as const };
+
+    const pages = new Map<string, { before: Page | null; after: Page | null }>();
+    for (const row of previousPages) pages.set(row.url, { before: readPage(row), after: null });
+    for (const page of crawl.pages) pages.set(page.url, { before: pages.get(page.url)?.before ?? null, after: page });
+    return { status: 'compared' as const, crawl, pages, previous: previous.row };
+}
+
+export type HostedDeployComparison = Awaited<ReturnType<typeof readHostedDeployComparison>>;
+
+export function projectHostedCriticalRegressionNotice(comparison: HostedDeployComparison) {
+    if (comparison.status !== 'compared') return null;
+    const { crawl, pages, previous } = comparison;
+    const coverage = { truncated: Number(crawl.summary.truncated), currentSitemap: crawl.summary.sitemapStatus,
+        previousSitemap: previous.sitemap_status };
+    for (const { before, after } of pages.values()) {
+        if (diffChanges(coverage, before, after).some(change => change.severity === 'Critical')) {
+            return criticalRegressionNotice(crawl.crawlId);
+        }
+    }
+    return null;
+}
+
 async function notifyCriticalRegression(
     siteId: string, crawlId: string, deploymentId: string, db: DaemonDatabase, context: PluginInvocationContext,
 ): Promise<CrawlNotification | null> {
@@ -262,10 +313,7 @@ async function notifyCriticalRegression(
                 return { status: 'attempted' as const, ...await context.services.notifications.send({
                     clientRequestId: `seo-regression:${crawlId}`,
                     categoryId: CRITICAL_NOTIFICATION,
-                    itemId: crawlId,
-                    type: 'update',
-                    title: 'Critical search regressions',
-                    body: 'The deployment crawl found critical search regressions. Open the crawl diff to inspect them.',
+                    ...criticalRegressionNotice(crawlId),
                     data: { siteId, crawlId, deploymentId },
                 }, { signal }) };
             }
