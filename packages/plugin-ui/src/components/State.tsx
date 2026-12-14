@@ -640,12 +640,12 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const bindings: HappierSurfaceStateBindings = {
     renderText: ({ role, metrics: textMetrics, align, testID, onPress, children }) => {
       if (role === 'quietLink') {
-        return <HappierText testID={testID} accessibilityRole="link" onPress={onPress} tone="secondary" style={{ textDecorationLine: 'underline' }}>{children}</HappierText>;
+        return <HappierText variant="meta" testID={testID} accessibilityRole="link" onPress={onPress} tone="secondary" style={{ textDecorationLine: 'underline' }}>{children}</HappierText>;
       }
       if (role === 'details') return <HappierText accessible={false} variant="meta" tone="secondary">{children}</HappierText>;
-      if (role === 'lineAction') return <HappierText tone="neutral" style={{ ...textMetrics, fontWeight: '600' }}>{children}</HappierText>;
-      if (role === 'quiet') return <HappierText testID={testID} tone="muted" style={{ ...textMetrics, textAlign: align === 'start' ? 'auto' : 'center' }}>{children}</HappierText>;
-      return <HappierText testID={testID} tone="secondary" tabularNumbers={role === 'live'} style={textMetrics}>{children}</HappierText>;
+      if (role === 'lineAction') return <HappierText variant="label" tone="neutral" style={textMetrics}>{children}</HappierText>;
+      if (role === 'quiet') return <HappierText variant="body" testID={testID} tone="muted" style={{ ...textMetrics, textAlign: align === 'start' ? 'auto' : 'center' }}>{children}</HappierText>;
+      return <HappierText variant="body" testID={testID} tone="secondary" tabularNumbers={role === 'live'} style={textMetrics}>{children}</HappierText>;
     },
     renderButton: ({ action, emphasis, tone, testID, fullWidth }) => (
       <PluginUiButtonFillContext.Provider value={fullWidth}>

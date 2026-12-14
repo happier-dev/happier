@@ -12,6 +12,7 @@ import {
   ErrorState,
   Icon,
   LoadingState,
+  ModalCardFooterActions,
   Field,
   Popover,
   Row,
@@ -185,14 +186,15 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
         onChange={value => { const next = (Object.keys(choices) as DatabaseAgentAccessV1[]).find(key => key === value); if (next) setDraft(next); }} />
     </Field>
     {/* Save and Cancel appear once a level is chosen: a resting sheet shows no bare disabled button (review D-6b). */}
-    {selected === level && !notice?.pending ? null : <Row gap="small" justify="flex-end">
-      <Button variant="plain" title={t('plugins.database.access.cancel', 'Cancel')} disabled={notice?.pending}
-        onPress={() => setDraft(null)} />
+    {selected === level && !notice?.pending ? null : <ModalCardFooterActions
+      cancelLabel={t('plugins.database.access.cancel', 'Cancel')}
+      cancel={{ disabled: notice?.pending, onPress: () => setDraft(null) }}>
       <Action.Control action={setAgentAccess} title={t('plugins.database.access.save', 'Save')}
+        variant="primary"
         disabled={notice?.pending}
         reviewedInput={input}
         controller={{ prepare: () => ({ input }), onSettled: settle }} />
-    </Row>}
+    </ModalCardFooterActions>}
     {notice?.execution ? <Action.Failure execution={notice.execution} />
       : notice?.error ? <ErrorState layout="line" title={notice.text} />
       : notice ? <Text tone="secondary" variant="meta" value={notice.text} /> : null}

@@ -194,6 +194,8 @@ const HistoryMenu = React.memo(function HistoryMenu(
   const { mountId } = useSurfaceContext();
   const [open, setOpen] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  // It is kept in the order it ran; the newest leads the list (lab dbConsole/history).
+  const newestFirst = React.useMemo(() => [...props.history].reverse(), [props.history]);
   if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
   const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
@@ -219,8 +221,8 @@ const HistoryMenu = React.memo(function HistoryMenu(
       {open ? (
         <>
           <List
-            items={props.history}
-            keyForItem={(entry, index) => `${index}:${entry.sql}`}
+            items={newestFirst}
+            keyForItem={(entry, index) => `${newestFirst.length - index}:${entry.sql}`}
             pageLayout={{ estimatedRowHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx }}
             renderItem={(entry) => (
               // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
@@ -271,12 +273,23 @@ function editorPosition(document: string, offset: number) {
   return { line: lines.length, character: lines[lines.length - 1]!.length };
 }
 
+const EDITOR_MIN_ROWS = 3;
+
+/** The statement's rows at this width, long lines wrapped, with one more to type into. */
+function editorHeight(document: string, width: number): number {
+  const { lineHeightPx, characterWidthPx, gutterPx } = EDITOR_METRICS;
+  const columns = width > 0 ? Math.max(1, Math.floor((width - gutterPx) / characterWidthPx)) : Infinity;
+  const rows = document.split(/\r\n|\r|\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / columns)), 1);
+  return Math.max(EDITOR_MIN_ROWS, rows) * lineHeightPx;
+}
+
 function DatabaseConsoleEditor(props: Readonly<{
   targetKey: string;
   error: ConsoleExecution['error'];
 }>) {
   const sql = useDatabaseConsoleEditor(props.targetKey);
   const [editor, setEditor] = React.useState<CodeEditorHandle | null>(null);
+  const [width, setWidth] = React.useState(0);
   const positionedError = props.error?.positionedIn === sql.text ? props.error : undefined;
   React.useEffect(() => {
     if (!editor) return;
@@ -291,13 +304,17 @@ function DatabaseConsoleEditor(props: Readonly<{
       message: positionedError.message }]);
   }, [editor, positionedError]);
   return (
-    <CodeEditor
-      {...sql.editorProps}
-      onCommit={sql.flushDraft}
-      ref={setEditor}
-      presentation="framed"
-      showLineNumbers
-    />
+    // As tall as its statement, so the answer takes the rest (lab dbConsole/run). Past its share of the pane it scrolls.
+    <Stack onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      style={{ height: editorHeight(sql.text, width), flexShrink: 1 }}>
+      <CodeEditor
+        {...sql.editorProps}
+        onCommit={sql.flushDraft}
+        ref={setEditor}
+        presentation="framed"
+        showLineNumbers
+      />
+    </Stack>
   );
 }
 
@@ -471,8 +488,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
       ) : null}
       {stacked ? <ContentInset>{modeControl}</ContentInset> : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
-      <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
-        <Stack grow><DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} /></Stack>
+      <Stack gap="medium" style={EDITOR_PANE_STYLE}>
+        <DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} />
         <DatabaseConsoleParameterFields targetKey={props.targetKey} mode={sql.mode} />
       </Stack>
       {stacked ? null : (
@@ -487,9 +504,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
           </Row>
         </ContentInset>
       )}
-      {/* The answer is what the person came for: it takes two thirds of the pane under the run bar, at rest too, so
-          Run never moves when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
-      <Stack grow style={RESULT_PANE_STYLE}>
+      {/* The answer is what the person came for: it takes the pane under the run bar, at rest too, so Run never moves
+          when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
+      <Stack grow>
         {sql.error?.code === 'database_cancelled' ? (
           // Stopping is the person's own choice, not a failure: one quiet line.
           <ContentInset>
@@ -530,5 +547,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
   );
 }
 
-const EDITOR_PANE_STYLE = { minHeight: 0 } as const;
-const RESULT_PANE_STYLE = { flexGrow: 2 } as const;
+/** At most this share of the pane, so a long statement still leaves its answer the larger part. */
+const EDITOR_PANE_STYLE = { flexShrink: 1, minHeight: 0, maxHeight: '40%' } as const;
+/** The shared code editor's line, character and number-gutter sizes at the default text size. */
+const EDITOR_METRICS = { lineHeightPx: 22, characterWidthPx: 8, gutterPx: 64 } as const;

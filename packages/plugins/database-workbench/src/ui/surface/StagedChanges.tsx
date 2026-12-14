@@ -19,6 +19,7 @@ import {
   type PluginTranslate,
   type PluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useStructure, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchApplyOutcome, WorkbenchConflictReloadFailure, WorkbenchReview } from '../models.js';
@@ -28,6 +29,9 @@ import { isIdentifierColumn } from './grid.js';
 import { translateUnverifiedServerNotice } from './connectionCopy.js';
 import { formatMoment } from './insights/format.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
+
+/** A bar at the page's end stands clear of its edge. */
+const PAGE_END = { paddingBottom: HAPPIER_PAGE_METRICS.cardPaddingPx } as const;
 
 function countLine(
   counts: Readonly<{ edits: number; inserts: number; removals: number }>,
@@ -121,7 +125,7 @@ export function StagedBar(props: Readonly<{ onReview: () => void; receiptFocusTa
   if (total === 0) {
     // The bar becomes the receipt (lab dbEdit-applied): what was written, together, and when.
     return outcome?.tone === 'success' && draft.outcome?.kind === 'applied' ? (
-      <Row justify="center" focusTarget={props.receiptFocusTarget}>
+      <Row justify="center" focusTarget={props.receiptFocusTarget} style={PAGE_END}>
       <Surface materialRole="floating" floatingRole="panel" padding="small">
         <Row gap="small" align="center">
           <Icon name="check" tone="success" />
@@ -139,7 +143,7 @@ export function StagedBar(props: Readonly<{ onReview: () => void; receiptFocusTa
   }
   // A floating pill centred under the rows, at its content's width, as the receipt it becomes (lab dbEdit-staged).
   return (
-    <Row justify="center">
+    <Row justify="center" style={PAGE_END}>
     <Surface materialRole="floating" floatingRole="panel" padding="small">
       <Row gap="small" align="center">
         <Text value={countLine(draft.counts, translate)} />
@@ -340,7 +344,7 @@ export function StagedReview(
   const environmentName = target?.kind === 'managed_deployment' ? descriptor.origin.environmentName
     : target?.kind === 'deployment_service' ? descriptor.origin.label : undefined;
   return (
-    <Stack gap="large" grow>
+    <Stack gap="large" grow style={PAGE_END}>
       {/* The Review stands in the page's column, so its title is a page title on the content edge; Cancel ends it. */}
       <PageHeader
         // On Production the title is the confirmation itself (lab dbEdit/production): the verb, the count and where.

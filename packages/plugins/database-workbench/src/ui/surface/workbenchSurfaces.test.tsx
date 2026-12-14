@@ -3533,6 +3533,26 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
+  it('lists the newest run first in the Console history', async () => {
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'history-order', mountNonce: 'history-order' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]),
+        // The device store keeps runs in the order they happened.
+        deviceState: () => ({ status: 'ready', value: { sql: '', history: [{ sql: 'SELECT earlier' }, { sql: 'SELECT latest' }] } }) },
+    });
+    try {
+      await settle(20);
+      await page.press(await page.getByRole('button', { name: 'History' }));
+      const listed = (await page.getAllByRole('button')).map(button => button.name ?? '').filter(name => name.startsWith('SELECT '));
+      expect(listed).toEqual(['SELECT latest', 'SELECT earlier']);
+    } finally { await page.dispose(); }
+  });
+
   it('keeps the mounted Review window smaller than the staged draft', async () => {
     const targetKey = databaseTargetKey(descriptor);
     const relation = { schema: 'public', name: 'invoices' };

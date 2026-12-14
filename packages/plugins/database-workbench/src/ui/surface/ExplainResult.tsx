@@ -48,6 +48,11 @@ function stepTitle(step: ExplainPlanStep): string {
   return step.depth === 0 ? step.operation : `${'\u2003'.repeat(step.depth - 1)}\u2514 ${step.operation}`;
 }
 
+/** Where a step's name starts after its indent and mark, for what a phone's row draws under it. */
+function stepNameInset(step: ExplainPlanStep): number {
+  return step.depth === 0 ? 0 : (step.depth - 1) * 14 + 12;
+}
+
 function stepFigure(
   step: ExplainPlanStep,
   plan: ExplainPlan,
@@ -130,6 +135,19 @@ function PlanSteps(
       // The column title says time or cost, so the cell is the number alone.
       <Text variant="body" value={plan.measured ? stepFigure(row.step, plan, translate) : cost.format(row.step.own)} />
     );
+    const shareBar = (row: StepRow) => (
+      <CapacityBar
+        theme={theme}
+        size="inline"
+        showCaption={false}
+        label={translate('plugins.database.console.explainShare', '{share} of the plan', {
+          share: formatPercent(share(row.step)) ?? '',
+        })}
+        value={Math.round(share(row.step) * 1000) / 10}
+        capacity={100}
+        color={row.step === lead ? theme.colors.mutedText : theme.colors.secondaryText}
+      />
+    );
     const fields: CollectionField<StepRow>[] = [
       {
         key: 'share',
@@ -141,20 +159,7 @@ function PlanSteps(
         priority: 2,
         // The cell spans its column so the bar has the column's width to fill (as Insights' share bars).
         render: (row) => (
-          <Stack align="stretch" style={SPAN_CELL}>
-          <CapacityBar
-            theme={theme}
-            size="inline"
-            showCaption={false}
-            color={theme.colors.mutedText}
-            label={translate('plugins.database.console.explainShare', '{share} of the plan', {
-              share: formatPercent(share(row.step)) ?? '',
-            })}
-            value={Math.round(share(row.step) * 1000) / 10}
-            capacity={100}
-            {...(row.step === lead ? {} : { color: theme.colors.secondaryText })}
-          />
-          </Stack>
+          <Stack align="stretch" style={SPAN_CELL}>{shareBar(row)}</Stack>
         ),
       },
       {
@@ -187,7 +192,13 @@ function PlanSteps(
       loadingGlyph: false,
       title: (row) => stepTitle(row.step),
       titleSuffix: suffix,
-      byline: (row) => [suffix(row), stepRows(row.step, translate)].filter(Boolean).join(' · ') || null,
+      byline: (row) => (
+        <Stack gap="xsmall" style={{ marginLeft: stepNameInset(row.step) }}>
+          <Text variant="meta" tone="secondary" numberOfLines={1}
+            value={[suffix(row), stepRows(row.step, translate)].filter(Boolean).join(' · ')} />
+          {shareBar(row)}
+        </Stack>
+      ),
       listFact: figure,
       fields,
       accessibilityLabel: (row) =>
