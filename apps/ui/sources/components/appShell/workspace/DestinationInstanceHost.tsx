@@ -15,7 +15,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { DefaultBackButton, Header, NavigationHeaderTitle, PageHeaderActionsHost } from '@/components/navigation/Header';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
-import { NavigationTitleChromeProvider, useNavigationChromeShowsBack, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationTitleChromeProvider, useNavigationChromeShowsBack, useNavigationPageTopOpen, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useRootStackRouteOptions } from '@/components/navigation/root/useRootStackRouteOptions';
 import { resolveRootStackRouteOptions } from '@/components/navigation/root/rootStackRouteOptions';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -184,6 +184,7 @@ function DestinationNavigationChrome(props: Readonly<{
     const instance = publicationOnly ? props.publicationOnly : hostedInstance;
     const nativeShowsTitle = useNavigationTitleChromeShowsTitle();
     const nativeShowsBack = useNavigationChromeShowsBack();
+    const nativePageTopOpen = useNavigationPageTopOpen();
     const ref = instance?.ref;
     const tabId = instance?.tabId;
     const publishTitle = useOptionalWorkspaceNavigation(value => value?.publishDestinationTitle);
@@ -280,12 +281,12 @@ function DestinationNavigationChrome(props: Readonly<{
             : declaredTitle ? <NavigationHeaderTitle title={declaredTitle} tintColor={tintColor} style={options.headerTitleStyle} /> : null;
     const hasChrome = title !== undefined || titleNode !== null || options.headerLeft || options.headerRight || back || options.headerFallbackLeft;
     if (publicationOnly) return <DestinationHeaderOptionsContext.Provider value={updateOptions}>
-        <NavigationTitleChromeProvider showsTitle={nativeShowsTitle} showsBack={nativeShowsBack} publisher={identityPublisher}>
+        <NavigationTitleChromeProvider showsTitle={nativeShowsTitle} showsBack={nativeShowsBack} pageTopOpen={nativePageTopOpen} publisher={identityPublisher}>
             {props.children}
         </NavigationTitleChromeProvider>
     </DestinationHeaderOptionsContext.Provider>;
     return <DestinationHeaderOptionsContext.Provider value={updateOptions}>
-        <NavigationTitleChromeProvider showsTitle={chromeShown}
+        <NavigationTitleChromeProvider showsTitle={chromeShown} pageTopOpen={props.phone && !chromeShown}
             showsBack={chromeShown && Boolean(hasChrome) && Boolean(options.headerLeft || back || options.headerFallbackLeft || canGoBack)} publisher={publisher}>
             {chromeShown && hasChrome ? <View testID="workspace-destination-header">
                 <Header title={titleNode}

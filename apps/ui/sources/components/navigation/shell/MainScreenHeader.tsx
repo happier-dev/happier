@@ -29,7 +29,7 @@ import {
   PageHeader,
   type PageHeaderProps,
 } from '@/components/ui/layout/PageHeader';
-import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationLargeTitleProvider, NavigationPageTopTaken } from '@/components/ui/layout/navigationTitleChrome';
 import {
   CollectionCreateButton,
   CollectionSearchToggle,
@@ -168,6 +168,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           <LazyPhoneMainTabLine />
         </React.Suspense>
       ) : null}
+      <NavigationPageTopTaken taken={phone && mainScreen}>
       <NavigationLargeTitleProvider largeTitle={phone}>
         <PageHeader
           {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -204,6 +205,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           }
         />
       </NavigationLargeTitleProvider>
+      </NavigationPageTopTaken>
       {showUnderBand || retainSearchAction ? (
         // The sheets' measure (capped and centred like `ItemGroup`), so the rows stand on the cards' edge at any width.
         <View style={[styles.underBand, !showUnderBand && { display: 'none' }]}>

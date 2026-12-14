@@ -108,7 +108,7 @@ it('ends a self-titled page header\'s controls before the Side Chat launcher\'s 
   const reserveAfterSearch = async (reservePx: number, chromeShowsTitle: boolean) => {
     screen = await renderScreen(
       <SideChatLauncherReserveContext.Provider value={reservePx}>
-        <NavigationTitleChromeProvider showsTitle={chromeShowsTitle}>
+        <NavigationTitleChromeProvider showsTitle={chromeShowsTitle} pageTopOpen={!chromeShowsTitle}>
           <PageHeader testID="header" title="Settings" actionsPlacement="page" actionsLayout="inline"
             actions={<RoundButton testID="search" title="Search" />} />
         </NavigationTitleChromeProvider>
@@ -141,18 +141,21 @@ it('stands the Side Chat launcher in a self-titled page header\'s trailing contr
     const value = React.useMemo(() => ({ claim, claimant, launcher: claimant === null ? null : <View testID="launcher" /> }), [claim, claimant]);
     return <SideChatInFlowLauncherContext.Provider value={value}>{props.children}</SideChatInFlowLauncherContext.Provider>;
   };
-  const launcherIn = async (chromeShowsTitle: boolean, withActions: boolean) => {
+  const launcherIn = async (chromeShowsTitle: boolean, withActions: boolean, inSurface = false) => {
+    const header = <PageHeader testID="header" title="NLDW3" actionsPlacement="page" actionsLayout="inline"
+      {...(withActions ? { actions: <RoundButton testID="start" title="Start session" /> } : {})} />;
     screen = await renderScreen(
       <SideChatLauncherReserveContext.Provider value={30}>
         <LauncherHost>
-          <NavigationTitleChromeProvider showsTitle={chromeShowsTitle}>
-            <PageHeader testID="header" title="NLDW3" actionsPlacement="page" actionsLayout="inline"
-              {...(withActions ? { actions: <RoundButton testID="start" title="Start session" /> } : {})} />
+          <NavigationTitleChromeProvider showsTitle={chromeShowsTitle} pageTopOpen={!chromeShowsTitle}>
+            {/* A dialog and a details pane each name their own chrome this way (`CustomModal`, `DetailsTabGroupPanel`). */}
+            {inSurface ? <NavigationTitleChromeProvider showsTitle={false}>{header}</NavigationTitleChromeProvider> : header}
           </NavigationTitleChromeProvider>
         </LauncherHost>
       </SideChatLauncherReserveContext.Provider>,
     );
     const drawn = screen.findByTestId('launcher') !== null;
+    if (!drawn) expect(screen.findByTestId('header-side-chat-reserve')).toBeNull();
     await screen.unmount();
     screen = null;
     return drawn;
@@ -163,4 +166,8 @@ it('stands the Side Chat launcher in a self-titled page header\'s trailing contr
   expect(await launcherIn(false, false)).toBe(true);
   // A navigation bar above the page keeps it.
   expect(await launcherIn(true, true)).toBe(false);
+  // A dialog's page over a barless page (the Add dialog's pushed preview) takes none, and keeps no empty row for it.
+  expect(await launcherIn(false, false, true)).toBe(false);
+  // Nor does a listing in a details pane whose own bar names only its kind ("Plugin").
+  expect(await launcherIn(true, false, true)).toBe(false);
 });

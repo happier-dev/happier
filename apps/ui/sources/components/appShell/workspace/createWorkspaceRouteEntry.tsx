@@ -84,7 +84,8 @@ function NativeWorkspaceRouteTitle(props: React.PropsWithChildren) {
     // The native stack header is this page's pane header: the page's primary scroller shades its lower
     // edge exactly as a pane header's, so content never slides under the header's controls bare. The
     // shade is a trailing sibling, so the body stays the screen's first view (iOS finds its scroller there).
-    return <NavigationTitleChromeProvider showsTitle={nativeShowsTitle && headerShown} showsBack={nativeShowsBack && headerShown}>
+    return <NavigationTitleChromeProvider showsTitle={nativeShowsTitle && headerShown} showsBack={nativeShowsBack && headerShown}
+        pageTopOpen={nativeShowsTitle && !headerShown}>
         <PaneHeaderScrollScope passThrough={!headerShown}>
             <DestinationTitlePublication instance={tab ? { tabId: tab.id, ref: tab.target } : null}>{props.children}</DestinationTitlePublication>
             {headerShown ? <View pointerEvents="none" style={NATIVE_HEADER_SHADE_ANCHOR}><PaneHeaderShade /></View> : null}

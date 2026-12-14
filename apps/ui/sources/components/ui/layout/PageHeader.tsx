@@ -30,7 +30,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
 import { NavigationHeaderActions, type NavigationHeaderAction } from '@/components/ui/layout/NavigationHeaderActions';
-import { useNavigationChromeShowsBack, useNavigationLeavesLargeTitle, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { useNavigationChromeShowsBack, useNavigationLeavesLargeTitle, useNavigationPageTopOpen, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
 import { SideChatTitleRowLauncherSlot, useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
@@ -336,9 +336,11 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
     // corner, where a phone's Side Chat launcher would float over it. The row holds the launcher as its last trailing
     // control, so it scrolls away with the title (R4-11); until it does, its controls end before the floating launcher
     // instead of under it (Q1-D4: Settings search and the launcher drew two glyphs in one target).
+    // Only the route's own header under no bar does: a header in a dialog or a details pane is not in that corner.
     const launcherReservePx = useSideChatLauncherReservePx();
+    const pageTopOpen = useNavigationPageTopOpen();
     const { theme } = useUnistyles();
-    const launcherReserve = !chromeShowsTitle && launcherReservePx > 0
+    const launcherReserve = pageTopOpen && launcherReservePx > 0
         ? <SideChatTitleRowLauncherSlot testID={props.testID ? `${props.testID}-side-chat-reserve` : undefined}
             spacerWidthPx={Math.max(0, launcherReservePx - theme.space.s8)} />
         : null;

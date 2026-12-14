@@ -229,6 +229,26 @@ describe('DestinationInstanceHost', () => {
         expect(screen.findByTestId('workspace-destination-header')).toBeNull();
         expect(showsBack).toBe(false);
     });
+    it('opens the page top to its own title row only where a phone route draws no bar', async () => {
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        const holdsLauncherRoom = async (phone: boolean, headerShown: boolean) => {
+            const screen = await renderScreen(<SideChatLauncherReserveContext.Provider value={60}>
+                <DestinationInstanceHost tabId={`top-${phone}-${headerShown}`} phone={phone}
+                    ref={{ kind: 'sessionsLibrary', params: {} }} pathname="/sessions" focused visible
+                    navigation={{ push: () => {}, replace: () => {}, back: () => {}, canGoBack: () => false }}>
+                    <Stack.Screen options={{ headerShown }} />
+                    <PageHeader testID="page" title="Sessions" alwaysShowTitle />
+                </DestinationInstanceHost>
+            </SideChatLauncherReserveContext.Provider>);
+            const holds = screen.findByTestId('page-side-chat-reserve') !== null;
+            await screen.unmount();
+            return holds;
+        };
+        expect(await holdsLauncherRoom(true, false)).toBe(true);
+        expect(await holdsLauncherRoom(true, true)).toBe(false);
+        // A wide window's launcher stands in its title strip.
+        expect(await holdsLauncherRoom(false, false)).toBe(false);
+    });
     it('keeps an Artifacts PageHeader and its actions in the page without a second phone bar', async () => {
         const screen = await renderScreen(<DestinationInstanceHost tabId="artifacts-phone" phone
             ref={{ kind: 'artifacts', params: {} }} pathname="/artifacts" focused visible>

@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { SettingsShell } from '@/components/settings/shell/SettingsShell';
 import { NavigationTitleChromeProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
-import { NavigationLargeTitleProvider, useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationLargeTitleProvider, useNavigationPageTopOpen, useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { RouteModalPortalScope } from '@/components/navigation/RouteModalPortalScope';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { getSettingsStackScreenDefinitions } from '@/components/settings/navigation/settingsRouteRegistry';
@@ -36,6 +36,7 @@ function SettingsLayoutBody() {
     const showAccountNavigation = useOptionalAuth()?.isAuthenticated === true;
     const hosted = useDestinationInstanceKey() !== null;
     const hostedShowsTitle = useNavigationTitleChromeShowsTitle();
+    const pageTopOpen = useNavigationPageTopOpen();
     const publisher = useNavigationTitleChromePublisher();
     const { theme } = useUnistyles();
     const preferredLanguage = getPreferredLanguage();
@@ -68,7 +69,7 @@ function SettingsLayoutBody() {
             {hosted ? null : <SettingsPresentationRouteKeeper deviceType={deviceType} />}
             {/* A phone's bar names the parent and each page names itself with a large title; the modal has no bar. */}
             <NavigationLargeTitleProvider largeTitle={deviceType === 'phone'}>
-            <NavigationTitleChromeProvider showsTitle={hosted ? hostedShowsTitle : !isModalPresentation} publisher={publisher ?? undefined}>
+            <NavigationTitleChromeProvider showsTitle={hosted ? hostedShowsTitle : !isModalPresentation} pageTopOpen={pageTopOpen} publisher={publisher ?? undefined}>
             <SettingsShell showAccountNavigation={showAccountNavigation}>
                 <VoiceSettingsBalanceDemand />
                 {navigator}

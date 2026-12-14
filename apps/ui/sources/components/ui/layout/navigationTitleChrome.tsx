@@ -6,6 +6,7 @@ import * as React from 'react';
  */
 const NavigationTitleChromeContext = React.createContext<boolean>(false);
 const NavigationBackChromeShownContext = React.createContext<boolean>(false);
+const NavigationPageTopOpenContext = React.createContext<boolean>(false);
 type NavigationTitleChromePublisher = Readonly<{
     setTitle?: (title: string | null | undefined) => void;
     /** Page identity can name its tab while phone chrome deliberately names only its kind. */
@@ -20,15 +21,22 @@ export function NavigationTitleChromeProvider(props: Readonly<{
     showsTitle: boolean;
     /** Retained deep links can have title chrome without a history Back. */
     showsBack?: boolean;
+    /**
+     * On a phone, the route draws no bar, so the page's own title row stands in the page's top trailing corner. Only
+     * a route host says so; a dialog, details pane or other surface in the page leaves it out, and its headers don't.
+     */
+    pageTopOpen?: boolean;
     publisher?: NavigationTitleChromePublisher;
     children: React.ReactNode;
 }>) {
     return (
         <NavigationTitleChromeContext.Provider value={props.showsTitle}>
             <NavigationBackChromeShownContext.Provider value={props.showsBack ?? props.showsTitle}>
-                <NavigationTitleChromePublisherContext.Provider value={props.publisher ?? null}>
-                    {props.children}
-                </NavigationTitleChromePublisherContext.Provider>
+                <NavigationPageTopOpenContext.Provider value={props.pageTopOpen === true}>
+                    <NavigationTitleChromePublisherContext.Provider value={props.publisher ?? null}>
+                        {props.children}
+                    </NavigationTitleChromePublisherContext.Provider>
+                </NavigationPageTopOpenContext.Provider>
             </NavigationBackChromeShownContext.Provider>
         </NavigationTitleChromeContext.Provider>
     );
@@ -46,6 +54,17 @@ export function useNavigationTitleChromeShowsTitle(): boolean {
 
 export function useNavigationChromeShowsBack(): boolean {
     return React.useContext(NavigationBackChromeShownContext);
+}
+
+/** Whether the page's own title row stands in the page's top trailing corner (see `pageTopOpen`). */
+export function useNavigationPageTopOpen(): boolean {
+    return React.useContext(NavigationPageTopOpenContext);
+}
+
+/** While `taken`, a line of the page's own above its title (a phone main screen's Home line) stands in that corner. */
+export function NavigationPageTopTaken(props: Readonly<{ taken: boolean; children: React.ReactNode }>) {
+    const open = useNavigationPageTopOpen() && !props.taken;
+    return <NavigationPageTopOpenContext.Provider value={open}>{props.children}</NavigationPageTopOpenContext.Provider>;
 }
 
 /**
