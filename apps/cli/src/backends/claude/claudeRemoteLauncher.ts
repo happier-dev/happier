@@ -1737,8 +1737,6 @@ export async function claudeRemoteLauncher(
                     isAborted: (toolCallId: string) => {
                         return permissionHandler.isAborted(toolCallId);
                     },
-                    waitForDeferredPreemptionWake: (signal: AbortSignal) =>
-                        session.client.waitForPendingEligibilityUpdate(signal),
                     // Returned canonical Pending input remains server-owned. Missing or plural
                     // identity is contract-invalid and cannot authorize a local replay.
                     returnUnconsumedMessage: ({ userMessageLocalIds }: {
