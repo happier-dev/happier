@@ -214,6 +214,12 @@ export function subscribeHomeArrival(listener: () => void): () => void {
     return () => { listeners.delete(listener); };
 }
 
+/** Another page stands where Home would: Welcome dissolves into it, as it does into Home. */
+export function useArrivalWithoutHome(stands: boolean): void {
+    const waiting = useHomeArrivalPhase(phase => phase === 'waiting');
+    React.useEffect(() => { if (stands && waiting) moveHomeArrival(null); }, [stands, waiting]);
+}
+
 /** An admitted Home child keeps its mounted state through later focus changes. */
 export function useHasHomeArrived(): boolean {
     const [arrived, setArrived] = React.useState(isHomeArrivalSettled);

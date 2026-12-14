@@ -28,11 +28,12 @@ import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptyStateKind';
 import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
 import { PhoneTabNavRowLine, usePhoneTabNavRow } from '@/components/navigation/shell/phoneTabNavRow';
-import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { markLaunchDestinationBodyMounted, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
+import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
 import {
     normalizeSessionListSurfaceOwnership,
     type SessionListSurfaceOwnership,
@@ -150,6 +151,10 @@ export function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentVi
     const presented = useLayoutPresentationActive();
     const showsHome = phoneTabShell && props.storageKind !== 'direct' && gettingStarted.kind === 'connect_machine';
     useMarkLaunchDestinationBodyMounted(phoneTabShell && presented && !showsHome);
+    // Guidance that cannot tell yet may still decide for Home, unless the Home does not answer.
+    const homeUnavailable = useActiveHomeUnavailable();
+    useArrivalWithoutHome(phoneTabShell && presented && !showsHome
+        && (homeUnavailable || props.storageKind === 'direct' || gettingStarted.kind !== 'loading'));
     const styles = stylesheet;
 
     // One first run on every device (owner 2026-11-04): with no machine yet the phone's Sessions tab is the
@@ -205,8 +210,13 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const presentsPhoneSessions = phoneTabShell && presented;
+    const loading = props.sessionListPaneState.showLoading || props.waitingForSpaces;
+    // The list stands here instead of Home once it says what it holds, or that its Home cannot be reached.
+    const homeUnavailable = useActiveHomeUnavailable();
+    useArrivalWithoutHome(presentsPhoneSessions && !props.sessionListPaneState.showEmptyState
+        && (homeUnavailable || (!loading && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading')));
 
-    if (props.sessionListPaneState.showLoading || props.waitingForSpaces) {
+    if (loading) {
         // The column's own rows arrive with the list, under its title, rather than standing here and then moving.
         return (
             <>

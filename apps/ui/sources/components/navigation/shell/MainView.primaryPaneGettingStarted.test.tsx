@@ -202,10 +202,15 @@ describe('MainView (tablet primary pane)', () => {
     it('shows a fallback view when getting started guidance is denied by build policy', async () => {
         buildPolicyState.decision = 'deny';
         const { MainView } = await import('./MainView');
+        const { beginHomeArrival, finishHomeArrival, readHomeArrival } = await import('@/components/hub/homeArrival');
+        beginHomeArrival({ onButton: false });
 
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<MainView variant="phone" />)).tree;
 
         expect(() => tree!.findByProps({ testID: 'mainview-tablet-primary-pane-fallback' })).not.toThrow();
+        // No Home stands here, so a sign-in still waiting on Welcome dissolves into this.
+        expect(readHomeArrival().phase).toBe('moving');
+        finishHomeArrival();
     });
 });

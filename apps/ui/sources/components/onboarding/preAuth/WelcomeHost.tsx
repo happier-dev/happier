@@ -10,8 +10,8 @@ import {
     HOME_ARRIVAL_MOVE_MS,
     HOME_ARRIVAL_PAGE_DISSOLVE,
     HOME_ARRIVAL_STILL_MS,
-    moveHomeArrival,
     setWelcomeInFront,
+    useArrivalWithoutHome,
     useHomeArrival,
 } from '@/components/hub/homeArrival';
 import { HorizontalSafeAreaRoot } from '@/components/navigation/safeArea/HorizontalSafeArea';
@@ -95,9 +95,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
 
     // An address that is not Home owns its own page: Welcome dissolves into it.
     const elsewhere = isAuthenticated && !HOME_PATHNAMES.has(pathname);
-    React.useEffect(() => {
-        if (arrival.phase === 'waiting' && elsewhere) moveHomeArrival(null);
-    }, [arrival.phase, elsewhere]);
+    useArrivalWithoutHome(elsewhere);
     const visible = arriving || page?.shown === true;
     // A phone slides the next screen in beneath: Welcome cross-fades into it instead of leaving a bare page there.
     const leavesUnderPush = Platform.OS !== 'web' && page !== null && !visible;
