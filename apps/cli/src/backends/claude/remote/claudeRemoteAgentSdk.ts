@@ -136,6 +136,27 @@ function argsContainMcpConfigFlag(args?: string[] | null): boolean {
     return false;
 }
 
+function isRecordObject(value: unknown): value is Readonly<Record<string, unknown>> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isLiveOwnedRootAssistantToolUseMessage(
+    rawMessage: unknown,
+    emittedMessage: unknown,
+    isOwnedSessionId: (sessionId: string) => boolean,
+): boolean {
+    if (!isRecordObject(rawMessage) || !isRecordObject(emittedMessage)) return false;
+    if (emittedMessage.type !== 'assistant') return false;
+    if (isReplaySdkMessage(rawMessage)) return false;
+    if (rawMessage.parent_tool_use_id !== null) return false;
+    const sessionId = typeof rawMessage.session_id === 'string' ? rawMessage.session_id.trim() : '';
+    if (sessionId && !isOwnedSessionId(sessionId)) return false;
+    const payload = isRecordObject(emittedMessage.message) ? emittedMessage.message : null;
+    const content = payload && Array.isArray(payload.content) ? payload.content : null;
+    if (!content) return false;
+    return content.some((block) => isRecordObject(block) && block.type === 'tool_use');
+}
+
 export async function claudeRemoteAgentSdk(opts: {
             // Fixed parameters
             sessionId: string | null;
@@ -927,6 +948,41 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     let allowPullWhileDeferred = false;
     let foregroundTurnInterruptActive = true;
     let foregroundTurnReleasedListeners: Array<() => void> = [];
+    let deferredTurnDispatchWaiters: Array<() => void> = [];
+    const flushDeferredTurnDispatchWaiters = () => {
+        if (deferredTurnDispatchWaiters.length === 0) return;
+        const waiters = deferredTurnDispatchWaiters.splice(0, deferredTurnDispatchWaiters.length);
+        for (const notify of waiters) notify();
+    };
+    type DeferredPreemptionWakeState = {
+        controller: AbortController;
+        promise: Promise<'preempt' | 'abort' | 'failed'>;
+    };
+    let deferredPreemptionWake: DeferredPreemptionWakeState | null = null;
+    const disposeDeferredPreemptionWake = () => {
+        if (!deferredPreemptionWake) return;
+        deferredPreemptionWake.controller.abort();
+        deferredPreemptionWake = null;
+    };
+    const armDeferredPreemptionWake = (): DeferredPreemptionWakeState | null => {
+        if (!opts.waitForDeferredPreemptionWake || abortSignal.aborted) return null;
+        if (deferredPreemptionWake) return deferredPreemptionWake;
+        const controller = new AbortController();
+        const onParentAbort = () => controller.abort();
+        abortSignal.addEventListener('abort', onParentAbort, { once: true });
+        const promise = opts.waitForDeferredPreemptionWake(controller.signal)
+            .then((shouldWake) => (shouldWake ? ('preempt' as const) : ('abort' as const)))
+            .catch((error: unknown) => {
+                if (controller.signal.aborted || abortSignal.aborted) return 'abort' as const;
+                logger.debug('[claudeRemoteAgentSdk] Deferred preemption wake failed (non-fatal)', { error });
+                return 'failed' as const;
+            })
+            .finally(() => {
+                abortSignal.removeEventListener('abort', onParentAbort);
+            });
+        deferredPreemptionWake = { controller, promise };
+        return deferredPreemptionWake;
+    };
     const releaseForegroundTurnInterrupt = () => {
         foregroundTurnInterruptActive = false;
         if (foregroundTurnReleasedListeners.length === 0) return;
@@ -1117,8 +1173,12 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 await stopTask.call(response, taskId);
                                 stoppedProviderTaskIds.add(taskId);
                                 stoppedAnyTask = true;
-                            } catch {
+                            } catch (error) {
                                 stopTaskFailed = true;
+                                logger.debug('[claudeRemoteAgentSdk] stopTask failed during turn interrupt (non-fatal)', {
+                                    taskId,
+                                    error,
+                                });
                             }
                         }
                         if (!stoppedAnyTask) {
@@ -1598,6 +1658,9 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 try {
                     while (!abortSignal.aborted) {
                         let next: ClaudeRemoteProviderAcceptedPrompt<EnhancedMode> | null = null;
+                        if (!foregroundTurnInterruptActive && deferredUntilForegroundTurnEnds.length === 0) {
+                            flushDeferredTurnDispatchWaiters();
+                        }
                         if (!foregroundTurnInterruptActive && deferredUntilForegroundTurnEnds.length > 0) {
                             allowPullWhileDeferred = false;
                             next = deferredUntilForegroundTurnEnds.shift() ?? null;
@@ -1607,7 +1670,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             && !allowPullWhileDeferred
                             && !pendingNextMessagePromise
                         ) {
-                            if (!opts.waitForDeferredPreemptionWake) {
+                            const armedWake = deferredPreemptionWake ?? armDeferredPreemptionWake();
+                            if (!armedWake) {
                                 await Promise.race([
                                     waitForForegroundTurnReleased(),
                                     waitForAbort(abortSignal),
@@ -1615,25 +1679,26 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 if (abortSignal.aborted) return;
                                 continue;
                             }
-                            const wakeController = new AbortController();
-                            const onAbortWake = () => wakeController.abort();
-                            abortSignal.addEventListener('abort', onAbortWake, { once: true });
-                            let wakeOutcome: 'released' | 'preempt' | 'abort' = 'abort';
-                            try {
-                                const preemptPromise = opts.waitForDeferredPreemptionWake(wakeController.signal)
-                                    .then((shouldWake) => (shouldWake ? ('preempt' as const) : ('abort' as const)))
-                                    .catch(() => 'released' as const);
-                                wakeOutcome = await Promise.race([
-                                    waitForForegroundTurnReleased().then(() => 'released' as const),
-                                    preemptPromise,
-                                    waitForAbort(abortSignal).then(() => 'abort' as const),
-                                ]);
-                            } finally {
-                                abortSignal.removeEventListener('abort', onAbortWake);
-                                wakeController.abort();
+                            const wakeOutcome = await Promise.race([
+                                waitForForegroundTurnReleased().then(() => 'released' as const),
+                                armedWake.promise,
+                                waitForAbort(abortSignal).then(() => 'abort' as const),
+                            ]);
+                            if (wakeOutcome === 'abort' || abortSignal.aborted) {
+                                disposeDeferredPreemptionWake();
+                                return;
                             }
-                            if (wakeOutcome === 'abort' || abortSignal.aborted) return;
+                            if (wakeOutcome === 'failed') {
+                                disposeDeferredPreemptionWake();
+                                await Promise.race([
+                                    waitForForegroundTurnReleased(),
+                                    waitForAbort(abortSignal),
+                                ]);
+                                if (abortSignal.aborted) return;
+                                continue;
+                            }
                             if (wakeOutcome === 'preempt' && foregroundTurnInterruptActive) {
+                                disposeDeferredPreemptionWake();
                                 allowPullWhileDeferred = true;
                             }
                             continue;
@@ -1656,6 +1721,11 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         } else {
                             allowPullWhileDeferred = false;
                             if (!pendingNextMessagePromise) {
+                                if (foregroundTurnInterruptActive) {
+                                    // Arm the wake watcher before calling opts.nextMessage() so a wake
+                                    // arriving while an ordinary prompt materializes is never missed.
+                                    armDeferredPreemptionWake();
+                                }
                                 pendingNextMessagePromise = opts.nextMessage();
                             }
                             const racers: Array<
@@ -1682,6 +1752,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             next = winner.value;
                             if (!next) {
                                 inputEofReached = true;
+                                disposeDeferredPreemptionWake();
                                 continue;
                             }
                         }
@@ -1699,6 +1770,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             deferredUntilForegroundTurnEnds.push(next);
                             continue;
                         }
+                        disposeDeferredPreemptionWake();
 
                         // A local command read after a result owns a new launcher turn, but an
                         // explicit action during provider work must not complete that active turn.
@@ -1750,10 +1822,15 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 awaitingRequestedTurnInterruptResult = true;
                                 const stopTask = (response as any)?.stopTask;
                                 if (typeof stopTask === 'function' && foregroundTaskInterruptId) {
+                                    const taskId = foregroundTaskInterruptId;
                                     try {
-                                        await stopTask.call(response, foregroundTaskInterruptId);
-                                    } catch {
-                                        // Best-effort: continue to interrupt() below.
+                                        await stopTask.call(response, taskId);
+                                        stoppedProviderTaskIds.add(taskId);
+                                    } catch (error) {
+                                        logger.debug('[claudeRemoteAgentSdk] stopTask failed during interrupt_and_send (non-fatal)', {
+                                            taskId,
+                                            error,
+                                        });
                                     }
                                 }
                                 await interrupt.call(response);
@@ -1785,18 +1862,38 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 
                         updateThinking(true);
                         opts.onInFlightSteerAvailabilityChange?.(true);
+                        flushDeferredTurnDispatchWaiters();
                     }
                 } finally {
+                    disposeDeferredPreemptionWake();
                     nextMessagePump = null;
+                    flushDeferredTurnDispatchWaiters();
                 }
             })();
+        };
+
+        const releaseTurnAndResumePump = async (): Promise<void> => {
+            const hasDeferred = deferredUntilForegroundTurnEnds.length > 0;
+            const waitForDeferredDispatch =
+                hasDeferred && !abortSignal.aborted
+                    ? new Promise<void>((resolve) => {
+                        deferredTurnDispatchWaiters.push(resolve);
+                    })
+                    : null;
+            releaseForegroundTurnInterrupt();
+            scheduleNextMessagePump();
+            if (waitForDeferredDispatch) {
+                await Promise.race([
+                    waitForDeferredDispatch,
+                    waitForAbort(abortSignal),
+                ]);
+            }
         };
 
         const finalizeCurrentTurn = async (params?: { completionEvent?: ClaudeCompletionEvent }) => {
             if (didFinalizeTurn) return;
             didFinalizeTurn = true;
             awaitingNextTurnStart = true;
-            releaseForegroundTurnInterrupt();
             opts.onInFlightSteerAvailabilityChange?.(false);
             foregroundTaskInterruptId = null;
             updateThinking(false);
@@ -1822,11 +1919,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 opts.onCompletionEvent?.(params.completionEvent);
             }
             await opts.onReady();
-            scheduleNextMessagePump();
+            await releaseTurnAndResumePump();
         };
 
         const reconcileRuntimeActivityForResult = async () => {
-            releaseForegroundTurnInterrupt();
             opts.onInFlightSteerAvailabilityChange?.(false);
             foregroundTaskInterruptId = null;
             if (!hasActiveProviderTasks()) {
@@ -1855,7 +1951,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             didReleaseTurnForResult = true;
             await reconcileRuntimeActivityForResult();
             await opts.onReady();
-            scheduleNextMessagePump();
+            await releaseTurnAndResumePump();
         };
 
         const finalizeSubagentTurn = async () => {
@@ -2298,19 +2394,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     );
                 }
 
-                const hasAssistantToolUse = incomingMessageType === 'assistant'
-                    && Array.isArray((messageToEmit as any)?.message?.content)
-                    && (messageToEmit as any).message.content.some(
-                        (block: any) => block && typeof block === 'object' && block.type === 'tool_use',
-                    );
-                const rootAssistantSessionId = typeof (message as any)?.session_id === 'string'
-                    ? (message as any).session_id.trim()
-                    : '';
-                const isLiveOwnedRootToolUseAssistant = (
-                    hasAssistantToolUse
-                    && !isReplaySdkMessage(message)
-                    && (message as any)?.parent_tool_use_id === null
-                    && (!rootAssistantSessionId || providerActivityLedger.isOwnedSessionId(rootAssistantSessionId))
+                const isLiveOwnedRootToolUseAssistant = isLiveOwnedRootAssistantToolUseMessage(
+                    message,
+                    messageToEmit,
+                    (sessionId) => providerActivityLedger.isOwnedSessionId(sessionId),
                 );
                 if (
                     isLiveOwnedRootToolUseAssistant
@@ -2595,7 +2682,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         }
         throw e;
     } finally {
-        releaseForegroundTurnInterrupt();
         disposeProviderMessageObservation?.();
         await opts.setPermissionModeApplier?.(null);
         opts.onInFlightSteerAvailabilityChange?.(false);
@@ -2613,7 +2699,9 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         await flushStreamedTranscriptWriter('abort', 'runner-finalize');
 
         abortController.abort();
+        disposeDeferredPreemptionWake();
         await swallowOptionalPromise(nextMessagePump);
+        releaseForegroundTurnInterrupt();
 
         try {
             const maybe = (response as any)?.close?.();

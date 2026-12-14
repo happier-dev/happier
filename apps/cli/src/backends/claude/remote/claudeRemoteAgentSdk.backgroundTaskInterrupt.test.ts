@@ -727,4 +727,506 @@ describe('claudeRemoteAgentSdk background task interrupt & pending stall fixes (
 
         await runPromise;
     });
+
+    it('waits for old-turn onReady() before releasing deferred ordinary prompt to start a new turn', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-g-'));
+        const transcriptPath = join(dir, 'sess_fix_g.jsonl');
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        const firstPromptSeen = createDeferred<void>();
+        const deferredPromptBuffered = createDeferred<void>();
+        const onReadyStarted = createDeferred<void>();
+        const releaseOnReady = createDeferred<void>();
+        const secondPromptSeen = createDeferred<void>();
+        const events: string[] = [];
+        const thinkingEvents: boolean[] = [];
+        let beforePromptCalls = 0;
+
+        const readText = (msg: any): string => {
+            const content = msg?.message?.content;
+            if (typeof content === 'string') return content;
+            if (Array.isArray(content)) {
+                return content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('');
+            }
+            return '';
+        };
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = params.prompt[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (!first.done) events.push(`input:${readText(first.value)}`);
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_g' } as any;
+                firstPromptSeen.resolve(undefined);
+
+                await deferredPromptBuffered.promise;
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_g',
+                    result: 'First turn done',
+                    user_message_uuid: first.value?.uuid,
+                    is_error: false,
+                } as any;
+
+                const second = await input.next();
+                if (!second.done) events.push(`input:${readText(second.value)}`);
+                secondPromptSeen.resolve(undefined);
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_g',
+                    result: 'Follow-up turn done',
+                    user_message_uuid: second.value?.uuid,
+                    is_error: false,
+                } as any;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt: vi.fn(async () => {}),
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        let nextMessageCount = 0;
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            waitForDeferredPreemptionWake: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
+                deferredPromptBuffered.resolve(undefined);
+                if (signal.aborted) {
+                    resolve(false);
+                    return;
+                }
+                signal.addEventListener('abort', () => resolve(false), { once: true });
+            }),
+            nextMessage: async () => {
+                nextMessageCount += 1;
+                if (nextMessageCount === 1) {
+                    return { message: 'initial', mode: makeMode(), userMessageLocalIds: ['u-1'] };
+                }
+                if (nextMessageCount === 2) {
+                    await firstPromptSeen.promise;
+                    return { message: 'follow-up', mode: makeMode(), userMessageLocalIds: ['u-2'] };
+                }
+                await secondPromptSeen.promise;
+                return null;
+            },
+            onBeforeProviderPrompt: async () => {
+                beforePromptCalls += 1;
+                events.push(`beforePrompt:${beforePromptCalls}`);
+            },
+            onReady: async () => {
+                if (beforePromptCalls === 1) {
+                    events.push('onReady:first:start');
+                    onReadyStarted.resolve(undefined);
+                    await releaseOnReady.promise;
+                    events.push('onReady:first:end');
+                }
+            },
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onThinkingChange: (thinking: boolean) => {
+                thinkingEvents.push(thinking);
+                events.push(`thinking:${String(thinking)}`);
+            },
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await onReadyStarted.promise;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+
+        expect(beforePromptCalls).toBe(1);
+        expect(thinkingEvents).toEqual([true, false]);
+
+        releaseOnReady.resolve(undefined);
+        await runPromise;
+
+        expect(beforePromptCalls).toBe(2);
+        expect(events.indexOf('onReady:first:end')).toBeGreaterThan(-1);
+        expect(events.indexOf('beforePrompt:2')).toBeGreaterThan(events.indexOf('onReady:first:end'));
+        const secondThinkingTrueIdx = events.indexOf('thinking:true', events.indexOf('onReady:first:start'));
+        expect(secondThinkingTrueIdx).toBeGreaterThan(events.indexOf('onReady:first:end'));
+    });
+
+    it('retains a preemption wake fired while opts.nextMessage() is returning a deferred ordinary prompt', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-h-'));
+        const transcriptPath = join(dir, 'sess_fix_h.jsonl');
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        const firstPromptSeen = createDeferred<void>();
+        const secondFetchStarted = createDeferred<void>();
+        const releaseSecondFetch = createDeferred<{ message: string; mode: ReturnType<typeof makeMode>; userMessageLocalIds: readonly string[] }>();
+        const releaseFirstResult = createDeferred<void>();
+        const finishAll = createDeferred<void>();
+        const pushedUserPrompts: string[] = [];
+
+        const readText = (msg: any): string => {
+            const content = msg?.message?.content;
+            if (typeof content === 'string') return content;
+            if (Array.isArray(content)) {
+                return content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('');
+            }
+            return '';
+        };
+
+        const interrupt = vi.fn(async () => {
+            releaseFirstResult.resolve(undefined);
+        });
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = params.prompt[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (!first.done) pushedUserPrompts.push(readText(first.value));
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_h' } as any;
+                firstPromptSeen.resolve(undefined);
+
+                await releaseFirstResult.promise;
+
+                const second = await input.next();
+                if (!second.done) pushedUserPrompts.push(readText(second.value));
+                yield {
+                    type: 'result',
+                    subtype: 'error_during_execution',
+                    session_id: 'sess_fix_h',
+                    errors: ['Interrupted by user'],
+                    user_message_uuid: first.value?.uuid,
+                } as any;
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_h',
+                    result: 'Preempt handled',
+                    user_message_uuid: second.value?.uuid,
+                    is_error: false,
+                } as any;
+
+                const third = await input.next();
+                if (!third.done) pushedUserPrompts.push(readText(third.value));
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_h',
+                    result: 'Deferred handled',
+                    user_message_uuid: third.value?.uuid,
+                    is_error: false,
+                } as any;
+
+                await finishAll.promise;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt,
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        const wakeState: { resolver: ((value: boolean) => void) | null } = { resolver: null };
+        let wakeSignaledBeforeArmed = false;
+        let nextCall = 0;
+
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            waitForDeferredPreemptionWake: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
+                if (wakeSignaledBeforeArmed) {
+                    wakeSignaledBeforeArmed = false;
+                    resolve(true);
+                    return;
+                }
+                if (signal.aborted) {
+                    resolve(false);
+                    return;
+                }
+                const onAbort = () => {
+                    if (wakeState.resolver === finish) wakeState.resolver = null;
+                    resolve(false);
+                };
+                const finish = (value: boolean) => {
+                    signal.removeEventListener('abort', onAbort);
+                    resolve(value);
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                wakeState.resolver = finish;
+            }),
+            nextMessage: async () => {
+                nextCall += 1;
+                if (nextCall === 1) {
+                    return { message: 'initial', mode: makeMode(), userMessageLocalIds: ['u-1'] };
+                }
+                if (nextCall === 2) {
+                    await firstPromptSeen.promise;
+                    secondFetchStarted.resolve(undefined);
+                    return releaseSecondFetch.promise;
+                }
+                if (nextCall === 3) {
+                    return {
+                        message: 'send-to-agent-now',
+                        mode: makeMode(),
+                        userMessageLocalIds: ['u-3'],
+                        pendingProviderAction: 'interrupt_and_send',
+                    };
+                }
+                return null;
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onThinkingChange: () => {},
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await secondFetchStarted.promise;
+
+        // Fire the preemption wake BEFORE opts.nextMessage() resolves with the ordinary prompt.
+        if (wakeState.resolver) {
+            const wake = wakeState.resolver;
+            wakeState.resolver = null;
+            wake(true);
+        } else {
+            wakeSignaledBeforeArmed = true;
+        }
+
+        releaseSecondFetch.resolve({
+            message: 'send-as-new',
+            mode: makeMode(),
+            userMessageLocalIds: ['u-2'],
+        });
+
+        await vi.waitFor(() => {
+            expect(interrupt).toHaveBeenCalledTimes(1);
+            expect(pushedUserPrompts).toEqual(['initial', 'send-to-agent-now', 'send-as-new']);
+        });
+
+        finishAll.resolve(undefined);
+        await runPromise;
+    });
+
+    it('settles deferred ordinary prompt as rejected_before_effect on teardown instead of submitting during finally', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-i-'));
+        const transcriptPath = join(dir, 'sess_fix_i.jsonl');
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        const firstPromptSeen = createDeferred<void>();
+        const deferredBuffered = createDeferred<void>();
+        const pushedUserPrompts: string[] = [];
+        const acceptedUserMessageIds: string[] = [];
+        const transportFailures: Array<{ kind: string; userMessageLocalIds: readonly string[] }> = [];
+
+        const readText = (msg: any): string => {
+            const content = msg?.message?.content;
+            if (typeof content === 'string') return content;
+            if (Array.isArray(content)) {
+                return content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('');
+            }
+            return '';
+        };
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = params.prompt[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (!first.done) pushedUserPrompts.push(readText(first.value));
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_i' } as any;
+                yield {
+                    type: 'user',
+                    uuid: first.value?.uuid,
+                    session_id: 'sess_fix_i',
+                    parent_tool_use_id: null,
+                    message: { role: 'user', content: 'initial' },
+                } as any;
+                firstPromptSeen.resolve(undefined);
+
+                // Wait until the deferred ordinary prompt is buffered, then exit stream without result.
+                await deferredBuffered.promise;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt: vi.fn(async () => {}),
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        let nextCall = 0;
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            waitForDeferredPreemptionWake: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
+                deferredBuffered.resolve(undefined);
+                if (signal.aborted) {
+                    resolve(false);
+                    return;
+                }
+                signal.addEventListener('abort', () => resolve(false), { once: true });
+            }),
+            nextMessage: async () => {
+                nextCall += 1;
+                if (nextCall === 1) {
+                    return { message: 'initial', mode: makeMode(), userMessageLocalIds: ['u-initial'] };
+                }
+                if (nextCall === 2) {
+                    await firstPromptSeen.promise;
+                    return { message: 'deferred-on-teardown', mode: makeMode(), userMessageLocalIds: ['u-teardown'] };
+                }
+                return null;
+            },
+            onPromptAcceptedByProvider: (payload: { userMessageLocalIds: readonly string[] }) => {
+                acceptedUserMessageIds.push(...payload.userMessageLocalIds);
+            },
+            onPromptTransportFailure: (payload: { kind: string; userMessageLocalIds: readonly string[] }) => {
+                transportFailures.push(payload);
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onThinkingChange: () => {},
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await runPromise;
+
+        expect(pushedUserPrompts).toEqual(['initial']);
+        expect(acceptedUserMessageIds).toEqual(['u-initial']);
+        expect(transportFailures).toEqual([
+            {
+                kind: 'rejected_before_effect',
+                maxUserMessageSeq: null,
+                userMessageLocalIds: ['u-teardown'],
+            },
+        ]);
+    });
+
+    it('falls back to waiting for foreground turn completion without spinning when waitForDeferredPreemptionWake rejects', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-j-'));
+        const transcriptPath = join(dir, 'sess_fix_j.jsonl');
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        const firstPromptSeen = createDeferred<void>();
+        const wakeRejected = createDeferred<void>();
+        const releaseFirstResult = createDeferred<void>();
+        const pushedUserPrompts: string[] = [];
+
+        const readText = (msg: any): string => {
+            const content = msg?.message?.content;
+            if (typeof content === 'string') return content;
+            if (Array.isArray(content)) {
+                return content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('');
+            }
+            return '';
+        };
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = params.prompt[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (!first.done) pushedUserPrompts.push(readText(first.value));
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_j' } as any;
+                firstPromptSeen.resolve(undefined);
+
+                await releaseFirstResult.promise;
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_j',
+                    result: 'First done',
+                    user_message_uuid: first.value?.uuid,
+                    is_error: false,
+                } as any;
+
+                const second = await input.next();
+                if (!second.done) pushedUserPrompts.push(readText(second.value));
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_j',
+                    result: 'Second done',
+                    user_message_uuid: second.value?.uuid,
+                    is_error: false,
+                } as any;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt: vi.fn(async () => {}),
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        const waitForDeferredPreemptionWake = vi.fn(async (_signal: AbortSignal) => {
+            wakeRejected.resolve(undefined);
+            throw new Error('wake transport failure');
+        });
+
+        let nextCall = 0;
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            waitForDeferredPreemptionWake,
+            nextMessage: async () => {
+                nextCall += 1;
+                if (nextCall === 1) {
+                    return { message: 'initial', mode: makeMode(), userMessageLocalIds: ['u-1'] };
+                }
+                if (nextCall === 2) {
+                    await firstPromptSeen.promise;
+                    return { message: 'after-wake-error', mode: makeMode(), userMessageLocalIds: ['u-2'] };
+                }
+                await releaseFirstResult.promise;
+                return null;
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onThinkingChange: () => {},
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await wakeRejected.promise;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(waitForDeferredPreemptionWake).toHaveBeenCalledTimes(1);
+        expect(pushedUserPrompts).toEqual(['initial']);
+
+        releaseFirstResult.resolve(undefined);
+        await runPromise;
+
+        // Turn 1's rejection did not spin (remained 1 call until Turn 2 began and armed its own watcher).
+        expect(waitForDeferredPreemptionWake).toHaveBeenCalledTimes(2);
+        expect(pushedUserPrompts).toEqual(['initial', 'after-wake-error']);
+    });
 });
