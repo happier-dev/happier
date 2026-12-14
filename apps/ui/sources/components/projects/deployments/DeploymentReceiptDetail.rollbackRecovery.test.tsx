@@ -25,6 +25,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
+import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -157,12 +158,13 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
       return { status: response.status, body };
     } });
     const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+    const runRollback = vi.fn(actions.rollback);
     const requestReview = vi.fn();
     const openReceipt = vi.fn();
     const mounted = screen = await renderAccountScreen(<ModalProvider>
       <DeploymentReceiptDetail controller={controller} environmentId={environment.id} deploymentId={retained.deployment.id}
         environmentName={detail.content.name} demand={{ mounted: true, visible: true, focused: true }}
-        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={actions.rollback}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={runRollback}
         cancel={null} deploy={null} phone={false} linkPath={null}
         review={{ pendingId: null, request: requestReview, open() {} }} onOpenReceipt={openReceipt} />
     </ModalProvider>);
@@ -177,7 +179,11 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     await waitForControl(rollback);
     expect(historyRequests).toEqual([undefined, 'older']);
     await mounted.pressByTestIdAsync(rollback);
-    await waitForControl(refusal);
+    // Let this press complete and React commit its result before querying the banner.
+    await act(async () => {
+      await expect(runRollback.mock.results[0]?.value).rejects.toMatchObject({ code: ROLLBACK_RESPONSE_UNAVAILABLE });
+    });
+    expect(mounted.findByTestId(refusal)).not.toBeNull();
     expect(lost).toMatchObject({ execution: { ok: false, errorCode: 'action_interactive_review_required', details: { review: expect.any(Object) } } });
     const [first] = homes.requestsFor(path);
     const issued = ExternalActionExecutionAuthorizationRequestV1Schema.parse(first?.input);

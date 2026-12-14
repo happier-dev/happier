@@ -411,19 +411,25 @@ export const DeploymentReceiptDetail = React.memo(
     const { review } = props;
     const requestingRollback = rollbackPress.running;
     const reviewPending = rollbackPress.reviewPending;
+    const recoveringRollback = rollbackPress.outcome?.kind === 'refused'
+      && rollbackPress.outcome.code === ROLLBACK_RESPONSE_UNAVAILABLE;
+    const rollbackPressKey = (deploymentId: string, restoreBackupId?: string) => JSON.stringify([deploymentId, restoreBackupId]);
+    const rollbackDisabled = (deploymentId: string) => requestingRollback || reviewPending
+      || (recoveringRollback && !rollbackPress.isLastPress(rollbackPressKey(deploymentId)));
     // Every press is reviewed or refused by the Action owner (the approval page is its confirmation); none here.
     const hosted = readHostedDeploymentTarget(environmentValue);
     const rollBack = (deploymentId: string, restoreBackupId?: string) => {
       if (!rollback) return;
-      setLatestPress('rollback');
-      if (rollbackPress.outcome?.kind === 'refused' && rollbackPress.outcome.code === ROLLBACK_RESPONSE_UNAVAILABLE) {
-        void rollbackPress.banner.retry();
+      const controlKey = rollbackPressKey(deploymentId, restoreBackupId);
+      if (recoveringRollback) {
+        if (rollbackPress.isLastPress(controlKey)) void rollbackPress.banner.retry();
         return;
       }
+      setLatestPress('rollback');
       const operation: UiActionOperation = { actionRequestId: randomUUID(), rollbackResponseRecovery: {} };
       const reviewed = readHostedDeploymentTarget(environmentValue, undefined, { operation: 'vercel.rollback', priorDeploymentId: deploymentId });
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
-        ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
+        ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation), { controlKey });
     };
     // Deploy again builds this receipt's own source through the Environment's runtime link, as "Redeploy" does.
     const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
@@ -570,14 +576,18 @@ export const DeploymentReceiptDetail = React.memo(
     const restoredAfterFailure = deployment.state === 'failed' && restored;
     // While the Machine is not answering a rollback could only wait for it, so it is not this page's lead.
     const machineUnreachable = singleMachineId !== null && singleMachineOnline === false;
+    const canDeployExactImage = rollback !== null && !machineUnreachable && isDeploymentRollbackSourceEligibleV1(deployment.state)
+      && content.sourceIntent?.kind === 'stored' && images.some(image => image.registryReference !== undefined)
+      && (serving || retainedTarget?.deploymentId === deployment.id);
     const rollbackButton = retainedTarget && rollback && retainedTarget.deploymentId !== bannerRollbackId && !restoredAfterFailure
+      && !(canDeployExactImage && retainedTarget.deploymentId === deployment.id)
       && !machineUnreachable ? (
       <RoundButton
         testID="project-deployments.receipt.rollback"
         display="inverted"
         title={t('projects.deployments.rollbackTo', { version: deploymentRevisionLabel(retainedTarget.revision) })}
         loading={requestingRollback}
-        disabled={requestingRollback || reviewPending}
+        disabled={rollbackDisabled(retainedTarget.deploymentId)}
         onPress={() => { rollBack(retainedTarget.deploymentId); }}
       />
     ) : null;
@@ -947,7 +957,17 @@ export const DeploymentReceiptDetail = React.memo(
               <ItemGroup
                 testID="project-deployments.receipt.images"
                 title={t('projects.deployments.receipt.imagesTitle')}
-                description={t('projects.deployments.receipt.imagesDescription')}
+                description={canDeployExactImage && images.some(image => image.requestedReference !== undefined)
+                  ? t('projects.deployments.overviewStatus.catalogImageBody')
+                  : t('projects.deployments.receipt.imagesDescription')}
+                action={canDeployExactImage ? <RoundButton
+                  testID="project-deployments.receipt.deployReleaseAgain"
+                  title={t('projects.deployments.receipt.deployReleaseAgain')}
+                  display="secondary"
+                  loading={requestingRollback && rollbackPress.isLastPress(rollbackPressKey(deployment.id))}
+                  disabled={rollbackDisabled(deployment.id)}
+                  onPress={() => rollBack(deployment.id)}
+                /> : undefined}
               >
                 {images.map((image) => (
                   <Item
@@ -956,7 +976,9 @@ export const DeploymentReceiptDetail = React.memo(
                     title={image.service}
                     // Each reference is one mono line with a tail ellipsis at every width, never a wrap at its hyphen
                     // (UI-FIDELITY-R4 R4-13).
-                    subtitle={image.registryReference ?? image.configDigest}
+                    subtitle={image.requestedReference
+                      ? <>{image.requestedReference}{image.registryReference ?? image.configDigest}</>
+                      : image.registryReference ?? image.configDigest}
                     subtitleStyle={styles.mono}
                     subtitleLines={1}
                     detail={image.platform}

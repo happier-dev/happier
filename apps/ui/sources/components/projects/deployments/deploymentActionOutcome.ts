@@ -159,7 +159,12 @@ export async function runDeploymentAction(
   }
 }
 
-type DeploymentPressOptions = Readonly<{ openReceipt?: boolean; request?: DeploymentRefusalRequestV1; signal?: AbortSignal }>;
+type DeploymentPressOptions = Readonly<{
+  openReceipt?: boolean;
+  request?: DeploymentRefusalRequestV1;
+  signal?: AbortSignal;
+  controlKey?: string;
+}>;
 
 /**
  * One page control's press through the Action owner, as Deploy, Deploy again, Roll back and Cancel use it: one
@@ -201,7 +206,8 @@ export function useDeploymentPress(
     if (lastPress.current) await press(lastPress.current, lastOptions.current);
   }, [press]);
   const banner = createDeploymentOutcomeController(outcome, review, retry);
-  return { running, outcome, reviewPending: banner.pending, press, banner };
+  return { running, outcome, reviewPending: banner.pending, press, banner,
+    isLastPress: (controlKey: string) => lastOptions.current?.controlKey === controlKey };
 }
 
 type SettledChange = Readonly<{ ok: true; previewEnrollment?: DeploymentPreviewEnrollmentV1 }> | Extract<ReceiptResult, { ok: false }>;

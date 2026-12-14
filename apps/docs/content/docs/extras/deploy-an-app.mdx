@@ -316,6 +316,12 @@ before confirming. A code rollback keeps current data. If you select a
 pre-migration backup on your own server, the review tells you that confirming
 will replace the current data with that backup.
 
+For a stored Compose deployment with a captured registry image, the receipt's
+**Images** section shows the resolved digest and the original tag when recorded.
+Choose **Deploy this release again** there to use that release's captured images.
+Choose **Redeploy** on the Environment to use the current definition and resolve
+its image tags again.
+
 ### Check for pending database migrations
 
 In unreleased 0.3, the optional pending check runs in the candidate's migration

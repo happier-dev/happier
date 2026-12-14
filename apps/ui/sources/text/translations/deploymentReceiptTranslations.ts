@@ -47,6 +47,7 @@ type ReceiptCopy = Readonly<{
   operationTeardown: string;
   imagesTitle: string;
   imagesDescription: string;
+  deployReleaseAgain: string;
   platformDomainRequired: string;
   restoreAmcheckCreateDenied: string;
   publicAddressFailed: string;
@@ -131,6 +132,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Stop and remove",
     imagesTitle: "Images",
     imagesDescription: "The exact images this release ran. Rolling back to it starts these again.",
+    deployReleaseAgain: "Deploy this release again",
     removedPerson: "Removed person",
     detailsRemoved: "Receipt details were removed.",
     prunedTitle: "This release was cleaned up",
@@ -209,6 +211,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Arrêt et suppression",
     imagesTitle: "Images",
     imagesDescription: "Les images exactes de cette version. Revenir à elle les relance.",
+    deployReleaseAgain: "Redéployer cette version",
     removedPerson: "Personne supprimée",
     detailsRemoved: "Les détails du reçu ont été supprimés.",
     prunedTitle: "Cette version a été nettoyée",
@@ -287,6 +290,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Stoppen und entfernen",
     imagesTitle: "Images",
     imagesDescription: "Die exakten Images dieser Version. Ein Zurücksetzen startet genau diese wieder.",
+    deployReleaseAgain: "Diese Version erneut bereitstellen",
     removedPerson: "Entfernte Person",
     detailsRemoved: "Die Belegdetails wurden gelöscht.",
     prunedTitle: "Diese Version wurde bereinigt",
@@ -365,6 +369,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Detener y eliminar",
     imagesTitle: "Imágenes",
     imagesDescription: "Las imágenes exactas de esta versión. Volver a ella las inicia de nuevo.",
+    deployReleaseAgain: "Volver a desplegar esta versión",
     removedPerson: "Persona eliminada",
     detailsRemoved: "Se eliminaron los detalles del recibo.",
     prunedTitle: "Esta versión se limpió",
@@ -443,6 +448,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Arresta e rimuovi",
     imagesTitle: "Immagini",
     imagesDescription: "Le immagini esatte di questa versione. Ripristinarla le riavvia.",
+    deployReleaseAgain: "Distribuisci di nuovo questa versione",
     removedPerson: "Persona rimossa",
     detailsRemoved: "I dettagli della ricevuta sono stati rimossi.",
     prunedTitle: "Questa versione è stata ripulita",
@@ -521,6 +527,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Parar e remover",
     imagesTitle: "Imagens",
     imagesDescription: "As imagens exatas desta versão. Reverter para ela inicia-as de novo.",
+    deployReleaseAgain: "Implantar esta versão novamente",
     removedPerson: "Pessoa removida",
     detailsRemoved: "Os detalhes do recibo foram removidos.",
     prunedTitle: "Esta versão foi limpa",
@@ -599,6 +606,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Atura i elimina",
     imagesTitle: "Imatges",
     imagesDescription: "Les imatges exactes d’aquesta versió. Tornar-hi les torna a iniciar.",
+    deployReleaseAgain: "Torna a desplegar aquesta versió",
     removedPerson: "Persona suprimida",
     detailsRemoved: "Els detalls del rebut s’han suprimit.",
     prunedTitle: "Aquesta versió s’ha netejat",
@@ -677,6 +685,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Zatrzymanie i usunięcie",
     imagesTitle: "Obrazy",
     imagesDescription: "Dokładne obrazy tej wersji. Przywrócenie jej uruchamia je ponownie.",
+    deployReleaseAgain: "Wdróż ponownie to wydanie",
     removedPerson: "Usunięta osoba",
     detailsRemoved: "Szczegóły potwierdzenia zostały usunięte.",
     prunedTitle: "Ta wersja została usunięta",
@@ -755,6 +764,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "Остановка и удаление",
     imagesTitle: "Образы",
     imagesDescription: "Точные образы этой версии. Откат к ней снова запускает их.",
+    deployReleaseAgain: "Развернуть этот выпуск снова",
     removedPerson: "Удалённый пользователь",
     detailsRemoved: "Подробности записи удалены.",
     prunedTitle: "Эта версия очищена",
@@ -833,6 +843,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "停止して削除",
     imagesTitle: "イメージ",
     imagesDescription: "このリリースで動いた正確なイメージ。ここへロールバックすると、これらを再び起動します。",
+    deployReleaseAgain: "このリリースを再デプロイ",
     removedPerson: "削除されたユーザー",
     detailsRemoved: "記録の詳細は削除されました。",
     prunedTitle: "このリリースはクリーンアップされました",
@@ -911,6 +922,7 @@ export const deploymentReceiptTranslations = {
     operationTeardown: "停止并移除",
     imagesTitle: "镜像",
     imagesDescription: "此版本运行的确切镜像。回滚到此版本会重新启动它们。",
+    deployReleaseAgain: "重新部署此版本",
     removedPerson: "已移除的用户",
     detailsRemoved: "记录的详细信息已移除。",
     prunedTitle: "此版本已被清理",

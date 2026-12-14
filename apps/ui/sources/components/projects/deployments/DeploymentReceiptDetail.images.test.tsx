@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1, projectDeploymentReceiptFactsV1,
+  projectDeploymentReceiptHistoryPageV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
   createDeploymentReceiptHeaderV1,
@@ -11,6 +12,8 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
   return { ...header, contentArtifactId: header.contentArtifactId ?? 'artifact-receipt' };
 }
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { t } from '@/text';
 import {
   act,
@@ -450,6 +453,70 @@ describe('Receipt → release cleaned up', () => {
       expect(deploy).toHaveBeenCalledWith(expect.objectContaining({ sha: old.content.sourceIntent.sha, sourceMethod: 'upload' }));
     } finally { await screen.unmount(); controller.retire(); }
   });
+});
+
+it.each(['retained', 'serving'] as const)('deploys an exact retained image release when the same Compose revision served a different digest (%s receipt)', async (viewed) => {
+  const base = createDeploymentEnvironmentDetailV1();
+  const sourceIntent = {
+    kind: 'stored' as const, document: 'services:\n  app:\n    image: registry.example/app:latest\n',
+    contentRevision: 1, composeDigest: digest('a'), profiles: [], services: ['app'],
+  };
+  const detail = { ...base, content: { ...base.content, definition: sourceIntent, retainPreviousDeployments: 1 },
+    targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, activeDeploymentId: 'serving' } })) };
+  const receiptBase = createDeploymentReceiptDetailV1();
+  const requestedReference = 'registry.example/app:latest';
+  const release = (id: string, requestedAtMs: number, imageDigest: string) => createDeploymentReceiptDetailV1({
+    deployment: createOpenedReceiptHeaderV1({ id, contentArtifactId: `artifact-${id}`, state: 'succeeded', requestedAtMs,
+      startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2 }),
+    content: DeploymentOwnServerContentV1Schema.parse({ ...receiptBase.content, sourceIntent,
+      images: [{ service: 'app', platform: 'linux/amd64', requestedReference, registryReference: `registry.example/app@${imageDigest}`,
+        manifestDigest: imageDigest, configDigest: imageDigest }] }),
+  });
+  const retained = release('retained', 1000, digest('b'));
+  const serving = release('serving', 2000, digest('d'));
+  const receipt = viewed === 'serving' ? serving : retained;
+  const receipts = [serving, retained];
+  const history = projectDeploymentReceiptHistoryPageV1({ items: receipts.map(row => row.deployment), nextCursor: null },
+    receipts.map(({ deployment, content }) => {
+      if (!hasDeploymentReceiptContentV1(deployment)) throw new Error('Expected the opened receipt Artifact');
+      return { artifactId: deployment.contentArtifactId, header: createDeploymentReceiptArtifactHeaderV1('Staging', content),
+        revision: { headerVersion: deployment.contentHeaderVersion, bodyVersion: deployment.contentBodyVersion }, body: JSON.stringify(content) };
+    }));
+  const controller = createDeploymentReadControllerV1({ scope, transport: {
+    listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    readEnvironment: async () => ({ ok: true, value: detail }),
+    listHistory: async () => ({ ok: true, value: history }),
+    readReceipt: async (_scope, _environment, id) => ({ ok: true, value: id === serving.deployment.id ? serving : retained }),
+  } });
+  const rollback = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['rollback']>>();
+  const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>();
+  rollback.mockResolvedValue({ ok: false, error: ROLLBACK_RESPONSE_UNAVAILABLE });
+  const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
+    <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
+      deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}
+      accountId={scope.accountId} serverId={scope.serverId} readLogs={null} onBack={() => {}}
+      rollback={rollback} cancel={null} deploy={deploy} phone={false} linkPath={null}
+      review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />
+  </AccountNoticeInvestigationBoundary>);
+  try {
+    await act(async () => { await controller.refreshDemanded(); });
+    const again = 'project-deployments.receipt.deployReleaseAgain';
+    expect(screen.findByTestId(again)).not.toBeNull();
+    expect(screen.getTextContent()).toContain(requestedReference);
+    expect(screen.getTextContent()).toContain(`registry.example/app@${viewed === 'serving' ? digest('d') : digest('b')}`);
+    expect(Boolean(screen.findByTestId('project-deployments.receipt.rollback'))).toBe(viewed === 'serving');
+    await screen.pressByTestIdAsync(again);
+    expect(rollback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      environmentId: detail.environment.id, deploymentId: receipt.deployment.id,
+    }), expect.objectContaining({ actionRequestId: expect.any(String) }));
+    if (viewed === 'serving') {
+      await screen.pressByTestIdAsync('project-deployments.receipt.rollback');
+      expect(rollback).toHaveBeenCalledTimes(1);
+      await screen.pressByTestIdAsync(again);
+      expect(rollback.mock.calls[1]).toEqual(rollback.mock.calls[0]);
+    }
+    expect(deploy).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); controller.retire(); }
 });
 
 describe('Receipt → failed rollback (PAGE-ACCEPT-85 D11)', () => {
