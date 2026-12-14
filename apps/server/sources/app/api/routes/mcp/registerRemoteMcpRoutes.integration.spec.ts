@@ -750,8 +750,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         }));
                     }
                 });
-                expect(archiveInjections.mock.calls.filter(([options]) => options !== null && typeof options === "object"
-                    && options.method === "POST" && typeof options.url === "string" && options.url.endsWith("/archive"))).toHaveLength(0);
+                const injectCalls: ReadonlyArray<readonly unknown[]> = archiveInjections.mock.calls;
+                const archiveRequests = injectCalls.filter(([options]) => options !== null && typeof options === "object"
+                    && "method" in options && options.method === "POST"
+                    && "url" in options && typeof options.url === "string" && options.url.endsWith("/archive"));
+                expect(archiveRequests).toHaveLength(0);
             } finally {
                 archiveInjections.mockRestore();
                 publishUpdate.mockRestore();
