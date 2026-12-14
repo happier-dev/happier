@@ -22336,7 +22336,7 @@ settingsSession: {
     diagnosticsTitle: "プラグイン診断",
     registryDiagnosticsTitle: "レジストリ診断",
     agentUiDiagnosticsTitle: "エージェントインターフェース診断",
-    contributionsTitle: "投影されたコントリビューション",
+    contributionsTitle: "アクションとリソース",
     unsupportedDescriptorField: "この記述子フィールドは、このバージョンの Happier ではサポートされていません。",
     noDescriptors: "このセクションには、ホストでレンダリングされる記述子が投影されていません。",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `${name} ${version} をインストールして信頼しますか？`,

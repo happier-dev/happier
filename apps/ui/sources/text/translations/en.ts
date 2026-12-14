@@ -25357,7 +25357,7 @@ const enSettingsPlugins = {
   diagnosticsTitle: 'Plugin diagnostics',
   registryDiagnosticsTitle: 'Registry diagnostics',
   agentUiDiagnosticsTitle: 'Agent interface diagnostics',
-  contributionsTitle: 'Projected contributions',
+  contributionsTitle: 'Actions and resources',
   trustPolicy: {
     localTrusted: 'Locally trusted',
     trusted: 'Trusted',

@@ -22566,7 +22566,7 @@ settingsSession: {
       diagnosticsTitle: "Plugin-Diagnose",
       registryDiagnosticsTitle: "Registry-Diagnose",
       agentUiDiagnosticsTitle: "Agent-Oberflächendiagnose",
-      contributionsTitle: "Übernommene Beiträge",
+      contributionsTitle: "Aktionen und Ressourcen",
       trustPolicy: {
         localTrusted: "Lokal vertraut",
         trusted: "Vertraut",

@@ -22425,7 +22425,7 @@ settingsSession: {
     diagnosticsTitle: "Diagnostica del plugin",
     registryDiagnosticsTitle: "Diagnostica del registro",
     agentUiDiagnosticsTitle: "Diagnostica dell'interfaccia dell'agente",
-    contributionsTitle: "Contributi proiettati",
+    contributionsTitle: "Azioni e risorse",
     unsupportedDescriptorField: "Questo campo descrittore non è supportato da questa versione di Happier.",
     noDescriptors: "Per questa sezione non sono stati proiettati descrittori renderizzati dall'host.",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `Installare e considerare attendibile ${name} ${version}?`,

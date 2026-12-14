@@ -22381,7 +22381,7 @@ settingsSession: {
     diagnosticsTitle: "Диагностика плагина",
     registryDiagnosticsTitle: "Диагностика реестра",
     agentUiDiagnosticsTitle: "Диагностика интерфейса агента",
-    contributionsTitle: "Спроецированные расширения",
+    contributionsTitle: "Действия и ресурсы",
     unsupportedDescriptorField: "Это поле дескриптора не поддерживается этой версией Happier.",
     noDescriptors: "Для этого раздела нет спроецированных дескрипторов, отображаемых хостом.",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `Установить и доверять ${name} ${version}?`,

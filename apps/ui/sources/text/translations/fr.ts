@@ -22297,7 +22297,7 @@ settingsSession: {
     diagnosticsTitle: "Diagnostics du plugin",
     registryDiagnosticsTitle: "Diagnostics du registre",
     agentUiDiagnosticsTitle: "Diagnostics de l'interface de l'agent",
-    contributionsTitle: "Contributions projetées",
+    contributionsTitle: "Actions et ressources",
     unsupportedDescriptorField: "Ce champ de descripteur n’est pas pris en charge par cette version de Happier.",
     noDescriptors: "Aucun descripteur rendu par l’hôte n’a été projeté pour cette section.",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `Installer et approuver ${name} ${version}?`,

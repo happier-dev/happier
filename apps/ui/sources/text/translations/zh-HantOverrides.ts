@@ -16669,7 +16669,7 @@ settingsSession: {
     diagnosticsTitle: "外掛程式診斷",
     registryDiagnosticsTitle: "登錄診斷",
     agentUiDiagnosticsTitle: "代理介面診斷",
-    contributionsTitle: "投影貢獻項",
+    contributionsTitle: "操作與資源",
     unsupportedDescriptorField: "此版本的 Happier 不支援這個描述項欄位。",
     noDescriptors: "此區段沒有投影任何由主機呈現的描述項。",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `安裝並信任 ${name} ${version}？`,

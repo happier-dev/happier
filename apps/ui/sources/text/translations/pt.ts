@@ -22529,7 +22529,7 @@ settingsSession: {
     diagnosticsTitle: "Diagnósticos do plugin",
     registryDiagnosticsTitle: "Diagnósticos do registro",
     agentUiDiagnosticsTitle: "Diagnósticos da interface do agente",
-    contributionsTitle: "Contribuições projetadas",
+    contributionsTitle: "Ações e recursos",
     unsupportedDescriptorField: "Este campo de descritor não é compatível com esta versão do Happier.",
     noDescriptors: "Nenhum descritor renderizado pelo host foi projetado para esta seção.",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `Instalar e confiar em ${name} ${version}?`,

@@ -298,7 +298,8 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
         action={authoredAction ?? (unavailableReason ? (
           <HappierText variant="micro" tone="secondary">{unavailableReason}</HappierText>
         ) : undefined)}
-      ><HappierText tone="secondary" style={HAPPIER_STATE_LINE_METRICS.text}>{title}{title && description ? ' · ' : null}{description}</HappierText></HappierStateLine>
+      >{/* The meta role carries the face as well as the line's size, so the line never falls back to a system font. */}
+        <HappierText variant="meta" tone="secondary">{title}{title && description ? ' · ' : null}{description}</HappierText></HappierStateLine>
     );
   }
 

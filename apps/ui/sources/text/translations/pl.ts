@@ -22251,7 +22251,7 @@ settingsSession: {
           diagnosticsTitle: "Diagnostyka wtyczki",
           registryDiagnosticsTitle: "Diagnostyka rejestru",
           agentUiDiagnosticsTitle: "Diagnostyka interfejsu agenta",
-          contributionsTitle: "Projektowane wkłady",
+          contributionsTitle: "Akcje i zasoby",
           unsupportedDescriptorField: "To pole opisu nie jest obsługiwane przez tę wersję Happier.",
           noDescriptors: "Dla tej sekcji nie zaprojektowano opisów renderowanych przez hosta.",
           marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `Zainstalować i zaufać ${name} ${version}?`,

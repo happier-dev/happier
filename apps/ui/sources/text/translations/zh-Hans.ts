@@ -22042,7 +22042,7 @@ settingsSession: {
     diagnosticsTitle: "插件诊断",
     registryDiagnosticsTitle: "注册表诊断",
     agentUiDiagnosticsTitle: "代理界面诊断",
-    contributionsTitle: "投影贡献项",
+    contributionsTitle: "操作和资源",
     unsupportedDescriptorField: "此版本的 Happier 不支持该描述符字段。",
     noDescriptors: "此部分没有投影任何由主机渲染的描述符。",
     marketplaceInstallReviewTitle: ({ name, version }: { name: string; version: string }) => `安装并信任 ${name} ${version}？`,
