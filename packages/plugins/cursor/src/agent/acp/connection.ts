@@ -18,6 +18,8 @@ import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
 import { resolveCursorAcpToolName, sanitizeCursorDiffContent } from './transport.js';
 
+const SKILLS_PLUGIN_DIRECTORY_FLAG = '--plugin-dir';
+
 const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   parameterizedModelPicker: true,
   modelConfigOptionId: 'model',
@@ -69,7 +71,7 @@ export function buildCursorAcpArgs(
   return Object.freeze([
     ...buildCursorEndpointArgs(apiEndpoint),
     ...buildCursorPermissionIntentArgs(permissionIntent, nativeSandbox),
-    ...(skills ? ['--plugin-dir', skills.pluginRoot] : []),
+    ...(skills ? [SKILLS_PLUGIN_DIRECTORY_FLAG, skills.pluginRoot] : []),
     'acp',
   ]);
 }
@@ -96,6 +98,7 @@ async function resolveCursorAcpOptions(
           request.configuration?.nativeSandbox),
       }),
       definition: { ...CURSOR_ACP_RUNTIME_DEFINITION, ...(auth ? { auth } : {}) },
+      skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
     },
   };
 }

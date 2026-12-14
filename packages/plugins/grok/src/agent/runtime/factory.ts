@@ -13,10 +13,12 @@ import {
   createGrokAcpRuntimeExtensions,
 } from '../acp/definition.js';
 
+const SKILLS_PLUGIN_DIRECTORY_FLAG = '--plugin-dir';
+
 function buildGrokSkillArgs(skills: AgentSessionSkillDelivery | undefined): string[] {
   if (!skills) return [...GROK_ACP_COMMAND.args];
   // The plugin directory is an `agent` option, before the stdio subcommand.
-  return [...GROK_ACP_COMMAND.args.slice(0, -1), '--plugin-dir', skills.pluginRoot, 'stdio'];
+  return [...GROK_ACP_COMMAND.args.slice(0, -1), SKILLS_PLUGIN_DIRECTORY_FLAG, skills.pluginRoot, 'stdio'];
 }
 
 export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
@@ -26,6 +28,7 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
       executable: { kind: 'systemTool', id: GROK_ACP_COMMAND.toolId },
       args: buildGrokSkillArgs(request.skills),
     },
+    skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
     definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
     sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
     ...('workState' in context ? {

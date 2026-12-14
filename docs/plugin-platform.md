@@ -8844,6 +8844,10 @@ resolves skill selection in the host, materializes read-only content through
 the daemon, and gives Claude and Codex their session-only native path. The shared
 `testing` launch observer and skill delivery contract exercise native launch,
 disable overlays and unsupported variants; they also serve tool-policy tests.
+The development ACP composer acknowledges argv delivery when the resolved
+stdio launch passes the admitted `pluginRoot` after the Agent's
+`skillsPluginDirectoryFlag`. Cursor and Grok declare that flag on create and
+reopen.
 K0/K1 uses a source folder different from the declared name to reject plugins that
 ignore the admitted location.
 For Gemini's private-home launch, the same kit reads the delivered bundle and

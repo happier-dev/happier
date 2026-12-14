@@ -766,6 +766,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }),
       });
     }
+    const skillsFlag = options.skillsPluginDirectoryFlag;
+    const pluginRoot = request.skills?.pluginRoot;
+    if (!skillsDelivered && resolvedLaunch.kind === 'stdio' && skillsFlag && pluginRoot) {
+      skillsDelivered = resolvedLaunch.args.some((arg, index) => arg === skillsFlag && resolvedLaunch.args[index + 1] === pluginRoot);
+    }
   } catch (error) {
     await cleanUpFailedStartup('launch', releaseLaunch);
     throw error;

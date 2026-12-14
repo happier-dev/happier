@@ -43,6 +43,7 @@ afterAll(async () => {
 function recordOpen(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) {
   observedRequest = request;
   if (options.transport.kind !== 'stdio') throw new Error('Expected Cursor stdio transport.');
+  if (request.skills) expect(options.skillsPluginDirectoryFlag).toBe('--plugin-dir');
   const boundaries = observer.boundaries as AgentLaunchObserverBoundaries;
   const env: Record<string, string | undefined> = { HOME: home, ...request.launchEnvironment?.values };
   for (const key of request.launchEnvironment?.unset ?? []) delete env[key];
@@ -51,7 +52,6 @@ function recordOpen(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequ
 
 // The ACP host service is outside the plugin leaf. No plugin logic is replaced.
 const sessionBoundary: AgentSessionRuntime = {
-  skillsDelivered: true,
   async send() { return { status: 'admitted' }; },
   watch() { return { dispose() {} }; },
   async dispose() {},

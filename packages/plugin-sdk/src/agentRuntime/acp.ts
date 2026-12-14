@@ -122,6 +122,8 @@ export type AgentAcpRuntimeExtensions = Readonly<{
 
 export type AgentAcpRuntimeOptions = Readonly<{
   transport: PluginAgentAcpTransport;
+  /** Native argv flag whose following operand is the admitted skills plugin directory. */
+  skillsPluginDirectoryFlag?: string;
   /** Project the native transcript address from the exact process launch, before publishing its native ID. */
   prepareExternalTranscriptSource?: (launch: Readonly<{
     cwd: string;
