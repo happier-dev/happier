@@ -5,11 +5,16 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-const { formatWorkflowFieldLabel, formatWorkflowValueReference } =
+const { formatWorkflowFieldLabel, formatWorkflowValueReference, formatWorkflowTriggerEventLabel } =
   await import('./workflowValuePresentation');
 
 describe('a trigger event reference read as words (#184 F3)', () => {
-  it('names a plugin Event by its own name in words, never by the raw plugin and Event ids', () => {
+  it('preserves a readable one-word plugin event name', () => {
+    expect(formatWorkflowTriggerEventLabel({ pluginId: 'happier.example', localId: 'changed' }, null))
+      .toBe('Changed');
+  });
+
+  it('names a plugin Event by its readable offline name without exposing its raw identity', () => {
     const label = formatWorkflowValueReference(
       { blocks: [] },
       {
@@ -23,6 +28,11 @@ describe('a trigger event reference read as words (#184 F3)', () => {
     expect(label).toBe(
       `Issue transition · ${formatWorkflowFieldLabel('issueRef')}`,
     );
+  });
+
+  it('preserves the category caller until it receives a loaded event name', () => {
+    expect(formatWorkflowTriggerEventLabel({ pluginId: 'happier.sentry', localId: 'issue-transition' }))
+      .toBe('Issue transition');
   });
 
   it('names an Action phase event in words', () => {

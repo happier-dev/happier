@@ -1,0 +1,156 @@
+import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { t } from '@/text';
+import { createSourceProducedMcpEventFixture } from './workflowMcpEvent.composed.testSupport';
+import { readOfflineTriggerEventName } from '../triggers/formatTriggerSummary';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+
+await initializeRealAppRuntimeForTests();
+const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+const { WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
+const { CollectionNavigationRow } = await import('@/components/ui/lists/collection/CollectionList');
+const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let disposeExecutor: (() => void) | undefined;
+let workflowResponse: (actionId: string) => Promise<unknown>;
+let sessionRequest: (url: RequestInfo | URL, init?: RequestInit) => Promise<Response | undefined>;
+const pluginFact = { automationId: 'repository-workflow', runId: 'repository-run' };
+const machineId = 'event-machine';
+
+beforeAll(async () => { disposeExecutor = await installRealActionExecutorModuleLoader(); });
+afterAll(() => disposeExecutor?.());
+beforeEach(async () => {
+  sessionRequest = async () => undefined;
+  workflowResponse = async actionId => { throw new Error(`Unexpected Workflow HTTP request: ${actionId}`); };
+  // Only external Home HTTP and Machine socket transport are fixtures; the complete UI read path stays real.
+  const relay = await createExternalActionAccountHttpBoundary({ serverUrl: 'http://event-native-run.test',
+    serverIdentityId: 'srv_event_native_run', accountId: 'event-account', machineId,
+    actionId: 'execution.run.get', tokenEpoch: 0, execute: async () => { throw new Error('No execution demand'); } });
+  const http = createWorkflowActionHttpTransport({ accountId: () => 'event-account', machineRows: () => [relay.machine],
+    fixtureResponse: actionId => workflowResponse(actionId) });
+  connection = await restoreServerAccountForTest({ serverUrl: 'http://event-native-run.test',
+    serverIdentityId: 'srv_event_native_run', accountId: 'event-account',
+    credentials: { token: createAccountTokenForTests('event-account', { currentAccount: true }) },
+    configureSocket: socket => {
+      configureConnectedServerSocketBoundary(socket);
+      socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
+        if (event === SESSION_CONSUMPTION_REPLACE_EVENT) return { ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload) };
+        expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+        if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string'
+          || !('params' in payload)) throw new Error('Expected Machine RPC wire request');
+        const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+        expect(payload.method).toBe(`${machineId}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`);
+        return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
+          EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE, request.callId) };
+      });
+    },
+    request: async (url, init) => await sessionRequest(url, init) ?? await relay.handle(new URL(String(url)), init)
+      ?? await http.fetch(url, init),
+  });
+  const { sync } = await import('@/sync/sync');
+  await sync.refreshMachines();
+  await sync.resumeSync('server-reachable');
+  const { apiSocket } = await import('@/sync/api/session/apiSocket');
+  await new Promise<void>(resolve => {
+    const stop = apiSocket.onStatusChange(status => { if (status === 'connected') { queueMicrotask(() => stop()); resolve(); } });
+  });
+});
+afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
+
+it('keeps source-produced MCP rows neutral without private reads', async () => {
+  const fixtures = await Promise.all(['incident', 'deployment', 'support'].map(serverId =>
+    createSourceProducedMcpEventFixture({ serverId, serverTitle: `${serverId} desk` })));
+  const summaries = fixtures.map((fixture, index) => {
+    expect(readOfflineTriggerEventName(fixture.eventRef)).toBeNull();
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId: fixture.triggerId,
+      occurredAt: fixture.observed.occurredAt, occurrenceKey: fixture.occurrenceKey,
+      evidence: { eventRef: fixture.eventRef, sourceSelectorId: fixture.sourceSelectorId } });
+    return createWorkflowRunSummaryFixture({ id: `mcp-run-${index}`, state: 'succeeded',
+      origin: { kind: 'automation', automationId: pluginFact.automationId, cause } });
+  });
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: summaries, metadataByRunId: {}, projection: 'activity' } };
+  const { sync } = await import('@/sync/sync');
+  const sourceReads = vi.spyOn(sync, 'getAutomationPluginEventEditSeeds');
+  function Events() {
+    const { feed, scope } = useWorkflowEventsFeed(true);
+    return <WorkflowEventsRows feed={feed} scope={scope} filter="all" selectedKey={null} onSelect={() => {}}
+      surface="plane" active testID="source-produced-events" />;
+  }
+  const screen = await renderScreen(<Events />);
+  await expect.poll(() => screen.findAllByType(CollectionNavigationRow).length).toBe(3);
+  for (const row of screen.findAllByType(CollectionNavigationRow)) {
+    expect(row.props.title).toBe(t('automations.detail.runMeta.cause.pluginEvent'));
+    expect(row.props.subtitle).toBeUndefined();
+  }
+  for (const fixture of fixtures) expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
+  expect(sourceReads).not.toHaveBeenCalled();
+  await screen.unmount();
+});
+
+it('names a source-produced selected MCP Event from its one private occurrence read after settling', async () => {
+  const fixture = await createSourceProducedMcpEventFixture({ serverId: 'incident-server', serverTitle: 'Incident desk' });
+  expect(readOfflineTriggerEventName(fixture.eventRef)).toBeNull();
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId: fixture.triggerId,
+    occurredAt: fixture.observed.occurredAt, occurrenceKey: fixture.occurrenceKey,
+    evidence: { eventRef: fixture.eventRef, sourceSelectorId: fixture.sourceSelectorId } });
+  const row = createAutomationRunFixture({ id: pluginFact.runId, automationId: pluginFact.automationId,
+    cause, triggerId: fixture.triggerId, state: 'succeeded' });
+  const detail = AutomationV3RunDetailSchema.parse({ ...row,
+    triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: fixture.evidence }),
+    executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
+    legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null,
+    executionNativeSidechainId: null, events: [] });
+  const detailRequested = createDeferred<void>();
+  const releaseDetail = createDeferred<void>();
+  let occurrenceReads = 0;
+  sessionRequest = async url => {
+    if (new URL(String(url)).pathname === `/v3/automations/${pluginFact.automationId}/runs/${pluginFact.runId}`) {
+      occurrenceReads += 1;
+      detailRequested.resolve();
+      await releaseDetail.promise;
+      return Response.json(detail);
+    }
+    return undefined;
+  };
+  const summary = createWorkflowRunSummaryFixture({ id: pluginFact.runId, state: 'running',
+    origin: { kind: 'automation', automationId: pluginFact.automationId, cause } });
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: [summary], metadataByRunId: {}, projection: 'activity' } };
+  const screen = await renderScreen(<WorkflowEventDetailPage eventKey={`pluginEvent:${fixture.occurrenceKey}`} />);
+  try {
+    await detailRequested.promise;
+    const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'workflow-events:detail:header')?.props.title;
+    expect(header()).toBe(t('automations.detail.runMeta.cause.pluginEvent'));
+    expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
+    await act(async () => { releaseDetail.resolve(); });
+    await expect.poll(header).toBe('incident.opened');
+    expect(occurrenceReads).toBe(1);
+    await screen.pressByTestIdAsync('workflow-events:detail:open');
+    expect(new URL(routerPush.mock.lastCall?.[0], 'http://event-native-run.test').pathname)
+      .toBe(`/workflows/runs/${pluginFact.runId}`);
+  } finally {
+    releaseDetail.resolve();
+    await screen.unmount();
+  }
+});

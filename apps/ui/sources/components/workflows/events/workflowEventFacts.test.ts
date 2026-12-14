@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { formatHappierDuration } from '@happier-dev/plugin-ui/presentation';
 import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowRunOriginV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { PluginEventAutomationDeclarationV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
@@ -22,6 +24,7 @@ const {
   readWorkflowEventDraftSeed,
   readWorkflowEventDraftIntent,
   readWorkflowPluginEventDraftIntent,
+  readWorkflowPrivateEventFacts,
   readWorkflowEventAddsLine,
   readWorkflowEventLinkWhen,
   prepareWorkflowEventEditorEntry,
@@ -71,6 +74,18 @@ const run = {
 } as const;
 
 describe('workflowEventFacts', () => {
+  it('shows the witnessed Folder settling interval and leaves it out for older evidence', () => {
+    const payload = { relativePath: 'invoice.pdf', sizeBytes: 2400, arrivedAt: 1234, sourceInstanceId: 'watched-folder' };
+    function factsFor(body: typeof payload & { settleMs?: number }) {
+      return readWorkflowPrivateEventFacts(buildAutomationPluginEventOccurrenceEvidenceV1({
+        eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1, sourceSelectorId: 'c0569064-d4f5-4efb-9fee-8cc23c4036ff',
+        occurrenceId: 'invoice-arrival', occurredAt: 1234, payload: body,
+      }));
+    }
+    expect(factsFor({ ...payload, settleMs: 8250 })).toContainEqual(expect.objectContaining({ key: 'settlingWindow', value: formatHappierDuration(8250) }));
+    expect(factsFor(payload)).not.toContainEqual(expect.objectContaining({ key: 'settlingWindow' }));
+  });
+
   it("starts a Session fact from the trigger owner's own start, in any Session", () => {
     expect(readWorkflowTriggerStartId(readWorkflowEventWhen(started)!)).toBe(
       'session:sessionStarts',

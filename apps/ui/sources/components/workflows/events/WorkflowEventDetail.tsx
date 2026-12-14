@@ -44,6 +44,7 @@ import {
   readWorkflowEventLinkWhen,
   readWorkflowEventStartsLine,
   readWorkflowPluginEventDraftIntent,
+  readWorkflowPrivateEventFacts,
   type WorkflowEventMatch,
   type WorkflowEventMatchKind,
   type WorkflowEventMatchSelection,
@@ -53,21 +54,29 @@ import {
   useWorkflowEventPresentation,
   type WorkflowEventPresentation,
 } from './useWorkflowEventPresentation';
-import { useWorkflowEventsFeed } from './WorkflowEventsList';
+import { useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEventsList';
 import { WorkflowEventMark } from './WorkflowEventMark';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
 import { useWorkflowOccurrenceRunDetail } from '../run/useWorkflowOccurrenceRunDetail';
 import { WorkflowEventPayload } from '../run/WorkflowEventPayload';
 
+type WorkflowPrivateEventRead = Pick<ReturnType<typeof useWorkflowOccurrenceRunDetail>,
+  'privateContent' | 'loading' | 'loadFailed' | 'scopeUnavailable' | 'refresh'>;
+
 function SelectedWorkflowEventPayload({ fact, scope }: Readonly<{
   fact: Extract<WorkflowEventPresentation['fact'], { kind: 'pluginEvent' }>;
   scope: ServerAccountScope;
 }>) {
-  const { privateContent, loading, loadFailed, scopeUnavailable, refresh } = useWorkflowOccurrenceRunDetail({
+  const detail = useWorkflowOccurrenceRunDetail({
     target: { kind: 'occurrence', automationId: fact.automationId, runId: fact.runId },
     serverId: scope.serverId, accountScope: scope, eventOnly: true,
   });
+  return <WorkflowPrivateEventPayload detail={detail} />;
+}
+
+function WorkflowPrivateEventPayload({ detail }: Readonly<{ detail: WorkflowPrivateEventRead }>) {
+  const { privateContent, loading, loadFailed, scopeUnavailable, refresh } = detail;
   if (scopeUnavailable) return <Item title={t('workflows.contentUnavailable')} mode="info" showChevron={false} />;
   if (loadFailed) return <Item title={t('workflows.events.failed')} detail={t('common.retry')} onPress={refresh} showChevron={false} />;
   if (privateContent?.event) return <WorkflowEventPayload event={privateContent.event} />;
@@ -85,6 +94,7 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
     active: boolean;
     scope: ServerAccountScope | null;
     testID: string;
+    privateEventDetail?: WorkflowPrivateEventRead;
     /** `none`: inside an expanded event's card, whose fill already groups the facts (no sheet within the card). */
     surface?: 'sheet' | 'none';
     /** The values a new workflow can match (`useWorkflowEventMatch`); the others stay facts. */
@@ -132,7 +142,8 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
       {props.active && props.scope && fact.kind === 'pluginEvent' ? (
         <CountedDisclosureItem key={serverAccountScopedResourceKey(props.scope, fact.key)}
           title={t('automations.detail.runDetail.payload')} testID={`${props.testID}:payload`}>
-          <SelectedWorkflowEventPayload fact={fact} scope={props.scope} />
+          {props.privateEventDetail ? <WorkflowPrivateEventPayload detail={props.privateEventDetail} />
+            : <SelectedWorkflowEventPayload fact={fact} scope={props.scope} />}
         </CountedDisclosureItem>
       ) : null}
       {match?.startsLine ? (
@@ -388,14 +399,43 @@ export function WorkflowPluginEventAutomateButton(props: Readonly<{
  * The Events tab's main pane (S1): the picked event's identity (its mark, what happened, what it is about and when),
  * its one action, and what it carries. With nothing picked, one line says what picking does.
  */
-export const WorkflowEventDetailPage = React.memo(
-  function WorkflowEventDetailPage(
-    props: Readonly<{ eventKey: string | null }>,
-  ) {
-    const presented = useLayoutPresentationActive();
-    const { feed, scope } = useWorkflowEventsFeed(presented);
-    const fact = useWorkflowEventFact(feed.projection, props.eventKey);
-    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true);
+type WorkflowEventDetailBodyProps = Readonly<{
+  eventKey: string | null;
+  feed: WorkflowEventsFeed;
+  scope: ServerAccountScope | null;
+  presented: boolean;
+  fact: WorkflowEventPresentation['fact'] | undefined;
+  privateEventDetail?: WorkflowPrivateEventRead;
+}>;
+
+export const WorkflowEventDetailPage = React.memo(function WorkflowEventDetailPage(props: Readonly<{ eventKey: string | null }>) {
+  const presented = useLayoutPresentationActive();
+  const { feed, scope } = useWorkflowEventsFeed(presented);
+  const fact = useWorkflowEventFact(feed.projection, props.eventKey);
+  const body = { eventKey: props.eventKey, feed, scope, presented, fact };
+  return fact?.kind === 'pluginEvent' && scope
+    ? <SelectedWorkflowPluginEventDetail key={serverAccountScopedResourceKey(scope, fact.key)} {...body} fact={fact} scope={scope} />
+    : <WorkflowEventDetailBody {...body} />;
+});
+
+function SelectedWorkflowPluginEventDetail(props: WorkflowEventDetailBodyProps & Readonly<{
+  fact: Extract<WorkflowEventPresentation['fact'], { kind: 'pluginEvent' }>;
+  scope: ServerAccountScope;
+}>) {
+  const { fact, scope } = props;
+  const detail = useWorkflowOccurrenceRunDetail({
+    target: { kind: 'occurrence', automationId: fact.automationId, runId: fact.runId },
+    serverId: scope.serverId, accountScope: scope, eventOnly: true, active: props.presented,
+  });
+  return <WorkflowEventDetailBody {...props} privateEventDetail={detail} />;
+}
+
+const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(props: WorkflowEventDetailBodyProps) {
+    const { feed, scope, presented, fact, privateEventDetail } = props;
+    const event = privateEventDetail?.privateContent?.event;
+    const eventName = event?.kind === 'available'
+      ? readWorkflowPrivateEventFacts(event.evidence).find(field => field.key === 'event')?.value ?? null : null;
+    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true, eventName);
     const router = useRouter();
     const picked = useWorkflowEventMatch(presentation, scope);
     const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match, scope });
@@ -520,6 +560,7 @@ export const WorkflowEventDetailPage = React.memo(
           active={presented}
           scope={scope}
           match={picked}
+          privateEventDetail={privateEventDetail}
           testID="workflow-events:detail"
         />
         <WorkflowEventStartedRuns

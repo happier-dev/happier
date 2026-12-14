@@ -10,6 +10,7 @@ import { humanizeIdentifier } from '@/components/settings/home/governance/homeFe
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
+import { readOfflineTriggerEventName } from '@/components/workflows/triggers/formatTriggerSummary';
 
 export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'>;
 
@@ -38,9 +39,12 @@ export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope)
     return t('workflows.input.scopeCurrent');
 }
 
-/** A trigger Event in words: its own name ("issue-transition" → "Issue transition"), never the plugin's raw id. */
-export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1): string {
-    return 'kind' in event ? humanizeIdentifier(`${event.phase}Action`) : humanizeIdentifier(event.localId);
+/** An explicit name comes from loaded event facts; null keeps an unread Event neutral.
+ * Omitted names preserve the condition category caller's existing wording until it supplies its loaded title. */
+export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1, name?: string | null): string {
+    if ('kind' in event) return humanizeIdentifier(`${event.phase}Action`);
+    return name === undefined ? humanizeIdentifier(event.localId)
+        : readOfflineTriggerEventName(event) ?? (name?.trim() || t('automations.detail.runMeta.cause.pluginEvent'));
 }
 
 /** A step's workspace field in words: its folder, or the project folder its checkout starts at. */
@@ -76,7 +80,7 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         case 'input':
             return withPath(t('workflows.input.workflowInput', { name: formatWorkflowFieldLabel(reference.name) }), reference.path);
         case 'trigger_event':
-            return withPath(formatWorkflowTriggerEventLabel(reference.event), reference.path);
+            return withPath(formatWorkflowTriggerEventLabel(reference.event, null), reference.path);
         case 'result':
             // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
             return reference.path.length === 0

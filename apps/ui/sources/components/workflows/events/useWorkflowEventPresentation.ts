@@ -107,6 +107,7 @@ export function useWorkflowEventPresentation(
   retainedRuns?: readonly WorkflowRunSummaryV1[],
   active = false,
   showDetails = false,
+  eventName: string | null = null,
 ): WorkflowEventPresentation | null {
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = scope?.serverId ?? null;
@@ -190,7 +191,7 @@ export function useWorkflowEventPresentation(
       case 'pluginEvent':
         return {
           fact, runsStarted, glyph: 'lightning', agentId: null, rowTitle: null, needsYou: false,
-          title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef),
+          title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef, eventName),
           subtitle: pluginSource.kind === 'ready' ? pluginSource.label : null,
           lines: showDetails ? [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'),
             value: pluginSource.kind === 'ready' ? pluginSource.label
@@ -318,7 +319,7 @@ export function useWorkflowEventPresentation(
         };
       }
     }
-  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails]);
+  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName]);
 }
 
 type SessionEvent = Extract<WorkflowActivityFact, { kind: 'session' }>['event'];

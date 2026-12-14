@@ -1,10 +1,15 @@
 import type { Dispatch, SetStateAction } from 'react';
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { McpUntrustedExternalEventEnvelopeV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { readWorkflowFolderEventFacts } from './workflowFolderEventFacts';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationSessionLifecycleSubjectV1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { deriveAutomationOccurrenceKeyV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { deriveAutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -27,6 +32,40 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
+
+/** Selected Event facts from the private occurrence. Do not use the current source configuration to describe history. */
+export function readWorkflowPrivateEventFacts({ eventRef, payload }: AutomationPluginEventOccurrenceEvidenceV1) {
+  const folder = readWorkflowFolderEventFacts({ eventRef, payload });
+  const fields: Record<string, unknown> = folder ?? {};
+  if (!folder) {
+    if (!isJsonObject(payload)) return [];
+    const github = readManagedGithubRepositoryEventV1(eventRef);
+    if (github !== null) {
+      fields.repository = isJsonObject(payload.repository) ? payload.repository.nameWithOwner : undefined;
+      if (github === 'pull_request' && isJsonObject(payload.pullRequest)) {
+        const { author, headRef, baseRef } = payload.pullRequest;
+        fields.author = isJsonObject(author) ? author.login : undefined;
+        fields.branch = headRef;
+        fields.baseBranch = baseRef;
+      }
+      if (github === 'push') fields.ref = payload.ref;
+    } else if (eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+      const external = McpUntrustedExternalEventEnvelopeV1Schema.safeParse(payload);
+      if (!external.success) return [];
+      fields.event = external.data.name;
+      if (isJsonObject(payload.data)) {
+        const { reporter, priority, run, status, step } = payload.data;
+        fields.reporter = isJsonObject(reporter) ? reporter.name : reporter;
+        fields.priority = priority;
+        fields.run = run;
+        fields.status = status;
+        fields.step = step;
+      }
+    }
+  }
+  return Object.entries(fields).flatMap(([key, value]) => typeof value === 'string' || typeof value === 'number'
+    ? [{ key, label: formatWorkflowFieldLabel(key), value: String(value) }] : []);
+}
 
 /** The Events filter chips, in order: everything, then one chip per kind of fact the feed carries. */
 export const WORKFLOW_EVENT_FILTERS = [
