@@ -1050,6 +1050,14 @@ a period width in the View. The alert and its backtest measure the share of acto
 who start and finish the funnel within each complete period. A period with starts
 and zero completions contributes 0%. A period with zero starts has no rate.
 
+To send a scheduled Board digest from a Machine, add the **Send board digest**
+Action to its Workflow and configure the schedule trigger. Supply the Board id
+and your notification channel or saved Channel destination with its recipients.
+In **Widgets and excluded fields**, select Board Widget instances by id and
+provide any displayed field paths you want left out of the report. Leave the
+selection unset to capture all available Widgets. On an end-to-end encrypted
+Account, approve the one-time Home rendering of the frozen snapshot.
+
 On a successful hosted Data View Run, choose **View Data View result** to open
 the retained result. SQL results show the returned rows and columns. Choose
 **New side chat** from the result to ask about that Run.

@@ -63,6 +63,7 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
         boardId: input.boardId,
         ...(input.channels === undefined ? {} : { channels: input.channels }),
         ...(input.channelDestinations === undefined ? {} : { channelDestinations: input.channelDestinations }),
+        ...(input.widgets === undefined ? {} : { widgets: input.widgets }),
         asOf: new Date().toISOString(),
         readBoardAccess: boardId => effectiveHost.boardArtifacts.readBoardAccess(boardId, context.signal),
         readWidgetDefinition: artifactId => effectiveHost.widgetDefinitionArtifacts.get(artifactId, context.signal),

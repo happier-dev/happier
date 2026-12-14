@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import type { BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { prepareBoardDigest } from './reportBoardDigest';
 
 const periodInputSchema = { type: 'object', properties: { period: { type: 'string' } }, required: ['period'], additionalProperties: false };
@@ -25,6 +27,48 @@ const board = WorkBoardV1Schema.parse({
 });
 
 describe('prepareBoardDigest', () => {
+  it('only reads selected widgets and removes excluded visible fields from the delivered snapshot', async () => {
+    const literal = board.widgets![0]!;
+    const tableDefinition = WidgetDefinitionV1Schema.parse({ ...definition, body: { kind: 'declarative', document: { version: 1,
+      root: { kind: 'table', rows: [], columns: [
+        { label: 'Revenue', field: { path: ['total'], type: 'number' } },
+        { label: 'Customer', field: { path: ['name'], type: 'string' } },
+      ], data: { kind: 'resource', resource: { pluginId: 'acme.sales', localId: 'rows' }, inputSchema: periodInputSchema,
+        outputSchema: { type: 'array', items: { type: 'object', required: ['total', 'name'],
+          properties: { total: { type: 'number' }, name: { type: 'string' } }, additionalProperties: false } } },
+      } } } });
+    const table = { ...literal, instance: { ...literal.instance, definition: { kind: 'inline' as const, definition: tableDefinition } } };
+    const excludedWidget = { ...literal, ref: { ...literal.ref, instanceId: 'exclude-me' },
+      instance: { ...literal.instance, id: 'exclude-me' } };
+    const selection = ReportsBoardDigestInputV1Schema.parse({ boardId: 'revenue', widgets: [{ widgetId: 'sales', excludeFields: [['name']] }] });
+    const selectedBoard = WorkBoardV1Schema.parse({ ...board, widgets: [table, excludedWidget] });
+    const readResource = vi.fn(async () => ({ kind: 'success' as const, output: [{ total: 42, name: 'private-customer-canary' }] }));
+    const persistSnapshot = vi.fn(async (_snapshot: BoardReportSnapshotV1) => ({ kind: 'success' as const, artifactId: 'snapshot-artifact' }));
+    const renderArtifact = vi.fn(async () => ({ kind: 'success' as const, html: '<p>Revenue</p>', attachments: [] }));
+    const request = { ...selection, asOf: '2026-12-07T10:00:00.000Z',
+      readBoardAccess: async () => ({ board: selectedBoard, revision: { headerVersion: 4, bodyVersion: 7 } }),
+      readWidgetDefinition: async () => null, readResource, persistSnapshot, renderArtifact };
+    expect(await prepareBoardDigest(request)).toMatchObject({ kind: 'ready' });
+    expect(readResource.mock.calls).toHaveLength(1);
+    const frozen = persistSnapshot.mock.calls[0]?.[0];
+    expect(frozen).toMatchObject({ widgets: [expect.objectContaining({ kind: 'snapshot', ref: literal.ref })] });
+    const body = JSON.stringify(frozen);
+    expect(body).toContain('Revenue');
+    expect(body).toContain('42');
+    expect(body).not.toContain('Customer');
+    expect(body).not.toContain('private-customer-canary');
+    expect(renderArtifact).toHaveBeenCalledWith('snapshot-artifact', frozen);
+    expect(await prepareBoardDigest({ ...request, widgets: [{ widgetId: 'unknown' }] }))
+      .toEqual({ kind: 'failure', errorCode: 'report_widget_unavailable' });
+    expect(persistSnapshot).toHaveBeenCalledOnce();
+    expect(await prepareBoardDigest({ ...request, widgets: [{ widgetId: 'sales', excludeFields: [['renamed']] }] }))
+      .toMatchObject({ kind: 'ready' });
+    expect(persistSnapshot.mock.calls[1]?.[0]).toMatchObject({ widgets: [
+      { kind: 'failure', errorCode: 'widget_report_field_unavailable' },
+    ] });
+    expect(readResource).toHaveBeenCalledOnce();
+  });
+
   it('captures an installed analytics view from its declared document Resource', async () => {
     const installed = WorkBoardV1Schema.parse({ ...board, widgets: [{ kind: 'widget', ref: board.widgets![0]!.ref,
       instance: { v: 1, id: 'sales', definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },

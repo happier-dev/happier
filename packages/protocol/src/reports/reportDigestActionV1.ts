@@ -2,6 +2,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { NotificationsNotifyMeInputV1 } from '../account/notifications/notifyMeV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
+import { PluginDeclarativeDataFieldV1Schema } from '../plugins/contributions/ui/declarativeDataV1.js';
+import { WidgetInstanceRefV1Schema } from '../widgets/widgetInstanceV1.js';
 
 export { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
@@ -11,11 +13,19 @@ export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObjec
   machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   channels: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   channelDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
+  /** Omission captures the Board's available Widgets. An explicit selection uses Board instance ids. */
+  widgets: z.optional(z.array(z.strictObject({
+    widgetId: WidgetInstanceRefV1Schema.shape.instanceId,
+    excludeFields: z.optional(z.array(PluginDeclarativeDataFieldV1Schema.shape.path)),
+  }))),
   /** An E2EE digest needs this consent before its frozen content crosses to Home for rendering. */
   discloseSnapshotToHomeForRender: z.optional(z.boolean()),
 }).check(z.superRefine((input, context) => {
   if (input.channels && new Set(input.channels).size !== input.channels.length) {
     context.addIssue({ code: 'custom', path: ['channels'], message: 'Channel ids must be unique' });
+  }
+  if (input.widgets && new Set(input.widgets.map((widget) => widget.widgetId)).size !== input.widgets.length) {
+    context.addIssue({ code: 'custom', path: ['widgets'], message: 'Widget ids must be unique' });
   }
 })));
 export type ReportsBoardDigestInputV1 = z.infer<typeof ReportsBoardDigestInputV1Schema>;

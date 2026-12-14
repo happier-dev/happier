@@ -1,6 +1,7 @@
 import type { NotificationsNotifyMeInputV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { BoardReportSnapshotV1Schema, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { captureWidgetDeclarativeSnapshotV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
 import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
@@ -25,6 +26,7 @@ export type BoardDigestPreparationRequest = Readonly<{
   boardId: string;
   channels?: readonly string[];
   channelDestinations?: Readonly<NonNullable<NotificationsNotifyMeInputV1['channelDestinations']>>;
+  widgets?: ReportsBoardDigestInputV1['widgets'];
   asOf: string;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
@@ -44,12 +46,17 @@ function readDefinition(instance: NonNullable<WorkBoardV1['widgets']>[number]['i
 }
 
 /**
- * The native Action's one consumed vertical: read a canonical Board revision, freeze all machine-readable
+ * The native Action's one consumed vertical: read a canonical Board revision, freeze selected machine-readable
  * declarative Widget results, persist one immutable snapshot, then obtain its Home-rendered delivery body.
  */
 export async function prepareBoardDigest(request: BoardDigestPreparationRequest): Promise<BoardDigestPreparation> {
   const access = await request.readBoardAccess(request.boardId);
   if (!access) return { kind: 'failure', errorCode: 'board_not_found' };
+
+  const selections = request.widgets && new Map(request.widgets.map((selection) => [selection.widgetId, selection]));
+  const boardWidgets = access.board.widgets ?? [];
+  const placements = selections ? boardWidgets.filter((placement) => selections.has(placement.ref.instanceId)) : boardWidgets;
+  if (selections && placements.length !== selections.size) return { kind: 'failure', errorCode: 'report_widget_unavailable' };
 
   const definitionsByArtifactId = new Map<string, Promise<WidgetDefinitionV1 | null>>();
   const readArtifactDefinition = (artifactId: string) => {
@@ -62,7 +69,7 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   };
 
   const widgets: BoardReportSnapshotV1['widgets'] = await Promise.all(
-    (access.board.widgets ?? []).map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
+    placements.map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
       const definition = await readDefinition(placement.instance, readArtifactDefinition);
       const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
         : definition?.body.kind === 'installed' ? definition.body.surface : null;
@@ -80,8 +87,10 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         body: { kind: 'installed' as const, surface: installedSurface },
         inputs: availableInstalled.inputs ?? { fields: [] }, inputSchema: availableInstalled.inputSchema ?? { type: 'object' as const, properties: {}, additionalProperties: false },
       } : definition!;
+      const excludeFields = selections?.get(placement.ref.instanceId)?.excludeFields;
       const captured = await captureWidgetDeclarativeSnapshotV1({ definition: captureDefinition,
         ...(installedSurface && availableInstalled?.documentSource ? { installedDocumentSource: availableInstalled.documentSource } : {}),
+        ...(excludeFields ? { excludeFields } : {}),
         instance: placement.instance, surface: placement.ref.surface,
         groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
       return captured.kind === 'snapshot'

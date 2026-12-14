@@ -9002,7 +9002,24 @@ channels are that person's choice of where to share it.
 It reads one Board revision, captures machine-available declarative Widget
 results under that Board's context, and saves an immutable
 `report-snapshot.v1` Artifact. Each Widget contributes a frozen preview or a
-typed capture failure. Home renders HTML and PNG attachments from the snapshot;
+typed capture failure. The optional `widgets` array selects Board Widget
+instances by `widgetId`. Each entry can set `excludeFields` to an array of
+displayed field paths, for example `[["customer"], ["address", "postalCode"]]`.
+Omitting `widgets` captures the available Board Widgets. A field path that is
+absent from the selected Widget produces a typed capture failure for that
+Widget. To run on a schedule, add this Action to a Machine Workflow and use its
+schedule trigger. Use `channelDestinations` to send to a saved Channels
+destination with its selected recipients.
+
+The Action input and its selection rows are closed. Senders that specify
+`widgets` need matching 0.3 Action readers and Machines. Existing
+Workflows can omit it, and snapshots retain their existing format.
+
+The Action input and its selection rows are closed. Senders that specify
+`widgets` need matching 0.3 Action readers and Machines. Existing
+Workflows can omit it, and snapshots retain their existing format.
+
+Home renders HTML and PNG attachments from the snapshot;
 the notification owner delivers them to the selected channels. For an E2EE
 Account, the caller must explicitly set `discloseSnapshotToHomeForRender` to
 send the frozen snapshot to Home for that render request. Home sees those

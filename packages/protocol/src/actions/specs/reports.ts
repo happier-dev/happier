@@ -20,6 +20,8 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     inputHints: { title: 'Send board digest', fields: [
       { path: 'boardId', title: 'Board id', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
+      { path: 'widgets', title: 'Widgets and excluded fields', widget: 'json',
+        description: 'Select Board Widget instances by widgetId and provide optional excludeFields as lists of displayed field paths.' },
       { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
       { path: 'channelDestinations', title: 'Channel destinations', widget: 'json',
         description: 'Saved Channels selections. When supplied, these replace the channel list.' },
