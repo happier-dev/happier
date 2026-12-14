@@ -2491,6 +2491,58 @@ describe("plugin collection UI query route", () => {
         });
     });
 
+    it("serves an evolved retained Collection reference without changing the exact writer", async () => {
+        const accountId = "account-collection-retained-ref-widening";
+        const base = COLLECTION_MANIFEST.contributes.accountCollections[0];
+        const manifest = (version: string, reason: boolean) => ({
+            ...COLLECTION_MANIFEST,
+            version,
+            contributes: { accountCollections: [{ ...base, schema: {
+                ...base.schema,
+                properties: { ...base.schema.properties, receipt: { $ref: "#/$defs/receipt" } },
+                $defs: { receipt: { type: "object", additionalProperties: false, required: ["code"],
+                    properties: { code: { type: "string" }, ...(reason ? { reason: { type: "string" } } : {}) },
+                } },
+            } }] },
+        });
+        const older = manifest("1.0.0", false);
+        const newer = manifest("2.0.0", true);
+        const receipt = { code: "held" };
+        const { ref: writer } = await seedCurrentCollectionAccount({ accountId, manifest: older,
+            rows: [{ rowId: "retained-task", status: "open", title: "Retained", revision: 1,
+                contentEnvelope: { t: "plain", v: { receipt } } }],
+        });
+        const [reader] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: newer }));
+        if (!reader) throw new Error("Missing retained reader fixture");
+        await retainCollectionRelease({ accountId, manifest: newer, refs: [reader] });
+        expect(reader.schemaVersion).toBe(writer.schemaVersion);
+        expect(reader.contractDigest).not.toBe(writer.contractDigest);
+
+        const headers = { "content-type": "application/json", "x-test-user-id": accountId, ...V3_HEADERS };
+        await withPluginDataApp(async app => {
+            for (const [ref, access] of [[reader, "readOnly"], [writer, "writable"]] as const) {
+                const result = await app.inject({ method: "POST", url: "/v1/plugins/data/contract", headers,
+                    payload: { ref, omitContract: true } });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toEqual({ access });
+            }
+            const result = await app.inject({ method: "POST", url: "/v1/plugins/data/get", headers,
+                payload: { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: reader, rowId: "retained-task" } });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(PluginCollectionGetResultV1Schema.parse(result.json()).row).toMatchObject({
+                rowId: "retained-task", revision: 1, content: { t: "plain", v: { receipt } },
+            });
+            await db.accountPluginIntent.update({
+                where: { accountId_pluginId: { accountId, pluginId: PLUGIN_ID } },
+                data: { desiredVersion: newer.version, writableCollections: toPrismaJson([reader]), revision: BigInt(2) },
+            });
+            const promoted = await app.inject({ method: "POST", url: "/v1/plugins/data/contract", headers,
+                payload: { ref: reader, omitContract: true } });
+            expect(promoted.statusCode, promoted.body).toBe(200);
+            expect(promoted.json()).toEqual({ access: "writable" });
+        });
+    });
+
     it("serves a retained compatible Collection contract read-only while keeping mutation on the exact current writer", async () => {
         const accountId = "account-collection-compatible-reader";
         const retainedReaderManifest = {

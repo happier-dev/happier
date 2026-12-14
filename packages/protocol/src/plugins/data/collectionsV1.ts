@@ -37,7 +37,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import { areCollectionSchemaLayoutsEquivalent } from './collectionSchemaEquivalence.js';
+import { areCollectionSchemaLayoutsEquivalent, resolveCollectionSchemaPointer } from './collectionSchemaEquivalence.js';
 import {
   derivePluginCollectionIdentityTagV1,
   isAccountScopedBlobCiphertextForKind,
@@ -1177,17 +1177,55 @@ export function isPluginCollectionSchemaWideningV1(input: Readonly<{
 
   if (canonicalJson(source.schema) === canonicalJson(target.schema)) return true;
   if (areCollectionSchemaLayoutsEquivalent(source.schema, target.schema)) return true;
-  // Unchanged reference text can acquire different meaning when another part
-  // of its document widens, including under not. Structural inclusion proves
-  // references only when every pointer in either document still resolves to
-  // identical bytes in both; otherwise retain the migration path.
-  const references = new Set([...collectSchemaReferences(source.schema), ...collectSchemaReferences(target.schema)]);
+  const schemas = exposeChangedCollectionDefinitions(source.schema, target.schema);
+  return schemas !== null && isCollectionSchemaWidening(...schemas);
+}
+
+/** Prove changed shared definitions at their uses, including under negation and unions. */
+function exposeChangedCollectionDefinitions(source: PluginJsonSchemaV2, target: PluginJsonSchemaV2):
+  readonly [PluginJsonSchemaV2, PluginJsonSchemaV2] | null {
+  const references = new Set([...collectSchemaReferences(source), ...collectSchemaReferences(target)]);
+  const sourceDefinitions = new Map<string, PluginJsonSchemaV2>();
+  const targetDefinitions = new Map<string, PluginJsonSchemaV2>();
+  const referenceTargets: PluginJsonSchemaV2[] = [];
   for (const pointer of references) {
-    const before = resolveSchemaPointer(source.schema, pointer);
-    const after = resolveSchemaPointer(target.schema, pointer);
-    if (before === undefined || after === undefined || canonicalJson(before) !== canonicalJson(after)) return false;
+    const before = resolveCollectionSchemaPointer(source, pointer);
+    const after = resolveCollectionSchemaPointer(target, pointer);
+    if (!before || !after) return null;
+    referenceTargets.push(before, after);
+    if (canonicalJson(before) === canonicalJson(after)) continue;
+    if (!/^#\/(?:\$defs|definitions)\/[^/]+$/.test(pointer)) return null;
+    sourceDefinitions.set(pointer, before);
+    targetDefinitions.set(pointer, after);
   }
-  return isCollectionSchemaWidening(source.schema, target.schema);
+  if (sourceDefinitions.size === 0) return [source, target];
+  // An unchanged alias can still change meaning through another reference.
+  // Only direct uses of the changed definitions can be substituted safely here.
+  if (referenceTargets.some(schema => collectSchemaReferences(schema).some(pointer => sourceDefinitions.has(pointer)))) {
+    return null;
+  }
+  const before = inlineChangedCollectionDefinitions(source, sourceDefinitions);
+  const after = inlineChangedCollectionDefinitions(target, targetDefinitions);
+  return before && after ? [before, after] : null;
+}
+
+function inlineChangedCollectionDefinitions(root: PluginJsonSchemaV2, definitions: ReadonlyMap<string, PluginJsonSchemaV2>):
+  PluginJsonSchemaV2 | null {
+  const { $defs: _defs, definitions: _definitions, ...body } = root;
+  const copy = structuredClone(body);
+  const pending: PluginJsonSchemaV2[] = [copy];
+  while (pending.length > 0) {
+    const schema = pending.pop()!;
+    const replacement = schema.$ref === undefined ? undefined : definitions.get(schema.$ref);
+    if (replacement) {
+      if (Object.keys(schema).length !== 1) return null;
+      Reflect.deleteProperty(schema, '$ref');
+      Object.assign(schema, replacement);
+    } else {
+      pending.push(...schemaChildren(schema));
+    }
+  }
+  return copy;
 }
 
 function schemaChildren(schema: PluginJsonSchemaV2): PluginJsonSchemaV2[] {
@@ -1202,19 +1240,6 @@ function schemaChildren(schema: PluginJsonSchemaV2): PluginJsonSchemaV2[] {
 
 function collectSchemaReferences(schema: PluginJsonSchemaV2): string[] {
   return [...(schema.$ref === undefined ? [] : [schema.$ref]), ...schemaChildren(schema).flatMap(collectSchemaReferences)];
-}
-
-/** Resolves an admitted document-local JSON Pointer the way the stored validator does. */
-function resolveSchemaPointer(root: PluginJsonSchemaV2, pointer: string): unknown {
-  // Percent-encoded fragments are valid JSON Schema but unproved here.
-  if (pointer.includes('%')) return undefined;
-  let node: unknown = root;
-  for (const segment of pointer === '#' ? [] : pointer.slice(2).split('/')) {
-    const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (!node || typeof node !== 'object' || !Object.hasOwn(node, key)) return undefined;
-    node = (node as Readonly<Record<string, unknown>>)[key];
-  }
-  return node;
 }
 
 /**
@@ -1241,8 +1266,8 @@ function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJs
     const { oneOf: sourceMembers, ...sourceRest } = source;
     const { oneOf: targetMembers, ...targetRest } = target;
     // Unlike anyOf, an overlapping append invalidates old exactly-one matches.
-    // A retained arm changes only by nested union appends, enum supersets, optional additions or fewer required fields and
-    // must still exclude every other arm; each addition must exclude them all.
+    // A retained arm may widen only if its new matches are excluded by every other source arm.
+    // Each appended arm must exclude all source arms.
     return !!sourceMembers && !!targetMembers && targetMembers.length >= sourceMembers.length
       && isCollectionSchemaWidening(sourceRest, targetRest, object)
       && sourceMembers.every((member, index) => {
@@ -1251,7 +1276,7 @@ function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJs
           isRetainedUnionArmWidening(member, candidate)
           && isCollectionSchemaWidening(member, candidate, object)
           && sourceMembers.every((other, otherIndex) => otherIndex === index
-            || areCollectionSchemasDisjoint(candidate, other, object)));
+            || areNewCollectionUnionArmValuesDisjoint(member, candidate, other, object)));
       })
       && targetMembers.slice(sourceMembers.length).every(addition => sourceMembers.every(member => (
         areCollectionSchemasDisjoint(member, addition, object)
@@ -1346,6 +1371,10 @@ function areCollectionSchemasDisjoint(left: PluginJsonSchemaV2, right: PluginJso
   if (leftValues && rightValues) {
     return leftValues.every(value => rightValues.every(candidate => canonicalJson(value) !== canonicalJson(candidate)));
   }
+  const leftUnion = left.anyOf ?? left.oneOf;
+  if (leftUnion?.every(member => areCollectionSchemasDisjoint(member, right, objectInstance || left.type === 'object'))) return true;
+  const rightUnion = right.anyOf ?? right.oneOf;
+  if (rightUnion?.every(member => areCollectionSchemasDisjoint(left, member, objectInstance || right.type === 'object'))) return true;
   // properties/required do not constrain non-objects. The value must be known
   // to be an object, and one side must require the discriminating field.
   if (!objectInstance && left.type !== 'object' && right.type !== 'object') return false;
@@ -1357,6 +1386,22 @@ function areCollectionSchemasDisjoint(left: PluginJsonSchemaV2, right: PluginJso
     return candidate !== undefined && ((left.required ?? []).includes(field) || (right.required ?? []).includes(field))
       && areCollectionSchemasDisjoint(schema, candidate);
   });
+}
+
+/** Existing oneOf overlap is safe only when the widening cannot add a match to another arm's values. */
+function areNewCollectionUnionArmValuesDisjoint(source: PluginJsonSchemaV2, target: PluginJsonSchemaV2,
+  other: PluginJsonSchemaV2, objectInstance: boolean): boolean {
+  if (areCollectionSchemasDisjoint(target, other, objectInstance)) return true;
+  const { properties: previous = {}, ...sourceConstraints } = source;
+  const { properties: next = {}, ...targetConstraints } = target;
+  if (canonicalJson(sourceConstraints) !== canonicalJson(targetConstraints)) return false;
+  const changed = [...new Set([...Object.keys(previous), ...Object.keys(next)])].filter(field => (
+    !Object.hasOwn(previous, field) || !Object.hasOwn(next, field)
+    || canonicalJson(previous[field]) !== canonicalJson(next[field])
+  ));
+  // A change to one property cannot add a match to an instance without that property.
+  if (changed.length !== 1) return false;
+  return areCollectionSchemasDisjoint({ ...target, required: [...(target.required ?? []), changed[0]!] }, other, true);
 }
 
 /**

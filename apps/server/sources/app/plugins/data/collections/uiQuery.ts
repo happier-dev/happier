@@ -47,14 +47,34 @@ type AccountQueryCurrentness = Readonly<{
     }>;
 }>;
 
+type CollectionReadPlan = ReturnType<typeof resolvePluginCollectionContractReadPlanV1>;
+
 type CurrentCollectionQuery = Readonly<{
     account: AccountQueryCurrentness;
     writerContractRef: PluginCollectionContractRefV1;
     storageContractId: string;
     storageContract: NormalizedPluginAccountCollectionContractV1;
     contract: NormalizedPluginAccountCollectionContractV1;
-    readPlan: NonNullable<ReturnType<typeof resolvePluginCollectionContractReadPlanV1>>;
+    readPlan: NonNullable<CollectionReadPlan>;
 }>;
+
+const materializedReadPlans = new WeakMap<NormalizedPluginAccountCollectionContractV1,
+    WeakMap<NormalizedPluginAccountCollectionContractV1, CollectionReadPlan>>();
+
+function resolveMaterializedReadPlan(currentWriter: NormalizedPluginAccountCollectionContractV1,
+    requested: NormalizedPluginAccountCollectionContractV1): CollectionReadPlan {
+    if (currentWriter === requested) return resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
+    const plans = materializedReadPlans.get(currentWriter)
+        ?? new WeakMap<NormalizedPluginAccountCollectionContractV1, CollectionReadPlan>();
+    const existing = plans.get(requested);
+    if (existing !== undefined) return existing;
+    // Both objects are the Data owner's prepared, immutable declarations.
+    // Account admission and the current writer still come from this read's snapshot.
+    const plan = resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
+    plans.set(requested, plan);
+    materializedReadPlans.set(currentWriter, plans);
+    return plan;
+}
 
 type CollectionPageRow = Readonly<{
     rowId: string;
@@ -754,7 +774,7 @@ function resolveCurrentContractFromPreloaded(input: Readonly<{
         const requested = requestedRow === persisted
             ? currentWriter
             : readCachedContract(requestedRow);
-        const readPlan = resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
+        const readPlan = resolveMaterializedReadPlan(currentWriter, requested);
         if (!readPlan) throw diagnosePluginCollectionReadRefusal(
             new PluginCollectionReadOperationError("collection_update_required"), "reader_writer_incompatible", input.request, writer);
         return {

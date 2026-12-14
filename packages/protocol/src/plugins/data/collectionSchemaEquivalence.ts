@@ -1,6 +1,19 @@
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import type { PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
 
+/** Resolve a document-local JSON Pointer to a schema object. */
+export function resolveCollectionSchemaPointer(root: PluginJsonSchemaV2, pointer: string): PluginJsonSchemaV2 | undefined {
+  if (!(pointer === '#' || pointer.startsWith('#/')) || pointer.includes('%')) return undefined;
+  let node: unknown = root;
+  for (const segment of pointer === '#' ? [] : pointer.slice(2).split('/')) {
+    const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (node === null || typeof node !== 'object' || !Object.hasOwn(node, key)) return undefined;
+    node = (node as Readonly<Record<string, unknown>>)[key];
+  }
+  return node !== null && typeof node === 'object' && !Array.isArray(node)
+    ? node as PluginJsonSchemaV2 : undefined;
+}
+
 /**
  * Proves only a layout change: bare document-local references name the same
  * constraints as their inline copies. Comparing pairs of schema nodes avoids
@@ -12,18 +25,11 @@ export function areCollectionSchemaLayoutsEquivalent(source: PluginJsonSchemaV2,
     let schema = initial;
     const visited = new Set<PluginJsonSchemaV2>();
     while (schema.$ref !== undefined) {
-      const pointer = schema.$ref;
-      if (visited.has(schema) || Object.keys(schema).length !== 1
-        || !(pointer === '#' || pointer.startsWith('#/')) || pointer.includes('%')) return null;
+      if (visited.has(schema) || Object.keys(schema).length !== 1) return null;
       visited.add(schema);
-      let resolved: unknown = root;
-      for (const segment of pointer === '#' ? [] : pointer.slice(2).split('/')) {
-        const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
-        resolved = resolved !== null && typeof resolved === 'object' && Object.hasOwn(resolved, key)
-          ? (resolved as Readonly<Record<string, unknown>>)[key] : undefined;
-      }
-      if (resolved === null || typeof resolved !== 'object' || Array.isArray(resolved)) return null;
-      schema = resolved as PluginJsonSchemaV2;
+      const resolved = resolveCollectionSchemaPointer(root, schema.$ref);
+      if (!resolved) return null;
+      schema = resolved;
     }
     return schema;
   };

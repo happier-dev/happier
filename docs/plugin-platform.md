@@ -7745,6 +7745,14 @@ lifetime until the Account Availability cursor advances. The next demand then
 re-admits the reader through the server. A response from an older cursor only
 records the refusal for that cursor.
 
+Home can admit retained same-version Collection references for read-only access
+when Data proves schema widening with the same indexes, projections, and other
+server-owned semantics. An optional field inside a shared schema definition can
+qualify when every use remains compatible, including the surrounding union.
+Only the selected writer's exact digest grants write access. Home reuses the
+static proof for the same materialized pair and checks Account intent and reader
+retention on each request.
+
 The client compiles the contract schema when an operation first materializes a
 row or validates a value, not when it is created, so an absent get, an empty
 page or a watch never compiles it. In 0.3 development source, Channels

@@ -565,22 +565,65 @@ describe('Plugin Account Collection contracts', () => {
     expect(createPluginJsonSchemaZodValueAdapter(untypedAppend.schema.properties!.note!).safeParse('retained').success).toBe(false);
   });
 
-  it('refuses a union append that changes an unchanged local reference under not', () => {
+  it.each(['property', 'shared definition'])('refuses a widened %s under not', (location) => {
     const normalize = (schema: PluginJsonSchemaV2) => normalizePluginAccountCollectionContractV1({ pluginId: 'example.compat',
       contribution: PluginAccountCollectionContributionV1Schema.parse({ ...baseCollection, schema }),
     });
-    const source = normalize({ ...baseCollection.schema, properties: { ...baseCollection.schema.properties,
-      privateStatus: { oneOf: [{ const: 'old' }] },
-      excludedStatus: { not: { $ref: '#/properties/privateStatus' } },
-    } });
-    const target = normalize({ ...source.schema, properties: { ...source.schema.properties,
-      privateStatus: { oneOf: [{ const: 'old' }, { const: 'new' }] },
-    } });
+    function schema(statuses: string[]): PluginJsonSchemaV2 {
+      const privateStatus = { oneOf: statuses.map(value => ({ const: value })) };
+      const shared = location === 'shared definition';
+      const pointer = shared ? '#/$defs/privateStatus' : '#/properties/privateStatus';
+      return { ...baseCollection.schema, ...(shared ? { $defs: { privateStatus } } : {}),
+        properties: { ...baseCollection.schema.properties,
+          privateStatus: shared ? { $ref: pointer } : privateStatus,
+          excludedStatus: { not: { $ref: pointer } },
+        },
+      };
+    }
+    const source = normalize(schema(['old']));
+    const target = normalize(schema(['old', 'new']));
     const retained = { id: 'row', title: 'Retained', status: 'open', privateStatus: 'old', excludedStatus: 'new' };
     expect(createPluginJsonSchemaZodValueAdapter(source.schema).safeParse(retained).success).toBe(true);
     expect(createPluginJsonSchemaZodValueAdapter(target.schema).safeParse(retained).success).toBe(false);
     expect(isPluginCollectionSchemaWideningV1({ source, target })).toBe(false);
     expect(isPluginCollectionSchemaWideningV1({ source, target: source })).toBe(true);
+  });
+
+  it('admits a referenced optional refusal detail only when it creates no new oneOf overlap', () => {
+    function normalize(addReason: boolean, legacyAcceptsFailure = false) {
+      const held = { type: 'object', additionalProperties: false, required: ['status'],
+        properties: { status: { const: 'held' } },
+      } as const;
+      return normalizePluginAccountCollectionContractV1({ pluginId: 'example.compat', contribution: {
+        ...PluginAccountCollectionContributionV1Schema.parse(baseCollection),
+        schema: { ...baseCollection.schema,
+          properties: { ...baseCollection.schema.properties, result: { $ref: '#/$defs/result' } },
+          $defs: { result: { oneOf: [
+            { oneOf: [{ ...held, properties: { ...held.properties,
+              ...(legacyAcceptsFailure ? { failure: { type: 'object' as const } } : {}),
+            } }, { type: 'object', properties: { status: { const: 'done' } }, required: ['status'] }] },
+            { ...held, properties: { ...held.properties, failure: { type: 'object', additionalProperties: false,
+              properties: { code: { type: 'string' }, ...(addReason ? { reason: { type: 'string' as const } } : {}) },
+              required: ['code'],
+            } } },
+          ] } },
+        },
+      } });
+    }
+    const source = normalize(false);
+    const target = normalize(true);
+    const retained = { id: 'row', status: 'open', title: 'Retained', result: { status: 'held', failure: { code: 'blocked' } } };
+    const widened = { ...retained, result: { ...retained.result, failure: { code: 'blocked', reason: 'missing_input' } } };
+    expect(createPluginJsonSchemaZodValueAdapter(source.schema).safeParse(retained).success).toBe(true);
+    expect(createPluginJsonSchemaZodValueAdapter(target.schema).safeParse(retained).success).toBe(true);
+    expect(createPluginJsonSchemaZodValueAdapter(target.schema).safeParse(widened).success).toBe(true);
+    expect(resolvePluginCollectionContractAccessV1({ currentWriter: source, requested: target })).toBe('readOnly');
+
+    const overlapBefore = normalize(false, true);
+    const overlapAfter = normalize(true, true);
+    expect(createPluginJsonSchemaZodValueAdapter(overlapBefore.schema).safeParse(widened).success).toBe(true);
+    expect(createPluginJsonSchemaZodValueAdapter(overlapAfter.schema).safeParse(widened).success).toBe(false);
+    expect(resolvePluginCollectionContractAccessV1({ currentWriter: overlapBefore, requested: overlapAfter })).toBeNull();
   });
 
   it.each(['channelStateV5.json', 'channelStateV9.json'])('requires a versioned migration for retained Channels union widening: %s', (fixture) => {
