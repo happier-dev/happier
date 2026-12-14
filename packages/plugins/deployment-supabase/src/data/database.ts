@@ -84,7 +84,9 @@ export const supabaseDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
           return fitDatabaseOperationResult(input, { ok: true, operation: 'statement.run',
             results: [{ ...decodePostgresqlObjectRowsV1(rows), durationMs }] });
         } catch (error) {
-          if (operationSignal.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
+          // Aborting this HTTP request does not stop the provider's PostgreSQL backend.
+          if (operationSignal.aborted) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown',
+            cause: { source: 'transport', code: 'database_query_stopped_waiting', message: 'The query may still be running.' } };
           if (error instanceof PostgresqlOperationError) return error.failure;
           if (error instanceof PostgresqlInputError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
           const cause = postgresqlFailureCause(error);

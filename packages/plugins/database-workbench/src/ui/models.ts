@@ -79,8 +79,10 @@ export type WorkbenchApplyOutcome =
         reloadFailure?: WorkbenchConflictReloadFailure }>
     | Readonly<{ kind: 'refused'; failure: DatabaseFailureV1; constraint?: string }>
     | Readonly<{ kind: 'refused'; execution: Extract<PluginActionExecution, { status: 'error' }> }>
-    | Readonly<{ kind: 'unknown'; failure: Extract<DatabaseFailureV1, { status: 'outcome_unknown' }> }>
-    | Readonly<{ kind: 'unknown'; execution: Extract<PluginActionExecution, { status: 'outcomeUnknown' }> }>;
+    | Readonly<{ kind: 'unknown'; submittedInserts: readonly string[];
+        reload?: Readonly<{ kind: 'done' }> | Readonly<{ kind: 'failed'; error: unknown }> } & (
+        { failure: Extract<DatabaseFailureV1, { status: 'outcome_unknown' }> }
+        | { execution: Extract<PluginActionExecution, { status: 'outcomeUnknown' }> })>;
 export type WorkbenchReview = readonly Readonly<{
     relation: DatabaseRelationV1;
     rows: readonly Readonly<{ rowKey: string; label: string; kind: DatabaseEditV1['kind'];

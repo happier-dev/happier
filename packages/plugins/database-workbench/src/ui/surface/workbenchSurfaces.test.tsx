@@ -3825,14 +3825,24 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'Stage row' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
-  it('keeps the staged row and shows the transport cause when Apply cannot confirm settlement', async () => {
+  it('keeps the staged row and reads the table before another Apply when settlement is unknown', async () => {
     const connected = { ...descriptor, access: { canRead: true, canWrite: true } };
     const failureCause = { phase: 'action.routing.dispatch', errorClass: 'Error', errorCode: 'timeout', httpStatus: null } as const;
     const errorCode = 'outcome_unknown';
     const requestId = 'staged-apply-request';
-    const control = createPluginUiActionControlTestHost(async () => ({
-      ok: false, errorCode, error: 'The database did not acknowledge Apply.', effectAttempted: true, requestId, failureCause,
+    const apply = vi.fn(async () => ({
+      ok: false as const, errorCode, error: 'The database did not acknowledge Apply.', effectAttempted: true, requestId, failureCause,
     }));
+    const control = createPluginUiActionControlTestHost(apply);
+    const read = daemonAnswers([connected], true);
+    const rowsAction = databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1);
+    let failReadback = false;
+    const executeAction = vi.fn((request: Parameters<typeof read>[0]) => {
+      if (failReadback && request.action === rowsAction) {
+        return { ok: false, status: 'failed', code: 'database_transport_error' };
+      }
+      return read(request);
+    });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'staged-apply-uncertain', mountNonce: 'staged-apply-uncertain' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -3840,7 +3850,7 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true), actionControl: control.handler,
+      handlers: { ...connectionResourceHandlers(connected), executeAction, actionControl: control.handler,
         async presentActionFailure({ failure }) {
           expect(failure).toMatchObject({ errorCode, requestId, failureCause, effectAttempted: true });
           return { reason: 'The database did not acknowledge Apply.', nextStep: 'Reload the table to inspect the row.', technicalDetails: [] };
@@ -3856,6 +3866,25 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'Take back New row' })).toBeTruthy();
       await vi.waitFor(() => expect(document.body.textContent).toContain('The database did not acknowledge Apply.'));
       expect(await fixture.getByText('Reload the table to inspect the row.')).toBeTruthy();
+      expect(control.presentation('Apply 1 change')).toBeUndefined();
+      failReadback = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Reload table' }));
+      await fixture.findByRole('button', { name: 'Try again' });
+      expect(control.presentation('Apply 1 change')).toBeUndefined();
+      failReadback = false;
+      executeAction.mockClear();
+      await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
+      await vi.waitFor(() => expect(executeAction.mock.calls.some(([request]) => request.action === rowsAction)).toBe(true));
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      expect(await fixture.getByRole('button', { name: 'Take back New row' })).toBeTruthy();
+      expect(control.presentation('Apply 1 change')).toBeUndefined();
+      expect(await fixture.getByText('A new row may already have been saved. Check the table, then take it back here. Add it again only if it’s missing.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Take back New row' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      await vi.waitFor(() => expect(control.presentation('Apply 1 change')?.disabled).toBe(false));
+      expect(apply).toHaveBeenCalledTimes(1);
     } finally { await fixture.dispose(); }
   });
 
@@ -4079,6 +4108,7 @@ describe('Database workbench surfaces', () => {
     let explain: Control | undefined;
     let analyze: Control | undefined;
     let clear: Control | undefined;
+    const connected = { ...descriptor, origin: { label: 'Supabase' } };
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
     const review = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
@@ -4088,7 +4118,7 @@ describe('Database workbench surfaces', () => {
     const mountId = 'console-run';
     const sharedScope = createMountedTestScope();
     let consoleContext: RenderContext | undefined;
-    const daemon = daemonAnswers([descriptor]);
+    const daemon = daemonAnswers([connected]);
     const renderResult = vi.fn();
     const renderHeader = vi.fn();
     let setSelection: (value: { start: number; end: number }) => void;
@@ -4103,11 +4133,11 @@ describe('Database workbench surfaces', () => {
     });
     function MountedConsole(context: RenderContext) {
       consoleContext = context;
-      const targetKey = databaseTargetKey(descriptor);
+      const targetKey = databaseTargetKey(connected);
       // Hide this mount before retiring its device-state capability.
       const closing = context.surface.reducedMotion === true;
       useEffect(() => { retired = closing; }, [closing]);
-      const instance = useWorkbenchMount(context, closing ? null : { scope, descriptor }, {
+      const instance = useWorkbenchMount(context, closing ? null : { scope, descriptor: connected }, {
         targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
       useMountedWorkbenchAddress(context, instance, targetKey);
@@ -4133,11 +4163,11 @@ describe('Database workbench surfaces', () => {
       identity: { instanceId: 'console-run', mountNonce: 'console-run' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: defineUiSurface(MountedConsole),
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'console',
       surfaceContext: surface,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: sharedScope }),
       handlers: {
-        ...connectionResourceHandlers(), executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1)
+        ...connectionResourceHandlers(connected), executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1)
           ? { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } }
           : daemon(request),
         replacePageLocation: async ({ subPath }) => subPath,
@@ -4196,6 +4226,11 @@ describe('Database workbench surfaces', () => {
           if (request.requestId === 'run-unknown-console') {
             return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
+            } } };
+          }
+          if (request.requestId === 'run-stopped-waiting') {
+            return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
+              source: 'transport', code: 'database_query_stopped_waiting', message: 'The query may still be running.',
             } } };
           }
           if (request.requestId === 'run-selection') {
@@ -4290,6 +4325,10 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.queryByText('Connection reset during COMMIT')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
+      await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-stopped-waiting' }); });
+      await settle();
+      expect(await fixture.getByText('Stopped waiting. This query may still finish on Supabase.')).toBeTruthy();
+      expect(await fixture.queryByText('Stopped. Nothing was changed.')).toBeFalsy();
 
       renderHeader.mockClear();
       for (const at of [2, 4, 6]) await act(async () => setSelection({ start: at, end: at }));

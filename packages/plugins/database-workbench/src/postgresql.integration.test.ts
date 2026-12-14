@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, DatabaseReadStatementInputV1Schema, type DatabaseRowsContinuationV1 } from '@happier-dev/plugin-sdk/database';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { createWorkbenchInstance, workbenchTargetKey } from './ui/workbench.js';
+import type { WorkbenchLocation } from './ui/models.js';
 import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { openPostgresqlConnection } from './postgresql.js';
 
@@ -35,6 +38,65 @@ describe('PostgreSQL demand connection against the real engine', () => {
         if (connection) await connection.close();
         if (started) await run(join(binaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-m', 'immediate', '-w', 'stop']);
         if (directory) await rm(directory, { recursive: true, force: true });
+    });
+
+    it.each(['update', 'delete', 'insert'] as const)('handles an unknown %s committed after Review reloads the table', async kind => {
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: 'CREATE TABLE pending_apply (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, label text)', parameters: [] },
+            { sql: "INSERT INTO pending_apply (label) VALUES ('before')", parameters: [] },
+        ] })).toMatchObject({ ok: true });
+        // Use the owning connection for reads and writes, with only the Action reply lost in transit.
+        const relation = { schema: 'public', name: 'pending_apply' };
+        const descriptor = { ...createDatabaseDescriptorV1Fixture(), target };
+        const targetKey = workbenchTargetKey(target);
+        const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: [], page: { rows: 20, offset: 0 }, fkTrail: [] };
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected Workbench demand'); };
+        const instance = createWorkbenchInstance({
+            client: { operation: input => connection.execute(input), targets: unexpected, access: unexpected,
+                subscribeOwnWrites: () => () => {}, navigate: async () => {}, openRoot: async () => {},
+                setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; } },
+            scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } },
+            location, selectedTarget: descriptor, cataloguePageRows: 20, statementRanges: () => [],
+            consoleStorage: () => ({ read: async () => null, write: async () => {} }),
+        });
+        const key = [{ column: 'id', value: { type: 'integer', value: '1' } }] as const;
+        const original = [{ column: 'label', value: { type: 'text', value: 'before' } }] as const;
+        const values = [{ column: 'label', value: { kind: 'value', cell: { type: 'text', value: 'after' } } }] as const;
+        const change = kind === 'update' ? { kind, key: [...key], original: [...original], values: [...values] }
+            : kind === 'delete' ? { kind, key: [...key] } : { kind, values: [...values] };
+        const stage = { targetKey, relation, rowKey: 'staged', label: 'Pending', change };
+        const options = { signal: new AbortController().signal };
+        try {
+            instance.drafts.stage(instance.draftKey(stage), stage);
+            const apply = instance.apply(relation).controller;
+            const first = DatabaseOperationInputV1Schema.parse((await apply.prepare(options))?.input);
+            apply.onSettled({ ok: false, errorCode: 'outcome_unknown', error: 'Outcome unknown', effectAttempted: true });
+            expect(await apply.prepare(options)).toBeNull();
+            await instance.reloadAfterUnknownApply(stage);
+            expect(instance.page(location).get()).toMatchObject({ status: 'ready', data: { rows: [{ cells: expect.arrayContaining([original[0].value]) }] } });
+            expect(instance.drafts.changes()).toEqual([stage]);
+
+            // The first request can still land after the page read. The new proposal must use the original operands.
+            expect(await connection.execute(first)).toMatchObject({ ok: true, operation: 'edits.apply' });
+            const retry = await apply.prepare(options);
+            if (kind === 'insert') {
+                expect(retry).toBeNull();
+                instance.takeBackChanges(stage, [stage.rowKey]);
+                const replacement = { ...stage, rowKey: 'replacement' };
+                instance.drafts.stage(instance.draftKey(replacement), replacement);
+                expect(await apply.prepare(options)).not.toBeNull();
+            } else {
+                expect(retry?.input).toEqual(first);
+                const result = await connection.execute(DatabaseOperationInputV1Schema.parse(retry?.input));
+                expect(result).toMatchObject({ ok: false, status: 'conflict', reason: kind === 'update' ? 'row_changed' : 'row_missing' });
+            }
+        } finally {
+            instance.close();
+            await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+                { sql: 'DROP TABLE pending_apply', parameters: [] },
+            ] });
+        }
     });
 
     it('runs a supplied session guard before exposing its connection', async () => {

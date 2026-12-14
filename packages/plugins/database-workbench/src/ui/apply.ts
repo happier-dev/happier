@@ -13,7 +13,7 @@ type ApplyHost = Readonly<{
     draftKey(change: WorkbenchChange): string;
     target(targetKey: string): DatabaseDescriptorV1;
     isClosed(): boolean;
-    hasConflict(): boolean;
+    blocksApply(): boolean;
     holdPageForWrite(): ((committed: boolean) => Promise<void> | undefined) | undefined;
     onOutcome(value: WorkbenchApplyOutcome | undefined): void;
 }>;
@@ -26,9 +26,12 @@ export function projectStagedApplyInput(target: DatabaseDescriptorV1['target'], 
 export function createApplyControl(host: ApplyHost, targetKey: string, relation: DatabaseRelationV1): WorkbenchControlBinding {
     let submitted: readonly WorkbenchChange[] = [];
     let releasePage: ReturnType<ApplyHost['holdPageForWrite']>;
+    function submittedInserts() {
+        return submitted.filter(item => item.change.kind === 'insert').map(host.draftKey);
+    }
     const controller: PluginUiActionControlController = {
         prepare({ signal }) {
-            if (host.isClosed() || signal.aborted || submitted.length || host.hasConflict()) return null;
+            if (host.isClosed() || signal.aborted || submitted.length || host.blocksApply()) return null;
             submitted = host.readChanges();
             if (!submitted.length) return null;
             const input = projectStagedApplyInput(host.target(targetKey).target, relation, submitted);
@@ -58,10 +61,10 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
                 if (!result.ok && result.status === 'conflict') {
                     host.onOutcome({ kind: 'conflict', rowKey: submitted[result.changeIndex]!.rowKey, why: result.reason });
                 } else if (!result.ok && result.status === 'outcome_unknown') {
-                    host.onOutcome({ kind: 'unknown', failure: result });
+                    host.onOutcome({ kind: 'unknown', failure: result, submittedInserts: submittedInserts() });
                 } else if (!result.ok) host.onOutcome({ kind: 'refused', failure: result });
             } else if (settled.status === 'outcomeUnknown') {
-                host.onOutcome({ kind: 'unknown', execution: settled });
+                host.onOutcome({ kind: 'unknown', execution: settled, submittedInserts: submittedInserts() });
             } else if (settled.status === 'error') {
                 host.onOutcome({ kind: 'refused', execution: settled });
             }

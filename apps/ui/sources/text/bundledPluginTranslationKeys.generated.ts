@@ -1915,6 +1915,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.runsOn'
     | 'plugins.database.console.stop'
     | 'plugins.database.console.stopped'
+    | 'plugins.database.console.stoppedWaiting'
     | 'plugins.database.console.timedResult'
     | 'plugins.database.console.title'
     | 'plugins.database.console.write'
@@ -2164,6 +2165,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.review.reloadIncomplete'
     | 'plugins.database.review.reloadMissing'
     | 'plugins.database.review.reloadRow'
+    | 'plugins.database.review.reloadTable'
     | 'plugins.database.review.takeBack'
     | 'plugins.database.review.takeBackRow'
     | 'plugins.database.review.titleCount'
@@ -2174,6 +2176,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.review.togetherInMysql'
     | 'plugins.database.review.togetherTo'
     | 'plugins.database.review.togetherToMysql'
+    | 'plugins.database.review.unsureInsert'
     | 'plugins.database.row.base64'
     | 'plugins.database.row.characters'
     | 'plugins.database.row.close'
@@ -7825,6 +7828,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.runsOn",
   "plugins.database.console.stop",
   "plugins.database.console.stopped",
+  "plugins.database.console.stoppedWaiting",
   "plugins.database.console.timedResult",
   "plugins.database.console.title",
   "plugins.database.console.write",
@@ -8074,6 +8078,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.review.reloadIncomplete",
   "plugins.database.review.reloadMissing",
   "plugins.database.review.reloadRow",
+  "plugins.database.review.reloadTable",
   "plugins.database.review.takeBack",
   "plugins.database.review.takeBackRow",
   "plugins.database.review.titleCount",
@@ -8084,6 +8089,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.review.togetherInMysql",
   "plugins.database.review.togetherTo",
   "plugins.database.review.togetherToMysql",
+  "plugins.database.review.unsureInsert",
   "plugins.database.row.base64",
   "plugins.database.row.characters",
   "plugins.database.row.close",

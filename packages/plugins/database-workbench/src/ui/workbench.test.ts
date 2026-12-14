@@ -239,6 +239,36 @@ it('prepares Apply for a host gesture and retains proposals edited while the sub
     } finally { instance.close(); }
 });
 
+it.each([
+    { ok: false, errorCode: 'outcome_unknown', error: 'Outcome unknown', effectAttempted: true },
+    { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' } },
+] as const)('blocks another Apply of a staged batch after an unknown result ($ok)', async execution => {
+    const relation = { schema: 'public', name: 'items' };
+    const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: [], page: { rows: 40, offset: 0 }, fkTrail: [] };
+    const unexpected = async (): Promise<never> => { throw new Error('Review performs no database reads'); };
+    const instance = createWorkbenchInstance({
+        client: { targets: unexpected, operation: unexpected, access: unexpected,
+            subscribeOwnWrites: () => () => {}, navigate: async () => {}, openRoot: async () => {},
+            setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; } },
+        scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+            workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } },
+        location, selectedTarget: descriptor, cataloguePageRows: 40, statementRanges: () => [],
+        consoleStorage: () => ({ read: async () => null, write: async () => {} }),
+    });
+    const change = { targetKey, relation, rowKey: 'new', label: 'New item', change: { kind: 'insert' as const, values: [] } };
+    const options = { signal: new AbortController().signal };
+    try {
+        instance.drafts.stage(instance.draftKey(change), change);
+        const apply = instance.apply(relation);
+        expect(await apply.controller.prepare(options)).toMatchObject({ input: { changes: [change.change] } });
+        apply.controller.onSettled(execution);
+        expect(instance.drafts.changes()).toEqual([change]);
+        const reopened = instance.apply(relation);
+        expect(reopened.disabled).toBe(true);
+        expect(await reopened.controller.prepare(options)).toBeNull();
+    } finally { instance.close(); }
+});
+
 it('blocks stale Apply after a row conflict and reloads only that original before explicit Apply', async () => {
     const relation = { schema: 'public', name: 'items' };
     const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: [], page: { rows: 40, offset: 0 }, fkTrail: [] };

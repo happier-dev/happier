@@ -93,6 +93,9 @@ for that target.
 Use **History → Clear history** to review and clear that target's history. The
 SQL in the editor stays in place.
 
+On Supabase’s restricted query endpoint, **Stop** ends Happier’s wait. The
+query may keep running on Supabase.
+
 Query results follow your Account encryption mode. With end-to-end encryption,
 Home can relay the results without reading them. Plain Accounts use
 server-readable transport. Pending approval cards follow the same Account mode.
@@ -114,6 +117,12 @@ login**. For a managed database, choose the Saved Secret for the selected
 database's direct connection, then choose **Save write connection**. Your staged
 changes stay in review. After setup succeeds, choose **Apply** again to commit
 them.
+
+If the connection drops before Apply reports back, the changes may already be
+saved. Review keeps them and offers **Reload table**. After a successful reload,
+check the table. You can apply staged edits and deletions again with the usual
+conflict checks. If you staged a new row, take it back in Review after checking
+the table. Stage it again only if it’s missing.
 
 ## Set access for Agents
 

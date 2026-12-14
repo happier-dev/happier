@@ -358,6 +358,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
   const cause = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause : undefined;
   const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
+  const stoppedWaiting = cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting';
   const readModeRefusal = sql.mode === 'read' && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
@@ -507,7 +508,16 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
       {/* The answer is what the person came for: it takes the pane under the run bar, at rest too, so Run never moves
           when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
       <Stack grow>
-        {sql.error?.code === 'database_cancelled' ? (
+        {stoppedWaiting ? (
+          // This endpoint cannot cancel: the wait ended, the query may not have.
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={translate('plugins.database.console.stoppedWaiting', 'Stopped waiting. This query may still finish on {provider}.',
+                { provider: descriptor.origin.label })}
+            />
+          </ContentInset>
+        ) : sql.error?.code === 'database_cancelled' ? (
           // Stopping is the person's own choice, not a failure: one quiet line.
           <ContentInset>
             <Text

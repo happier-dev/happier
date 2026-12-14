@@ -312,6 +312,17 @@ export function StagedReview(
   const refusal = draft.outcome?.kind === 'refused' ? draft.outcome : undefined;
   const refusalCode = refusal && ('failure' in refusal ? refusal.failure.code : refusal.execution.code);
   const execution = draft.outcome && 'execution' in draft.outcome ? draft.outcome.execution : undefined;
+  // These changes may be saved already. Apply waits for a fresh table; a batch with a new row stays closed after it.
+  const unknown = draft.outcome?.kind === 'unknown' ? draft.outcome : undefined;
+  const reloadFailure = unknown?.reload?.kind === 'failed' ? unknown.reload : undefined;
+  const awaitingReload = unknown !== undefined && unknown.reload?.kind !== 'done';
+  const unsureInsert = unknown?.reload?.kind === 'done';
+  const [reloading, setReloading] = React.useState(false);
+  const reloadTable = async () => {
+    setReloading(true);
+    try { await instance.reloadAfterUnknownApply({ targetKey: props.targetKey, relation: props.relation }); }
+    finally { setReloading(false); }
+  };
   // The host reports when this refusal has been resolved.
   const [recoveredFor, setRecoveredFor] = React.useState<typeof refusal>(undefined);
   const refusalRef = React.useRef(refusal);
@@ -338,6 +349,12 @@ export function StagedReview(
     if (draft.outcome !== openedWith.current && draft.outcome?.kind === 'applied') onClose(true);
     else if (total === 0) onClose();
   }, [draft.outcome, onClose, total]);
+  // The reloaded table is what the person has to check, so Review steps back to it with the changes still staged.
+  const wasAwaitingReload = React.useRef(awaitingReload);
+  React.useEffect(() => {
+    if (wasAwaitingReload.current && !awaitingReload) onClose();
+    wasAwaitingReload.current = awaitingReload;
+  }, [awaitingReload, onClose]);
   if (total === 0) return null;
 
   const count = String(total);
@@ -406,10 +423,14 @@ export function StagedReview(
           />
         )}
       />
-      {writeSetup || (policyLifted ? null : execution ? <Action.Failure execution={execution} />
+      {writeSetup || (policyLifted ? null : unsureInsert
+        ? <ErrorState layout="line" title={translate('plugins.database.review.unsureInsert',
+            'A new row may already have been saved. Check the table, then take it back here. Add it again only if it’s missing.')} />
+        : execution ? <Action.Failure execution={execution} />
         : !rowConflict && outcome && outcome.tone !== 'success'
           ? <ErrorState layout="line" kind="error" title={outcome.text} details={refusalCode} />
           : null)}
+      {reloadFailure ? <Action.Failure execution={projectPluginActionRejectionV1(reloadFailure.error, translate)} /> : null}
       {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessObserver?.({
         target, environment: descriptor.origin.environment, policyEnvironmentId: policy.environmentId, onChanged: refreshAccess,
       }) : null}
@@ -421,7 +442,16 @@ export function StagedReview(
         ? <Text tone="secondary" value={translateUnverifiedServerNotice(translate)} />
         : null}
       <ModalCardFooterActions cancel={{ onPress: () => props.onClose() }}>
-        <Action.Control
+        {awaitingReload ? (
+          <Button
+            variant="primary"
+            busy={reloading}
+            title={reloadFailure
+              ? translate('plugins.database.retry', 'Try again')
+              : translate('plugins.database.review.reloadTable', 'Reload table')}
+            onPress={() => void reloadTable()}
+          />
+        ) : unsureInsert ? null : <Action.Control
           {...apply}
           reviewedInput={reviewedInput}
           disabled={!access.canWrite}
@@ -433,7 +463,7 @@ export function StagedReview(
                 ? translate('plugins.database.review.applyOne', 'Apply 1 change')
                 : translate('plugins.database.review.applyCount', 'Apply {count} changes', { count })
           }
-        />
+        />}
       </ModalCardFooterActions>
       </Stack>
       </ContentInset>

@@ -49,7 +49,7 @@ const managedTarget = { kind: 'managed_deployment' as const,
   platformProjectId: 'parent-ref', branchId: 'preview-ref', database: 'selected_db' };
 
 async function managed(h: Awaited<ReturnType<typeof host>>, operation: DatabaseOperationInputV1, discover = false, signal?: AbortSignal,
-  access: 'read' | 'write' = 'read') {
+  access: 'read' | 'write' = 'read', operationSignal?: AbortSignal) {
   const runtime = h.kit.registration('deploymentTargets', 'database');
   expect(runtime, 'The existing Supabase data target must register its private database runtime').toBeDefined();
   if (!runtime) throw new Error('Managed database runtime is missing');
@@ -64,7 +64,7 @@ async function managed(h: Awaited<ReturnType<typeof host>>, operation: DatabaseO
         listing = await runtime.listTargets({ preparation, target, placement }, context);
       }
       const resolved = await runtime.open({ preparation, target: managedTarget, access, placement }, context);
-      try { return await resolved.connection.execute(operation, context.signal); }
+      try { return await resolved.connection.execute(operation, operationSignal); }
       finally { await resolved.connection.close(); }
     },
   } } });
@@ -183,6 +183,22 @@ describe('Supabase selected read transport failures', () => {
     try {
       await expect(managed(h, read, false, controller.signal)).rejects.toMatchObject({ code: 'plugin_action_aborted' });
       expect(h.requests).toHaveLength(1);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('distinguishes an interrupted response from a cancelled Supabase query and can make the next read', async () => {
+    const operation = new AbortController();
+    const h = await host([{ value: 'next-read' }], 201, new DOMException('Aborted', 'AbortError'), () => {
+      if (h.requests.length === 2) operation.abort();
+    }, 2, 'selected_db');
+    try {
+      expect((await managed(h, read, false, undefined, 'read', operation.signal)).result).toMatchObject({
+        ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown',
+        cause: { source: 'transport', code: 'database_query_stopped_waiting' },
+      });
+      expect((await managed(h, read)).result).toMatchObject({
+        ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'next-read' }] }] }],
+      });
     } finally { await h.kit.dispose(); }
   });
 });

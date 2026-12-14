@@ -183,6 +183,13 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             ? drafts.changesIn(reviewKey(scope)).length !== 0
             : drafts.get(draftKey({ ...scope, rowKey: conflict.rowKey })) !== undefined;
     }
+    function hasUncertainInsert(outcome: Extract<WorkbenchApplyOutcome, { kind: 'unknown' }>) {
+        return outcome.submittedInserts.some(rowKey => drafts.get(rowKey) !== undefined);
+    }
+    function blocksApply(outcomeKey: string) {
+        const outcome = applyOutcomes.get(outcomeKey);
+        return outcome?.kind === 'unknown' || outcome?.kind === 'conflict';
+    }
     const instance = {
         scope: options.scope,
         local,
@@ -193,8 +200,33 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         reviewKey,
         takeBackChanges(scope: ReviewScope, rowKeys: readonly string[]) {
             drafts.takeBackMany(rowKeys.map(rowKey => draftKey({ ...scope, rowKey })));
-            const conflict = conflictAt(scope);
-            if (conflict && !conflictHasDraft(scope, conflict)) applyOutcomes.set(reviewKey(scope), undefined);
+            const outcomeKey = reviewKey(scope);
+            const outcome = applyOutcomes.get(outcomeKey);
+            if ((outcome?.kind === 'conflict' && !conflictHasDraft(scope, outcome))
+                || (outcome?.kind === 'unknown' && outcome.reload?.kind === 'done' && !hasUncertainInsert(outcome))) {
+                applyOutcomes.set(outcomeKey, undefined);
+            }
+        },
+        async reloadAfterUnknownApply(scope: ReviewScope): Promise<void> {
+            const outcomeKey = reviewKey(scope);
+            const outcome = applyOutcomes.get(outcomeKey);
+            const location = local.get('location');
+            if (closed || outcome?.kind !== 'unknown' || outcome.reload?.kind === 'done'
+                || location.targetKey !== scope.targetKey || !sameRelation(location.relation, scope.relation)) return;
+
+            const page = instance.page({ ...location, mode: 'data' });
+            const previous = page.get();
+            page.refresh();
+            await page.demand();
+            if (closed || applyOutcomes.get(outcomeKey) !== outcome) return;
+            const loaded = page.get();
+            if (loaded.status !== 'ready' || loaded === previous) {
+                const error = loaded.status === 'failed' ? loaded.error : new Error('The table was not reloaded.');
+                applyOutcomes.set(outcomeKey, { ...outcome, reload: { kind: 'failed', error } });
+                return;
+            }
+            // Browse is a readback. The original operands of staged edits stay in the draft.
+            applyOutcomes.set(outcomeKey, hasUncertainInsert(outcome) ? { ...outcome, reload: { kind: 'done' } } : undefined);
         },
         async reloadConflict(row: DraftRow) {
             const conflict = conflictAt(row);
@@ -472,7 +504,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             let held = applyControls.get(controlKey);
             if (!held) {
                 held = createApplyControl({ drafts, readChanges: () => drafts.changesIn(controlKey), draftKey, target, isClosed: () => closed,
-                    hasConflict: () => conflictAt(scope) !== undefined,
+                    blocksApply: () => blocksApply(controlKey),
                     holdPageForWrite: () => {
                         const location = local.get('location');
                         if (location.mode === 'data' && location.targetKey === targetKey && sameRelation(location.relation, relation)) {
@@ -484,7 +516,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                     } }, targetKey, relation);
                 applyControls.set(controlKey, held);
             }
-            return { ...held, disabled: conflictAt(scope) !== undefined };
+            return { ...held, disabled: blocksApply(controlKey) };
         },
         close() { if (closed) return; closed = true; unsubscribe(); draftOff(); reads.abort(); for (const console of consoles.values()) console.close(); consoles.clear(); applyControls.clear(); for (const held of resources.values()) held.resource.dispose?.(); resources.clear(); targets.clear(); consoleStores.clear(); drafts.discard(); },
     };
