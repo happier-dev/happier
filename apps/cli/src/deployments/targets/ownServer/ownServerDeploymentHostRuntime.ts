@@ -21,6 +21,7 @@ import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { readDeploymentSourceIntentForHost } from '@/deployments/readDeploymentSourceIntentForHost';
@@ -132,7 +133,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         readPreviewDomain?: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readPreviewDomain'] }>): Promise<OwnServerDeploymentRuntimeAcquisition & Readonly<{
             sourceIntent: DeploymentOwnServerContentV1['sourceIntent'];
         }>> {
-            const { environment, content } = snapshot;
+            const environment = requireOpenedDeploymentEnvironmentForHost(snapshot.environment);
+            const { content } = snapshot;
             const hostSignal = host.signal ?? new AbortController().signal;
             const signal = request.context.signal ? AbortSignal.any([hostSignal, request.context.signal]) : hostSignal;
             signal.throwIfAborted();
@@ -381,9 +383,11 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                         collectorMachineId, deployment: snapshot.deployment,
                                         context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
-                                        ? refuse(route.reason, route.failure?.details, route.failure?.failureCause ?? {
-                                            phase: DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1,
-                                            errorClass: 'Error', errorCode: route.reason, httpStatus: null })
+                                        ? refuse(route.reason,
+                                            route.failure && 'details' in route.failure ? route.failure.details : undefined,
+                                            (route.failure && 'failureCause' in route.failure ? route.failure.failureCause : undefined) ?? {
+                                                phase: DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1,
+                                                errorClass: 'Error', errorCode: route.reason, httpStatus: null })
                                         : refuse('collector_unreachable', { reason: route.reason });
                                     if (!route.viaHost) return route.endpoint;
                                     readEndpoint = () => route.endpoint;
@@ -558,10 +562,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             }
                             return cleanupRegistry;
                         }, 'deployment.own_server.runtime.cleanup');
-                        await settleDeploymentCleanup('build_execution_directory', buildExecutionDirectory
-                            ? () => rm(buildExecutionDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
-                        await settleDeploymentCleanup('backup_repository_directory', backupRepositoryDirectory
-                            ? () => rm(backupRepositoryDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                        const buildDir = buildExecutionDirectory;
+                        await settleDeploymentCleanup('build_execution_directory', buildDir
+                            ? () => rm(buildDir, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                        const backupDir = backupRepositoryDirectory;
+                        await settleDeploymentCleanup('backup_repository_directory', backupDir
+                            ? () => rm(backupDir, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
                         await settleDeploymentCleanup('reference_forwards', () => referenceForwards.release(), 'deployment.own_server.runtime.cleanup');
                         await settleDeploymentCleanup('folder_export', capturedSource.folderExport
                             ? () => capturedSource.folderExport!.dispose() : undefined, 'deployment.own_server.runtime.cleanup');
@@ -573,16 +579,21 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             } catch (error) {
                 privateSeed.fill(0);
                 await settleDeploymentCleanup('registry_config_cleanup', () => removeRegistryConfigDirectory(), 'deployment.own_server.runtime.cleanup');
-                await settleDeploymentCleanup('build_execution_directory', buildExecutionDirectory
-                    ? () => rm(buildExecutionDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
-                await settleDeploymentCleanup('backup_repository_directory', backupRepositoryDirectory
-                    ? () => rm(backupRepositoryDirectory, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
-                await settleDeploymentCleanup('folder_export', captured?.folderExport
-                    ? () => captured.folderExport!.dispose() : undefined, 'deployment.own_server.runtime.cleanup');
-                await settleDeploymentCleanup('secret_admission', secretAdmission?.release
-                    ? () => secretAdmission.release!() : undefined, 'deployment.own_server.runtime.cleanup');
-                await settleDeploymentCleanup('plugin_runtime_registry_lease', lease
-                    ? () => lease.release() : undefined, 'deployment.own_server.runtime.cleanup');
+                const buildDir = buildExecutionDirectory;
+                await settleDeploymentCleanup('build_execution_directory', buildDir
+                    ? () => rm(buildDir, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                const backupDir = backupRepositoryDirectory;
+                await settleDeploymentCleanup('backup_repository_directory', backupDir
+                    ? () => rm(backupDir, { recursive: true, force: true }) : undefined, 'deployment.own_server.runtime.cleanup');
+                const capturedFolderExport = captured?.folderExport;
+                await settleDeploymentCleanup('folder_export', capturedFolderExport
+                    ? () => capturedFolderExport.dispose() : undefined, 'deployment.own_server.runtime.cleanup');
+                const secretAdmissionRelease = secretAdmission?.release;
+                await settleDeploymentCleanup('secret_admission', secretAdmissionRelease
+                    ? () => secretAdmissionRelease() : undefined, 'deployment.own_server.runtime.cleanup');
+                const activeLease = lease;
+                await settleDeploymentCleanup('plugin_runtime_registry_lease', activeLease
+                    ? () => activeLease.release() : undefined, 'deployment.own_server.runtime.cleanup');
                 throw error;
             }
     }
@@ -651,7 +662,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         } };
     };
     return {
-        async prepareBackupSourceChoices({ environment, context }) {
+        async prepareBackupSourceChoices({ environment: rawEnvironment, context }) {
+            const environment = requireOpenedDeploymentEnvironmentForHost(rawEnvironment);
             const signal = context.signal && host.signal ? AbortSignal.any([context.signal, host.signal])
                 : context.signal ?? host.signal ?? new AbortController().signal;
             signal.throwIfAborted();

@@ -4,6 +4,7 @@ import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPai
 import type { ActionExecutorContext, DeploymentPromoteActionInputV1 } from '@happier-dev/protocol';
 import type { OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
 import { requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 /** Controller preparation and installed child review reopen the same pinned
  * source receipt and current destination before deriving replacement content. */
@@ -35,7 +36,8 @@ export async function readPromotionSelectionForHost(request: Readonly<{
     const link = target?.targetLink;
     if (!target || !link || link.id !== destination.environment.runtimeTargetLinkId
         || prepared && link.revision !== prepared.expectedTargetLinkRevision) return refuse('deployment_conflict');
-    return { sourceEnvironment, sourceReceipt, destination, link, target };
+    const openedDestination = requireOpenedDeploymentEnvironmentForHost(destination);
+    return { sourceEnvironment, sourceReceipt, destination: openedDestination, link, target };
 }
 
 export async function readStoredPromotionCandidateForHost(request: Parameters<typeof readPromotionSelectionForHost>[0],
@@ -86,10 +88,11 @@ export function prepareStoredPromotionCandidate(source: DeploymentReceiptDetailV
         return refuse('deployment_conflict');
     }
     const captured = source.content.sourceIntent;
-    const incumbent = destination.content.definition;
-    if (destination.environment.protection === 'production') return destination.content;
+    const { content } = requireOpenedDeploymentEnvironmentForHost(destination);
+    const incumbent = content.definition;
+    if (destination.environment.protection === 'production') return content;
     if (captured?.kind !== 'stored' || incumbent.kind !== 'stored') return refuse('deployment_invalid');
     const contentRevision = resolveDeploymentStoredDefinitionRevisionV1(incumbent, captured);
     if (contentRevision === null) return refuse('deployment_conflict');
-    return { ...destination.content, definition: { ...captured, contentRevision } };
+    return { ...content, definition: { ...captured, contentRevision } };
 }

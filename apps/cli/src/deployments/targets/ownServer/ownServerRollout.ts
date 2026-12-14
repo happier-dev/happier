@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
 import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
+import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerExpectedDownPublisher } from './expectedDown';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../../deploymentFailure';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReceiptFailureV1Schema, type DeploymentExecutionFailureDetailsV1, type DeploymentReceiptFailureV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { isDeploymentSettledV1, type DeploymentEnvironmentDetailV1, type DeploymentMachineResultV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { isDeploymentSettledV1, type DeploymentMachineResultV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDeploymentTargetHostInput, OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import { isOwnServerBuildReceiptComplete, requiresOwnServerBuildReceipt } from './buildReceipt';
@@ -41,7 +42,7 @@ export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
 /** Ordered reference dispatch only. Each receiving daemon owns its native
  * settlement and signed row; this owner alone settles the Environment receipt. */
 export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHostInput, request: OwnServerDeploymentRequest,
-    initial: Readonly<{ environment: DeploymentEnvironmentDetailV1; link: DeploymentTargetLinkHeaderV1;
+    initial: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; link: DeploymentTargetLinkHeaderV1;
         receipt: OwnServerDeploymentReceipt; servingReceipt: OwnServerDeploymentReceipt | null;
         retainedSourceIntent: OwnServerDeploymentReceipt['content']['sourceIntent'] | null; signal: AbortSignal }>): Promise<OwnServerRolloutResult> {
     let receipt = initial.receipt;

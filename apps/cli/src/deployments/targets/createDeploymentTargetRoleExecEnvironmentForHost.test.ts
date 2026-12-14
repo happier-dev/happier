@@ -1,5 +1,6 @@
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -9,14 +10,14 @@ import * as installationStore from '@/daemon/identity/store';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
-import { withOwnServerBuildFixture } from './ownServer/buildReceipt.testkit';
+import { withOwnServerRemoteReferenceFixture } from './ownServer/buildReceipt.testkit';
 import { createDeploymentSourceMaterializationPort } from './ownServer/exactCommitRelease';
 import { createDeploymentTargetRoleExecEnvironmentForHost } from './createDeploymentTargetRoleExecEnvironmentForHost';
 import { sealMachineSecretGrant } from '../secrets/machineSecretGrant';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 it.each([false, true])('retires a finite runtime Iroh attachment without an unhandled close rejection (close fails: %s)', async closeFails => {
-    await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, receipt, root, custody }) => {
+    await withOwnServerRemoteReferenceFixture(async ({ host, request, environment, referenceEnvironment, receipt, root, custody }) => {
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) throw new Error('The serving reference owner must be mounted');
         const lifetime = new AbortController();
@@ -36,12 +37,13 @@ it.each([false, true])('retires a finite runtime Iroh attachment without an unha
             version: 1, installationId: 'installation-c', createdAt: 1,
             publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-        const binding = { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL',
+        const binding = { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', grantRef: randomUUID(),
             source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' } } as const;
         const grant = await sealMachineSecretGrant({ issuer: { homeId: host.serverId, accountId: 'account-owner' }, subject: { v: 1, kind: 'environmentValues',
             environmentId: environment.environment.id, machineId: host.machineId, installationId: 'installation-c',
-            binding: { purpose: binding.purpose, phase: binding.phase, name: binding.name } },
-            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', definition: binding.source } });
+            binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef } },
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,
+                phase: binding.phase, name: binding.name, grantRef: binding.grantRef }, definition: binding.source } });
         // Signed Home HTTP and the TCP forward are genuine system boundaries.
         const http = vi.spyOn(axios, 'request').mockImplementation(async config =>
             config.url?.endsWith('/secret-launch-admission')

@@ -16,6 +16,7 @@ import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceInten
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { adoptOwnServerImageArchives } from './releaseProvenance';
 import { captureOwnServerDeploymentStageLog, openOwnServerDeploymentStageLog } from './stageLog';
 import { recordDeploymentSourceProgress } from './sourceOperationLog';
@@ -93,10 +94,11 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
         const read = async () => {
             signal.throwIfAborted();
             if (request.input.serverId !== host.serverId || request.receipt.environmentId !== request.input.environmentId) refuse('target_mismatch');
-            const [environment, receipt] = await Promise.all([
+            const [rawEnvironment, receipt] = await Promise.all([
                 admitted?.environment ?? host.readEnvironment({ environmentId: request.input.environmentId, context: request.context }),
                 admitted?.receipt ?? host.readReceipt({ environmentId: request.input.environmentId, deploymentId: request.receipt.deploymentId, context: request.context }),
             ]);
+            const environment = requireOpenedDeploymentEnvironmentForHost(rawEnvironment);
             signal.throwIfAborted();
             const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
             if (!link || environment.environment.id !== request.input.environmentId
@@ -307,7 +309,8 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             if (!written.ok) return written;
             throw error;
         } finally {
-            await settleDeploymentCleanup('build_stage_output', stageOutput ? () => stageOutput.close() : undefined, 'deployment.build.cleanup');
+            const outputToClose = stageOutput;
+            await settleDeploymentCleanup('build_stage_output', outputToClose ? () => outputToClose.close() : undefined, 'deployment.build.cleanup');
             await settleDeploymentCleanup('build_runtime_release', () => runtime.release(), 'deployment.build.cleanup');
         }
     } catch (error) {

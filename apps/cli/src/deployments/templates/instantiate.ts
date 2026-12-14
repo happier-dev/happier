@@ -2,6 +2,7 @@ import type { DeploymentPreparationContentSlotV1 } from '@happier-dev/protocol/d
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentOutputValidationFailure } from '../outputValidation';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { applyEnvironmentSecretBindingsPatchV1, captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import axios from '@/api/client/credentialAxios';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
@@ -195,7 +196,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
         const source = sourceOutcome.value;
         if (currentOutcome.status === 'rejected') throw currentOutcome.reason;
-        const current = currentOutcome.value;
+        const current = currentOutcome.value ? requireOpenedDeploymentEnvironmentForHost(currentOutcome.value) : undefined;
         // Catalog preview may still be resolving creation defaults. An authored
         // controller or persisted Environment always owns the original root.
         if (current && input.destination.kind !== 'repositoryPullRequest' && current.environment.controllerMachineId !== host.machineId) {
@@ -424,7 +425,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const storagePreparation = { creationDefaults: defaults, template: plan.review,
                 templateBindingCaptures: captureDeploymentBindingSavedSecretRevisionsV1(finalPrepared.bindings)
                     .map(({ resourceId, revision }) => ({ resourceId, revision })) };
-            const commitBindings = async (set: DeploymentEnvironmentDetailV1['content']['bindings']) => {
+            const commitBindings = async (set: NonNullable<DeploymentEnvironmentDetailV1['content']>['bindings']) => {
                 const applied = await reviewedChild.invoke({ action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                     role: deploymentTemplateBindingsChildRole, input: normalizeStrictJsonValue({ serverId: input.serverId,
                         environmentId: environmentId!, expectedRevision: revision!, set, remove: [] }) });
@@ -438,7 +439,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             // The bindings writer mints each new variable's grant reference and seals to it.
             // A later content write carries its stored bindings, never this local copy.
             const readCommittedBindings = async () =>
-                (await host.readEnvironment({ environmentId: environmentId!, context })).content.bindings;
+                requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: environmentId!, context })).content.bindings;
             const commit = async (actionId: 'deployments.environments.create' | 'deployments.environments.update', input: Parameters<Host['storage']>[1]) => {
                 const result = await host.storage(actionId, input, context, storagePreparation);
                 if ('ok' in result && !result.ok && 'errorCode' in result) return refuse(result);

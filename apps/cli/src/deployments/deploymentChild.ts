@@ -1,5 +1,6 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { projectDeploymentFailure as failure } from './deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { isDeepStrictEqual } from 'node:util';
@@ -116,7 +117,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
                 if (!semanticRoot) return;
                 assertReviewedDeploymentSource({ intent: semanticRoot, content });
                 if (!semanticRoot.sha && (issued || semanticRoot.targetLinkId !== undefined)) return;
-                const environment = suppliedEnvironment ?? await host.readEnvironment({ environmentId: job.input.environmentId, context });
+                const environment = requireOpenedDeploymentEnvironmentForHost(suppliedEnvironment ?? await host.readEnvironment({ environmentId: job.input.environmentId, context }));
                 if (!issued && semanticRoot.targetLinkId === undefined
                     && environment.environment.runtimeTargetLinkId !== job.input.targetLinkId) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
                 const definition = environment.content.definition;

@@ -155,7 +155,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
-import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import { readDeploymentPreviewHeadForHost, readDeploymentPreviewStatusForHost } from './readPreviewStatusForHost';
 import { createPlatformVariablesForHost } from './targets/platformVariablesForHost';
 import { readDeploymentObservationForHost } from './readObservationForHost';
@@ -470,7 +470,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return (await readEnvironmentMetadata(request)).environment;
         },
         async readEnvironment({ environmentId, targetLinkId, targetLinkScope, context }: Parameters<OwnServerDeploymentTargetHostInput['readEnvironment']>[0],
-            metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>): Promise<DeploymentEnvironmentDetailV1> {
+            metadata?: Awaited<ReturnType<typeof readEnvironmentMetadata>>): Promise<OpenedDeploymentEnvironmentDetailV1> {
             const resolvedMetadata = metadata ?? await readEnvironmentMetadata({ environmentId, context });
             if (resolvedMetadata.environment.id !== environmentId || !resolvedMetadata.environment.capabilities.read) {
                 return refuse('deployment_access_denied');
@@ -995,7 +995,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     await assertEnvironmentContentOwnerCurrent({ environmentId: environment.environment.id, context }, environment.environment.owner);
                 }, content: { prepareRecipients: true,
                     ...await candidateIdentity(environment.environment.id, context, 'receipt', environment.environment),
-                    header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, durableContent),
+                    header: createDeploymentReceiptArtifactHeaderV1(requireOpenedDeploymentEnvironmentForHost(environment).content.name, durableContent),
                     body: JSON.stringify(durableContent), signal: context.signal, beforeWrite: assertCandidateCurrent,
                     authorizationHeaders: candidateArtifactAuthorization(context),
                 } }));
@@ -1540,8 +1540,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         assertCurrent: assertHttpAuthority,
         ensureServiceObservations: host.ensureServiceObservations });
-    const admitPreview = async (environment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext, sha?: string) => {
-        if (environment.environment.purpose !== 'preview') return;
+    const admitPreview = async (rawEnvironment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext, sha?: string) => {
+        if (rawEnvironment.environment.purpose !== 'preview') return;
+        const environment = requireOpenedDeploymentEnvironmentForHost(rawEnvironment);
         const admittedRoot = readHostAdmittedReviewedParentV1(context.hostReviewedChild) ?? readHostAdmittedReviewedRootV1(context);
         if (admittedRoot?.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
             await admitForkPreviewDeploymentForHost({ environment, context, sha }, artifactId => open(artifactId, context));
@@ -1569,7 +1570,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.deploymentChild?.kind === 'prepare'
         && context.externalActionExecutionAuthorization?.binding.machineId === environment.environment.controllerMachineId;
     const admitCandidateRequest = async (request: DaemonDeploymentCandidateRequest,
-        observedEnvironment?: DeploymentEnvironmentDetailV1): Promise<DeploymentEnvironmentDetailV1 | undefined> => {
+        observedEnvironment?: OpenedDeploymentEnvironmentDetailV1): Promise<OpenedDeploymentEnvironmentDetailV1 | undefined> => {
         let environment = observedEnvironment;
         if (readRequesterAccountActionContext(request.context.externalActionExecutionAuthorization)?.deploymentChild?.kind === 'prepare') {
             environment ??= await targetHostReaders.readEnvironment(request);
@@ -1583,7 +1584,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return environment;
     };
     const prepareAdmittedDeployCandidate = async (originalRequest: DaemonDeploymentCandidateRequest,
-        observedEnvironment?: DeploymentEnvironmentDetailV1): Promise<DaemonDeploymentCandidateResult> => {
+        observedEnvironment?: OpenedDeploymentEnvironmentDetailV1): Promise<DaemonDeploymentCandidateResult> => {
         try {
             const sourceIntent = originalRequest.sourceIntent ? structuredClone(originalRequest.sourceIntent) : undefined;
             await assertCurrent(originalRequest.context);
@@ -2230,7 +2231,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     && !request.context.externalActionExecutionAuthorization) {
                     const retained = readRetainedPlatformDeploymentObservationForHost(input.data, request.context.actionCaller);
                     if (retained) {
-                        return { children: [], executeAdmittedAction: ({ context }) => retained.observeReceipt(context.signal) };
+                        return { children: [], executeAdmittedAction: ({ context }: Readonly<{ context: ActionExecutorContext }>) => retained.observeReceipt(context.signal) };
                     }
                 }
                 return contributedTarget.prepareObservation({ input: input.data, context: request.context });
@@ -2350,7 +2351,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const address = requested.environmentId === undefined && boundEnvironmentId !== undefined
                     ? { ...requested, environmentId: boundEnvironmentId } : requested;
                 try {
-                    let result = await storage(actionId, address, context);
+                    let result: unknown = await storage(actionId, address, context);
                     if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
                         && !context.externalActionExecutionAuthorization && address.environmentId !== undefined
                         && isRecord(result) && result.ok === false
@@ -2360,7 +2361,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         }, context.actionCaller);
                         if (retained) result = await retained.readReceipt(context.signal);
                     }
-                    if ('ok' in result && !result.ok && 'errorCode' in result) return result;
+                    if (isActionExecuteFailure(result)) return result;
                     const detail = DeploymentReceiptGetResultV1Schema.parse(result);
                     if (!detail.ok || projection === undefined && (detail.deployment.state === 'queued'
                         || detail.deployment.state === 'succeeded' || detail.deployment.state === 'running_unverified')) return detail;
@@ -2828,7 +2829,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         async prepareDeployCandidate(originalRequest: DaemonDeploymentCandidateRequest,
             observedEnvironment?: DeploymentEnvironmentDetailV1): Promise<DaemonDeploymentCandidateResult> {
             try {
-                const environment = await admitCandidateRequest(originalRequest, observedEnvironment);
+                const environment = await admitCandidateRequest(originalRequest,
+                    observedEnvironment ? requireOpenedDeploymentEnvironmentForHost(observedEnvironment) : undefined);
                 return await prepareAdmittedDeployCandidate(originalRequest, environment);
             } catch (error) { return failure(errorCode(error), error); }
         },
@@ -2859,15 +2861,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const replayingDeployment = originalRequest.context.approvedActionReplay && !templateDeployment && !forkDeployment && !recoveryChild;
                 const authorsCandidate = !('contentArtifactId' in originalInput);
                 if (reviewedReentry && authorsCandidate) return failure('approval_stale');
-                let preparationEnvironment: DeploymentEnvironmentDetailV1 | undefined;
+                let preparationEnvironment: OpenedDeploymentEnvironmentDetailV1 | undefined;
                 let preparationPromotion: Awaited<ReturnType<typeof readStoredPromotionCandidateForHost>> | undefined;
                 let retainedSource: DeploymentReceiptDetailV1 | undefined;
                 let preparedCandidate: Readonly<{ title: string; content: DeploymentContentV1 }> | undefined;
                 let input: OwnServerDeploymentReviewRequest['input'];
                 const createCandidate = async (environment: DeploymentEnvironmentDetailV1, rawContent: DeploymentContentV1) => {
+                    const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
                     const context = originalRequest.context;
                     const content = stripDurableDeploymentReceiptTextExcerpts(rawContent);
-                    const header = createDeploymentReceiptArtifactHeaderV1(environment.content.name, content);
+                    const header = createDeploymentReceiptArtifactHeaderV1(openedEnvironment.content.name, content);
                     const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts,
                         owner: environment.environment.owner,
                         assertCurrent: () => assertEnvironmentContentOwnerCurrent({ environmentId: environment.environment.id, context }, environment.environment.owner),
@@ -2900,7 +2903,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     input = prepared.input;
                     preparationPromotion = prepared.promotion;
                     retainedSource = prepared.sourceReceipt;
-                    preparationEnvironment = prepared.environment;
+                    preparationEnvironment = requireOpenedDeploymentEnvironmentForHost(prepared.environment);
                 }
                 else if (originalRequest.actionId === 'deployments.rollback' && 'deploymentId' in originalInput) {
                     await definitionRole(originalRequest.context);
@@ -2912,7 +2915,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     });
                     input = prepared.input;
                     retainedSource = prepared.retained;
-                    preparationEnvironment = prepared.environment;
+                    preparationEnvironment = requireOpenedDeploymentEnvironmentForHost(prepared.environment);
                 }
                 else {
                     if (originalRequest.actionId !== 'deployments.deploy' || 'deploymentId' in originalInput || 'sourceDeploymentId' in originalInput || 'hostedCredential' in originalInput) return failure('invalid_parameters');
@@ -3043,7 +3046,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const readContentOwner = async () => contentOwner ??= (await readEnvironmentMetadata(contentEnvironmentRequest)).environment.owner;
                 const assertContentOwnerCurrent = async () => originalRequest.admittedTemplateSource
                     ? assertCurrent(request.context) : assertEnvironmentContentOwnerCurrent(contentEnvironmentRequest, await readContentOwner());
-                let candidateEnvironmentContent: DeploymentEnvironmentDetailV1['content'] | undefined;
+                let candidateEnvironmentContent: NonNullable<DeploymentEnvironmentDetailV1['content']> | undefined;
                 let sourceImageArchives: NonNullable<DeploymentContentV1['ownServer']>['imageArchives'];
                 let promotionReview: z.infer<typeof DeploymentPromotionReviewV1Schema> | undefined;
                 if (request.actionId === 'deployments.promote') {
@@ -3097,7 +3100,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                 }
                 if (!content.previewDomain && !nativeCandidate.ownServer) {
-                    const effectiveEnvironment = candidateEnvironmentContent ?? environment.content;
+                    const effectiveEnvironment = candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content;
                     const previewDomain = await preparePreviewDomainFactForHost({ serverId: host.serverId,
                         provenance: effectiveEnvironment.previewProvenance,
                         sources: effectiveEnvironment.bindings.map(binding => binding.source) }, {
@@ -3130,7 +3133,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     admitOwnServerDeploymentTargetLink(selectedLink, host.machineId, environment.environment.controllerMachineId);
                     const replay = request.context.approvedActionReplay;
                     const basis = nativeCandidate.ownServer.approvedInputBasis;
-                    const effectiveEnvironmentContent = candidateEnvironmentContent ?? environment.content;
+                    const effectiveEnvironmentContent = candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content;
                     const expectedBuildMachineId = environment.environment.buildMachineId
                         ?? (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? environment.environment.controllerMachineId ?? undefined : undefined);
                     const carriedReview = replay?.deploymentReview;

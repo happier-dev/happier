@@ -15,6 +15,7 @@ import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Sche
 import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
+import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -217,9 +218,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             : host.signal ?? request.context.signal ?? new AbortController().signal;
         signal.throwIfAborted();
         if (request.input.serverId !== host.serverId) refuse('target_mismatch');
-        const environment = observedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
-            ...(request.targetLinkScope ? { targetLinkId: request.input.targetLinkId, targetLinkScope: request.targetLinkScope } : {}),
-            context: request.context });
+        const environment = requireOpenedDeploymentEnvironmentForHost(
+            observedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
+                ...(request.targetLinkScope ? { targetLinkId: request.input.targetLinkId, targetLinkScope: request.targetLinkScope } : {}),
+                context: request.context }),
+        );
         signal.throwIfAborted();
         const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
         if (!link || revision !== undefined && (environment.environment.revision !== revision
@@ -548,7 +551,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     async function withNativeRestoreRuntime<T>(input: Readonly<{
         request: OwnServerDeploymentRuntimeRequest; snapshot: Snapshot;
         generation: OwnServerDeploymentReceipt; installationId: string;
-        copySource?: Readonly<{ environment: DeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
+        copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
         operationId?: string;
         backupDelivery?: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
@@ -910,8 +913,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // after the receipt owner has named a superseding activation if present.
             await readEnvironmentSnapshot(request, input.expectedRevision, snapshot.environment);
         }
-        const copySourceEnvironment = copy ? await host.readEnvironment({ environmentId: copy.environmentId,
-            targetLinkId: copy.targetLinkId, targetLinkScope: 'selected', context }) : undefined;
+        const copySourceEnvironment = copy ? requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: copy.environmentId,
+            targetLinkId: copy.targetLinkId, targetLinkScope: 'selected', context })) : undefined;
         const captureReceipt = repositorySource && (copy || input.mode === 'prepare' && !repositorySource.backupOperationId) ? await host.readReceipt({ environmentId: copy?.environmentId ?? input.environmentId,
             deploymentId: input.deploymentId, context }) : undefined;
         const backup = request.backup?.capture ?? captureReceipt?.content.ownServer?.preMigrationBackup;
@@ -1107,8 +1110,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     beforeActivation: recordActivation }, { prepare: prepared, source: prepared.source,
                     sourceFormat: prepared.sourceFormat, destination }));
             } finally {
-                if (safetyOperands && hasOwnServerBackupDataOperands(safetyOperands)) {
-                    await settleCleanup('Restore safety backup operands dispose', () => safetyOperands!.dispose());
+                if (safetyOperands && hasOwnServerBackupDataOperands(safetyOperands) && 'dispose' in safetyOperands) {
+                    const toDispose = safetyOperands;
+                    await settleCleanup('Restore safety backup operands dispose', () => toDispose.dispose());
                 }
                 if (operands) {
                     await settleCleanup('Restore backup operands dispose', () => operands.dispose());

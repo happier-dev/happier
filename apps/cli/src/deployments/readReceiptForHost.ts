@@ -2,9 +2,10 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
-import { type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1, DeploymentOwnServerContentV1Schema, isDeploymentSettledV1, projectDeploymentCancellationConsequenceV1 } from '@happier-dev/deployments/contracts/v1';
+import { type DeploymentReceiptDetailV1, type DeploymentReceiptHeaderV1, type DeploymentOwnServerContentV1, DeploymentOwnServerContentV1Schema, isDeploymentSettledV1, projectDeploymentCancellationConsequenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { decodeDeploymentReceiptHistoryPageV1, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { OwnServerDeploymentReceipt } from './targets/ownServer/ownServerDeploymentTarget';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 
 /** Home's live-reference fact for archive retirement, collected across every history page.
@@ -61,7 +62,7 @@ export async function* readOwnServerDeploymentReceiptHistoryForHost(input: Recei
     readCurrent(deploymentId: string): Promise<DeploymentReceiptDetailV1>;
     open(deployment: DeploymentReceiptHeaderV1): Promise<DeploymentReceiptDetailV1>;
     openSettledPage?(deployments: readonly DeploymentReceiptHeaderV1[]): Promise<readonly PromiseSettledResult<DeploymentReceiptDetailV1>[]>;
-}>) {
+}>): AsyncGenerator<OwnServerDeploymentReceipt> {
     const batchSize = input.settledBatchSize !== undefined && input.settledBatchSize > 0
         ? Math.floor(input.settledBatchSize) : undefined;
     for await (const page of readDeploymentReceiptHistoryPagesForHost(input)) {
@@ -103,7 +104,8 @@ export async function* readOwnServerDeploymentReceiptHistoryForHost(input: Recei
                     receipt = await input.readCurrent(deployment.id);
                 }
             }
-            const content = receipt.content.platform === undefined ? receipt.content : DeploymentOwnServerContentV1Schema.parse(receipt.content);
+            const content: DeploymentOwnServerContentV1 = receipt.content.platform === undefined
+                ? receipt.content : DeploymentOwnServerContentV1Schema.parse(receipt.content);
             yield { ...receipt, content };
         }
         if (stopped) return;
@@ -120,9 +122,9 @@ export async function* readUnsettledOwnServerDeploymentReceiptHistoryForHost(
         readInProgressPage(): Promise<unknown>;
         readOutcomeUnknownPage(cursor?: string): Promise<unknown>;
     }>,
-) {
+): AsyncGenerator<OwnServerDeploymentReceipt> {
     const collect = async (readPage: (cursor?: string) => Promise<unknown>) => {
-        const items: DeploymentReceiptDetailV1[] = [];
+        const items: OwnServerDeploymentReceipt[] = [];
         for await (const receipt of readOwnServerDeploymentReceiptHistoryForHost({ ...input, readPage })) {
             items.push(receipt);
         }

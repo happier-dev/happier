@@ -9,6 +9,14 @@ const definition = (document: string, contentRevision: number) => ({ kind: 'stor
     composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] });
 
 describe('stored promotion destination candidate', () => {
+    it('refuses promotion when the destination Environment content is unavailable', () => {
+        const source = createDeploymentReceiptDetailV1();
+        const destination = { ...createDeploymentEnvironmentDetailV1(), content: null };
+        expect(() => prepareStoredPromotionCandidate(source, destination)).toThrow(
+            expect.objectContaining({ code: 'deployment_content_unavailable' }),
+        );
+    });
+
     it('names the missing destination builder and allows the same running-unverified receipt after configuring it', async () => {
         const source = createDeploymentReceiptDetailV1();
         source.deployment.state = 'running_unverified';

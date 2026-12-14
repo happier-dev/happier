@@ -6,7 +6,7 @@ import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, Deployme
     type ActionExecutorContext } from '@happier-dev/protocol';
 import type { HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
-    type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+    type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
@@ -28,6 +28,7 @@ import type { StablePluginEventsBroker } from '@/plugins/runtime/invocation/serv
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
@@ -172,6 +173,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             action: Readonly<{ pluginId: string; localId: string }>;
             generatedDomains: boolean;
             children: HostReviewedChildrenPlanV1['children'];
+            credentials: StoredCredentials;
             activeDeploymentId: string | undefined;
             targetTitle: PluginLocalizedStringV2;
             pendingReceiptEvents?: StablePluginEventsBroker;
@@ -222,7 +224,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const credentials = requester?.credentials ?? host.credentials;
             const assertCurrent = () => host.assertCurrent(request.context);
             const admit = async (input: unknown, phase: 'preparation' | 'execution', receipt?: DeploymentReceiptDetailV1) => {
-                await admitDeploymentTargetRoleForHost({ ...action, role, phase, input, context: request.context,
+                await admitDeploymentTargetRoleForHost<DeploymentTargetRoleEnvironment>({ ...action, role, phase, input, context: request.context,
                     executionTarget, bindings: declaration?.admittedTarget?.deploymentTargetRoles ?? [],
                     purposeAuthorization }, {
                     serverId: host.serverId, machineId: host.machineId,
@@ -291,12 +293,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         & { input: Exclude<DeploymentReceiptDispatchV1, { actionId: 'deployments.teardown' }>['input'] },
         candidate: DeploymentPlatformContentV1, environment: DeploymentEnvironmentDetailV1,
         sourceAdmitted: boolean, retainedSource?: DeploymentReceiptDetailV1): Promise<DaemonDeploymentPreparationResult> {
+        const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
         if ('onFailure' in request.input && request.input.onFailure !== undefined) return failure('unsupported_action');
         if (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && 'restoreBackupId' in request.input
             && request.input.restoreBackupId !== undefined) return failure('unsupported_action');
         const role = request.actionId === 'deployments.deploy' ? deployRole(candidate.sourceMethod)
             : request.actionId === 'deployments.rollback' ? 'rollback' : 'promote';
-        return withRole({ ...request.input, context: request.context }, environment, role, async scope => {
+        return withRole({ ...request.input, context: request.context }, openedEnvironment, role, async scope => {
             if (candidate.platform.targetLinkRevision !== request.input.expectedTargetLinkRevision
                 || !sameStrictJsonValue(candidate.platform.credentialPrincipal, scope.common.credentialPrincipal)
                 || !sameStrictJsonValue(candidate.platform.providerIdentity, scope.common.providerIdentity)
@@ -307,15 +310,15 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (request.actionId === 'deployments.deploy'
                 && !(candidate.sourceMethod === 'gitIntegration' && scope.gitSource && sourceAdmitted)) {
                 if (candidate.sourceIntent.kind === 'repositoryRef') return failure('unsupported_action');
-                const source = await readSource({ environment, context: request.context, sourceIntent: candidate.sourceIntent,
+                const source = await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,
                     actionId: request.actionId }, scope, candidate.sourceMethod);
                 await source.assertSourceCurrent();
             }
             const summary = [request.actionId === 'deployments.deploy' && candidate.sourceIntent.kind === 'repository'
-                && environment.content.definition.kind === 'repository'
+                && openedEnvironment.content.definition.kind === 'repository'
                 ? candidate.sourceMethod === 'gitIntegration' && scope.gitSource?.guarantee === 'branchHead'
                     ? 'Deploy the latest commit on the linked branch when the deployment starts.'
-                    : `Deploy ${environment.content.definition.ref} at ${candidate.sourceIntent.sha.slice(0, 7)}.`
+                    : `Deploy ${openedEnvironment.content.definition.ref} at ${candidate.sourceIntent.sha.slice(0, 7)}.`
                 : undefined, candidate.platform.preparedNative?.reviewNotice].filter(Boolean).join(' ');
             const providerReview = { sourceIntent: candidate.sourceIntent,
                 sourceMethod: candidate.sourceMethod, platform: { targetLinkRevision: candidate.platform.targetLinkRevision,
@@ -323,7 +326,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     providerEnvironment: candidate.platform.providerEnvironment,
                     ...(candidate.platform.repositoryAccess ? { repositoryAccess: candidate.platform.repositoryAccess } : {}),
                     ...(candidate.platform.preparedNative ? { preparedNative: candidate.platform.preparedNative } : {}) },
-                controllerMachineId: environment.environment.controllerMachineId };
+                controllerMachineId: openedEnvironment.environment.controllerMachineId };
             const reviewTitle = summary ? { summary } : {};
             if (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && 'deploymentId' in request.input) {
                 const retained = retainedSource ?? await host.readReceipt({ environmentId: request.input.environmentId,
@@ -335,10 +338,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const servingRevision = serving && projectDeploymentReviewRevisionV1(serving.content);
                 const platformName = resolvePluginLocalizedStringV2Text(scope.targetTitle);
                 const preview = normalizeStrictJsonValue(!revision || (serving && !servingRevision) ? {
-                    summary: `Roll back ${environment.content.name} on ${platformName} and keep its data. The deployed source version could not be established.`,
+                    summary: `Roll back ${openedEnvironment.content.name} on ${platformName} and keep its data. The deployed source version could not be established.`,
                     providerReview,
                 } : { ...reviewTitle, providerReview, platformRollback: {
-                    environment: { id: environment.environment.id, name: environment.content.name },
+                    environment: { id: openedEnvironment.environment.id, name: openedEnvironment.content.name },
                     revision,
                     replaces: serving && servingRevision ? { deploymentId: serving.deployment.id, revision: servingRevision } : null,
                     platformName, providerResourceId: scope.common.providerIdentity.providerResourceId,
@@ -353,7 +356,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const revision = projectDeploymentReviewRevisionV1(source.content);
                 if (!revision) return failure('deployment_conflict');
                 const preview = normalizeStrictJsonValue({ ...reviewTitle, providerReview, platformPromotion: {
-                    environment: { id: environment.environment.id, name: environment.content.name },
+                    environment: { id: openedEnvironment.environment.id, name: openedEnvironment.content.name },
                     revision,
                     platformName: resolvePluginLocalizedStringV2Text(scope.targetTitle), providerResourceId: scope.common.providerIdentity.providerResourceId,
                     providerEnvironment: scope.common.providerIdentity.providerEnvironment,
@@ -406,7 +409,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         hostReviewedChildren: { children: scope.children }, preview: normalizeStrictJsonValue({
                             summary: 'Delete this linked resource at its provider.',
                             removal: { subject: { kind: 'platformResource', name, platform },
-                                environment: environment.content.name, removeEnvironment: request.removeEnvironment === true },
+                                environment: requireOpenedDeploymentEnvironmentForHost(environment).content.name, removeEnvironment: request.removeEnvironment === true },
                         }) };
                 });
             }
@@ -810,7 +813,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                             async () => {
                                 try {
                                     if (targetFailure) return targetFailure;
-                                    if (!observeAction) return failure('unsupported_action');
+                                    if (!observeAction || typeof observeAction === 'string') return failure('unsupported_action');
                                     const latestReceipt = await host.readReceipt({
                                         environmentId: written.environmentId,
                                         deploymentId: written.deploymentId,
