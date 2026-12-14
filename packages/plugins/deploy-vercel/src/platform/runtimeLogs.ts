@@ -1,5 +1,6 @@
 import { vercelRoleSchema } from './selection.js';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetLogsResultV1ProtocolSchema as output,
   PluginError, isPluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
@@ -32,6 +33,13 @@ async function openRuntimePages(raw: JsonValue, context: PluginAccountActionCont
     }, { signal: context.signal });
     if (response.status < 200 || response.status >= 300) {
       await response.dispose();
+      if (response.status === 429) {
+        const { retryAfterMs, resetAtMs } = parseProviderResetAt({ headers: response.headers, nowMs: Date.now() });
+        throw new PluginError({ code: 'rate_limited', retryable: true,
+          details: { phase: 'runtime', ...(retryAfterMs === null ? {} : { retryAfterMs }),
+            ...(resetAtMs === null ? {} : { resetAtMs }) },
+          failureCause: { phase: 'deployment.vercel.logs.runtime', errorClass: 'Error', errorCode: 'rate_limited', httpStatus: 429 } });
+      }
       return fail(response.status === 401 || response.status === 403
         ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable'
           : response.status === 410 ? 'expired_resource' : response.status === 400 ? 'invalid_parameters' : 'provider_request_failed');

@@ -177,11 +177,14 @@ it.each(['daemon-root', 'portable-account'] as const)('normalizes a split UTF-8 
 it.each([
   { status: 403, body: 'private provider error', code: 'deployment_access_denied' },
   { status: 404, body: '', code: 'deployment_unavailable' },
+  { status: 429, body: 'private provider throttle', code: 'rate_limited' },
+  { status: 429, body: 'private provider throttle', code: 'rate_limited', retryAfter: '7' },
   { status: 200, body: '{"private":"raw malformed', code: 'provider_response_invalid' },
 ])('disposes failed runtime reads without exposing vendor bytes ($status)', async sample => {
   let disposed = false;
+  const headers: Record<string, string> = sample.retryAfter === undefined ? {} : { 'retry-after': sample.retryAfter };
   const http = createPluginHttpFixture({ async request() { throw new Error('unexpected buffered HTTP'); },
-    async requestStream(request) { return { status: sample.status, finalUrl: request.url, headers: {},
+    async requestStream(request) { return { status: sample.status, finalUrl: request.url, headers,
       chunks: (async function* () { yield new TextEncoder().encode(sample.body); })(),
       async dispose() { disposed = true; } }; } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
@@ -189,6 +192,14 @@ it.each([
     const { pages, cause } = await follow(kit);
     expect(pages).toHaveLength(0);
     expect(cause).toMatchObject({ code: sample.code });
+    if (sample.status === 429) {
+      expect(cause).toMatchObject({ data: {
+        retryable: true,
+        details: sample.retryAfter === undefined ? { phase: 'runtime' } : { phase: 'runtime', retryAfterMs: 7_000 },
+        failureCause: { phase: 'deployment.vercel.logs.runtime', httpStatus: 429 },
+      } });
+      if (sample.retryAfter === undefined) expect(cause).not.toHaveProperty('data.details.retryAfterMs');
+    }
     expect(JSON.stringify(cause)).not.toContain('private');
     expect(disposed).toBe(true);
   } finally { await kit.dispose(); }
