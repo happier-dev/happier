@@ -3226,6 +3226,19 @@ jobs:
         working-directory: apps/ui
         run: yarn -s eas-build-post-install
 
+      # The release build owns and saves this entry; CI only reads it.
+      - name: Restore Android native build inputs
+        if: ${{ matrix.platform == 'android' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          restore-keys: |
+            android-native-v1-${{ runner.os }}-
+
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}
         working-directory: apps/ui/android
