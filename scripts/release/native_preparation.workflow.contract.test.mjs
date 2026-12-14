@@ -151,7 +151,7 @@ test('native builds start after candidate validation while publication retains a
 test('dev component preparation overlaps source proof while each signing consumer retains its own candidate', () => {
   const entry = workflow('release').jobs;
   const channel = workflow('release-channel').jobs;
-  for (const [product, publish] of [['cli', 'publish_cli_binaries'], ['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) {
+  for (const [product, publish] of [['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) {
     const id = `prepare_${product}_production`;
     assert.equal(entry[id]?.with.preparation_only, true, `${id} must be unsigned`);
     assert.ok(!prerequisites(entry, id).has('source_validation'));

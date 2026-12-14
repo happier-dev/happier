@@ -232,6 +232,7 @@ export async function downloadReleaseResumeArtifact(input) {
  * @param {{
  *   originRun: unknown;
  *   artifacts: unknown;
+ *   rerun?: { id: number; attempt: number };
  *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string };
  * }} input
  */
@@ -263,7 +264,11 @@ export function inspectReleaseResumeOrigin(input) {
   if (!TRUSTED_RELEASE_CONTROL_BRANCHES.has(requiredString(run.head_branch, 'resume origin control branch'))) {
     throw new Error('[release] resume origin control branch is not trusted');
   }
-  if (run.status !== 'completed') {
+  const rerun = input.rerun;
+  const isCurrentRetry = rerun && Number.isSafeInteger(rerun.attempt) && rerun.attempt > 1
+    && run.status === 'in_progress' && workflowPath === '.github/workflows/release.yml'
+    && run.id === rerun.id && run.run_attempt === rerun.attempt;
+  if (run.status !== 'completed' && !isCurrentRetry) {
     throw new Error('[release] resume origin run must be completed');
   }
   if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) {
@@ -292,10 +297,13 @@ export function inspectReleaseResumeOrigin(input) {
       statusArtifactName = scoped ? `happier-release-status-${input.expected.channel}` : 'happier-release-status';
     }
   }
-  if ((workflowPath === '.github/workflows/release.yml' && input.expected.channel === 'dev' && statusArtifactName !== 'happier-release-status-dev')
+  const graphArtifact = workflowPath === '.github/workflows/release.yml'
+    && statusArtifactName === `cli-release-operation-${input.expected.channel}`
+    && ['dev', 'production'].includes(input.expected.channel);
+  if (!graphArtifact && ((workflowPath === '.github/workflows/release.yml' && input.expected.channel === 'dev' && statusArtifactName !== 'happier-release-status-dev')
     || (statusArtifactName !== 'happier-release-status'
     && (!['dev', 'preview', 'production'].includes(input.expected.channel)
-      || statusArtifactName !== `happier-release-status-${input.expected.channel}`))) {
+      || statusArtifactName !== `happier-release-status-${input.expected.channel}`)))) {
     throw new Error('[release] resume status artifact name must match the requested channel');
   }
   const matches = artifacts.filter(artifact => artifact.name === statusArtifactName);
@@ -320,7 +328,47 @@ export function inspectReleaseResumeOrigin(input) {
  *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string };
  * }} input
  */
+function resolveOperationResume({ status: value, expected }) {
+  const status = asRecord(value, 'resume status');
+  if (status.schemaVersion !== 1 || status.kind !== 'happier.release-status.v1') {
+    throw new Error('[release] resume status uses an unsupported schema');
+  }
+  const run = asRecord(status.run, 'local resume origin');
+  const operationId = requiredString(status.operationId, 'resume status operation');
+  const sourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
+  const controlSha = requiredSha(run.controlSha, 'local resume control SHA');
+  const ciRunId = requiredString(run.ciRunId, 'local resume CI run ID');
+  if ((run.origin === 'local' ? run.name !== operationId : typeof run.id !== 'number') || operationId !== expected.operationId
+      || status.channel !== expected.channel || (expected.sourceSha && sourceSha !== expected.sourceSha)
+      || (expected.controlSha && controlSha !== expected.controlSha)
+      || (expected.ciRunId && ciRunId !== expected.ciRunId)) {
+    throw new Error('[release] local resume origin does not match the admitted release operation');
+  }
+  if (!Array.isArray(status.surfaces)) throw new Error('[release] resume status surfaces must be an array');
+  const observed = Object.create(null);
+  const completed = Object.create(null);
+  const hostedRuns = Object.create(null);
+  for (const surface of status.surfaces) {
+    const id = requiredString(surface.id, 'resume node ID');
+    if (Object.hasOwn(observed, id)) throw new Error(`[release] duplicate node in local status: ${id}`);
+    const identity = asRecord(surface.identity ?? {}, 'resume node identity');
+    observed[id] = { result: surface.result, identity };
+    if (surface.result === 'success' || surface.result === 'accepted') {
+      completed[id] = identity;
+    } else if (surface.result === 'pending' && identity.hostedRun !== undefined) {
+      const hostedRun = asRecord(identity.hostedRun, 'resume hosted run');
+      if (!Number.isSafeInteger(hostedRun.id) || Number(hostedRun.id) < 1
+        || hostedRun.url !== `https://github.com/${expected.repository}/actions/runs/${hostedRun.id}`) {
+        throw new Error('[release] resume node has an invalid hosted run URL');
+      }
+      hostedRuns[id] = hostedRun;
+    }
+  }
+  return { sourceSha, controlSha, ciRunId, nodeIds: Object.keys(observed), completed, hostedRuns, observed };
+}
+
 export function resolveReleaseResume(input) {
+  if (input.operationOrigin === true) return resolveOperationResume(input);
   const inspected = inspectReleaseResumeOrigin(input);
   const legacyNightly = inspected.workflowPath === '.github/workflows/nightly-dev.yml';
   const devDelivery = input.expected.channel === 'dev';
@@ -546,6 +594,38 @@ export function resolveReleaseResume(input) {
     completed,
     ...(!legacyNightly || input.expected.workflowPath === '.github/workflows/release.yml' ? { resumeInputs } : {}),
   };
+}
+
+/**
+ * Read the runner checkpoint only from the admitted GitHub release origin.
+ * A missing graph artifact on a historical run leaves legacy resume in charge.
+ */
+export async function readHostedReleaseOperationStatus({ repository, channel, runId, rerun, capture = execFileSyncPortable }) {
+  if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !/^[1-9][0-9]*$/u.test(String(runId))) {
+    throw new Error('[release] invalid hosted operation origin');
+  }
+  const base = `repos/${repository}/actions/runs/${runId}`;
+  const api = (path, args = []) => JSON.parse(String(capture('gh', ['api', path, ...args], { encoding: 'utf8' })));
+  const artifacts = api(`${base}/artifacts?per_page=100`, ['--paginate', '--slurp']);
+  const statusArtifactName = `cli-release-operation-${channel}`;
+  if (!flattenArtifacts(artifacts).some((artifact) => artifact.name === statusArtifactName)) return null;
+
+  const originRun = api(base);
+  const { artifactId, artifactDigest, workflowSha } = inspectReleaseResumeOrigin({ originRun, artifacts, rerun, expected: {
+    repository, channel, statusArtifactName, workflowPath: '.github/workflows/release.yml',
+  } });
+  const dir = await mkdtemp(join(tmpdir(), 'happier-release-resume-'));
+  try {
+    const archivePath = join(dir, 'status.zip');
+    await downloadReleaseResumeArtifact({ repository, artifactId, digest: artifactDigest, archivePath, capture });
+    const status = JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'], { encoding: 'utf8' })));
+    if (status.run?.id !== originRun.id || status.run?.url !== originRun.html_url || status.run?.controlSha !== workflowSha) {
+      throw new Error('[release] operation checkpoint does not match the hosted origin');
+    }
+    return status;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch((error) => console.warn(`[release] resume cleanup: ${error.message}`));
+  }
 }
 
 /**

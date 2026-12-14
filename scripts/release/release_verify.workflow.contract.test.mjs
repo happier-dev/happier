@@ -5,13 +5,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import YAML from 'yaml';
+import { RELEASE_VALIDATION_PROFILES } from '../pipeline/release-validation/registry.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
 test('rolling-only promotion jobs prepare artifact verifier dependencies before touching releases', async () => {
   for (const [workflowFile, jobIds] of [
-    ['publish-cli-binaries.yml', ['promote_existing']],
     ['publish-hstack-binaries.yml', ['promote_existing']],
     ['publish-server-runtime.yml', ['promote_existing', 'promote_existing_fresh_runner_retry']],
     ['publish-ui-web.yml', ['promote_existing']],
@@ -46,8 +46,8 @@ test('release-verify resolves one public profile with explicit suite refinements
 
   assert.deepEqual(
     workflow.on.workflow_dispatch.inputs.validation_profile.options,
-    ['integrated', 'stable'],
-    'manual verification should expose only normal public release profiles',
+    RELEASE_VALIDATION_PROFILES.filter(({ normalRelease }) => normalRelease).map(({ id }) => id),
+    'dispatch accepts each admitted normal release profile, including hotfix',
   );
   assert.equal(workflow.on.workflow_call.inputs.validation_profile.default, '');
   assert.ok(workflow.jobs.resolve_validation_profile, 'one resolver must own automatic suite selection');

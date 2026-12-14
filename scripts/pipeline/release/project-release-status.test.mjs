@@ -292,3 +292,17 @@ test('dev status does not wait on a channel promotion that only production perfo
   assert.notEqual(withSkippedPromotion.terminal, 'partial');
   assert.equal(withSkippedPromotion.terminal, withoutPromotion.terminal);
 });
+
+test('a pending dev CLI npm run keeps its URL alongside completed legacy npm packages', () => {
+  const status = projectReleaseStatus('standard', {
+    RELEASE_RUN: '42', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/42',
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA: 'a'.repeat(40),
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success', RELEASE_VERIFY_RESULT: 'success',
+    REQUEST_NPM: 'true', NPM_PUBLISH_CLI: 'true', NPM_PUBLISH_STACK: 'true',
+    NPM_RESULT: 'success', NPM_NODE_RESULT: 'pending', NPM_NODE_URL: 'https://github.com/happier-dev/happier/actions/runs/45',
+  });
+  const npm = status.surfaces.find(({ id }) => id === 'npm');
+  assert.equal(npm.result, 'pending');
+  assert.match(npm.recoveryHint.action, /actions\/runs\/45/u);
+  assert.equal(status.terminal, 'complete');
+});

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
+import { resolvePackagePublicationTargets } from './resolve-bump-plan.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
 
 const SHA = /^[0-9a-f]{40}$/u;
@@ -81,6 +82,11 @@ export function resolveReleasePromotionIntent({ environment, confirm }) {
   throw new Error(`Confirmation mismatch or unsupported release environment: ${environment} / ${confirm}`);
 }
 
+/** @param {boolean} waiveCi @param {boolean} publishCli */
+export function assertCliCiWaiver(waiveCi, publishCli) {
+  if (waiveCi && publishCli) throw new Error('waive_ci cannot be used when CLI is selected. Supply successful exact-SHA CI evidence.');
+}
+
 /**
  * @param {{ authorizedPromotionSourceSha?: string; resumeRunId?: string; operationId?: string;
  * attemptId?: string; releaseNotesId?: string; confirm?: string;
@@ -137,6 +143,7 @@ export function validateReleaseDispatch(input) {
   for (const target of deployTargets) {
     if (!TARGETS.has(target)) throw new Error(`Unknown deploy_targets entry: '${target}'.`);
   }
+  assertCliCiWaiver(waiveCi, resolvePackagePublicationTargets(deployTargets).publishCli);
   const uiExpoAction = text(input.uiExpoAction) || 'none';
   const desktopMode = text(input.desktopMode) || 'none';
   if (!UI_EXPO_ACTIONS.has(uiExpoAction)) throw new Error(`Unknown ui_expo_action: '${uiExpoAction}'.`);

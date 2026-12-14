@@ -1,3 +1,4 @@
+import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -39,12 +40,11 @@ test('release workflow verifies immutable candidates before promoting preview or
     /publish_ui_web:[\s\S]*?publish_rolling:\s*false/,
     'UI artifacts must remain immutable candidates until verification succeeds',
   );
-  assert.match(
-    raw,
-    /publish_cli_binaries:[\s\S]*?publish_rolling:\s*false/,
-    'CLI artifacts must remain immutable candidates until verification succeeds',
-  );
-  for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
+  const cliValidation = RELEASE_NODES.find(({ id }) => id === 'cli:validate');
+  assert.equal(cliValidation.workflow, 'release-verify.yml');
+  assert.ok(RELEASE_NODES.find(({ id }) => id === 'cli:promote').deps.includes(cliValidation.id));
+  assert.ok(RELEASE_NODES.find(({ id }) => id === 'npm:publish').deps.includes(cliValidation.id));
+  for (const [product, publisher] of [['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
     const verifier = workflow.jobs.verify_candidates;
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
     assert.equal(verifier.with.candidate_source_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
@@ -54,7 +54,7 @@ test('release workflow verifies immutable candidates before promoting preview or
     assert.equal(promotion.with.retry_version, `\${{ needs.publish_${publisher}.outputs.version }}`);
   }
 
-  for (const job of ['promote_hstack_binaries', 'promote_cli_binaries', 'promote_server_runtime', 'promote_ui_web']) {
+  for (const job of ['promote_hstack_binaries', 'publish_cli_binaries', 'promote_server_runtime', 'promote_ui_web']) {
     assert.ok(workflow.jobs.release_verify.needs.includes(job));
   }
   for (const optionalJob of ['deploy_ui', 'deploy_website', 'deploy_docs', 'publish_docker', 'publish_npm']) {
@@ -202,11 +202,9 @@ test('release workflow derives validation, notes, and terminal status from the e
   for (const job of [
     'publish_server_runtime',
     'publish_ui_web',
-    'publish_cli_binaries',
     'publish_hstack_binaries',
     'promote_server_runtime',
     'promote_ui_web',
-    'promote_cli_binaries',
     'promote_hstack_binaries',
     'publish_npm',
   ]) {
@@ -224,9 +222,9 @@ test('release workflow derives validation, notes, and terminal status from the e
   );
   assert.match(releaseStatus, /if:\s*\$\{\{\s*always\(\)\s*&&\s*inputs\.dry_run != true\s*\}\}/);
   assert.doesNotMatch(raw, /supported_old_relay_compatibility/);
-  assert.match(releaseStatus, /REQUEST_CLI:\s*\$\{\{[\s\S]*?fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'[\s\S]*?\}\}/);
+  assert.match(releaseStatus, /REQUEST_CLI:\s*\$\{\{[\s\S]*?needs\.publish_cli_binaries\.outputs\.requested == 'true'[\s\S]*?\}\}/);
   assert.match(releaseStatus, /IMMUTABLE_VERIFICATION_RESULT:\s*\$\{\{\s*needs\.verify_release_candidates\.result\s*\}\}/);
-  assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.verify_candidates\.outputs\.cli_verified == 'true'\s*\}\}/);
+  assert.match(releaseStatus, /CLI_RESUME_VERIFIED:\s*\$\{\{\s*needs\.publish_cli_binaries\.outputs\.version != ''\s*\}\}/);
   assert.match(releaseStatus, /project-release-status\.mjs/);
   assert.match(releaseStatus, /GITHUB_STEP_SUMMARY/);
   assert.equal(YAML.parse(raw).on.workflow_call.inputs.combined_preview_production, undefined);
@@ -324,7 +322,6 @@ test('remote release uses one publication decision for publishers and their admi
 
   for (const [output, planOutput] of [
     ['publish_server_runtime_needed', 'publish_server_runtime'],
-    ['publish_cli_binaries_needed', 'publish_cli_binaries'],
     ['publish_ui_web_needed', 'publish_ui_web'],
     ['publish_docker_relay_needed', 'publish_docker_relay'],
     ['publish_docker_dev_box_needed', 'publish_docker_dev_box'],
@@ -336,7 +333,7 @@ test('remote release uses one publication decision for publishers and their admi
   assert.equal(planner.env.FORCE_DEPLOY, '${{ fromJSON(steps.request.outputs.request_json).force_deploy }}');
   assert.match(planner.run, /--force-deploy "\$\{FORCE_DEPLOY\}"/);
   assert.match(workflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
-  assert.match(workflow.jobs.publish_cli_binaries.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed == 'true'/);
+  assert.equal(workflow.jobs.publish_cli_binaries.with.request, '${{ needs.plan.outputs.value }}');
   assert.doesNotMatch(JSON.stringify(workflow.jobs.plan.steps.find((step) => /risk-selected publication admission/.test(step.name))), /deploy_targets/);
 });
 

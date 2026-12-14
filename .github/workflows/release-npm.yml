@@ -1,62 +1,12 @@
 name: RELEASE — npm publish (cli/stack/server)
 
 on:
-  workflow_dispatch:
-    inputs:
-      channel:
-        description: "Target — Release channel"
-        required: true
-        type: choice
-        options:
-          - production
-          - preview
-          - dev
-      source_ref:
-        description: "Promotion — Source ref to release from (auto: dev→dev, preview→preview, production→main)"
-        required: true
-        default: auto
-        type: string
-      authorized_sha:
-        description: "Caller-bound exact source SHA; optional for direct manual release"
-        required: false
-        default: ""
-        type: string
-      run_tests:
-        description: "Checks — Run publish checks/tests before publishing"
-        required: true
-        default: true
-        type: boolean
-      publish_cli:
-        description: "Publish (CLI) — Publish CLI to npm"
-        required: true
-        default: true
-        type: boolean
-      npm_tag:
-        description: "Publish (CLI) — npm dist-tag (production: latest, preview: next, dev: dev)"
-        required: true
-        default: latest
-        type: choice
-        options:
-          - latest
-          - next
-          - dev
-      publish_stack:
-        description: "Compatibility (Stack) — Publish hstack dev-helper package to npm (not release signoff)"
-        required: true
-        default: false
-        type: boolean
-      publish_server:
-        description: "Publish (Server) — Publish server runner (@happier-dev/relay-server) to npm"
-        required: true
-        default: false
-        type: boolean
-      release_message:
-        description: "Release message — Optional note to include at the top of GitHub rolling release notes"
-        required: false
-        default: ""
-        type: string
   workflow_call:
     inputs:
+      launcher_run:
+        description: "Exact release node run containing the shared Windows launcher"
+        type: string
+        default: ""
       source_contracts_result:
         required: false
         default: ""
@@ -181,7 +131,7 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   build_windows_service_launcher:
-    if: ${{ (inputs.publish_cli || inputs.publish_stack) && !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ inputs.launcher_run == '' && (inputs.publish_cli || inputs.publish_stack) && !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     name: Build Windows service launcher for npm packages
     needs:
       - release_actor_guard
@@ -228,13 +178,14 @@ jobs:
           retention-days: 2
 
   release:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && !inputs.publish_cli && !inputs.publish_stack)) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run != '' || (!inputs.publish_cli && !inputs.publish_stack)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
       - release_actor_guard
       - build_windows_service_launcher
       - trusted_ref_guard
     permissions:
       contents: read
+      actions: read
     # The opt-in CLI tests still install the Ubuntu 22.04 Sapling package.
     runs-on: ${{ inputs.publish_cli && inputs.run_tests && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     timeout-minutes: 120
@@ -335,7 +286,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify launcher source matches npm source
-        if: inputs.publish_cli || inputs.publish_stack
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run == ''
         env:
           LAUNCHER_SOURCE_SHA: ${{ needs.build_windows_service_launcher.outputs.source_sha }}
         run: |
@@ -343,11 +294,26 @@ jobs:
           test -n "$LAUNCHER_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
       - name: Download validated Windows service launcher
-        if: inputs.publish_cli || inputs.publish_stack
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: windows-service-launcher-npm
           path: packages/cli-common/native/windows/bin/windows-x64
+      - name: Download the shared launcher by release node run ID
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-node-results
+          run-id: ${{ inputs.launcher_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/release-launcher
+      - name: Stage shared launcher from the exact npm source
+        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run != ''
+        run: |
+          set -euo pipefail
+          leaf="$RUNNER_TEMP/release-launcher/release-node-shared-windows-launcher"
+          test "$(node -p 'require(process.argv[1]).sourceSha' "$leaf/node-result.json")" = "$(git rev-parse HEAD)"
+          install -D "$leaf/happier-service-launcher.exe" packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -520,6 +486,27 @@ jobs:
           node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
             --source-ref "$source_ref" \
             --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
+      - name: Verify immutable npm candidate versions
+        if: inputs.authorized_sha != ''
+        working-directory: trusted-control
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          NPM_TAG: ${{ inputs.npm_tag }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          CLI_VERSION: ${{ steps.meta.outputs.cli_version }}
+          STACK_VERSION: ${{ steps.meta.outputs.stack_version }}
+          SERVER_VERSION: ${{ steps.meta.outputs.server_version }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { admitNpmRelease } from './scripts/pipeline/release/admit-release.mjs';
+          const env = process.env;
+          await admitNpmRelease({
+            repository: env.GITHUB_REPOSITORY, environment: env.RELEASE_CHANNEL,
+            tag: env.NPM_TAG, sourceSha: env.AUTHORIZED_SHA,
+            versions: { cli: env.CLI_VERSION, stack: env.STACK_VERSION, server: env.SERVER_VERSION },
+          });
+          NODE
       - name: npm pack (pipeline)
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server
         env:
@@ -649,11 +636,14 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
+          EXPECTED_VERSION: ${{ needs.release.outputs.cli_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
             --channel "${RELEASE_CHANNEL}" \
-            --tarball-dir "dist/release-assets/cli"
+            --tarball-dir "dist/release-assets/cli" \
+            --expected-version "$EXPECTED_VERSION" \
+            --expected-package-manifest "apps/cli/package.json"
 
   publish-stack:
     name: npm publish (stack)
@@ -690,11 +680,14 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
+          EXPECTED_VERSION: ${{ needs.release.outputs.stack_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
             --channel "${RELEASE_CHANNEL}" \
-            --tarball-dir "dist/release-assets/stack"
+            --tarball-dir "dist/release-assets/stack" \
+            --expected-version "$EXPECTED_VERSION" \
+            --expected-package-manifest "apps/stack/package.json"
 
   publish-server-runner:
     name: npm publish (server runner)
@@ -731,8 +724,11 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
+          EXPECTED_VERSION: ${{ needs.release.outputs.server_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
             --channel "${RELEASE_CHANNEL}" \
-            --tarball-dir "dist/release-assets/server"
+            --tarball-dir "dist/release-assets/server" \
+            --expected-version "$EXPECTED_VERSION" \
+            --expected-package-manifest "packages/relay-server/package.json"

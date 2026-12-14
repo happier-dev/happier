@@ -151,7 +151,6 @@ test('npm publication does not own CLI GitHub immutable or rolling releases', ()
 
 test('signed rolling publishers serialize one repository/product/channel writer across workflow refs', () => {
   const publishers = [
-    ['publish-cli-binaries.yml', 'publish-cli-binaries'],
     ['publish-hstack-binaries.yml', 'publish-hstack-binaries'],
     ['publish-server-runtime.yml', 'publish-server-runtime'],
     ['publish-ui-web.yml', 'publish-ui-web'],
@@ -255,7 +254,6 @@ test('server runtime publisher exposes a hosted same-version rolling recovery pa
 });
 
 for (const [workflowName, leafScript] of [
-  ['publish-cli-binaries.yml', 'publish-cli-binaries.mjs'],
   ['publish-hstack-binaries.yml', 'publish-hstack-binaries.mjs'],
   ['publish-ui-web.yml', 'publish-ui-web.mjs'],
 ]) {
@@ -296,7 +294,7 @@ for (const [workflowName, leafScript] of [
 
 test('rolling promotion admits and promotes each product on one runner', () => {
   const admitted = { trusted_ref_guard: { result: 'success' } };
-  for (const name of ['cli-binaries', 'hstack-binaries', 'server-runtime', 'ui-web']) {
+  for (const name of ['hstack-binaries', 'server-runtime', 'ui-web']) {
     const { jobs } = workflow(`publish-${name}.yml`);
     const runs = (inputs, needs = admitted) => Object.entries(jobs)
       .filter(([id, job]) => id !== 'trusted_ref_guard' && evaluate(job.if, { preparation_only: false, prepared_version: '', ...inputs }, { prepare: { result: 'skipped' }, promote_existing: { result: 'skipped', outputs: {} }, ...needs }))
@@ -328,7 +326,6 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
   for (const jobName of [
     'promote_server_runtime',
     'promote_hstack_binaries',
-    'promote_cli_binaries',
     'promote_ui_web',
   ]) {
     assert.equal(
@@ -339,7 +336,6 @@ test('rolling recovery remains bound to the caller-authorized source SHA across 
   }
 
   for (const workflowName of [
-    'publish-cli-binaries.yml',
     'publish-hstack-binaries.yml',
     'publish-server-runtime.yml',
     'publish-ui-web.yml',

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 
 import {
   inspectReleaseResumeOrigin,
+  readHostedReleaseOperationStatus,
   resolveReleaseResume,
 } from './resolve-release-resume.mjs';
 import { projectReleaseStatus } from './project-release-status.mjs';
@@ -1005,4 +1006,49 @@ test('legacy published partial candidate recovers only a unique public release t
   assert.throws(() => resolveReleaseResume({ ...input, status: status({ surfaces: [
     { ...candidate, identity: { ...candidate.identity, sourceSha: 'c'.repeat(40) } },
   ] }) }), /source SHA/);
+});
+
+test('F4 local operation resumes an in-progress hosted node by exact run without rebuilding a published CLI candidate', () => {
+  const operationId = 'rel_local_fixture';
+  const published = { id: 'cli:publish', result: 'success', state: 'published', identity: { version: '0.2.21-dev.4' } };
+  const pending = { id: 'npm:publish', result: 'pending', state: 'partial',
+    identity: { hostedRun: { id: RUN_ID, url: `https://github.com/${REPOSITORY}/actions/runs/${RUN_ID}` } } };
+  const status = {
+    schemaVersion: 1, kind: 'happier.release-status.v1', channel: 'dev', sourceSha: SOURCE_SHA, operationId,
+    run: { origin: 'local', name: operationId, controlSha: SOURCE_SHA, ciRunId: '23' },
+    surfaces: [published, pending],
+  };
+  const { completed, hostedRuns } = resolveReleaseResume({
+    operationOrigin: true, status, expected: { operationId, sourceSha: SOURCE_SHA, channel: 'dev', repository: REPOSITORY },
+  });
+  assert.equal(completed['cli:publish'].version, published.identity.version);
+  assert.deepEqual(hostedRuns['npm:publish'], pending.identity.hostedRun);
+  assert.throws(() => resolveReleaseResume({ operationOrigin: true, status,
+    expected: { operationId, channel: 'dev', repository: 'another/repository' } }), /run URL/u);
+});
+
+test('a failed-job rerun reads the current run checkpoint while it is in progress', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rerun-checkpoint-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = originRun({ path: '.github/workflows/release.yml', status: 'in_progress', run_attempt: 2 });
+  const checkpoint = {
+    ...status(), run: { id: run.id, url: run.html_url, controlSha: run.head_sha, ciRunId: '23' },
+  };
+  fs.writeFileSync(path.join(root, 'release-status.json'), JSON.stringify(checkpoint));
+  const zipped = spawnSync('zip', ['-q', '-', 'release-status.json'], { cwd: root });
+  assert.equal(zipped.status, 0, zipped.stderr.toString());
+  const artifact = statusArtifact({
+    name: 'cli-release-operation-production',
+    digest: `sha256:${createHash('sha256').update(zipped.stdout).digest('hex')}`,
+  });
+  const capture = (command, args, options) => {
+    if (command === 'unzip') return spawnSync(command, args, options).stdout;
+    if (args[1].endsWith('/zip')) return fs.writeFileSync(options.stdio[1], zipped.stdout);
+    return JSON.stringify(args[1].includes('/artifacts?') ? { artifacts: [artifact] } : run);
+  };
+  const origin = { repository: REPOSITORY, channel: 'production', runId: RUN_ID, capture };
+  await assert.rejects(readHostedReleaseOperationStatus(origin), /origin run must be completed/);
+  await assert.rejects(readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID, attempt: 3 } }), /origin run must be completed/);
+  await assert.rejects(readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID + 1, attempt: 2 } }), /origin run must be completed/);
+  assert.deepEqual(await readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID, attempt: 2 } }), checkpoint);
 });

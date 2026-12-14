@@ -105,7 +105,7 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
   assert.match(
     releaseWorkflow.jobs.publish_docker.if,
-    /\(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_cli_binaries_needed != 'true' \|\| needs\.verify_candidates\.outputs\.cli_verified == 'true'\) && \(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
+    /needs\.publish_cli_binaries\.result == 'success' && \(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
   );
   assert.match(release, /build_relay:/);
   assert.match(release, /build_dev_box:/);
@@ -155,7 +155,7 @@ test('shared dev Docker waits for verified artifacts and never moves latest', as
   const docker = release.jobs.publish_docker;
   assert.equal(docker.uses, './.github/workflows/publish-docker.yml');
   for (const dependency of ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']) assert.ok(docker.needs.includes(dependency));
-  assert.match(docker.if, /cli_verified == 'true'/);
+  assert.match(docker.if, /needs\.publish_cli_binaries\.result == 'success'/);
   assert.match(docker.if, /server_verified == 'true'/);
   assert.match(docker.with.authorized_sha, /source_sha/);
   assert.equal(docker.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');

@@ -10,7 +10,7 @@ const RESULT_VALUES = new Set(['success', 'accepted', 'pending', 'failed', 'skip
 const TOP_LEVEL_KEYS = new Set(['operationId', 'run', 'channel', 'sourceSha', 'requestedSurfaces', 'surfaces']);
 const REQUESTED_SURFACE_KEYS = new Set(['id', 'requested', 'required', 'evidence']);
 const OBSERVED_SURFACE_KEYS = new Set(['id', 'result', 'identity', 'recoveryHint']);
-const RUN_KEYS = new Set(['id', 'url', 'name']);
+const RUN_KEYS = new Set(['id', 'url', 'name', 'controlSha', 'ciRunId']);
 const SURFACE_EVIDENCE_VALUES = new Set(['verified', 'accepted']);
 const OPERATION_ID_PATTERN = /^rel_[A-Za-z0-9_-]{8,80}$/u;
 
@@ -66,9 +66,26 @@ function normalizeOperationId(value) {
   return operationId;
 }
 
+/** @param {Record<string, unknown>} value */
+function normalizeExecution(value) {
+  const controlSha = requireTrimmedString(value.controlSha, 'run.controlSha');
+  const ciRunId = requireTrimmedString(value.ciRunId, 'run.ciRunId');
+  if (!/^[0-9a-f]{40}$/u.test(controlSha) || !/^[1-9][0-9]*$/u.test(ciRunId)) {
+    throw new Error('[release] run execution requires an exact control SHA and CI run ID');
+  }
+  return { controlSha, ciRunId };
+}
+
 /** @param {unknown} value @param {string | undefined} operationId */
 function normalizeRun(value, operationId) {
-  if (!isRecord(value)) throw new Error('[release] run must be a GitHub Actions run object');
+  if (!isRecord(value)) throw new Error('[release] run must be an origin object');
+  if (value.origin === 'local') {
+    rejectUnknownKeys(value, new Set(['origin', 'name', 'controlSha', 'ciRunId']), 'run');
+    if (!operationId || value.name !== operationId) {
+      throw new Error('[release] local run must identify its operation');
+    }
+    return { origin: 'local', name: operationId, ...normalizeExecution(value) };
+  }
   rejectUnknownKeys(value, RUN_KEYS, 'run');
   if (!Number.isSafeInteger(value.id) || value.id < 1) {
     throw new Error('[release] run.id must be a positive safe integer');
@@ -94,7 +111,9 @@ function normalizeRun(value, operationId) {
   if (operationId && !name.includes(operationId)) {
     throw new Error('[release] run.name must contain operationId when an operation is supplied');
   }
-  return { id: value.id, url, name };
+  if (value.controlSha === undefined && value.ciRunId === undefined) return { id: value.id, url, name };
+  if (!operationId) throw new Error('[release] hosted run execution must identify its operation');
+  return { id: value.id, url, name, ...normalizeExecution(value) };
 }
 
 /**

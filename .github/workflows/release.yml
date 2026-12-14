@@ -1,5 +1,5 @@
 name: RELEASE — Publish
-run-name: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || ((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'RELEASE — Publish (dev)' || 'RELEASE — Publish (manual)') }}
+run-name: ${{ inputs.nodes != '' && format('RELEASE node ({0}, {1})', inputs.hmaint_operation_id, inputs.placement) || inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || ((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'RELEASE — Publish (dev)' || 'RELEASE — Publish (manual)') }}
 
 on:
   schedule:
@@ -7,6 +7,14 @@ on:
     - cron: "43 0 * * *"
   workflow_dispatch:
     inputs:
+      nodes:
+        description: "Runner node IDs and exact artifact bindings for this placement group"
+        type: string
+        default: ""
+      placement:
+        description: "Runner placement class"
+        type: string
+        default: ""
       channel:
         description: "Dev requests use dev; standard requests remain hmaint-only"
         required: false
@@ -153,12 +161,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-unified-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'dev' || inputs.environment }}
+  group: ${{ inputs.nodes != '' && format('release-node-{0}-{1}', inputs.hmaint_operation_id, inputs.placement) || format('release-unified-{0}', (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'dev' || inputs.environment) }}
   cancel-in-progress: false
 
 jobs:
   release_preflight:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.channel != 'dev' }}
+    if: ${{ inputs.nodes == '' && github.event_name == 'workflow_dispatch' && inputs.channel != 'dev' }}
     name: Admit release inputs, exact source and actor
     runs-on: ubuntu-24.04
     # Native admission installs each exact source snapshot independently. Use the
@@ -348,22 +356,6 @@ jobs:
       publish_release: false
       release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
-  prepare_cli_production:
-    name: Prepare unsigned cli for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_cli_binaries_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_cli_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_cli_binaries_needed == 'true')) }}
-    needs: [release_preflight, plan_production, prepare_release_candidate, plan_dev]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-cli-binaries.yml
-    secrets: inherit
-    with:
-      preparation_only: true
-      channel: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && 'dev' || 'stable' }}
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      allow_stable: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) }}
-      publish_rolling: false
-
   prepare_stack_production:
     name: Prepare unsigned stack for production
     if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_stack == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_stack_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true')) }}
@@ -442,7 +434,7 @@ jobs:
       fail-fast: false
       matrix:
         channel: ${{ fromJSON(needs.release_preflight.outputs.channels || '["dev"]') }}
-    needs: [source_validation, release_preflight, plan_production, prepare_desktop_production, prepare_cli_production, prepare_stack_production, prepare_server_production, prepare_ui_web_production, prepare_release_candidate, plan_dev, prepare_ui_mobile]
+    needs: [source_validation, release_preflight, plan_production, prepare_desktop_production, prepare_stack_production, prepare_server_production, prepare_ui_web_production, prepare_release_candidate, plan_dev, prepare_ui_mobile]
     permissions:
       actions: write
       contents: write
@@ -454,8 +446,7 @@ jobs:
     secrets: inherit
     with:
       shared_plan_json: ${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}
-      shared_preparation_success: ${{ (matrix.channel == 'dev' && needs.plan_dev.result == 'success') || (matrix.channel != 'dev' && needs[format('plan_{0}', matrix.channel)].result == 'success' && (needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success' || needs[format('prepare_desktop_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_cli_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_cli_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') && (needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') && (needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') && (needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') ) }}
-      shared_prepared_cli_version: ${{ needs[format('prepare_cli_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
+      shared_preparation_success: ${{ (matrix.channel == 'dev' && needs.plan_dev.result == 'success') || (matrix.channel != 'dev' && needs[format('plan_{0}', matrix.channel)].result == 'success' && (needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success' || needs[format('prepare_desktop_{0}', matrix.channel)].result == 'skipped') && (needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') && (needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') && (needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'success' || needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].result == 'skipped') ) }}
       shared_prepared_stack_version: ${{ needs[format('prepare_stack_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_server_version: ${{ needs[format('prepare_server_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
       shared_prepared_ui_web_version: ${{ needs[format('prepare_ui_web_{0}', matrix.channel == 'dev' && 'production' || matrix.channel)].outputs.version }}
@@ -469,6 +460,8 @@ jobs:
       waive_validation_suites: ${{ inputs.waive_validation_suites }}
       authorized_promotion_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
       hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
+      ci_run_id: ${{ needs.prepare_release_candidate.outputs.ci_run_id || inputs.ci_run_id }}
+      resume_run_id: ${{ inputs.resume_run_id }}
       hmaint_attempt_id: ${{ inputs.hmaint_attempt_id }}
       release_notes_id: ${{ inputs.release_notes_id }}
       confirm: ${{ inputs.confirm }}
@@ -487,7 +480,7 @@ jobs:
     if: ${{ always() && needs.source_validation.result == 'success' && (needs.release_preflight.result == 'success' || needs.plan_dev.result == 'success') }}
   prepare_release_candidate:
     name: Admit dev release and bind its exact candidate
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) }}
+    if: ${{ inputs.nodes == '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -614,10 +607,10 @@ jobs:
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
         with:
           script: |
-            const { data } = await github.rest.actions.listWorkflowRuns({
-              ...context.repo, workflow_id: 'release.yml', status: 'in_progress', event: 'workflow_dispatch', per_page: 1,
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...context.repo, workflow_id: 'release.yml', status: 'in_progress', event: 'workflow_dispatch', per_page: 100,
             });
-            const admitted = data.total_count === 0;
+            const admitted = !runs.some(run => run.display_title.startsWith('RELEASE — Publish'));
             core.setOutput('admitted', String(admitted));
             if (!admitted) core.notice('Nightly skipped: a release is in progress. The next nightly can retry.');
       - name: Determine whether scheduled publication is needed
@@ -760,7 +753,7 @@ jobs:
 
   scheduled_idle_status:
     name: Project terminal nightly release status
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.prepare_release_candidate.outputs.decision != 'publish' }}
+    if: ${{ always() && inputs.nodes == '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.prepare_release_candidate.outputs.decision != 'publish' }}
     needs: [prepare_release_candidate, nightly_waiting_for_ci, nightly_noop]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -803,3 +796,332 @@ jobs:
           path: ${{ runner.temp }}/release-status.json
           if-no-files-found: error
           overwrite: true
+
+  admit_release_node:
+    name: Admit exact release node request
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nodes != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      control_sha: ${{ steps.admit.outputs.control_sha }}
+      promotion_source_ref: ${{ steps.admit.outputs.promotion_source_ref }}
+      version: ${{ steps.admit.outputs.version }}
+      tag: ${{ steps.admit.outputs.tag }}
+      launcher_run: ${{ steps.admit.outputs.launcher_run }}
+    steps:
+      - name: Bind dispatch to trusted workflow control
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/release.yml@refs/heads/dev"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/release.yml@refs/heads/preview"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/release.yml@refs/heads/main") ;;
+            *) exit 1 ;;
+          esac
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Authorize node dispatch actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Admit exact source, CI and node identities
+        id: admit
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const i = JSON.parse(process.env.INPUTS);
+            const { ids, ...context } = JSON.parse(i.nodes);
+            writeFileSync(`${process.env.RUNNER_TEMP}/node-request.json`, JSON.stringify({
+              repository: process.env.GITHUB_REPOSITORY, operationId: i.hmaint_operation_id,
+              environment: i.channel, profile: i.validation_profile, ciRunId: i.ci_run_id,
+              sourceSha: i.authorized_promotion_source_sha, controlSha: i.workflow_control_sha,
+              placement: i.placement, nodes: ids, context,
+            }));'
+          node scripts/pipeline/run.mjs release-node --admit-request "$RUNNER_TEMP/node-request.json" --out "$RUNNER_TEMP/admitted-node.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}/admitted-node.json
+          if-no-files-found: error
+
+  release_node_linux_untrusted:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'linux-untrusted' }}
+    needs: [admit_release_node]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_darwin:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'darwin' }}
+    needs: [admit_release_node]
+    runs-on: macos-15
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+    environment: release-shared
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/enable-corepack-yarn
+      - name: Setup Apple code signing identity
+        id: apple_id
+        uses: ./.github/actions/setup-apple-codesigning
+        with:
+          certificate: ${{ secrets.APPLE_CERTIFICATE }}
+          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - run: if [ "$(uname -m)" = arm64 ]; then softwareupdate --install-rosetta --agree-to-license; fi
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+      - name: Clean Apple signing material
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
+          CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          rm -f "$CERTIFICATE_PATH"
+
+  release_node_linux_release_shared:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'linux-release-shared' }}
+    needs: [admit_release_node]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    environment: release-shared
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/bootstrap-minisign
+      - name: Create scoped release token
+        id: app_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-actions: read
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_windows:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'windows' }}
+    needs: [admit_release_node]
+    runs-on: windows-2022
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: cmd
+        run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts/pipeline/run.mjs release-node --request "%RUNNER_TEMP%\admitted-node.json" --out "%RUNNER_TEMP%\release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_linux_arm64:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'linux-arm64' }}
+    needs: [admit_release_node]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/enable-corepack-yarn
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_issues:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'issues' }}
+    needs: [admit_release_node]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - name: Run admitted placement nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_npm:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'npm-oidc' }}
+    needs: [admit_release_node]
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/release-npm.yml
+    secrets: inherit
+    with:
+      channel: ${{ inputs.channel }}
+      source_ref: ${{ inputs.authorized_promotion_source_sha }}
+      authorized_sha: ${{ inputs.authorized_promotion_source_sha }}
+      promotion_source_ref: ${{ needs.admit_release_node.outputs.promotion_source_ref }}
+      cli_version: ${{ needs.admit_release_node.outputs.version }}
+      launcher_run: ${{ needs.admit_release_node.outputs.launcher_run }}
+      npm_tag: ${{ needs.admit_release_node.outputs.tag }}
+      publish_cli: true
+      run_tests: false
+      source_contracts_result: success

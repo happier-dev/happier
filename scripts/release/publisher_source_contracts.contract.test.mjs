@@ -23,7 +23,7 @@ test('nightlies consume stable production proof through the shared exact-source 
   assert.equal(selection.env.RISK_PLATFORM_SERVICES, '${{ inputs.nightly != true && steps.source.outputs.risk_platform_services }}');
   assert.equal(selection.env.RISK_TRUST_ROOTS, '${{ steps.source.outputs.risk_trust_roots }}');
   for (const job of Object.values(nightly.jobs)) {
-    if (job.with?.source_contracts_result) assert.equal(job.with.source_contracts_result, '${{ needs.source_validation.outputs.source_contracts_production }}');
+    if (job.with?.source_contracts_result && job !== nightly.jobs.release_node_npm) assert.equal(job.with.source_contracts_result, '${{ needs.source_validation.outputs.source_contracts_production }}');
   }
 });
 
@@ -131,8 +131,9 @@ test('publisher proof is available only to reusable calls and is projected by ch
   }
   for (const name of readdirSync(workflows).filter((name) => /^publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)\.yml$/.test(name))) {
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
-    assert.equal(workflow.on.workflow_dispatch.inputs.source_contracts_result, undefined);
-    assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.default, '');
+    assert.equal(workflow.on.workflow_dispatch?.inputs.source_contracts_result, undefined);
+    if (name === 'publish-cli-binaries.yml') assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.required, true);
+    else assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.default, '');
   }
 });
 
@@ -192,12 +193,22 @@ test('publisher trust-root admission follows the exact admitted source through r
   for (const job of Object.values(channel.jobs)) {
     if (!publisher.test((job.uses ?? '').split('/').at(-1))) continue;
     assert.equal(job.with.trust_roots_result, '${{ inputs.shared_trust_roots_result }}');
-    assert.equal(job.with.authorized_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
+    if (job === channel.jobs.publish_cli_binaries) {
+      assert.equal(job.with.request, '${{ needs.plan.outputs.value }}');
+    } else {
+      assert.equal(job.with.authorized_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
+    }
   }
   for (const name of readdirSync(workflows).filter(name => publisher.test(name))) {
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
-    assert.equal(workflow.on.workflow_dispatch.inputs.trust_roots_result, undefined);
-    assert.equal(workflow.on.workflow_call.inputs.trust_roots_result.default, '');
-    assert.equal(workflow.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
+    assert.equal(workflow.on.workflow_dispatch?.inputs.trust_roots_result, undefined);
+    if (name === 'publish-cli-binaries.yml') {
+      const invokeRunner = workflow.jobs.coordinator.steps.find(({ id }) => id === 'run');
+      assert.equal(invokeRunner.env.TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
+      assert.match(invokeRunner.run, /sourceSha: p.source_sha/u);
+    } else {
+      assert.equal(workflow.on.workflow_call.inputs.trust_roots_result.default, '');
+      assert.equal(workflow.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
+    }
   }
 });

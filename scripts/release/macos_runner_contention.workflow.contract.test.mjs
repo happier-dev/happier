@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
 const root=new URL('../../',import.meta.url).pathname;
-for(const name of ['publish-cli-binaries.yml','publish-hstack-binaries.yml','publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
+for(const name of ['publish-hstack-binaries.yml','publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
 const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
 assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
 assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));
@@ -40,15 +40,21 @@ test('scheduled admission ignores itself, yields to standard dispatch, and propa
   const step=job.steps.find(s=>s.id==='release');
   assert.match(step.if,/github\.event_name == 'schedule'/);
   const execute=new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',step.with.script);
-  for(const count of [0,1]) {
+  for (const [runs, admitted] of [
+    [[], true],
+    [[{ id: 987, display_title: 'RELEASE — Publish (manual)' }], false],
+    [[{ id: 987, display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], true],
+  ]) {
     const outputs={};
-    await execute({rest:{actions:{listWorkflowRuns:async request=>{
+    const listWorkflowRuns = async request => {
       assert.equal(request.workflow_id,'release.yml');assert.equal(request.status,'in_progress');assert.equal(request.event,'workflow_dispatch');
-      return {data:{total_count:count, workflow_runs:count ? [{id:987,event:'workflow_dispatch'}] : []}};
-    }}}},{repo:{owner:'owner',repo:'repo'}},{setOutput:(key,value)=>outputs[key]=value,notice:()=>{}});
-    assert.equal(outputs.admitted,String(count===0));
+      return { data: { total_count: runs.length, workflow_runs: runs } };
+    };
+    await execute({ rest: { actions: { listWorkflowRuns } }, paginate: async (method, request) => (await method(request)).data.workflow_runs },
+      {repo:{owner:'owner',repo:'repo'}},{setOutput:(key,value)=>outputs[key]=value,notice:()=>{}});
+    assert.equal(outputs.admitted, String(admitted));
   }
-  await assert.rejects(execute({rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}},{repo:{}},{}),/unavailable/);
+  await assert.rejects(execute({rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}, paginate: (method) => method()},{repo:{}},{}),/unavailable/);
 });
 
 

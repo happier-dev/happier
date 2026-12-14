@@ -141,12 +141,13 @@ test('release workflow fans a versioned Stack target through immutable publicati
   assert.match(String(promoter?.if ?? ''), /needs\.verify_candidates\.outputs\.stack_verified == 'true'/);
   assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
 
-  assert.match(String(npm?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_npm_needed == 'true'/);
+  assert.match(String(npm?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.npm_publish_stack_needed == 'true'/);
   assert.match(String(npm?.with?.publish_stack ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.npm_publish_stack_needed == 'true'/);
   assert.ok(npm?.needs?.includes('publish_cli_binaries'));
   assert.ok(npm?.needs?.includes('publish_hstack_binaries'));
   assert.ok(npm?.needs?.includes('publish_server_runtime'));
-  assert.equal(npm?.with?.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
+  assert.equal(npm?.with?.publish_cli, false);
+  assert.equal(npm?.with?.launcher_run, '${{ needs.publish_cli_binaries.outputs.launcher_run }}');
   assert.equal(npm?.with?.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
   assert.equal(npm?.with?.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
 
@@ -226,7 +227,7 @@ test('release workflows do not embed invalid JS escaping in node -p/-e snippets'
 test('release-npm resolves source ref from channel and checks out resolved source', async () => {
   const raw = await loadWorkflow('release-npm.yml');
 
-  assert.match(raw, /workflow_dispatch:[\s\S]*?inputs:[\s\S]*?source_ref:/);
+  assert.equal(parse(raw).on.workflow_dispatch, undefined);
   assert.match(raw, /workflow_call:[\s\S]*?inputs:[\s\S]*?source_ref:/);
 
   assert.match(raw, /if \[ "\$src" = "auto" \]; then[\s\S]*?if \[ "\$channel" = "preview" \]; then[\s\S]*?src="preview"[\s\S]*?src="main"/);
@@ -442,7 +443,7 @@ test('release workflow lets promote-ui derive exact-candidate Expo notes from th
 test('local release planning resolves remote identities without changing local refs', async () => {
   const run = await loadFile('scripts/pipeline/run.mjs');
 
-  assert.match(run, /resolveRemoteReleasePlanningRefs\(\{/);
+  assert.match(run, /const cliGraph = planGraph\(/);
   assert.doesNotMatch(run, /'--prune'/);
   assert.doesNotMatch(run, /refs\/tags\/[^'"]+:[^'"]+/);
 });

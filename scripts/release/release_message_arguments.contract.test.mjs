@@ -6,7 +6,6 @@ import { parseArgs } from 'node:util';
 import test from 'node:test';
 import YAML from 'yaml';
 
-import { buildLocalCandidateCommands } from '../pipeline/release/execute-local-candidates.mjs';
 
 const messages = ['', '- First bullet\n- Second bullet', '--option-looking=notes', 'notes "quoted"; $(echo inert)'];
 
@@ -63,22 +62,6 @@ test('no workflow interpolates free-text release notes into a run: script', () =
     }
   }
   assert.deepEqual(offenders, []);
-});
-
-test('local immutable and rolling commands preserve dash-leading release notes at every publisher', () => {
-  for (const message of messages) {
-    const commands = buildLocalCandidateCommands({
-      channel: 'preview',
-      sourceSha: 'a'.repeat(40),
-      repository: 'happier-dev/happier',
-      candidates: { cli: '1.2.3-preview.1', stack: '1.2.3-preview.1', server: '1.2.3-preview.1', 'ui-web': '1.2.3-preview.1' },
-      phase: 'all',
-      releaseMessage: message,
-    });
-    for (const command of commands.filter((entry) => !entry.stage.startsWith('verify:'))) {
-      assert.equal(readMessage(command.args)['release-message'], message, command.stage);
-    }
-  }
 });
 
 for (const product of ['cli-binaries', 'hstack-binaries', 'runner-binaries', 'server-runtime', 'ui-web']) {

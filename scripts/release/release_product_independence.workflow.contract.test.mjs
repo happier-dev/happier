@@ -10,7 +10,7 @@ const evaluate = (expression, needs, environment = 'production') => evaluateCond
 
 
 test('one shared verification preserves each product promotion despite sibling failures', () => {
-  for (const [product, publisher] of [['server', 'server_runtime'], ['ui_web', 'ui_web'], ['cli', 'cli_binaries'], ['stack', 'hstack_binaries']]) {
+  for (const [product, publisher] of [['server', 'server_runtime'], ['ui_web', 'ui_web'], ['stack', 'hstack_binaries']]) {
     const verifier = workflow.jobs.verify_candidates;
     assert.ok(verifier, `${product} is included in shared verification`);
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
@@ -88,7 +88,7 @@ test('dev publishes each verified sibling with dev references and no standard si
   assert.equal(plan.deploy_ui_desktop_mode, 'none');
   needs.plan.outputs.value = JSON.stringify(plan);
   const inputs = { dry_run: false, environment: 'dev', shared_desktop_prepared: false, shared_dev_mobile_prepared: false };
-  for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
+  for (const [product, publisher] of [['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
     needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-dev.4' } };
     needs.verify_candidates.outputs[`${product}_verified`] = 'true';
     const promotion = workflow.jobs[`promote_${publisher}`];

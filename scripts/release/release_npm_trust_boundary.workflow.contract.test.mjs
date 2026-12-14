@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -31,7 +31,7 @@ test('npm candidate packing is permission-minimized and secret-free', async () =
   const candidate = workflow.jobs?.release;
   assert.ok(candidate);
   assert.equal(workflow.permissions?.contents, 'read');
-  assert.deepEqual(candidate.permissions, { contents: 'read' });
+  assert.deepEqual(candidate.permissions, { contents: 'read', actions: 'read' });
   assert.equal(candidate.environment, undefined);
   assert.doesNotMatch(
     JSON.stringify(candidate),
@@ -53,8 +53,9 @@ test('npm candidate packing is permission-minimized and secret-free', async () =
 
 test('npm release accepts the dev channel with the dev dist-tag', async () => {
   const workflow = await loadWorkflow();
-  assert.deepEqual(workflow.on?.workflow_dispatch?.inputs?.channel?.options, ['production', 'preview', 'dev']);
-  assert.deepEqual(workflow.on?.workflow_dispatch?.inputs?.npm_tag?.options, ['latest', 'next', 'dev']);
+  assert.equal(workflow.on?.workflow_dispatch, undefined);
+  assert.equal(workflow.on?.workflow_call?.inputs?.channel?.type, 'string');
+  assert.equal(workflow.on?.workflow_call?.inputs?.npm_tag?.type, 'string');
   const validation = String(workflow.jobs?.release?.steps?.find((step) => step.name === 'Validate inputs')?.run ?? '');
   assert.match(validation, /if \[ "\$\{INPUT_CHANNEL\}" = "dev" \]/);
   const metadata = String(workflow.jobs?.release?.steps?.find((step) => step.name === 'Release metadata')?.run ?? '');
@@ -199,5 +200,62 @@ test('preview npm metadata extractors execute as valid JavaScript for every prod
     });
     assert.equal(result.status, 0, `${productId} extractor failed: ${result.stderr}`);
     assert.equal(result.stdout, expected);
+  }
+});
+
+test('F5 npm rejects a tag or version that differs from the admitted immutable candidate', async () => {
+  const { admitNpmRelease } = await import('../pipeline/release/admit-release.mjs');
+  const sourceSha = 'a'.repeat(40);
+  const request = {
+    repository: 'happier-dev/happier', environment: 'dev', sourceSha,
+    versions: { cli: '0.2.21-dev.4' }, tag: 'dev',
+  };
+  // The HTTP resolver is the external immutable Release boundary.
+  const calls = [];
+  const resolveCandidate = async (input) => {
+    calls.push(input);
+    return input.version === '0.2.21-dev.4' ? { version: input.version, sourceSha, tag: 'cli-v0.2.21-dev.4' } : null;
+  };
+  await assert.rejects(admitNpmRelease({ ...request, tag: 'latest' }, { resolveCandidate }), /dist-tag/u);
+  assert.equal(calls.length, 0);
+  await assert.rejects(admitNpmRelease({ ...request, versions: { cli: '0.2.21-dev.5' } }, { resolveCandidate }), /immutable/u);
+  const admitted = await admitNpmRelease(request, { resolveCandidate });
+  assert.equal(admitted.versions.cli, '0.2.21-dev.4');
+  assert.equal(admitted.tag, 'dev');
+  assert.equal(calls.at(-1).sourceSha, sourceSha);
+});
+
+test('node-mode npm packs the admitted candidate after its promotion branch has advanced', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-npm-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-b', 'candidate');
+  git('commit', '--allow-empty', '-m', 'admitted');
+  const sha = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-m', 'later');
+  git('branch', 'dev');
+  git('branch', 'main');
+  git('update-ref', 'refs/heads/candidate', sha);
+  git('remote', 'add', 'origin', root);
+  const control = join(root, 'trusted-control/scripts/pipeline/github');
+  await mkdir(control, { recursive: true });
+  await copyFile(new URL('../pipeline/github/resolve-authorized-release-source.mjs', import.meta.url),
+    join(control, 'resolve-authorized-release-source.mjs'));
+  const release = YAML.parse(await readFile(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  const inheritedRef = release.jobs.release_node_npm.with.promotion_source_ref;
+  const step = (await loadWorkflow()).jobs.release.steps.find(({ name }) => name === 'Verify admitted publication source');
+  for (const [channel, admittedRef] of [['dev', 'dev'], ['production', 'dev'], ['production', sha]]) {
+    const result = spawnSync('bash', ['-c', step.run], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_WORKSPACE: root,
+        AUTHORIZED_SHA: sha, CANONICAL_REF: channel === 'dev' ? 'dev' : 'main',
+        PROMOTION_SOURCE_REF: inheritedRef === '${{ needs.admit_release_node.outputs.promotion_source_ref }}' ? admittedRef : '',
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).sha, sha);
   }
 });

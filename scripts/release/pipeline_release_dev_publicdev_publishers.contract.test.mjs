@@ -45,7 +45,9 @@ test('pipeline CLI release can inspect public dev release facts without predicti
         );
 
         assert.match(out, /\[pipeline\] release: environment=dev confirm=release dev to dev/);
-        assert.match(out, /\[pipeline\] rolling version suffix: dev\./);
+        assert.match(out, /- cli:build-darwin-arm64 \(linux-untrusted\)/);
+        assert.doesNotMatch(out, /rolling version suffix:/);
+        assert.doesNotMatch(out, /- cli:sign-darwin|^- npm:publish/m);
         assert.match(out, /\[pipeline\] dry-run: hosted dispatch is owned by release\.yml/);
         assert.match(out, /- deploy_targets: ui,server,server_runner,cli,stack/);
         assert.match(out, /- force_deploy: true/);

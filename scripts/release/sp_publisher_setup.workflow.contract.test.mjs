@@ -13,7 +13,7 @@ const ts = require('typescript');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const pnpm = JSON.parse(readFileSync(join(root, 'package.json'))).packageManager.startsWith('pnpm@');
 const workflow = name => YAML.parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
-const binaryPublishers = ['cli-binaries', 'hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
+const binaryPublishers = ['hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
 const publishers = [...binaryPublishers, 'ui-web'];
 const promotionJobs = publishers.map(name => [`publish-${name}.yml`, 'promote_existing']);
 if (pnpm) promotionJobs.push(['build-tauri.yml', 'promote_stable_feed']);
@@ -28,7 +28,7 @@ test('npm launcher admission and its consumer preserve server-only releases', ()
   const jobs = workflow('release-npm.yml').jobs;
   const admitted = { release_actor_guard: { result: 'success' }, trusted_ref_guard: { result: 'success' } };
   for (const [publish_cli, publish_stack] of [[false, false], [true, false], [false, true], [true, true]]) {
-    const inputs = { publish_cli, publish_stack };
+    const inputs = { publish_cli, publish_stack, launcher_run: '' };
     assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, inputs, admitted)), publish_cli || publish_stack);
     for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
       assert.equal(Boolean(evaluate(jobs.release.if, inputs, { ...admitted, build_windows_service_launcher: { result } })), result === 'success' || (result === 'skipped' && !publish_cli && !publish_stack), `cli=${publish_cli} stack=${publish_stack} launcher=${result}`);

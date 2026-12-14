@@ -107,11 +107,12 @@ process.exit(2);
   return binDir;
 }
 
-function runNpmPublication(tmpDir, mode, initialState, { npmToken = false, cancelOnWait = false } = {}) {
+function runNpmPublication(tmpDir, mode, initialState, { npmToken = false, cancelOnWait = false, expectedVersion } = {}) {
   const { tarballPath, integrity } = createTarball(tmpDir);
   const statePath = path.join(tmpDir, 'state.json');
   const callsPath = path.join(tmpDir, 'npm-calls.jsonl');
   fs.writeFileSync(statePath, JSON.stringify(initialState), 'utf8');
+  fs.writeFileSync(callsPath, '', 'utf8');
   const binDir = writeNpmStub(tmpDir);
   const clockPath = path.join(tmpDir, 'clock.mjs');
   // Atomics.wait is the external clock boundary; keep the real publisher and npm process path.
@@ -147,6 +148,7 @@ Atomics.wait = (_array, _index, _value, milliseconds) => {
         'production',
         '--tarball',
         tarballPath,
+        ...(expectedVersion === undefined ? [] : ['--expected-version', expectedVersion]),
         '--npm-version',
         '',
       ],
@@ -328,4 +330,12 @@ test('pipeline npm publish recovers an ambiguous publish by re-querying exact in
   assert.ok(result.state.integrityQueries >= 2, 'ambiguous publish must trigger an integrity re-query');
   assert.equal(result.state.distTagAdds ?? 0, 0, 'recovered publication already wrote its dist-tag');
   assert.ok(result.calls.some((args) => args[0] === 'publish'));
+});
+
+test('the OIDC publisher refuses a tarball whose own version differs from the verified candidate', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-unverified-tarball-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const result = runNpmPublication(tmpDir, 'accepted', {}, { expectedVersion: '1.2.4' });
+  assert.match(String(result.error?.stderr), /tarball.*verified candidate/iu);
+  assert.deepEqual(result.calls, []);
 });

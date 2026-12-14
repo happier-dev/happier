@@ -20,6 +20,17 @@ on:
         options:
           - integrated
           - stable
+          - hotfix
+      candidate_source_sha:
+        description: "Exact immutable candidate source SHA"
+        type: string
+      candidate_cli_version:
+        description: "Exact immutable CLI candidate version"
+        type: string
+      source_binary_smoke_validated:
+        description: "Whether the exact source already passed binary smoke"
+        type: boolean
+        default: false
       risk_cli_upgrade:
         description: "Risk — changed daemon/update seam requires released-to-candidate continuity"
         required: false
@@ -349,6 +360,7 @@ jobs:
         id: products
         env:
           VERIFICATION_INPUTS: ${{ toJSON(inputs) }}
+          REQUIRE_CLI_RESULT: ${{ github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release-verify.yml@{1}', github.repository, github.ref) && inputs.candidate_cli_version != '' }}
           CANDIDATE_RESULTS: ${{ toJSON(needs.verify_candidate.outputs) }}
           SUITE_RESULTS: ${{ needs.verify.outputs.suite_results || '{}' }}
         run: |
@@ -368,5 +380,8 @@ jobs:
             candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
             suiteResults: JSON.parse(process.env.SUITE_RESULTS),
           });
+          if (process.env.REQUIRE_CLI_RESULT === 'true' && result.cli !== true) {
+            throw new Error('CLI candidate verification is incomplete.');
+          }
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));
           NODE

@@ -130,7 +130,6 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
 });
 
 for (const [name, buildJobs] of [
-  ['publish-cli-binaries.yml', ['prepare', 'build_candidate', 'finalize_darwin', 'finalize_publish']],
   ['publish-hstack-binaries.yml', ['prepare', 'build_candidate', 'finalize_darwin', 'finalize_publish']],
   ['publish-server-runtime.yml', ['build_candidate', 'finalize_darwin', 'finalize_publish']],
   ['publish-ui-web.yml', ['prepare', 'build_candidate', 'publish']],
@@ -217,7 +216,6 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.match(bumpPlanStep.run, /--resume-stack-version "\$\{RESUME_STACK_VERSION\}"/);
   assert.match(bumpPlanStep.run, /--resume-server-version "\$\{RESUME_SERVER_VERSION\}"/);
   for (const [jobName, output] of [
-    ['publish_cli_binaries', 'cli_version'],
     ['publish_hstack_binaries', 'stack_version'],
     ['publish_server_runtime', 'server_version'],
     ['publish_ui_web', 'ui_web_version'],
@@ -228,8 +226,8 @@ test('full release resume binds the prior run to the same operation and authoriz
   }
   const statusProjection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status'));
   assert.match(statusProjection.run, /project-release-status\.mjs/);
-  assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.publish_cli_binaries.outputs.version }}');
-  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.cli_verified == 'true' }}");
+  assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.publish_cli_binaries.outputs.candidate_version || needs.publish_cli_binaries.outputs.version }}');
+  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.publish_cli_binaries.outputs.version != '' }}");
   assert.equal(statusProjection.env.IMMUTABLE_VERIFICATION_RESULT, '${{ needs.verify_release_candidates.result }}');
   assert.match(String(plan.outputs.publish_docker_needed), /steps\.resolve_resume\.outputs\.docker_requested == 'true'/);
   assert.match(String(plan.outputs.publish_docker_relay_needed), /docker_requested == 'true' && steps\.resolve_resume\.outputs\.server_requested == 'true'/);
@@ -240,7 +238,6 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.match(String(parsed.jobs.publish_docker.with.build_dev_box), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_dev_box_needed == 'true'/);
   assert.match(String(statusProjection.env.REQUEST_DOCKER), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_docker_requested == 'true'/);
   for (const [jobName, output] of [
-    ['promote_cli_binaries', 'cli_rolling_complete'],
     ['promote_hstack_binaries', 'stack_rolling_complete'],
     ['promote_server_runtime', 'server_rolling_complete'],
     ['promote_ui_web', 'ui_web_rolling_complete'],
@@ -294,7 +291,8 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.ok(needs(parsed.jobs.publish_npm).includes('publish_cli_binaries'));
   assert.ok(needs(parsed.jobs.publish_npm).includes('publish_hstack_binaries'));
   assert.ok(needs(parsed.jobs.publish_npm).includes('publish_server_runtime'));
-  assert.equal(parsed.jobs.publish_npm.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
+  assert.equal(parsed.jobs.publish_npm.with.publish_cli, false);
+  assert.equal(parsed.jobs.publish_npm.with.launcher_run, '${{ needs.publish_cli_binaries.outputs.launcher_run }}');
   assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
   assert.equal(parsed.jobs.publish_npm.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
   for (const name of ['DEPLOY_SERVER_RESUME_COMPLETE', 'DEPLOY_WEBSITE_RESUME_COMPLETE', 'DEPLOY_DOCS_RESUME_COMPLETE', 'DOCKER_RESUME_COMPLETE', 'NPM_RESUME_COMPLETE']) {
@@ -344,9 +342,9 @@ test('shared candidate verification independently certifies successful immutable
 
   const parsed = workflow('release-channel.yml');
   const independent = parsed.jobs.verify_candidates;
-  const candidates = ['publish_cli_binaries', 'publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web'];
+  const candidates = ['publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web'];
   const results = Object.fromEntries(candidates.map(candidate => [candidate, { result: 'failure', outputs: { version: 'unverified' } }]));
-  for (const [index, input] of ['candidate_cli_version', 'candidate_stack_version', 'candidate_server_version', 'candidate_ui_web_version'].entries()) {
+  for (const [index, input] of ['candidate_stack_version', 'candidate_server_version', 'candidate_ui_web_version'].entries()) {
     const candidate = candidates[index];
     assert.ok(needs(independent).includes(candidate));
     assert.equal(evaluate(independent.with[input], { needs: results }), '');
@@ -362,7 +360,7 @@ test('scheduled idle runs replace the dev status artifact without competing with
   assert.ok(upload);
   assert.equal(upload.with.overwrite, true);
   for (const decision of ['publish', 'already_current', 'blocked_ci']) {
-    assert.equal(evaluate(idle.if, { github: { event_name: 'schedule' }, needs: { prepare_release_candidate: { outputs: { decision } } } }), decision !== 'publish');
+    assert.equal(evaluate(idle.if, { inputs: { nodes: '' }, github: { event_name: 'schedule' }, needs: { prepare_release_candidate: { outputs: { decision } } } }), decision !== 'publish');
   }
 });
 
@@ -411,7 +409,7 @@ test('a resumed dev release rebuilds only the candidates its origin run did not 
   const { jobs } = workflow('release.yml');
   const channelJobs = workflow('release-channel.yml').jobs;
   const products = {
-    cli: 'publish_cli_binaries_needed', stack: 'publish_stack', server: 'publish_server_runtime_needed', ui_web: 'publish_ui_web_needed',
+    stack: 'publish_stack', server: 'publish_server_runtime_needed', ui_web: 'publish_ui_web_needed',
   };
   const github = { event_name: 'workflow_dispatch' };
   const inputs = { channel: 'dev', resume_run_id: '123', dry_run: false };

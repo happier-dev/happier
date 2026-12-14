@@ -6,7 +6,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { assertReleaseRingActive, formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { defaultDistTagForChannel } from './dist-tag.mjs';
+import { assertReleaseRingActive } from '../release/lib/public-release-rings.mjs';
 
 function fail(message) {
   console.error(message);
@@ -237,19 +238,6 @@ function ensurePublication(opts) {
   throw new Error(`npm dist-tag verification failed: ${opts.distTag} does not point to ${opts.version}`);
 }
 
-/**
- * @param {string} channel
- * @returns {'latest' | 'next' | 'dev'}
- */
-function defaultDistTagForChannel(channel) {
-  const channelId = normalizePublicReleaseChannel(channel);
-  if (!channelId) {
-    fail(`--channel must be ${JSON.stringify(formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] }))} (got: ${channel})`);
-  }
-  if (channelId === 'stable') return 'latest';
-  if (channelId === 'preview') return 'next';
-  return 'dev';
-}
 
 /**
  * npm does not implicitly read NODE_AUTH_TOKEN unless an npmrc references it.
@@ -287,6 +275,8 @@ function main() {
       tag: { type: 'string', default: '' },
       tarball: { type: 'string', default: '' },
       'tarball-dir': { type: 'string', default: '' },
+      'expected-version': { type: 'string' },
+      'expected-package-manifest': { type: 'string' },
       access: { type: 'string', default: 'public' },
       provenance: { type: 'string', default: 'auto' },
       'npm-version': { type: 'string', default: '11.5.1' },
@@ -366,6 +356,13 @@ function main() {
   }
 
   const metadata = readTarballPackageMetadata(tarballPath);
+  if (values['expected-version'] !== undefined && metadata.version !== values['expected-version']) {
+    fail('Tarball version does not match the verified candidate');
+  }
+  if (values['expected-package-manifest'] !== undefined) {
+    const expected = JSON.parse(fs.readFileSync(values['expected-package-manifest'], 'utf8'));
+    if (metadata.name !== expected.name) fail('Tarball package name does not match the verified candidate');
+  }
   const packageSpec = `${metadata.name}@${metadata.version}`;
   const existingIntegrity = queryPublishedIntegrity({
     npmVersion,

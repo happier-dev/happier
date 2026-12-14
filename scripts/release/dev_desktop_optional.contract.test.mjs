@@ -39,9 +39,8 @@ test('dev desktop dispatch is independent and retains exact-source and CLI verif
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: {} }]));
   const plan = { deploy_ui_desktop_mode: 'none', publish_cli_binaries_needed: 'true', source_sha: 'a'.repeat(40) };
   Object.assign(needs.plan.outputs, plan, { value: JSON.stringify(plan) });
-  needs.verify_candidates.outputs.cli_verified = 'true';
   needs.publish_cli_binaries.outputs.version = '0.3.0-dev.42';
-  const inputs = { environment: 'dev', dry_run: false, shared_desktop_prepared: false };
+  const inputs = { environment: 'dev', dry_run: false, shared_desktop_prepared: false, nodes: '' };
   needs.publish_ui_desktop.result = 'skipped';
   needs.finalize_ui.result = 'skipped';
   assert.equal(evaluate(workflow.jobs.release_verify.if.replaceAll('needs.*.result', 'Object.values(needs).map(job => job.result)'), inputs, needs), true);
@@ -71,9 +70,9 @@ test('dev desktop dispatch is independent and retains exact-source and CLI verif
   assert.equal(evaluate(desktopResult, inputs, needs), 'pending', 'dispatch acceptance cannot claim delivery');
   const desktopEvidence = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).find(step => step.env?.DESKTOP_PROMOTED)?.env.DESKTOP_PROMOTED;
   if (desktopEvidence) assert.equal(evaluate(desktopEvidence, inputs, needs), false, 'dispatch acceptance cannot claim promotion evidence');
-  needs.verify_candidates.outputs.cli_verified = 'false';
+  needs.publish_cli_binaries.outputs.version = '';
   assert.equal(evaluate(job.if, inputs, needs), false);
-  needs.verify_candidates.outputs.cli_verified = 'true';
+  needs.publish_cli_binaries.outputs.version = '0.3.0-dev.42';
   plan.resume_desktop_complete = 'true';
   Object.assign(needs.plan.outputs, plan, { value: JSON.stringify(plan) });
   assert.equal(evaluate(job.if, inputs, needs), false, 'completed desktop is not dispatched again');

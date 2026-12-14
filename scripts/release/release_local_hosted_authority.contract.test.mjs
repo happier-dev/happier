@@ -14,7 +14,7 @@ function executable(path, source) {
   chmodSync(path, 0o755);
 }
 
-test('the local release command delegates all privileged execution to the hosted release workflow', () => {
+test('the default release command preserves the standard hosted dispatch intent', () => {
   const root = mkdtempSync(join(tmpdir(), 'hosted-release-authority-'));
   const bin = join(root, 'bin');
   const log = join(root, 'commands.log');
@@ -88,7 +88,6 @@ exit 0
     assert.doesNotMatch(commands, /-f release_message=/);
     assert.match(output, /release profile=stable/);
     assert.match(output, /hosted release workflow/i);
-    assert.doesNotMatch(commands, /publish-server-runtime|promote-deploy-branch|release upload/);
 
     writeFileSync(log, '');
     const retired = spawnSync(
@@ -458,4 +457,14 @@ fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2
     assert.equal(changed.status, 1, 'changed approved source must refuse before dispatch');
     assert.match(changed.stderr, /(?:did not match|not an ancestor|does not match)/i);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('bare local resume opens the operation checkpoint before applying a release intent', () => {
+  const operationId = 'rel_missing_dev_resume_fixture';
+  const darwin = 'data:text/javascript,Object.defineProperty(process,"platform",{value:"darwin"})';
+  const result = spawnSync(process.execPath, [
+    '--import', darwin, 'scripts/pipeline/run.mjs', 'release', '--resume', operationId,
+  ], { cwd: repoRoot, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ENOENT.+release-operations\/rel_missing_dev_resume_fixture\/release-status\.json/u);
 });

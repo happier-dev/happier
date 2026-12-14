@@ -128,3 +128,12 @@ test('hosted admission exports its effective source and artifact scope to workfl
     assert.equal(outputs.publish_ui_web, 'false');
   } finally { await rm(root, {recursive: true, force: true}); }
 });
+
+test('production preflight refuses a CI waiver for a selected CLI release', () => {
+  for (const profile of ['stable', 'hotfix']) {
+    assert.throws(() => validateReleaseDispatch({
+      ...base, deployTargets: 'cli,ui,server', validationProfile: profile,
+      hotfixBaseRef: 'cli-v1.2.3', waiveCi: true, overrideReason: 'Maintainer approval',
+    }), /waive_ci cannot be used when CLI is selected/);
+  }
+});

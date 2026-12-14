@@ -93,20 +93,18 @@ jobs:
       bump_server: ${{ steps.bump_plan.outputs.bump_server }}
       bump_website: ${{ steps.bump_plan.outputs.bump_website }}
       should_bump: ${{ steps.bump_plan.outputs.should_bump }}
-      publish_cli: ${{ inputs.environment == 'dev' && 'true' || (steps.bump_plan.outputs.publish_cli) }}
+      publish_cli: ${{ steps.bump_plan.outputs.publish_cli }}
+      publish_cli_binaries: ${{ steps.bump_plan.outputs.publish_cli_binaries }}
       publish_stack: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
       publish_server: ${{ inputs.environment != 'dev' && steps.bump_plan.outputs.publish_server }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
       publish_server_runtime_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true') }}
-      publish_cli_binaries_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
       publish_homebrew_tap_needed: ${{ inputs.environment != 'dev' && (fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
       publish_ui_web_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') }}
       reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
       publish_docker_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
       publish_docker_relay_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true') }}
       publish_docker_dev_box_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
-      publish_npm_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.npm_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true' || steps.bump_plan.outputs.publish_stack == 'true' || steps.bump_plan.outputs.publish_server == 'true') }}
-      npm_publish_cli_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.npm_publish_cli_requested == 'true' || steps.bump_plan.outputs.publish_cli == 'true') }}
       npm_publish_stack_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
       npm_publish_server_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true') }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -193,6 +191,16 @@ jobs:
           expected_source_sha: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
           expected_operation_id: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
           status_artifact_name: ""
+      - name: Admit CI evidence policy for resumed CLI candidates
+        if: ${{ fromJSON(steps.request.outputs.request_json).waive_ci == true }}
+        env:
+          RESUME_CLI_VERSION: ${{ steps.resolve_resume.outputs.cli_version }}
+          RESUME_NPM_CLI: ${{ steps.resolve_resume.outputs.npm_publish_cli_requested }}
+        run: |
+          node --input-type=module -e '
+            import { assertCliCiWaiver } from "./scripts/pipeline/release/validate-release-dispatch.mjs";
+            assertCliCiWaiver(true, Boolean(process.env.RESUME_CLI_VERSION) || process.env.RESUME_NPM_CLI === "true");
+          '
       - name: Checkout authorized release planning source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

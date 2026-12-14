@@ -21,21 +21,16 @@ export const COMMAND_HELP_ORCHESTRATORS = {
     ],
     examples: ['node scripts/pipeline/run.mjs release-analyze --base cli-v1.2.3 --head HEAD --channel preview --profile integrated --has-cli-candidate true --has-server-candidate false --has-published-relay-predecessor false'],
   },
-  'release-local-candidates': {
-    summary: 'Execute immutable publication, verification, and rolling promotion locally through the canonical release scripts.',
-    usage: 'node scripts/pipeline/run.mjs release-local-candidates --channel <dev|preview|stable> --source-sha <sha> --repository <owner/repo> --candidates <product=version,...> [--phase <publish-immutable|verify|promote-rolling|all>] [--dry-run]',
-    bullets: [
-      'Uses the same script-owned immutable publishers, candidate verifier, and rolling promoter as GitHub workflows.',
-      'Each phase can be rerun independently without rebuilding a verified immutable candidate.',
-    ],
-    examples: ['node scripts/pipeline/run.mjs release-local-candidates --channel preview --source-sha <sha> --repository happier-dev/happier --candidates cli=1.2.3-preview.4,server=1.2.3-preview.5 --dry-run'],
-  },
   release: {
-    summary: 'Orchestrate a full dev/preview/production release (recommended entrypoint).',
+    summary: 'Run a release or submit it to the hosted coordinator.',
     usage:
       'node scripts/pipeline/run.mjs release --confirm <action> --repository <owner/repo> [--deploy-environment dev|preview|production|preview-and-production] [--deploy-targets <csv>] [--source-sha <sha>] [--workflow-control-sha <sha>] [--resume-run-id <run-id>] [--ci-run-id <run-id>] [--operation-id <id>] [--attempt-id <attempt_n>] [--release-notes-id <id>] [--waive-ci <bool>] [--include-validation-suites <csv>] [--waive-validation-suites <csv>] [--override-reason <text>] [--dry-run] [--json]',
     options: [
-      '--confirm <action>                Required safety confirmation.',
+      '--run <local|hosted>              Run the release graph on macOS or from the GitHub coordinator.',
+      '--channel dev                     Run a local dev release for an exact source and CI run.',
+      '--resume <operation>              Reattach to the operation checkpoint.',
+      '--nodes <csv>                     Resume the listed nodes and their unfinished prerequisites.',
+      '--confirm <action>                Safety confirmation for standard release dispatch.',
       '--repository <owner/repo>         Required; e.g. happier-dev/happier.',
       "--deploy-environment <env>        dev|preview|production|preview-and-production (default: preview).",
       '--deploy-targets <csv>            ui,server,website,docs,cli,stack,server_runner (default: ui,server,website,docs).',
@@ -55,12 +50,12 @@ export const COMMAND_HELP_ORCHESTRATORS = {
       '--attempt-id <attempt_n>           Hosted execution-attempt identity for exact resume correlation (default: attempt_1).',
       '--release-notes-id <id>           Required approved release-note entry for preview/production dispatches.',
       '--allow-dirty <bool>              true|false (default: false).',
-      '--dry-run                          Print release facts and hosted inputs without mutating.',
+      '--dry-run                         Build unsigned candidates in local mode or print hosted plan inputs.',
       '--json                            With --dry-run, emit the exact promotion-source dispatch plan as JSON.',
     ],
     bullets: [
       'Dry-run computes non-mutating release facts and prints hosted dispatch inputs without predicting hosted jobs.',
-      'Non-dry preview/production releases dispatch release.yml; privileged release writes remain hosted.',
+      'Local production CLI execution requires a hmaint-approved intent. Other standard releases dispatch release.yml.',
       'Combined preview-and-production dispatches one thin wrapper that runs the canonical channel workflow twice in parallel; channel policy requires separate artifact bytes.',
       'Final release dispatches require an exact source SHA and never create a post-admission version-bump commit.',
       'When supplied by hmaint, workflow-control SHA must equal the hosted workflow SHA before actor authorization or mutation.',
@@ -71,6 +66,8 @@ export const COMMAND_HELP_ORCHESTRATORS = {
       'Use --dry-run first; once green, re-run without --dry-run to dispatch.',
     ],
     examples: [
+      'node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>',
+      'node scripts/pipeline/run.mjs release --run local --channel dev --resume <operation>',
       'node scripts/pipeline/run.mjs release --confirm "release dev to dev" --repository happier-dev/happier --deploy-environment dev --dry-run',
       'node scripts/pipeline/run.mjs release --confirm "release dev to preview" --repository happier-dev/happier --deploy-environment preview --operation-id <operation-id> --release-notes-id <release-id> --dry-run --json',
       'node scripts/pipeline/run.mjs release --confirm "release dev to preview" --repository happier-dev/happier --deploy-environment preview --release-notes-id <release-id> --source-sha <40-character-sha>',

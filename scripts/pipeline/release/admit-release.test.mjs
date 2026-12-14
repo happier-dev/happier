@@ -94,3 +94,49 @@ test('channel admission refuses missing planned source even when source CI is wa
     assert.throws(() => admitRelease({ ...base, sourceSha: missingSource }), /source/i);
   }
 });
+
+test('local control refuses a dirty checkout or committed bytes unavailable on an admitted remote branch', async (t) => {
+  const { assertLocalReleaseControl, assertPushedReleaseControl } = await import('./admit-release.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync, unlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const repoRoot = mkdtempSync(join(tmpdir(), 'release-control-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--initial-branch=work');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'published control');
+  const published = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/heads/dev', published);
+  git('remote', 'add', 'origin', repoRoot);
+  assert.equal(assertLocalReleaseControl({ repoRoot, controlSha: published }), published);
+  writeFileSync(join(repoRoot, 'dirty'), 'uncommitted');
+  assert.throws(() => assertLocalReleaseControl({ repoRoot, controlSha: published }), /dirty/u);
+  unlinkSync(join(repoRoot, 'dirty'));
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'unpublished control');
+  const unpushed = git('rev-parse', 'HEAD');
+  assert.throws(() => assertLocalReleaseControl({ repoRoot, controlSha: unpushed }), /reachable/u);
+  assert.throws(() => assertLocalReleaseControl({ repoRoot, controlSha: published }), /control SHA/u);
+  assert.throws(() => assertPushedReleaseControl({ repoRoot, controlSha: unpushed }), /reachable/u);
+  git('update-ref', 'refs/heads/dev', unpushed);
+  assert.equal(assertPushedReleaseControl({ repoRoot, controlSha: published }), published);
+});
+
+test('a valid approved intent cannot admit different local control or source bytes', async () => {
+  const operationId = 'rel_bad_binding';
+  const approvedIntent = {
+    kind: 'happier.release-dispatch-plan.v3', schemaVersion: 3,
+    hostedDispatch: { repository: 'happier-dev/happier', inputs: {
+      environment: 'production', validation_profile: 'stable', confirm: 'release dev to main',
+      authorized_promotion_source_sha: 'a'.repeat(40), workflow_control_sha: 'b'.repeat(40),
+      ci_run_id: '23', hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1',
+      release_notes_id: '2026-12-14',
+    } },
+  };
+  await assert.rejects(admitRelease({
+    entry: 'local', repository: 'happier-dev/happier', environment: 'production', profile: 'stable', operationId,
+    sourceSha: 'c'.repeat(40), controlSha: 'b'.repeat(40), ciRunId: '23',
+    dispatch: { confirm: 'release dev to main', releaseNotesId: '2026-12-14' },
+    approvedIntent, dispatchPlan: structuredClone(approvedIntent),
+  }), /approved release.*binding/iu);
+});

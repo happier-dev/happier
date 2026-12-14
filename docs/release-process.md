@@ -192,7 +192,7 @@ Waivers are deliberately narrow and recorded in the terminal release status:
 
 | Approval | May bypass | Never bypasses |
 | --- | --- | --- |
-| `waive_ci` with a reason | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
+| `waive_ci` with a reason, for releases without CLI | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
 | `waive_validation_suites` with a reason | selected risk-based suites such as installer, continuity, or Docker compatibility checks | `artifact-verify` and `binary-smoke` |
 | guarded branch reset | fast-forward-only branch topology | release admission, candidate verification, or publication checks |
 | Qualified V4 activation approval | only the separately named irreversible activation | ordinary release approval or any other validation |
@@ -693,16 +693,36 @@ that floating runner labels have not returned.
 
 The default privileged conductor dispatches the hosted workflow, but the
 semantic release phases remain script-owned. `release-analyze` performs
-changed-seam planning, `release-validate` runs selected evidence, and
-`release-local-candidates` can publish, verify, and promote the same immutable
-CLI/stack/server/UI-web candidates directly when appropriate credentials and
-native platform prerequisites are available. GitHub YAML supplies triggers,
-permissions, runners, secrets/OIDC, matrices, and typed job wiring; it must not
-become a second owner of release policy.
+changed-seam planning and `release-validate` runs selected evidence. GitHub YAML
+supplies triggers, permissions, runners, credentials, OIDC, matrices, and job
+wiring.
 
-Local `--dry-run` planning uses
-remote-advertised identities and object-only fetches, so it does not update or
-prune local branch, remote-tracking, or tag refs.
+On the 0.3 development line, CLI releases run the same graph from an
+owner-controlled Mac or the GitHub coordinator. From a clean, pushed control
+checkout with the release Keychain bundle and Developer ID identity installed,
+run:
+
+```bash
+node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
+```
+
+Local production and hotfix execution takes a CLI-only hmaint-approved intent.
+Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
+ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
+the npm run URL when publication continues after the CLI is usable. Stable
+branch promotion, GitHub Latest, and stable issue labels wait for npm.
+
+Resume a local dev release with `release --resume <operation>`. To resume specific nodes,
+pass their IDs from the operation status, for example `--nodes npm:publish`. The runner
+also completes their unfinished prerequisites and keeps the remaining nodes in the checkpoint.
+The operation checkpoint is saved at
+`~/.happier/release-operations/<operation>/release-status.json`.
+It records hosted runs by ID so resume can reattach, and a published immutable
+candidate is verified before it is reused. For a hosted release, the coordinator
+reads the CLI operation checkpoint from the original release run.
+
+Server, HStack, UI, Docker, Homebrew, and deployment continue through the
+existing hosted channel workflows during the transition.
 
 Immutable candidate verification reads metadata and asset IDs through the shared
 transfer helper, with three attempts by default for transport or parse failures.

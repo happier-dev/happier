@@ -150,6 +150,17 @@ export function projectReleaseStatus(mode, env) {
     publishStack: value(env, 'NPM_PUBLISH_STACK'),
     publishServer: value(env, 'NPM_PUBLISH_SERVER'),
   };
+  const npmNodeResult = env.NPM_NODE_RESULT || 'skipped';
+  const legacyNpmResult = result(env, 'NPM_RESULT');
+  const npmResult = ['success', 'skipped'].includes(legacyNpmResult ?? '') && npmNodeResult !== 'skipped'
+    ? npmNodeResult
+    : legacyNpmResult;
+  const npmDetached = devDelivery && npmNodeResult === 'pending' && npmResult === 'pending'
+    && legacyNpmResult !== 'pending' && Boolean(env.NPM_NODE_URL);
+  const npm = accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', {
+    job: 'publish_npm', ...(env.NPM_NODE_URL ? { action: `npm ${npmNodeResult} ${env.NPM_NODE_URL}` } : {}),
+  }, npmResumeIdentity);
+  if (!value(env, 'NPM_RESUME_COMPLETE')) npm.result = npmResult === 'success' ? 'accepted' : npmResult;
   return summarizeReleaseStatus({
     operationId: env.HMAINT_OPERATION_ID || undefined,
     run: baseRun(env),
@@ -165,7 +176,7 @@ export function projectReleaseStatus(mode, env) {
       requested('cli_rolling_release', request.cli, request.cli, 'verified'), requested('hstack_rolling_release', request.stack, request.stack, 'verified'), requested('server_rolling_release', request.server, request.server, 'verified'), requested('ui_web_rolling_release', request.uiWeb, request.uiWeb, 'verified'),
       requested('deploy_ui', request.deployUi, request.deployUi, 'accepted'), requested('deploy_server', request.deployServer, request.deployServer, 'accepted'), requested('deploy_website', request.deployWebsite, request.deployWebsite, 'accepted'), requested('deploy_docs', request.deployDocs, request.deployDocs, 'accepted'),
       ...(devDelivery ? [requested('ui_mobile', value(env, 'REQUEST_UI_MOBILE'), false, 'accepted'), requested('ui_desktop', value(env, 'REQUEST_UI_DESKTOP'), false, 'accepted')] : []),
-      requested('docker', request.docker, false, 'accepted'), requested('npm', request.npm, request.npm, 'accepted'), requested('post_promotion_identity', true, true, 'verified'),
+      requested('docker', request.docker, false, 'accepted'), requested('npm', request.npm, request.npm && !npmDetached, 'accepted'), requested('post_promotion_identity', true, true, 'verified'),
     ],
     surfaces: [
       ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [observed('channel_promotion', 'CHANNEL_PROMOTION_RESULT', exact('CHANNEL_PROMOTION_RESULT'), { job: 'promote_main' })]),
@@ -178,18 +189,18 @@ export function projectReleaseStatus(mode, env) {
       candidate('hstack-immutable-candidate', 'stack', request.stack, 'STACK_CANDIDATE_RESULT', 'STACK_VERSION', 'HSTACK_RESUME_VERIFIED', { job: 'publish_hstack_binaries' }),
       candidate('server-immutable-candidate', 'server', request.server, 'SERVER_CANDIDATE_RESULT', 'SERVER_VERSION', 'SERVER_RESUME_VERIFIED', { job: 'publish_server_runtime' }),
       candidate('ui-web-immutable-candidate', 'ui-web', request.uiWeb, 'UI_WEB_CANDIDATE_RESULT', 'UI_WEB_VERSION', 'UI_WEB_RESUME_VERIFIED', { job: 'publish_ui_web' }),
-      promoted('cli_rolling_release', 'CLI_RESULT', 'CLI_ROLLING_RESUME_COMPLETE', { job: 'promote_cli_binaries' }, 'CLI_RESUME_VERIFIED'),
+      promoted('cli_rolling_release', 'CLI_RESULT', 'CLI_ROLLING_RESUME_COMPLETE', { job: 'publish_cli_binaries' }, 'CLI_RESUME_VERIFIED'),
       promoted('hstack_rolling_release', 'STACK_RESULT', 'STACK_ROLLING_RESUME_COMPLETE', { job: 'promote_hstack_binaries' }, 'HSTACK_RESUME_VERIFIED'),
       promoted('server_rolling_release', 'SERVER_RESULT', 'SERVER_ROLLING_RESUME_COMPLETE', { job: 'promote_server_runtime' }, 'SERVER_RESUME_VERIFIED'),
       promoted('ui_web_rolling_release', 'UI_WEB_RESULT', 'UI_WEB_ROLLING_RESUME_COMPLETE', { job: 'promote_ui_web' }, 'UI_WEB_RESUME_VERIFIED'),
-      accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'deploy_ui' }, deployUiResumeIdentity), accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'deploy_server' }), accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }), accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }), accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }), accepted('npm', 'NPM_RESULT', 'NPM_RESUME_COMPLETE', { job: 'publish_npm' }, npmResumeIdentity),
+      accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'deploy_ui' }, deployUiResumeIdentity), accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'deploy_server' }), accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }), accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }), accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }), npm,
       ...(devDelivery ? [
         accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
         accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Rerun the separate BUILD — Desktop workflow if it failed; or resume the exact-source release.' }, { candidateOriginRunId: desktopOriginRunId }),
       ] : []),
       observed('post_promotion_identity', 'RELEASE_VERIFY_RESULT', exact('RELEASE_VERIFY_RESULT'), { job: 'release_verify' }),
     ],
-  }, { nonBlockingSurfaceIds: devDelivery ? ['ui_desktop'] : [] });
+  }, { nonBlockingSurfaceIds: devDelivery ? ['ui_desktop', ...(npmDetached ? ['npm'] : [])] : [] });
 }
 
 /** @param {ReturnType<typeof projectReleaseStatus>} status @param {'nightly'|'standard'} mode */

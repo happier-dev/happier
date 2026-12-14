@@ -70,7 +70,7 @@ test('scheduled source selection preserves certified ancestors, forward-only pub
 test('dev admission queues one runner and binds its source without checking it out', async () => {
   const { jobs } = await workflow('release.yml');
   const roots = Object.entries(jobs).filter(([, job]) => needs(job).length === 0).map(([id]) => id).sort();
-  assert.deepEqual(roots, ['prepare_release_candidate', 'release_preflight'], 'each entry admits on its own single runner');
+  assert.deepEqual(roots, ['admit_release_node', 'prepare_release_candidate', 'release_preflight'], 'each entry admits on its own single runner');
   assert.deepEqual(needs(jobs.plan_dev), ['prepare_release_candidate']);
   const { steps, outputs } = jobs.prepare_release_candidate;
   const checkouts = steps.filter(step => step.uses?.startsWith('actions/checkout@'));
@@ -144,7 +144,6 @@ test('shared channel verifies exact immutable candidates before rolling promotio
   assert.equal(verify.uses, './.github/workflows/release-verify.yml');
   assert.match(verify.with.candidate_source_sha, /source_sha/);
   for (const [publish, promote, product] of [
-    ['publish_cli_binaries', 'promote_cli_binaries', 'cli'],
     ['publish_hstack_binaries', 'promote_hstack_binaries', 'stack'],
     ['publish_server_runtime', 'promote_server_runtime', 'server'],
     ['publish_ui_web', 'promote_ui_web', 'ui_web'],
@@ -156,8 +155,8 @@ test('shared channel verifies exact immutable candidates before rolling promotio
     assert.match(channel.jobs[promote].if, new RegExp(`${product}_verified == 'true'`));
     assert.match(channel.jobs[promote].with.authorized_sha, /source_sha/);
   }
-  assert.ok(needs(channel.jobs.publish_ui_desktop).includes('verify_candidates'), 'desktop waits for its embedded CLI proof');
-  assert.match(channel.jobs.publish_ui_desktop.if, /cli_verified == 'true'/);
+  assert.ok(needs(channel.jobs.publish_ui_desktop).includes('publish_cli_binaries'), 'desktop waits for its embedded CLI proof');
+  assert.match(channel.jobs.publish_ui_desktop.if, /publish_cli_binaries\.outputs\.version != ''/);
   assert.ok(needs(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'), 'dev mobile waits until every selected candidate is verified');
   assert.match(channel.jobs.publish_ui_mobile.if, /needs\.verify_release_candidates\.result == 'success'/);
   for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) {
@@ -179,11 +178,12 @@ test('shared npm publication uses dev identity and only selected verified packag
   assert.equal(npm.uses, './.github/workflows/release-npm.yml');
   assert.equal(npm.permissions['id-token'], 'write');
   assert.ok(needs(npm).includes('verify_candidates'));
-  const plan = { source_sha: 'a'.repeat(40), source_ref: 'dev', npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'false', npm_publish_server_needed: 'false' };
+  assert.equal(npm.with.publish_cli, false);
+  const plan = { source_sha: 'a'.repeat(40), source_ref: 'dev', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'false' };
   const context = { plan: { result: 'success', outputs: { value: JSON.stringify(plan) } } };
   assert.equal(evaluate(npm.with.npm_tag, { environment: 'dev' }, context), 'dev');
   assert.equal(evaluate(npm.with.channel, { environment: 'dev' }, context), 'dev');
-  for (const [field, expected] of [['publish_cli', true], ['publish_stack', false], ['publish_server', false]]) assert.equal(evaluate(npm.with[field], { environment: 'dev' }, context), expected);
+  for (const [field, expected] of [['publish_stack', true], ['publish_server', false]]) assert.equal(evaluate(npm.with[field], { environment: 'dev' }, context), expected);
   assert.equal(evaluate(npm.with.authorized_sha, {}, context), plan.source_sha);
   assert.equal(evaluate(npm.with.promotion_source_ref, {}, context), 'dev');
 });
@@ -314,7 +314,7 @@ for (const name of ['release.yml', 'release-channel.yml']) test(`${name} passes 
 test('manual dev and resume enter the dev plan without standard admission or production policy', async () => {
   const entry = await workflow('release.yml');
   for (const resume_run_id of ['', '123']) {
-    const inputs = { channel: 'dev', resume_run_id };
+    const inputs = { channel: 'dev', resume_run_id, nodes: '' };
     const github = { event_name: 'workflow_dispatch' };
     assert.equal(evaluate(entry.jobs.release_preflight.if, inputs, {}, github), false);
     assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, inputs, {}, github), true);
@@ -322,8 +322,7 @@ test('manual dev and resume enter the dev plan without standard admission or pro
       plan_dev: { result: 'success', outputs: { plan_json: '{}' } }, release_preflight: { result: 'skipped', outputs: {} } };
     assert.equal(evaluate(entry.jobs.source_validation.if, inputs, context, github), true);
     assert.equal(evaluate(entry.jobs.source_validation.with.nightly, inputs, context, github), true);
-    assert.equal(evaluate(entry.jobs.prepare_cli_production.with.channel, inputs, context, github), 'dev');
-    assert.equal(evaluate(entry.jobs.prepare_cli_production.with.allow_stable, inputs, context, github), false);
+    assert.equal(entry.jobs.prepare_cli_production, undefined);
     assert.equal(entry.jobs.plan_dev.with.request_json, '${{ toJSON(inputs) }}');
   }
 });

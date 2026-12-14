@@ -14,54 +14,33 @@ async function loadWorkflow(name) {
   return { raw, workflow: YAML.parse(raw) };
 }
 
-test('CLI candidate build installs the complete cross-target optional native package set', async () => {
-  const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
-  const install = workflow.jobs.build_candidate.steps.find(
-    (step) => step.uses === './.github/actions/install-yarn-dependencies',
-  );
-
-  assert.match(String(install?.with?.args ?? ''), /(?:^|\s)--ignore-platform(?:\s|$)/);
+test('CLI builds consume the exact-source launcher and native Linux ARM64 PTY outputs', async () => {
+  const { RELEASE_NODES } = await import('../pipeline/release/release-graph.mjs');
+  const nodes = Object.fromEntries(RELEASE_NODES.map((node) => [node.id, node]));
+  assert.deepEqual(nodes['cli:build-windows-x64'].deps, ['shared:windows-launcher']);
+  assert.deepEqual(nodes['cli:build-linux-arm64'].deps, ['cli:linux-arm64-pty']);
+  assert.ok(nodes['npm:publish'].deps.includes('shared:windows-launcher'));
+  const { workflow } = await loadWorkflow('release.yml');
+  assert.equal(workflow.jobs.release_node_linux_arm64['runs-on'], 'ubuntu-24.04-arm');
+  assert.equal(workflow.jobs.release_node_windows['runs-on'], 'windows-2022');
 });
 
-test('CLI cross-target builds consume the ARM64 PTY addon from the same candidate on a native runner', async () => {
-  const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
-  const native = workflow.jobs.build_linux_arm64_pty;
-  assert.ok(native, 'Linux ARM64 needs its own source-built node-pty addon');
-  assert.equal(native['runs-on'], 'ubuntu-24.04-arm');
-  assert.equal(native.steps.find((step) => step.run?.includes('require("node-pty")'))?.['working-directory'], 'apps/cli');
-  assert.ok(workflow.jobs.build_candidate.needs.includes('build_linux_arm64_pty'));
-  const upload = native.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
-  const download = workflow.jobs.build_candidate.steps.find((step) =>
-    step.uses?.startsWith('actions/download-artifact@') && step.with?.name === upload?.with?.name);
-  assert.ok(upload?.with?.name.includes('${{ needs.prepare.outputs.source_sha }}'));
-  assert.equal(upload.with.path, 'dist/native/node-pty/linux-arm64/pty.node');
-  assert.equal(download?.with?.path, 'dist/native/node-pty/linux-arm64');
-});
-
-test('CLI and hstack publishers keep launcher artifacts distinct within one release run', async () => {
-  const artifactNames = new Set();
-  const launcherDirectory = 'packages/cli-common/native/windows/bin/windows-x64';
-  for (const workflowName of ['publish-cli-binaries.yml', 'publish-hstack-binaries.yml']) {
-    const { workflow } = await loadWorkflow(workflowName);
-    const upload = workflow.jobs.build_windows_service_launcher.steps.find(
-      (step) => step.uses?.startsWith('actions/upload-artifact@')
-        && step.with?.path === `${launcherDirectory}/happier-service-launcher.exe`,
-    );
-    const download = workflow.jobs.build_candidate.steps.find(
-      (step) => step.uses?.startsWith('actions/download-artifact@')
-        && step.with?.path === launcherDirectory,
-    );
-    assert.ok(upload, `${workflowName} must upload its built launcher`);
-    assert.ok(download, `${workflowName} must consume its launcher artifact`);
-    assert.equal(download.with.name, upload.with.name);
-    assert.ok(upload.with.name.includes('${{ needs.prepare.outputs.source_sha }}'));
-    assert.equal(artifactNames.has(upload.with.name), false, 'co-running publishers must not upload the same artifact name');
-    artifactNames.add(upload.with.name);
-  }
+test('one protected macOS node signs both CLI Darwin leaves before publication', async () => {
+  const { RELEASE_NODES } = await import('../pipeline/release/release-graph.mjs');
+  const { workflow } = await loadWorkflow('release.yml');
+  const sign = RELEASE_NODES.find(({ id }) => id === 'cli:sign-darwin');
+  assert.deepEqual(new Set(sign.deps), new Set(['cli:build-darwin-arm64', 'cli:build-darwin-x64']));
+  assert.ok(RELEASE_NODES.find(({ id }) => id === 'cli:publish').deps.includes(sign.id));
+  const darwin = workflow.jobs.release_node_darwin;
+  assert.equal(darwin['runs-on'], 'macos-15');
+  assert.equal(darwin.environment, 'release-shared');
+  assert.equal(darwin.strategy, undefined);
+  assert.deepEqual(darwin.needs, ['admit_release_node']);
+  assert.ok(darwin.steps.some((step) => step.uses === './.github/actions/setup-apple-codesigning'));
 });
 
 test('fresh Darwin finalizers prepare isolated trusted tooling before extraction', async () => {
-  for (const name of ['publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-server-runtime.yml']) {
+  for (const name of ['publish-hstack-binaries.yml', 'publish-server-runtime.yml']) {
     const { workflow } = await loadWorkflow(name);
     const steps = workflow.jobs.finalize_darwin.steps;
     const install = steps.findIndex(step => step.uses === './.github/actions/install-signing-dependencies');
@@ -71,11 +50,6 @@ test('fresh Darwin finalizers prepare isolated trusted tooling before extraction
 });
 
 for (const product of [
-  {
-    id: 'cli',
-    workflow: 'publish-cli-binaries.yml',
-    publishNeeds: ['prepare', 'build_candidate', 'finalize_darwin'],
-  },
   {
     id: 'hstack',
     workflow: 'publish-hstack-binaries.yml',
@@ -124,14 +98,8 @@ for (const product of [
     const publishSource = JSON.stringify(publish);
     assert.match(publishSource, /actions\/download-artifact/);
     assert.match(publishSource, /--prepared-artifacts/);
-    if (product.id === 'cli') {
-      assert.match(publishSource, /for PRODUCT in happier happier-memory-runtime happier-difftastic/);
-      assert.match(publishSource, /for TARGET in darwin-arm64 darwin-x64/);
-      assert.match(publishSource, /\$\{TARGET\}\.\$\{SUFFIX\}\.json/);
-    } else {
-      assert.match(publishSource, new RegExp(`darwin-arm64\\.${product.id}\\.json`));
-      assert.match(publishSource, new RegExp(`darwin-x64\\.${product.id}\\.json`));
-    }
+    assert.match(publishSource, new RegExp(`darwin-arm64\\.${product.id}\\.json`));
+    assert.match(publishSource, new RegExp(`darwin-x64\\.${product.id}\\.json`));
     assert.doesNotMatch(
       publishSource,
       /--finalized-artifacts/,
@@ -142,12 +110,11 @@ for (const product of [
 }
 
 for (const product of [
-  { id: 'cli', workflow: 'publish-cli-binaries.yml', sourceArtifactPrefix: 'cli-source-' },
   { id: 'hstack', workflow: 'publish-hstack-binaries.yml', sourceArtifactPrefix: 'hstack-source-' },
 ]) {
   test(`${product.id} finalizer resolves the candidate version when its base differs from trusted control`, async () => {
     const { workflow } = await loadWorkflow(product.workflow);
-    const controlManifest = JSON.parse(await readFile(join(repoRoot, `apps/${product.id === 'cli' ? 'cli' : 'stack'}/package.json`), 'utf8'));
+    const controlManifest = JSON.parse(await readFile(join(repoRoot, `apps/stack/package.json`), 'utf8'));
     const [major, minor, patch] = controlManifest.version.split('.').map(Number);
     const candidateBase = `${major}.${minor}.${patch + 1}`;
     const directory = await mkdtemp(join(tmpdir(), 'publish-candidate-base-'));
@@ -181,7 +148,7 @@ for (const product of [
       context['needs.prepare.outputs.version'] = version;
       context['needs.prepare.outputs.base_version'] = resolveValue(workflow.jobs.prepare.outputs.base_version);
       context['needs.prepare.outputs.source_sha'] = '0123456789abcdef0123456789abcdef01234567';
-      const finalizer = workflow.jobs.finalize_publish.steps.find((step) => step.run?.includes(`release/publish-${product.id === 'cli' ? 'cli' : 'hstack'}-binaries.mjs`));
+      const finalizer = workflow.jobs.finalize_publish.steps.find((step) => step.run?.includes(`release/publish-hstack-binaries.mjs`));
       const finalOutput = join(directory, 'final');
       // Stop at the real publisher's version resolution before any artifact or publication effects.
       execFileSync('bash', ['-c', `${finalizer.run.trimEnd()} \\\n  --resolve-version-only --github-output "$GITHUB_OUTPUT" --dry-run`], {
@@ -226,7 +193,6 @@ for (const product of [
 
 test('standalone publishers pass all workflow and malicious free-form payloads through env boundaries', async () => {
   for (const workflowName of [
-    'publish-cli-binaries.yml',
     'publish-hstack-binaries.yml',
     'publish-server-runtime.yml',
   ]) {
@@ -256,7 +222,6 @@ test('standalone publishers pass all workflow and malicious free-form payloads t
 
 test('artifact finalizers do not rediscover source-contract failures after signing', async () => {
   for (const [workflowName, jobName] of [
-    ['publish-cli-binaries.yml', 'finalize_publish'],
     ['publish-hstack-binaries.yml', 'finalize_publish'],
     ['publish-ui-web.yml', 'publish'],
   ]) {
@@ -288,7 +253,7 @@ test('Apple certificate import and identity resolution have one reusable workflo
   );
   for (const [workflowName, actionPath] of [
     ['build-tauri.yml', './.github/actions/setup-apple-codesigning'],
-    ['publish-cli-binaries.yml', './.github/actions/setup-apple-codesigning'],
+    ['release.yml', './.github/actions/setup-apple-codesigning'],
     ['publish-hstack-binaries.yml', './.github/actions/setup-apple-codesigning'],
     ['publish-server-runtime.yml', './.github/actions/setup-apple-codesigning'],
   ]) {

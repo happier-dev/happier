@@ -18,7 +18,7 @@ test('root performs ref, control SHA, dispatch, source and actor admission in on
   }
   assert.ok(admission.steps.some(step => step.id === 'source'), 'exact release source remains bound');
   const ancestors = id => [jobs[id].needs ?? []].flat().flatMap(parent => [parent, ...ancestors(parent)]);
-  for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) assert.ok(ancestors(id).some(parent => ['release_preflight', 'prepare_release_candidate'].includes(parent)), id);
+  for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) assert.ok(ancestors(id).some(parent => ['release_preflight', 'prepare_release_candidate', 'admit_release_node'].includes(parent)), id);
 });
 test('channel has one preparation runner and preserves source, notes, risk admission, resume and deploy decisions', () => {
   const { jobs } = workflow('release-channel.yml');
@@ -100,7 +100,7 @@ test('scheduled dev planning fixes product policy and preserves admitted source 
   const steps = planningSteps(plan);
   steps.request.outputs.request_json = JSON.stringify({ environment: 'dev', source_sha: 'a'.repeat(40), source_ref: 'dev', head_sha: 'b'.repeat(40), validation_profile: 'integrated', checks_profile: 'fast', release_message: 'Automated nightly dev release.' });
   const run = expression => evaluate(expression, { environment: 'dev' }, {}, {}, steps, {});
-  for (const key of ['publish_cli_binaries_needed', 'publish_stack', 'publish_server_runtime_needed', 'publish_ui_web_needed', 'publish_docker_needed', 'publish_docker_relay_needed', 'publish_docker_dev_box_needed', 'publish_npm_needed', 'npm_publish_cli_needed', 'ui_mobile_requested', 'ui_desktop_requested']) assert.equal(String(run(plan.outputs[key])), 'true', key);
+  for (const key of ['publish_stack', 'publish_server_runtime_needed', 'publish_ui_web_needed', 'publish_docker_needed', 'publish_docker_relay_needed', 'publish_docker_dev_box_needed', 'ui_mobile_requested', 'ui_desktop_requested']) assert.equal(String(run(plan.outputs[key])), 'true', key);
   for (const key of ['npm_publish_stack_needed', 'npm_publish_server_needed', 'publish_homebrew_tap_needed', 'deploy_ui_requested', 'deploy_server_requested', 'deploy_website_requested', 'deploy_docs_requested', 'deploy_ui_web', 'risk_mysql_contract', 'risk_platform_services', 'risk_trust_roots']) assert.equal(String(run(plan.outputs[key])), 'false', key);
   assert.equal(run(plan.outputs.source_head_sha), 'b'.repeat(40));
   assert.equal(run(plan.outputs.release_notes_github_markdown), 'Automated nightly dev release.');

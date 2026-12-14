@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('dispatch acknowledges the exact run before waiting and uses its terminal conclusion', async () => {
+  const { dispatchAndAwaitRun } = await import('./dispatch-and-await-run.mjs');
+  const calls = [];
+  let finish;
+  const watch = new Promise((resolve) => { finish = resolve; });
+  let started;
+  const running = new Promise((resolve) => { started = resolve; });
+  const result = dispatchAndAwaitRun('release.yml', { nodes: 'npm:publish' }, {
+    repository: 'happier-dev/happier',
+    ref: 'dev',
+    command: async (args, input) => {
+      calls.push(args);
+      if (input) {
+        assert.deepEqual(JSON.parse(input), {
+          ref: 'dev', return_run_details: true, inputs: { nodes: 'npm:publish' },
+        });
+        return '{"workflow_run_id":123}';
+      }
+      if (args[0] === 'run') return watch;
+      return JSON.stringify({ status: calls.length > 3 ? 'completed' : 'in_progress', conclusion: 'success' });
+    },
+    onRun(run) {
+      started(run);
+    },
+  });
+  assert.equal((await running).id, 123);
+  finish('');
+  assert.equal((await result).conclusion, 'success');
+  assert.match(calls[0].join(' '), /release\.yml\/dispatches/);
+  assert.match(calls.at(-1).join(' '), /actions\/runs\/123$/);
+});
+
+test('dev npm can return its exact dispatch identity and later reattach without dispatching', async () => {
+  const { dispatchAndAwaitRun, awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  const repository = 'happier-dev/happier';
+  const calls = [];
+  const command = async (args) => {
+    calls.push(args);
+    return args.includes('POST') ? '{"workflow_run_id":123}' : '{"status":"completed","conclusion":"success"}';
+  };
+  const detached = await dispatchAndAwaitRun('release.yml', { nodes: 'npm:publish' }, {
+    repository, ref: 'dev', command, detach: true,
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(detached, { id: 123, url: `https://github.com/${repository}/actions/runs/123` });
+  const result = await awaitHostedRun(detached, { repository, command });
+  assert.equal(result.conclusion, 'success');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ['api', `repos/${repository}/actions/runs/123`]);
+});
+
+test('watching leaves room in the API budget and pauses before restarting a dropped watch', async (t) => {
+  const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const result = awaitHostedRun({ id: 123, url: 'https://example.test/123' }, {
+    repository: 'happier-dev/happier',
+    command: async (args) => {
+      calls.push(args);
+      if (args[0] === 'run') return '';
+      return JSON.stringify({ status: calls.length > 3 ? 'completed' : 'queued', conclusion: 'success' });
+    },
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls[1].slice(-2), ['--interval', '30']);
+  assert.equal(calls.filter(([command]) => command === 'run').length, 1);
+  t.mock.timers.tick(2_000);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(2_000);
+  assert.equal((await result).conclusion, 'success');
+});
+
+test('a secondary rate limit is retried and an authorization refusal is surfaced', async (t) => {
+  const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const run = { id: 123, url: 'https://example.test/123' };
+  let reads = 0;
+  const result = awaitHostedRun(run, {
+    repository: 'happier-dev/happier',
+    command: async () => {
+      if (++reads === 1) throw Object.assign(new Error('gh failed'), { stderr: 'gh: You have exceeded a secondary rate limit (HTTP 403)' });
+      return '{"status":"completed","conclusion":"success"}';
+    },
+  });
+  result.catch(() => {});
+  await new Promise(setImmediate);
+  assert.equal(reads, 1);
+  t.mock.timers.tick(60_000);
+  assert.equal((await result).conclusion, 'success');
+  const denied = Object.assign(new Error('gh failed'), { stderr: 'gh: Resource not accessible by integration (HTTP 403)' });
+  await assert.rejects(awaitHostedRun(run, { repository: 'happier-dev/happier', command: async () => { throw denied; } }), denied);
+});
+
+test('a long wait reads the accepted run with current credentials at each poll', async (t) => {
+  const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keys = [];
+  const result = awaitHostedRun({ id: 123, url: 'https://example.test/123' }, {
+    repository: 'happier-dev/happier',
+    resolveCommand: async () => {
+      const current = keys.length + 1;
+      return async (args) => {
+        assert.equal(args[0], 'api');
+        keys.push(current);
+        return JSON.stringify({ status: current === 1 ? 'queued' : 'completed', conclusion: 'success' });
+      };
+    },
+  });
+  result.catch(() => {});
+  await new Promise(setImmediate);
+  assert.deepEqual(keys, [1]);
+  t.mock.timers.tick(30_000);
+  assert.equal((await result).conclusion, 'success');
+  assert.deepEqual(keys, [1, 2]);
+});

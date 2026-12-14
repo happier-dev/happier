@@ -102,6 +102,15 @@ function shouldBumpComponent(changed, bump) {
   return bump;
 }
 
+/** @param {readonly string[]} deployTargets */
+export function resolvePackagePublicationTargets(deployTargets) {
+  return {
+    publishCli: deployTargets.includes('cli'),
+    publishStack: deployTargets.includes('stack'),
+    publishServer: deployTargets.includes('server_runner'),
+  };
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -185,9 +194,7 @@ function main() {
   const resumeStackVersion = String(values['resume-stack-version'] ?? '').trim();
   const resumeServerVersion = String(values['resume-server-version'] ?? '').trim();
 
-  const publishCli = deployTargets.includes('cli');
-  const publishStack = deployTargets.includes('stack');
-  const publishServer = deployTargets.includes('server_runner');
+  const { publishCli, publishStack, publishServer } = resolvePackagePublicationTargets(deployTargets);
 
   const changedApp = versionedAppChanged ?? (changedUi || changedShared);
   const changedCli = versionedCliChanged ?? (changedCliRaw || changedShared);

@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const sourceSha = 'a'.repeat(40);
+const controlSha = 'b'.repeat(40);
+const operationId = 'rel_f1fixture';
+
+async function fixture(t, environment, npmError, { mode = 'local', legacyTail = false } = {}) {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-operation-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const executed = [];
+  const dispatched = [];
+  const finished = new Set();
+  let admissionCount = 0;
+  let finishNpm;
+  const npm = new Promise((resolve) => { finishNpm = resolve; });
+  let markNpmStarted;
+  const npmStarted = new Promise((resolve) => { markNpmStarted = resolve; });
+  let markUsable;
+  const cliUsable = new Promise((resolve) => { markUsable = resolve; });
+  const result = runRelease({
+    operationDir, mode, platform: 'darwin', env: { PATH: '/fixture', MINISIGN_SECRET_KEY: 'secret' },
+    admit: async () => {
+      admissionCount++;
+      return { environment, sourceSha, controlSha, operationId, ciRunId: '23', repository: 'happier-dev/happier',
+        cliVersion: environment === 'dev' ? '1.2.3-dev.1' : '1.2.3', legacyTail,
+        bumpPlan: { publish_cli_binaries: true, publish_cli: true } };
+    },
+    execute: async (node, { env, admitted }) => {
+      executed.push(node.id);
+      for (const dep of node.deps) assert.ok(finished.has(dep), `${dep} must finish before ${node.id}`);
+      if (node.id.startsWith('cli:build-')) {
+        assert.equal(env.MINISIGN_SECRET_KEY, undefined);
+        assert.equal(env.PATH, '/fixture');
+      }
+      if (node.id === 'cli:promote') markUsable();
+      finished.add(node.id);
+      return { version: admitted.cliVersion };
+    },
+    dispatch: async (group, { onRun, detach }) => {
+      const placement = group[0].placement;
+      dispatched.push(placement);
+      await onRun({ id: 21 + dispatched.length, url: `https://github.com/happier-dev/happier/actions/runs/${21 + dispatched.length}` });
+      if (placement === 'npm-oidc') {
+        markNpmStarted(detach);
+        if (detach) return null;
+        await npm;
+        if (npmError) throw npmError;
+      }
+      for (const node of group) finished.add(node.id);
+      return Object.fromEntries(group.map(({ id }) => [id, {}]));
+    },
+  });
+  return { executed, dispatched, result, cliUsable, npmStarted, finishNpm, operationDir, count: () => admissionCount };
+}
+
+test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, and holds stable terminal steps', async (t) => {
+  const f = await fixture(t, 'production');
+  const error = f.result.then(() => new Promise(() => {}), (cause) => { throw cause; });
+  await Promise.race([f.cliUsable, error]);
+  assert.ok(!f.executed.some((id) => id.startsWith('terminal:')));
+  f.finishNpm();
+  const status = await f.result;
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+  assert.ok(!f.executed.includes('cli:build-linux-x64'), 'the Mac has no native Linux x64 PTY binding');
+  assert.ok(f.executed.includes('terminal:main'));
+  assert.ok(f.executed.includes('terminal:latest'));
+  assert.equal(status.surfaces.find(({ id }) => id === 'terminal:issues').result, 'success');
+  assert.equal(f.executed.filter((id) => id.startsWith('cli:build-')).length, 4);
+  assert.equal(new Set(f.executed).size, f.executed.length);
+});
+
+test('dev finishes with a durable pending npm URL while CLI is already usable', async (t) => {
+  const f = await fixture(t, 'dev');
+  const status = await f.result;
+  f.finishNpm();
+  assert.ok(f.executed.includes('cli:promote'));
+  assert.ok(!f.executed.some((id) => id.startsWith('terminal:')));
+  const npm = status.surfaces.find(({ id }) => id === 'npm:publish');
+  assert.equal(npm.result, 'pending');
+  assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
+  assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
+});
+
+test('F2 stable hosted transition releases its verified CLI result while the legacy tail owns the npm wait', async (t) => {
+  const f = await fixture(t, 'production', undefined, { mode: 'hosted', legacyTail: true });
+  const detached = await f.npmStarted;
+  f.finishNpm();
+  assert.equal(detached, true);
+  const status = await f.result;
+  assert.equal(f.count(), 1);
+  assert.equal(status.surfaces.find(({ id }) => id === 'cli:promote').result, 'success');
+  const npm = status.surfaces.find(({ id }) => id === 'npm:publish');
+  assert.equal(npm.result, 'pending');
+  assert.equal(npm.required, true);
+  assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
+  assert.deepEqual([...new Set(f.dispatched)].sort(), ['darwin', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+});
+
+test('a legacy exact-source waiver leaves non-CLI releases untouched and admits no CLI nodes without CI', async (t) => {
+  const { admitRelease } = await import('./admit-release.mjs');
+  const { runRelease } = await import('./release-runner.mjs');
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-waived-ci-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const request = {
+    entry: 'hosted', legacyTail: true, sourceChecksWaived: true, operationId,
+    repository: 'happier-dev/happier', environment: 'production', profile: 'stable', sourceSha, ciRunId: '',
+    sourceValidation: { validatedSourceSha: sourceSha, sourceContractsResult: 'success', gates: {} },
+    risks: { mysqlContract: false, platformServices: false, trustRoots: false },
+    run: { id: 21, url: 'https://github.com/happier-dev/happier/actions/runs/21', name: operationId },
+  };
+  const run = (input) => runRelease({
+    mode: 'hosted', operationDir, admit: () => admitRelease(input),
+    execute: async () => assert.fail('a release without CI must not execute a graph node'),
+    dispatch: async () => assert.fail('a release without CI must not dispatch a graph node'),
+  });
+  const status = await run(request);
+  assert.deepEqual(status.surfaces, []);
+  await assert.rejects(readFile(join(operationDir, 'release-status.json')), { code: 'ENOENT' });
+  await assert.rejects(run({ ...request, bumpPlan: { publish_cli: true } }), /selected release nodes require canonical CI evidence/u);
+  await assert.rejects(admitRelease({ ...request, entry: 'node' }), /canonical CI run ID/u);
+  await assert.rejects(run({
+    ...request, sourceValidation: { ...request.sourceValidation, validatedSourceSha: controlSha },
+  }), /exact planned source SHA/u);
+});
+
+test('F4 resumes from the local status projection, reattaches to npm, and does not replay the published graph', async (t) => {
+  const operation = await fixture(t, 'production');
+  await Promise.race([Promise.all([operation.cliUsable, operation.npmStarted]), operation.result]);
+  const observed = JSON.parse(await readFile(join(operation.operationDir, 'release-status.json')));
+  const hostedRun = observed.surfaces.find(({ id }) => id === 'npm:publish').identity.hostedRun;
+  operation.finishNpm();
+  await operation.result;
+  const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
+  const { runRelease } = await import('./release-runner.mjs');
+  const repository = 'happier-dev/happier';
+  const resume = resolveReleaseResume({
+    operationOrigin: true, status: observed, expected: { operationId, repository, channel: 'production' },
+  });
+  const result = await runRelease({
+    mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
+    // Source planning after publication can now see the immutable tag and select no new CLI work.
+    admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production',
+      cliVersion: '1.2.3', bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
+    inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    reattach: async (run, group) => {
+      assert.deepEqual(run, hostedRun);
+      assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);
+      return { 'npm:publish': { version: '1.2.3' } };
+    },
+    dispatch: async (group) => {
+      assert.deepEqual(group.map(({ id }) => id), ['terminal:issues']);
+      return { 'terminal:issues': {} };
+    },
+    execute: async (node) => {
+      assert.match(node.id, /^terminal:/u, 'resume must reuse already published outputs');
+      return {};
+    },
+  });
+  assert.equal(result.surfaces.find(({ id }) => id === 'npm:publish').result, 'success');
+});
+
+
+test('F4 an interrupted hosted wait retains the accepted run identity for resume', async (t) => {
+  const operation = await fixture(t, 'production', new Error('lost connection'));
+  await operation.npmStarted;
+  const before = JSON.parse(await readFile(join(operation.operationDir, 'release-status.json')));
+  const run = before.surfaces.find(({ id }) => id === 'npm:publish').identity.hostedRun;
+  operation.finishNpm();
+  await assert.rejects(operation.result, /lost connection/u);
+  const status = JSON.parse(await readFile(join(operation.operationDir, 'release-status.json')));
+  const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
+  const resume = resolveReleaseResume({ operationOrigin: true, status, expected: {
+    operationId, repository: 'happier-dev/happier', channel: 'production',
+  } });
+  assert.deepEqual(resume.hostedRuns['npm:publish'], run);
+});
+
+test('F4 selected-node resume reattaches to npm and preserves the pending terminal nodes', async (t) => {
+  const operation = await fixture(t, 'production');
+  await Promise.race([Promise.all([operation.cliUsable, operation.npmStarted]), operation.result]);
+  const observed = JSON.parse(await readFile(join(operation.operationDir, 'release-status.json')));
+  observed.surfaces.find(({ id }) => id === 'terminal:latest').result = 'failed';
+  const npmRun = observed.surfaces.find(({ id }) => id === 'npm:publish').identity.hostedRun;
+  operation.finishNpm();
+  await operation.result;
+
+  const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
+  const { runRelease } = await import('./release-runner.mjs');
+  const repository = 'happier-dev/happier';
+  const resume = resolveReleaseResume({ operationOrigin: true, status: observed, expected: {
+    operationId, repository, channel: 'production',
+  } });
+  const options = {
+    mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
+    admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', cliVersion: '1.2.3' }),
+    inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    reattach: async (run, group) => {
+      assert.deepEqual(run, npmRun);
+      assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);
+      return { 'npm:publish': { version: '1.2.3', hostedRun: run } };
+    },
+    dispatch: async (group) => {
+      assert.deepEqual(group.map(({ id }) => id), ['terminal:issues']);
+      return { 'terminal:issues': {} };
+    },
+    execute: async (node) => assert.fail(`selected-node resume must not execute ${node.id}`),
+  };
+  await assert.rejects(runRelease({ ...options, requestedNodeIds: ['another-product:publish'] }), /outside the resumed operation/u);
+  const status = await runRelease({ ...options, requestedNodeIds: ['npm:publish'] });
+  assert.equal(status.surfaces.find(({ id }) => id === 'npm:publish').result, 'success');
+  assert.equal(status.surfaces.find(({ id }) => id === 'terminal:main').result, 'pending');
+  assert.equal(status.surfaces.find(({ id }) => id === 'terminal:latest').result, 'failed');
+  assert.equal(status.surfaces.find(({ id }) => id === 'cli:promote').result, 'success');
+});
+
+test('hosted CLI targets use one build batch after native inputs arrive', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-hosted-build-batch-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const pendingNative = Promise.withResolvers();
+  const batches = [];
+  const result = runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3', legacyTail: true,
+      bumpPlan: { publish_cli_binaries: true, publish_cli: false } }),
+    dispatch: async (group) => {
+      if (['windows', 'linux-arm64'].includes(group[0].placement)) await pendingNative.promise;
+      if (group.some((node) => node.target)) batches.push(group.map(({ target }) => target).sort());
+      return Object.fromEntries(group.map(({ id }) => [id, {}]));
+    },
+  });
+  await new Promise(setImmediate);
+  const early = batches.length;
+  pendingNative.resolve();
+  await result;
+  assert.equal(early, 0);
+  assert.deepEqual(batches, [['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'windows-x64']]);
+});
+
+test('CLI candidate validation gates both rolling and npm, and npm starts during rolling promotion', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-cli-validation-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const validate = Promise.withResolvers();
+  const promote = Promise.withResolvers();
+  const started = new Set();
+  const result = runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3', legacyTail: true,
+      bumpPlan: { publish_cli_binaries: true, publish_cli: true } }),
+    dispatch: async (group, { out }) => {
+      for (const { id } of group) {
+        started.add(id);
+        if (id === 'cli:validate') {
+          assert.ok(out('cli:verify'));
+          await validate.promise;
+        }
+        if (id === 'cli:promote') await promote.promise;
+      }
+      return Object.fromEntries(group.map(({ id }) => [id, {}]));
+    },
+  });
+  await new Promise(setImmediate);
+  const startedBeforeValidation = [...started];
+  validate.resolve();
+  await new Promise(setImmediate);
+  const npmDuringPromotion = started.has('npm:publish');
+  promote.resolve();
+  await result;
+  assert.ok(startedBeforeValidation.includes('cli:validate'));
+  assert.ok(!startedBeforeValidation.includes('cli:promote'));
+  assert.ok(!startedBeforeValidation.includes('npm:publish'));
+  assert.ok(npmDuringPromotion);
+});
+
+test('a detached npm dispatch surfaces errors raised after accepting the run', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-detach-error-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  await assert.rejects(runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'dev', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3-dev.1' }),
+    dispatch: async (group, { onRun, detach }) => {
+      if (detach) {
+        onRun({ id: 21, url: 'https://github.com/happier-dev/happier/actions/runs/21' });
+        await new Promise(setImmediate);
+        throw new Error('npm handoff failed');
+      }
+      return Object.fromEntries(group.map(({ id }) => [id, {}]));
+    },
+  }), /npm handoff failed/);
+});

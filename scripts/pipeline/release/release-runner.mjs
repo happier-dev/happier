@@ -1,0 +1,155 @@
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { planGraph } from './release-graph.mjs';
+import { summarizeReleaseStatus } from './summarize-release-status.mjs';
+
+import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
+import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
+
+function runsInPlace(node, mode, platform) {
+  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64'
+    && ['linux-untrusted', 'linux-release-shared', 'darwin'].includes(node.placement);
+}
+
+export async function runRelease({
+  admit, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
+  env = process.env, dryRun = false, resume, requestedNodeIds, inspectCandidate,
+}) {
+  const admitted = await admit();
+  const nodes = planGraph(admitted, { dryRun, resumeNodeIds: resume?.nodeIds, requestedNodeIds });
+  if (nodes.length && admitted.ci === null) {
+    throw new Error('[release] selected release nodes require canonical CI evidence');
+  }
+  const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
+  const completed = new Map(Object.entries(resume?.completed ?? {}));
+  const active = new Map();
+  const observations = new Map();
+  const failures = [];
+  const nonBlockingSurfaceIds = nodes.filter((node) => node.nonBlocking).map(({ id }) => id);
+
+  if ((resume || admitted.resumeCliVersion) && pending.has('cli:publish')) {
+    if (!inspectCandidate) throw new Error('[release] resume requires immutable candidate verification');
+    const published = await inspectCandidate(admitted);
+    const skipPublishedInputs = (id) => {
+      const node = pending.get(id);
+      if (!node) return;
+      for (const dep of node.deps) {
+        // npm still needs the launcher handoff.
+        if (dep === 'shared:windows-launcher' && pending.has('npm:publish')) continue;
+        skipPublishedInputs(dep);
+      }
+      if (id === 'cli:publish') completed.set(id, published);
+      else if (!completed.has(id)) completed.set(id, {});
+    };
+    if (published) skipPublishedInputs('cli:publish');
+    else if (completed.has('cli:publish') || admitted.resumeCliVersion) throw new Error('[release] recorded immutable CLI candidate is missing');
+  }
+
+  if (nodes.length) mkdirSync(operationDir, { recursive: true });
+  const output = join(operationDir, 'release-status.json');
+  const observe = (id, result, identity = {}) => observations.set(id, {
+    id, result, identity: { ...(admitted.cliVersion ? { version: admitted.cliVersion } : {}), ...identity },
+  });
+  for (const node of nodes) {
+    if (node.selectedForResume === false) {
+      const { result, identity } = resume.observed[node.id];
+      observe(node.id, result, identity);
+    } else if (completed.has(node.id)) {
+      observe(node.id, 'success', { verified: true, ...completed.get(node.id) });
+      pending.delete(node.id);
+    } else {
+      observe(node.id, 'pending', resume?.hostedRuns?.[node.id] ? { hostedRun: resume.hostedRuns[node.id] } : {});
+    }
+  }
+  const checkpoint = () => {
+    const status = summarizeReleaseStatus({
+      operationId: admitted.operationId,
+      run: admitted.run ?? {
+        origin: 'local', name: admitted.operationId, controlSha: admitted.controlSha, ciRunId: String(admitted.ciRunId),
+      },
+      channel: admitted.environment,
+      sourceSha: admitted.sourceSha,
+      requestedSurfaces: nodes.map((node) => ({ id: node.id, required: !node.nonBlocking, evidence: 'verified' })),
+      surfaces: [...observations.values()],
+    }, { nonBlockingSurfaceIds });
+    if (nodes.length) {
+      writeFileSync(`${output}.tmp`, JSON.stringify(status, null, 2) + '\n');
+      renameSync(`${output}.tmp`, output);
+    }
+    return status;
+  };
+  checkpoint();
+
+  const schedule = (group, hostedRun) => {
+    const key = group[0].id;
+    const context = {
+      admitted, operationDir, out: (id) => completed.get(id),
+      onRun(run) {
+        for (const node of group) observe(node.id, 'pending', { hostedRun: run });
+        checkpoint();
+      },
+      detach: group.every((node) => node.detach),
+    };
+    for (const node of group) pending.delete(node.id);
+    const work = Promise.resolve().then(async () => {
+      if (hostedRun) return reattach(hostedRun, group, { ...context, detach: false });
+      if (runsInPlace(group[0], mode, platform)) {
+        const node = group[0];
+        return { [node.id]: await execute(node, { ...context, env: node.trusted ? env : allowlistReleaseBuildEnv(env) }) };
+      }
+      return dispatch(group, context);
+    });
+    const settled = work
+      .then((results) => {
+        if (results === null) return;
+        for (const { id } of group) {
+          if (!Object.hasOwn(results ?? {}, id)) throw new Error(`[release] node ${id} returned no result`);
+          completed.set(id, results[id]);
+          observe(id, 'success', { ...results[id], verified: true });
+        }
+        checkpoint();
+      })
+      .catch((error) => {
+        failures.push(error);
+        for (const { id } of group) {
+          const { identity } = observations.get(id);
+          const outcome = identity.hostedRun && !(error instanceof HostedRunFailedError) ? 'pending' : 'failed';
+          observe(id, outcome, identity);
+        }
+        checkpoint();
+      })
+      .finally(() => active.delete(key));
+    active.set(key, settled);
+  };
+
+  while (pending.size || active.size) {
+    const groups = new Map();
+    for (const node of pending.values()) {
+      const run = resume?.hostedRuns?.[node.id];
+      const key = run ? `run:${run.id}` : runsInPlace(node, mode, platform) ? node.id : node.placement;
+      if (!groups.has(key)) groups.set(key, { nodes: [], run });
+      groups.get(key).nodes.push(node);
+    }
+    for (const group of groups.values()) {
+      const ready = new Set(completed.keys());
+      const waiting = new Set(group.nodes);
+      for (;;) {
+        const next = [...waiting].filter((node) => node.deps.every((id) => ready.has(id)));
+        if (!next.length) break;
+        for (const node of next) {
+          waiting.delete(node);
+          ready.add(node.id);
+        }
+      }
+      // A Linux build batch has one CLI dist owner and acquires all its target inputs first.
+      const blockedBuild = [...waiting].some((node) => node.target);
+      group.nodes = group.nodes.filter((node) => !waiting.has(node) && !(blockedBuild && node.target));
+    }
+    for (const { nodes: group, run } of groups.values()) if (group.length) schedule(group, run);
+    if (!active.size) break;
+    await Promise.race(active.values());
+  }
+  if (failures.length) throw new AggregateError(failures, failures.map((error) => error.message).join('\n'));
+  if (pending.size) throw new Error(`[release] nodes are missing inputs: ${[...pending.keys()].join(', ')}`);
+  return checkpoint();
+}

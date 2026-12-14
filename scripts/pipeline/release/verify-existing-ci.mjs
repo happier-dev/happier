@@ -143,6 +143,11 @@ function runGh(args) {
   return String(result.stdout ?? '');
 }
 
+export function requiredReleaseCiLanes(sourceProfile, selected = []) {
+  if (sourceProfile === 'hotfix') return ['ci_plan', 'trusted_ref_guard'];
+  return selected.length ? selected : [...DEFAULT_RELEASE_CI_LANES];
+}
+
 /** Verify the existing exact-run artifact, without selecting a different source.
  * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]}} expected
  */
@@ -187,9 +192,7 @@ export async function main(argv = process.argv.slice(2)) {
   const sourceBranch = String(values['source-branch'] ?? '').trim();
   const runId = String(values['run-id'] ?? '').trim();
   const selectedRequiredLanes = String(values['required-lanes'] ?? '').split(',').map((value) => value.trim()).filter(Boolean);
-  const requiredLanes = sourceProfile === 'hotfix'
-    ? ['ci_plan', 'trusted_ref_guard']
-    : selectedRequiredLanes.length > 0 ? selectedRequiredLanes : [...DEFAULT_RELEASE_CI_LANES];
+  const requiredLanes = requiredReleaseCiLanes(sourceProfile, selectedRequiredLanes);
   if (!/^[^/\s]+\/[^/\s]+$/u.test(repository)) throw new Error('--repository must be owner/repo');
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
   if (!PUBLIC_RELEASE_PROMOTION_BRANCHES.includes(sourceBranch)) throw new Error('--source-branch must be dev, preview, or main');

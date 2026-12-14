@@ -1,719 +1,184 @@
-name: PUBLISH — CLI Binaries (GitHub)
+name: RELEASE — CLI graph coordinator
 
 on:
-  workflow_dispatch:
-    inputs:
-      channel:
-        description: "Release channel"
-        required: true
-        type: choice
-        default: dev
-        options:
-          - preview
-          - dev
-          - stable
-      source_ref:
-        description: "Source ref to publish (auto => dev:dev, preview:preview, stable:main)"
-        required: true
-        default: auto
-        type: string
-      allow_stable:
-        description: "Safety — allow publishing stable artifacts (disabled by default)"
-        required: true
-        default: false
-        type: boolean
-      release_message:
-        description: "Release message — Optional note to include at the top of the GitHub rolling release notes"
-        required: false
-        default: ""
-        type: string
-      retry_version:
-        description: "Existing immutable version to re-promote after an interrupted rolling upload"
-        required: false
-        default: ""
-        type: string
-      resume_version:
-        description: "Existing immutable candidate to re-verify and return without rebuilding or promoting"
-        required: false
-        default: ""
-        type: string
-      authorized_sha:
-        description: "Caller-bound source SHA (required when invoked by the full release)"
-        required: false
-        default: ""
-        type: string
-      publish_rolling:
-        description: "Promote the immutable version to the user-consumed rolling channel"
-        required: true
-        default: true
-        type: boolean
   workflow_call:
     inputs:
-      preparation_only:
-        description: Build unsigned candidates without signing or publishing
-        required: false
-        default: false
-        type: boolean
-      prepared_version:
-        description: Exact version of same-run unsigned candidates to finalize
-        required: false
-        default: ""
+      request:
         type: string
-      trust_roots_result:
-        required: false
-        default: ""
-        type: string
-      source_contracts_result:
-        required: false
-        default: ""
-        type: string
-      channel:
         required: true
+      ci_run_id:
         type: string
-      source_ref:
-        required: false
-        default: auto
+        required: true
+      waive_ci:
+        type: boolean
+        required: true
+      environment:
         type: string
-      allow_stable:
-        required: false
+        required: true
+      operation_id:
+        type: string
+        default: ""
+      resume_run_id:
+        type: string
+        default: ""
+      source_binary_smoke_validated:
+        type: boolean
         default: false
-        type: boolean
-      release_message:
-        required: false
-        default: ""
+      include_validation_suites:
         type: string
-      retry_version:
-        required: false
         default: ""
+      waive_validation_suites:
         type: string
-      resume_version:
-        required: false
         default: ""
+      source_contracts_result:
         type: string
-      authorized_sha:
-        required: false
-        default: ""
+        required: true
+      source_validation_sha:
         type: string
-      publish_rolling:
-        required: false
-        default: true
-        type: boolean
+        required: true
+      mysql_result:
+        type: string
+        required: true
+      platform_result:
+        type: string
+        required: true
+      trust_roots_result:
+        type: string
+        required: true
     outputs:
       version:
-        description: Exact immutable CLI version published by this invocation
-        value: ${{ jobs.finalize_publish.outputs.version || jobs.prepare.outputs.resume_version || jobs.prepare.outputs.version }}
-
-permissions:
-  contents: read
-
-concurrency:
-  group: publish-cli-binaries-${{ github.repository }}-${{ inputs.channel }}
-  cancel-in-progress: false
-
-env:
-  HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
-  HAPPIER_RELEASE_TRUST_ROOTS_RESULT: ${{ inputs.trust_roots_result }}
+        value: ${{ jobs.coordinator.outputs.version }}
+      requested:
+        value: ${{ jobs.coordinator.outputs.requested }}
+      launcher_run:
+        value: ${{ jobs.coordinator.outputs.launcher_run }}
+      candidate_result:
+        value: ${{ jobs.coordinator.outputs.candidate_result }}
+      candidate_version:
+        value: ${{ jobs.coordinator.outputs.candidate_version }}
+      rolling_result:
+        value: ${{ jobs.coordinator.outputs.rolling_result }}
+      npm_requested:
+        value: ${{ jobs.coordinator.outputs.npm_requested }}
+      npm_result:
+        value: ${{ jobs.coordinator.outputs.npm_result }}
+      npm_url:
+        value: ${{ jobs.coordinator.outputs.npm_url }}
+      npm_run_id:
+        value: ${{ jobs.coordinator.outputs.npm_run_id }}
 
 jobs:
-  trusted_ref_guard:
-    name: Trust called workflow repository and ref
+  coordinator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    environment: release-shared
     permissions:
       contents: read
-    steps:
-      - name: Reject cross-repository or untrusted workflow control
-        env:
-          CALLER_REPOSITORY: ${{ github.repository }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_REF: ${{ job.workflow_ref }}
-        run: |
-          set -euo pipefail
-          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
-          case "$WORKFLOW_REF" in
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
-            *) echo "Untrusted CLI publisher control ref: $WORKFLOW_REF" >&2; exit 1 ;;
-          esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
-
-  prepare:
-    if: ${{ !cancelled() && !(inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    needs:
-      - trusted_ref_guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
+      actions: read
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      base_version: ${{ steps.candidate_base.outputs.base_version }}
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      embedded_policy_env: ${{ steps.channel_meta.outputs.embedded_policy_env }}
-      resume_version: ${{ steps.resume.outputs.resume_version }}
+      version: ${{ steps.status.outputs.version }}
+      requested: ${{ steps.status.outputs.requested }}
+      launcher_run: ${{ steps.status.outputs.launcher_run }}
+      candidate_result: ${{ steps.status.outputs.candidate_result }}
+      candidate_version: ${{ steps.status.outputs.candidate_version }}
+      rolling_result: ${{ steps.status.outputs.rolling_result }}
+      npm_requested: ${{ steps.status.outputs.npm_requested }}
+      npm_result: ${{ steps.status.outputs.npm_result }}
+      npm_url: ${{ steps.status.outputs.npm_url }}
+      npm_run_id: ${{ steps.status.outputs.npm_run_id }}
     steps:
-      - name: Checkout
+      - name: Checkout workflow control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
           persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Validate same-run unsigned phase inputs
+      - name: Execute the admitted CLI release graph
+        id: run
         env:
-          CHANNEL: ${{ inputs.channel }}
-          PREPARATION_ONLY: ${{ inputs.preparation_only }}
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-        run: node scripts/pipeline/release/lib/release-arguments.mjs
-      - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-      - name: Re-verify reusable immutable CLI candidate
-        id: resume
-        if: ${{ inputs.resume_version != '' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          CHANNEL: ${{ inputs.channel }}
-          SOURCE_SHA: ${{ inputs.authorized_sha }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/verify-release-candidate-identity.mjs \
-            --repository "$REPOSITORY" \
-            --channel "$CHANNEL" \
-            --candidate-source-sha "$SOURCE_SHA" \
-            --candidate-product cli \
-            --candidate-version "$RESUME_VERSION"
-          echo "resume_version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Enforce stable publishing gate
-        if: ${{ inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
-        run: |
-          echo "Stable CLI binary publishing is disabled. Re-run with allow_stable=true if intentional." >&2
-          exit 1
-      - name: Resolve channel metadata
-        id: channel_meta
-        env:
-          CHANNEL: ${{ inputs.channel }}
-          SOURCE_REF: ${{ inputs.source_ref }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/resolve-public-release-channel-meta.mjs \
-            --channel "$CHANNEL" \
-            --source-ref "$SOURCE_REF" \
-            --github-output "$GITHUB_OUTPUT"
-        if: ${{ inputs.resume_version == '' }}
-      - name: Checkout exact source as inert data
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || steps.channel_meta.outputs.source_ref }}
-          path: .candidate-source
-          fetch-depth: 1
-          persist-credentials: false
-        if: ${{ inputs.resume_version == '' }}
-      - name: Freeze source SHA
-        id: source
-        run: |
-          set -euo pipefail
-          echo "source_sha=$(git -C .candidate-source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-        if: ${{ inputs.resume_version == '' }}
-      - name: Enforce caller-authorized source SHA
-        if: ${{ inputs.resume_version == '' && (inputs.authorized_sha != '') }}
-        env:
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-        run: |
-          set -euo pipefail
-          test "$(git -C .candidate-source rev-parse HEAD)" = "$AUTHORIZED_SHA"
-      - name: Read candidate base version as data
-        id: candidate_base
-        run: |
-          set -euo pipefail
-          node --input-type=module -e '
-            import fs from "node:fs";
-            import { normalizeRollingBaseVersion } from "./scripts/pipeline/release/lib/rolling-version-allocation.mjs";
-            const value = JSON.parse(fs.readFileSync(".candidate-source/apps/cli/package.json", "utf8")).version;
-            if (typeof value !== "string" || normalizeRollingBaseVersion(value) !== value) {
-              throw new Error("Candidate CLI package version must be exact canonical base semver");
-            }
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `base_version=${value}\n`);
-          '
-        if: ${{ inputs.resume_version == '' }}
-      - name: Package exact candidate source as inert transport data
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          git -C .candidate-source archive \
-            --format=tar.gz \
-            --output "${RUNNER_TEMP}/cli-source-${SOURCE_SHA}.tar.gz" \
-            HEAD
-        if: ${{ inputs.prepared_version == '' && inputs.resume_version == '' }}
-      - name: Upload exact candidate source transport
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-source-${{ inputs.channel }}-${{ steps.source.outputs.source_sha }}
-          path: ${{ runner.temp }}/cli-source-${{ steps.source.outputs.source_sha }}.tar.gz
-          if-no-files-found: error
-          retention-days: 2
-        if: ${{ inputs.prepared_version == '' && inputs.resume_version == '' }}
-      - name: Allocate immutable version
-        id: version
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
-          CHANNEL: ${{ inputs.channel }}
-          ALLOW_STABLE: ${{ inputs.allow_stable }}
-          CANDIDATE_BASE_VERSION: ${{ steps.candidate_base.outputs.base_version }}
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          RELEASE_BOT_APP_ID: ${{ secrets.RELEASE_BOT_APP_ID }}
+          RELEASE_BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          PLAN: ${{ inputs.request }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SOURCE_BINARY_SMOKE_VALIDATED: ${{ inputs.source_binary_smoke_validated }}
+          INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
+          WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
+          SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
+          SOURCE_VALIDATION_SHA: ${{ inputs.source_validation_sha }}
+          MYSQL_RESULT: ${{ inputs.mysql_result }}
+          PLATFORM_RESULT: ${{ inputs.platform_result }}
+          TRUST_ROOTS_RESULT: ${{ inputs.trust_roots_result }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          WAIVE_CI: ${{ inputs.waive_ci }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          CONTROL_SHA: ${{ job.workflow_sha }}
         run: |
-          set -euo pipefail
-          VERSION_ARGS=()
-          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION"); fi
-          node scripts/pipeline/release/publish-cli-binaries.mjs \
-            --channel "$CHANNEL" \
-            --allow-stable "$ALLOW_STABLE" \
-            --base-version "$CANDIDATE_BASE_VERSION" \
-            --authorized-sha "$SOURCE_SHA" \
-            "${VERSION_ARGS[@]}" \
-            --resolve-version-only \
-            --github-output "$GITHUB_OUTPUT" \
-            --run-contracts false \
-            --check-installers false
-        if: ${{ inputs.resume_version == '' }}
-    name: Prepare authorized publisher source and version
-
-  build_windows_service_launcher:
-    name: Build Windows service launcher
-    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare]
-    runs-on: windows-2022
-    timeout-minutes: 20
-    permissions: {}
-    steps:
-      - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: ${{ runner.temp }}\cli-source
-      - name: Materialize candidate source without repository authority
-        shell: pwsh
-        env:
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP "cli-source\cli-source-$env:SOURCE_SHA.tar.gz"
-          if (-not (Test-Path -LiteralPath $archive)) { throw "candidate source archive missing" }
-          tar -xzf $archive -C $env:GITHUB_WORKSPACE
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Compile x64 GUI launcher with the installed MSVC toolchain
-        shell: cmd
-        run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts\pipeline\release\build-windows-service-launcher.mjs
-      - name: Test launcher lifecycle in an isolated fixture
-        shell: pwsh
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/cli-common/native/windows/service-launcher.test.ps1
-      - name: Upload exact launcher artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-windows-service-launcher-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
-          if-no-files-found: error
-          retention-days: 2
-
-  build_linux_arm64_pty:
-    name: Build Linux ARM64 PTY addon
-    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare]
-    runs-on: ubuntu-24.04-arm
-    permissions: {}
-    steps:
-      - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: ${{ runner.temp }}/cli-source
-      - name: Materialize candidate source without repository authority
-        env:
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/cli-source/cli-source-${SOURCE_SHA}.tar.gz"
-          test -f "$archive"
-          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Enable Corepack
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install native candidate dependencies
-        uses: ./.github/actions/install-yarn-dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-        with:
-          args: --frozen-lockfile --ignore-engines --ignore-platform
-      - name: Verify and stage the native ARM64 addon
-        working-directory: apps/cli
-        run: |
-          set -euo pipefail
-          node -e 'if (process.arch !== "arm64") throw new Error("ARM64 runner required"); require("node-pty")'
-          destination="$GITHUB_WORKSPACE/dist/native/node-pty/linux-arm64"
-          mkdir -p "$destination"
-          cp "$(dirname "$(node -p 'require.resolve("node-pty/package.json")')")/build/Release/pty.node" "$destination/pty.node"
-      - name: Upload exact native PTY addon
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-linux-arm64-pty-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/native/node-pty/linux-arm64/pty.node
-          if-no-files-found: error
-          retention-days: 2
-
-  build_candidate:
-    name: Build unsigned CLI candidate
-    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare, build_windows_service_launcher, build_linux_arm64_pty]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions: {}
-    steps:
-      - name: Download exact candidate source transport
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-source-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: ${{ runner.temp }}/cli-source
-      - name: Materialize candidate source without repository authority
-        env:
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/cli-source/cli-source-${SOURCE_SHA}.tar.gz"
-          test -f "$archive"
-          tar -xzf "$archive" -C "$GITHUB_WORKSPACE"
-          test -f "$GITHUB_WORKSPACE/scripts/pipeline/run.mjs"
-          test -f "$GITHUB_WORKSPACE/apps/cli/package.json"
-      - name: Download exact Windows service launcher
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-windows-service-launcher-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: packages/cli-common/native/windows/bin/windows-x64
-      - name: Download exact Linux ARM64 PTY addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-linux-arm64-pty-${{ inputs.channel }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/native/node-pty/linux-arm64
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Enable Corepack
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-      - name: Install dependencies
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
-        uses: ./.github/actions/install-yarn-dependencies
-        with:
-          args: --frozen-lockfile --ignore-engines --ignore-platform
-      - name: Build unsigned CLI archives
-        env:
-          MINISIGN_SECRET_KEY: ""
-          MINISIGN_PASSPHRASE: ""
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
-          CHANNEL: ${{ inputs.channel }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/build-cli-binaries.mjs \
-            --channel "$CHANNEL" \
-            --version "$VERSION"
-          find dist/release-assets/cli -type f ! -name '*.tar.gz' -delete
-          test "$(find dist/release-assets/cli -maxdepth 1 -type f -name '*.tar.gz' | wc -l | tr -d ' ')" = "15"
-      - name: Upload unsigned candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-candidate-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/release-assets/cli/*.tar.gz
-          if-no-files-found: error
-          retention-days: 2
-
-  finalize_darwin:
-    name: Sign and notarize CLI (both architectures)
-    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare, build_candidate]
-    runs-on: macos-15
-    timeout-minutes: 240
-    environment: release-shared
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Install isolated signing dependencies
-        uses: ./.github/actions/install-signing-dependencies
-      - name: Require Apple signing and notarization credentials
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_API_PRIVATE_KEY; do
-            if [ -z "${!name:-}" ]; then
-              echo "Missing required macOS payload signing/notarization secret: ${name}" >&2
-              exit 1
-            fi
-          done
-      - name: Setup Apple code signing identity
-        id: apple_id
-        uses: ./.github/actions/setup-apple-codesigning
-        with:
-          certificate: ${{ secrets.APPLE_CERTIFICATE }}
-          certificate-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      - name: Download unsigned candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-candidate-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/release-assets/cli
-      - name: Ensure x64 archive smoke execution through Rosetta
-        run: softwareupdate --install-rosetta --agree-to-license
-      - name: Sign, notarize, and assemble cli archives
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
-        run: |
-          node scripts/pipeline/run.mjs release-sign-darwin --product cli \
-            --version "$VERSION" --in dist/release-assets/cli --out dist/signed-leaf --target darwin-arm64 \
-            --identity "$SIGNING_IDENTITY" --secrets-source env
-      - name: Upload signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-signed-darwin-arm64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/signed-leaf/darwin-arm64
-          if-no-files-found: error
-          retention-days: 2
-      - name: Sign, notarize, and assemble cli archives
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
-        run: |
-          node scripts/pipeline/run.mjs release-sign-darwin --product cli \
-            --version "$VERSION" --in dist/release-assets/cli --out dist/signed-leaf --target darwin-x64 \
-            --identity "$SIGNING_IDENTITY" --secrets-source env
-      - name: Upload signed Darwin leaf and evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: cli-signed-darwin-x64-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/signed-leaf/darwin-x64
-          if-no-files-found: error
-          retention-days: 2
-      - name: Clean Apple signing material
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const e = process.env;
+            const p = JSON.parse(e.PLAN);
+            writeFileSync(`${e.RUNNER_TEMP}/release-request.json`, JSON.stringify({
+              repository: e.GITHUB_REPOSITORY, environment: e.ENVIRONMENT,
+              profile: p.validation_profile || (e.ENVIRONMENT === "dev" ? "integrated" : "stable"),
+              sourceSha: p.source_sha, sourceBranch: p.source_branch || p.source_ref,
+              controlSha: e.CONTROL_SHA, ciRunId: e.CI_RUN_ID,
+              sourceChecksWaived: e.WAIVE_CI === "true",
+              operationId: e.OPERATION_ID, resumeRunId: e.RESUME_RUN_ID,
+              workflowRef: e.GITHUB_REF_NAME, legacyTail: true,
+              bumpPlan: { publish_cli: p.publish_cli, publish_cli_binaries: p.publish_cli_binaries },
+              resumeCliVersion: p.resume_cli_version, cliVersion: p.resume_cli_version,
+              resumeNpmCli: p.resume_npm_publish_cli_requested, resumeNpmComplete: p.resume_npm_complete,
+              resumeCliRollingComplete: p.resume_cli_rolling_complete,
+              releaseMessage: p.release_notes_github_markdown,
+              sourceBinarySmokeValidated: e.SOURCE_BINARY_SMOKE_VALIDATED === "true",
+              includeValidationSuites: e.INCLUDE_VALIDATION_SUITES, waiveValidationSuites: e.WAIVE_VALIDATION_SUITES,
+              risks: { cliUpgrade: p.risk_cli_upgrade === "true", sessionContinuity: p.risk_session_continuity === "true", relayUpgrade: p.risk_relay_upgrade === "true", mysqlContract: p.risk_mysql_contract === "true", platformServices: p.risk_platform_services === "true", trustRoots: p.risk_trust_roots === "true" },
+              sourceValidation: { validatedSourceSha: e.SOURCE_VALIDATION_SHA, sourceContractsResult: e.SOURCE_CONTRACTS_RESULT,
+                gates: { mysql: e.MYSQL_RESULT, platform: e.PLATFORM_RESULT, trustRoots: e.TRUST_ROOTS_RESULT } },
+            }));'
+          node scripts/pipeline/run.mjs release --run hosted --request "$RUNNER_TEMP/release-request.json" --out "$RUNNER_TEMP/cli-operation"
+      - name: Project the recorded CLI and npm outcomes
+        id: status
         if: always()
-        env:
-          KEYCHAIN_PATH: ${{ steps.apple_id.outputs.keychain-path }}
-          CERTIFICATE_PATH: ${{ steps.apple_id.outputs.certificate-path }}
         run: |
-          security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          rm -f "$CERTIFICATE_PATH"
-
-  finalize_publish:
-    name: Finalize and publish exact CLI candidate
-    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') }}
-    needs: [prepare, build_candidate, finalize_darwin]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    environment: release-shared
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ needs.prepare.outputs.version }}
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+          node --input-type=module -e '
+            import { appendFileSync, existsSync, readFileSync } from "node:fs";
+            const file = process.env.RUNNER_TEMP + "/cli-operation/release-status.json";
+            if (!existsSync(file)) process.exit(0);
+            const { surfaces } = JSON.parse(readFileSync(file, "utf8"));
+            const find = (id) => surfaces.find((surface) => surface.id === id);
+            const candidate = find("cli:publish");
+            const verified = find("cli:validate") ?? find("cli:verify");
+            const launcher = find("shared:windows-launcher");
+            const npm = find("npm:publish");
+            const fields = {
+              requested: Boolean(verified),
+              version: verified?.result === "success" ? verified.identity.version : "",
+              candidate_result: candidate?.result ?? verified?.result ?? "skipped",
+              candidate_version: candidate?.result === "success" ? candidate.identity.version : "",
+              rolling_result: find("cli:promote")?.result ?? "skipped",
+              launcher_run: launcher?.result === "success" ? launcher.identity.hostedRun?.id ?? "" : "",
+              npm_requested: Boolean(npm),
+              npm_result: npm?.result ?? "skipped",
+              npm_url: npm?.identity?.hostedRun?.url ?? "",
+              npm_run_id: npm?.identity?.hostedRun?.id ?? "",
+            };
+            appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(fields).map(([key, value]) => key + "=" + value + "\n").join(""));
+            const hosted = surfaces.filter((surface) => surface.identity?.hostedRun?.url);
+            for (const [url, group] of Map.groupBy(hosted, (surface) => surface.identity.hostedRun.url)) {
+              const results = group.map(({ id, result }) => id + " (" + result + ")").join(", ");
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, "- [Hosted run](" + url + ") — " + results + "\n");
+            }'
+      - name: Upload CLI operation status
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Install minisign
-        uses: ./.github/actions/bootstrap-minisign
-      - name: Install isolated signing dependencies
-        uses: ./.github/actions/install-signing-dependencies
-      - name: Download unsigned candidate matrix
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: cli-candidate-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/release-assets/cli
-      - name: Download signed Darwin leaves
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: cli-signed-*-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.source_sha }}
-          path: dist/signed-darwin
-          merge-multiple: true
-      - name: Overlay exact signed Darwin leaves and evidence
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          for PRODUCT in happier happier-memory-runtime happier-difftastic; do
-            SUFFIX="$PRODUCT"
-            if [ "$PRODUCT" = happier ]; then SUFFIX=cli; fi
-            for TARGET in darwin-arm64 darwin-x64; do
-              cp "dist/signed-darwin/${PRODUCT}-v${VERSION}-${TARGET}.tar.gz" dist/release-assets/cli/
-              cp "dist/signed-darwin/${TARGET}.${SUFFIX}.json" dist/release-assets/cli/
-            done
-          done
-      - name: Create scoped release token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-      - name: Finalize immutable Release then rolling projection
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
-          HAPPIER_EMBEDDED_POLICY_ENV: ${{ needs.prepare.outputs.embedded_policy_env }}
-          CHANNEL: ${{ inputs.channel }}
-          ALLOW_STABLE: ${{ inputs.allow_stable }}
-          RELEASE_MESSAGE: ${{ inputs.release_message }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
-          AUTHORIZED_SHA: ${{ needs.prepare.outputs.source_sha }}
-          PUBLISH_PHASE: ${{ inputs.publish_rolling == false && 'publish-immutable' || 'publish' }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/publish-cli-binaries.mjs \
-            --channel "$CHANNEL" \
-            --allow-stable "$ALLOW_STABLE" \
-            --release-message="$RELEASE_MESSAGE" \
-            --version "$VERSION" \
-            --base-version "$BASE_VERSION" \
-            --authorized-sha "$AUTHORIZED_SHA" \
-            --phase "$PUBLISH_PHASE" \
-            --prepared-artifacts \
-            --run-contracts false \
-            --check-installers true
-
-  promote_existing:
-    name: Recover rolling CLI projection
-    if: ${{ !cancelled() && (inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    needs:
-      - trusted_ref_guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    environment: release-shared
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Validate same-run unsigned phase inputs
-        env:
-          CHANNEL: ${{ inputs.channel }}
-          PREPARATION_ONLY: ${{ inputs.preparation_only }}
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-        run: node scripts/pipeline/release/lib/release-arguments.mjs
-      - name: Authorize release actor
-        if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-      - name: Enable trusted control Yarn
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install isolated signing dependencies
-        uses: ./.github/actions/install-signing-dependencies
-      - name: Install minisign
-        uses: ./.github/actions/bootstrap-minisign
-      - name: Create scoped release token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-      - name: Recover rolling projection from immutable bytes
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          CHANNEL: ${{ inputs.channel }}
-          ALLOW_STABLE: ${{ inputs.allow_stable }}
-          RELEASE_MESSAGE: ${{ inputs.release_message }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/publish-cli-binaries.mjs \
-            --channel "$CHANNEL" \
-            --allow-stable "$ALLOW_STABLE" \
-            --release-message="$RELEASE_MESSAGE" \
-            --phase promote-rolling \
-            --version "$RETRY_VERSION" \
-            --authorized-sha "$AUTHORIZED_SHA" \
-            --run-contracts false \
-            --check-installers true
+          name: cli-release-operation-${{ inputs.environment }}
+          path: ${{ runner.temp }}/cli-operation/release-status.json
+          if-no-files-found: ignore
+          overwrite: true

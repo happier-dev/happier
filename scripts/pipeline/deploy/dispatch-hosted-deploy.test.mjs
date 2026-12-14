@@ -50,7 +50,8 @@ test('dispatches the exact image map on each admitted deploy ref and waits for i
       inputs: { environment, component, confirm: `deploy ${environment} ${component}`, hosted_images: images },
     });
     assert.ok(calls[0].args.includes('repos/happier-dev/happier/actions/workflows/deploy.yml/dispatches'));
-    assert.deepEqual(watches.map((call) => call.args), [['run', 'watch', '123', '--repo', 'happier-dev/happier']]);
+    assert.equal(watches.length, 1);
+    assert.deepEqual(watches[0].args.slice(0, 5), ['run', 'watch', '123', '--repo', 'happier-dev/happier']);
   }
 });
 

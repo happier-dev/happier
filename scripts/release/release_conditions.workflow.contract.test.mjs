@@ -13,13 +13,14 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
   needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), ...{
     publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true',
     resume_ui_native_android_complete: 'true', resume_ui_native_ios_complete: 'false',
-    publish_cli_binaries_needed: 'true', publish_stack: 'true',
-    publish_docker_needed: 'true', publish_npm_needed: 'true', publish_homebrew_tap_needed: 'true',
-    npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
+    publish_stack: 'true',
+    publish_docker_needed: 'true', publish_homebrew_tap_needed: 'true',
+    npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
   } });
-  Object.assign(needs.verify_candidates.outputs, { cli_verified: 'true', stack_verified: 'true', server_verified: 'true' });
+  Object.assign(needs.verify_candidates.outputs, { stack_verified: 'true', server_verified: 'true' });
   needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_expo_action: 'native_submit' });
   needs.publish_cli_binaries.outputs.version = '0.2.27';
+  needs.publish_cli_binaries.outputs.rolling_result = 'success';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
     shared_ci_result: waive_ci ? 'skipped' : 'success', environment: 'production' } };
 }
@@ -41,9 +42,9 @@ test('admission reaches its CI decision owner and requested publishers run for f
 test('dev publication consumes prepared products while store, APK and Homebrew paths remain excluded', () => {
   const { inputs, needs } = context();
   needs.plan.outputs.value = JSON.stringify(createAdmittedDevPlan());
-  Object.assign(inputs, { environment: 'dev', shared_dev_mobile_prepared: true, shared_desktop_prepared: true, shared_prepared_cli_version: '0.2.0-dev.1', shared_prepared_stack_version: '0.2.0-dev.1', shared_prepared_server_version: '0.2.0-dev.1', shared_prepared_ui_web_version: '0.2.0-dev.1' });
-  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(Boolean(evaluate(job.if, inputs, needs)), !['publish_ui_native', 'publish_ui_apk', 'publish_homebrew_tap'].includes(id), id);
-  for (const [product, publisher] of [['cli', 'publish_cli_binaries'], ['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) assert.equal(Boolean(evaluate(workflow.jobs[publisher].if, { ...inputs, [`shared_prepared_${product}_version`]: '' }, needs)), false, `${publisher} requires its unsigned candidate`);
+  Object.assign(inputs, { environment: 'dev', shared_dev_mobile_prepared: true, shared_desktop_prepared: true, shared_prepared_stack_version: '0.2.0-dev.1', shared_prepared_server_version: '0.2.0-dev.1', shared_prepared_ui_web_version: '0.2.0-dev.1' });
+  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(Boolean(evaluate(job.if, inputs, needs)), !['publish_ui_native', 'publish_ui_apk', 'publish_homebrew_tap', 'publish_npm'].includes(id), id);
+  for (const [product, publisher] of [['stack', 'publish_hstack_binaries'], ['server', 'publish_server_runtime'], ['ui_web', 'publish_ui_web']]) assert.equal(Boolean(evaluate(workflow.jobs[publisher].if, { ...inputs, [`shared_prepared_${product}_version`]: '' }, needs)), false, `${publisher} requires its unsigned candidate`);
   assert.equal(Boolean(evaluate(workflow.jobs.publish_ui_mobile.if, { ...inputs, shared_dev_mobile_prepared: false }, needs)), false);
 });
 

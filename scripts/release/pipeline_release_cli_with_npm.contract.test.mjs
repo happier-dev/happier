@@ -9,7 +9,7 @@ import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './rel
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
-test('pipeline CLI release dry-run reports hosted inputs and bump facts without predicting npm jobs', async () => {
+test('pipeline CLI release dry-run reports hosted inputs and the graph’s unsigned CLI nodes', async () => {
   const stub = createReleaseCliDryRunEnv();
   try {
     const out = execFileSync(
@@ -56,8 +56,8 @@ test('pipeline CLI release dry-run reports hosted inputs and bump facts without 
     assert.match(out, /- workflow: release\.yml/);
     assert.match(out, /- deploy_targets: cli/);
     assert.match(out, /- force_deploy: true/);
-    assert.match(out, /- publish_cli=true/);
-    assert.doesNotMatch(out, /runPublishNpm|runPublishCliBinaries|runDeploy/);
+    assert.match(out, /- cli:build-linux-x64 \(linux-untrusted\)/);
+    assert.doesNotMatch(out, /npm:publish|cli:publish|cli:promote/);
   } finally {
     stub.cleanup();
   }

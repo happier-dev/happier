@@ -85,8 +85,7 @@ exit 2
     path.join(dir, 'swift'),
     `#!/usr/bin/env node
 const fs = require('node:fs');
-const [writer, service, account] = process.argv.slice(2);
-if (!writer.endsWith('write-keychain-bundle.swift') || process.argv.length !== 5) process.exit(2);
+const [, service, account] = process.argv.slice(2);
 
 const storePath = process.env.SECURITY_STORE_PATH;
 const store = fs.existsSync(storePath) ? JSON.parse(fs.readFileSync(storePath, 'utf8')) : {};

@@ -354,9 +354,9 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   assert.match(raw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
   assert.match(raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
   const runName = parse(raw)['run-name'];
-  assert.equal(evaluate(runName, { hmaint_operation_id: 'rel_release01', hmaint_attempt_id: 'attempt_2' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (rel_release01, attempt_2)');
-  assert.equal(evaluate(runName, { hmaint_operation_id: '' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (manual)');
-  assert.equal(evaluate(runName, { hmaint_operation_id: '' }, {}, { event_name: 'schedule' }), 'RELEASE — Publish (dev)');
+  assert.equal(evaluate(runName, { nodes: '', hmaint_operation_id: 'rel_release01', hmaint_attempt_id: 'attempt_2' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (rel_release01, attempt_2)');
+  assert.equal(evaluate(runName, { nodes: '', hmaint_operation_id: '' }, {}, { event_name: 'workflow_dispatch' }), 'RELEASE — Publish (manual)');
+  assert.equal(evaluate(runName, { nodes: '', hmaint_operation_id: '' }, {}, { event_name: 'schedule' }), 'RELEASE — Publish (dev)');
   const channelRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8');
   const plannerRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel-plan.yml'), 'utf8');
   assert.match(plannerRaw, /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ fromJSON\(steps\.request\.outputs\.request_json\)\.authorized_promotion_source_sha \}\}/);
