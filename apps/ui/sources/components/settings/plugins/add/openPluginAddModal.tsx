@@ -239,7 +239,7 @@ function PluginGitPreviewSummary({ preview }: Readonly<{ preview: GitPreview }>)
                 details={contents.length > 0 || omissions.length > 0 ? (
                     <View style={gitStyles.previewDetails}>
                         {contents.length > 0 ? (
-                            <Text variant="body" testID={`${TEST_ID}.git.contents`}>{contents.join(' · ')}</Text>
+                            <Text variant="body" style={{ color: theme.colors.text.primary }} testID={`${TEST_ID}.git.contents`}>{contents.join(' · ')}</Text>
                         ) : null}
                         {omissions.length > 0 ? (
                             <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID={`${TEST_ID}.git.notImported`}>
