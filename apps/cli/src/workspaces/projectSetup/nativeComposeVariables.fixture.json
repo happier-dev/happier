@@ -1,0 +1,89 @@
+{
+  "capturedWith": {
+    "command": "docker compose --project-directory . --file compose.yaml config --format json --no-interpolate --no-env-resolution --no-normalize",
+    "version": "5.6.0"
+  },
+  "authored": {
+    "compose": "x-unused:\n  value: ${UNUSED} ${EXTENSION_ONLY}\nservices:\n  web:\n    image: example/web:1\n    build:\n      context: .\n      args: [BARE_ARG, \"SET_ARG=1\"]\n    environment:\n      - PASSED\n      - LOG_LEVEL=info\n      - URL=${USED}\n      - PORT=${DEFAULTED:-3000}\n      - DASH=${DASHED-3000}\n      - PLAIN=$$ESCAPED\n      - NEEDED=${UNBOUND}\n    secrets: [token]\n    configs: [settings]\n  worker:\n    image: example/worker:1\n    build:\n      context: .\n      args:\n        MAP_ARG:\n    environment:\n      MAPPED:\n      TWICE: ${MIXED:-a} ${MIXED}\nsecrets:\n  token:\n    environment: SECRET_NAME\nconfigs:\n  settings:\n    environment: CONFIG_NAME\n",
+    "output": {
+      "configs": {
+        "settings": {
+          "environment": "CONFIG_NAME"
+        }
+      },
+      "secrets": {
+        "token": {
+          "environment": "SECRET_NAME"
+        }
+      },
+      "services": {
+        "web": {
+          "build": {
+            "args": [
+              "BARE_ARG",
+              "SET_ARG=1"
+            ],
+            "context": "/project"
+          },
+          "configs": [
+            {
+              "source": "settings"
+            }
+          ],
+          "environment": [
+            "PASSED",
+            "LOG_LEVEL=info",
+            "URL=${USED}",
+            "PORT=${DEFAULTED:-3000}",
+            "DASH=${DASHED-3000}",
+            "PLAIN=$$ESCAPED",
+            "NEEDED=${UNBOUND}"
+          ],
+          "image": "example/web:1",
+          "secrets": [
+            {
+              "source": "token",
+              "target": "/run/secrets/token"
+            }
+          ]
+        },
+        "worker": {
+          "build": {
+            "args": {
+              "MAP_ARG": null
+            },
+            "context": "/project"
+          },
+          "environment": {
+            "MAPPED": null,
+            "TWICE": "${MIXED:-a} ${MIXED}"
+          },
+          "image": "example/worker:1"
+        }
+      },
+      "x-unused": {
+        "value": "${UNUSED} ${EXTENSION_ONLY}"
+      }
+    }
+  },
+  "envFile": {
+    "compose": "services:\n  web:\n    image: example/web:1\n    env_file: [app.env]\n    environment:\n      - NEEDED=${UNBOUND}\n",
+    "appEnv": "FROM_FILE=${INSIDE_FILE}\n",
+    "output": {
+      "services": {
+        "web": {
+          "env_file": [
+            {
+              "path": "/project/app.env",
+              "required": true
+            }
+          ],
+          "environment": [
+            "NEEDED=${UNBOUND}"
+          ],
+          "image": "example/web:1"
+        }
+      }
+    }
+  }
+}

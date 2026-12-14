@@ -8,6 +8,7 @@ import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -87,6 +88,8 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
         services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: null,
           healthcheck: 'absent', ports: [], mounts: [] }],
         risks: [{ kind: 'missing_reboot_restart_policy', service: 'web' }],
+        // What `projectOwnServerDeploymentReview` reports for a name the Compose file reads and nothing sets.
+        variableUseWarnings: [{ kind: 'unboundVariable', name: 'DB_PASSWORD' }],
         target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
       const { createUiActionAutomationPortV1 } = await import('@/sync/ops/actions/actionAutomations');
       const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -148,11 +151,14 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       await screen.pressByTestIdAsync('project-deployments.draft.continue');
       await settle(() => expect(shown('project-deployments.draft.project.newName')).not.toBeNull());
       await type('project-deployments.draft.project.newName', 'storefront');
-      await type('project-deployments.draft.composeDocument', 'services:\n  web:\n    image: nginx\n');
+      await type('project-deployments.draft.composeDocument', 'services:\n  web:\n    image: nginx\n    environment:\n      DB_PASSWORD: ${DB_PASSWORD}\n');
       await settle(() => expect(shown('project-deployments.draft.deploy')?.props.disabled).toBe(false));
       expect(reveals).toEqual([]);
       await screen.pressByTestIdAsync('project-deployments.draft.deploy');
       await settle(() => expect(shown('project-deployments.draft.deployAsk'), screen.getTextContent()).not.toBeNull());
+      // The unset variable is in the ask itself, not only behind Technical details (SEC-BATCH-AK K4).
+      expect(screen.getTextContent()).toContain(t('projects.deployments.editors.composeVariableUnbound', { count: 1 }));
+      expect(screen.getTextContent()).toContain(joinHappierFacts('DB_PASSWORD', t('newApp.deploy.askRemedy.unbound_variable')));
       // The footer grows by Discard after the ask opens, which would cover the ask's last line: it is shown once the footer stands.
       await settle(() => expect(reveals).toEqual([true]));
 

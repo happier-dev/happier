@@ -86,6 +86,7 @@ function machineReview(overrides: Partial<DeploymentMachineReviewV1> = {}): Depl
       service('postgres', { mounts: [{ type: 'volume', source: 'pgdata', target: '/var/lib/postgresql/data', readOnly: false }] }),
     ],
     risks: [{ kind: 'docker_socket', service: 'worker' }, { kind: 'host_network', service: 'web' }, { kind: 'non_loopback_publish', service: 'web' }],
+    variableUseWarnings: [{ kind: 'unboundVariable', name: 'DB_PASSWORD' }],
     storage: { warnings: [{ kind: 'concurrent_writers', service: 'worker', target: '/srv/uploads', replicas: 2 }] },
     ownServer: { rollout: 'recreate', autoRestorePreviousRelease: false,
       migration: { service: 'web', argv: ['pnpm', 'db:migrate'] }, backupBeforeMigration: true, migrationFailurePolicy: 'rollbackCodeOnly' },

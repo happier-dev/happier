@@ -1309,7 +1309,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     { refusal: 'permission', answer: { status: 403, body: { ok: false, error: 'deployment_access_denied' } }, code: 'deployment_access_denied' },
     { refusal: 'changed revision', answer: { status: 409, body: { ok: false, error: 'deployment_conflict' } }, code: 'deployment_conflict' },
     { refusal: 'lost connection', answer: { dispatchThenFail: true }, code: null },
-  ] as const)('a Discard refused by $refusal says the Environment is still saved and offers Try again and Open environment (UI-FIDELITY-R5 D5)', async ({ refusal, answer, code }) => {
+  ] as const)('a Discard refused by $refusal says the Environment is still saved and offers what can follow (UI-FIDELITY-R5 D5, SEC-BATCH-AK K6)', async ({ refusal, answer, code }) => {
     const serverId = await homes.addHome({ name: `Deploy discard refused ${refusal}`, serverUrl: `https://draft-steps-discard-refused-${refusal.replace(' ', '-')}.test`,
       accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -1399,16 +1399,25 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       // It says what was refused and that the Environment stands, never that saving failed or that nothing was created.
       expect(notice()).toMatchObject({ title: translate('newApp.deploy.discardFailed') });
       if (code) expect(notice()!.diagnosticCode).toBe(code);
-      expect(notice()!.reason).toContain(refusal === 'lost connection'
-        ? translate('newApp.deploy.discardUnconfirmed', { name: 'Production' })
-        : translate('newApp.deploy.discardStillSaved', { name: 'Production', project: 'Field notes' }));
+      // The whole message: it claims nothing about what runs, which no refusal establishes (SEC-BATCH-AK K6).
+      const stillSaved = translate('newApp.deploy.discardStillSaved', { name: 'Production', project: 'Field notes' });
+      if (refusal === 'lost connection') expect(notice()!.reason).toBe(translate('newApp.deploy.discardUnconfirmed', { name: 'Production' }));
+      else if (refusal === 'changed revision') expect(notice()!.reason).toBe(`${translate('newApp.deploy.discardChanged')} ${stillSaved}`);
+      else expect(notice()!.reason).toMatch(new RegExp(`${stillSaved.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u'));
       expect(frame()).toMatchObject({ refused: false, created: true });
       expect(frame().secondary).toBeNull();
       // The way on is the Environment itself; Deploy is not offered again beside it.
       expect(frame().primary).toMatchObject({ title: translate('projects.deployments.openEnvironment'), disabled: false });
       await act(async () => frame().press());
       expect(opened).toEqual([['created-environment', { projectSourceId: 'created-project', tab: 'overview' }]]);
-      // Try again discards what is saved now, and a lost answer is asked for with the same request.
+      if (refusal === 'changed revision') {
+        // Trying again would delete that change unseen, so the Environment itself is the only way on.
+        expect(notice()!.action).toBeUndefined();
+        expect(deleted).toHaveLength(1);
+        await screen.unmount();
+        return;
+      }
+      // Try again discards what was saved, and a lost answer is asked for with the same request.
       refuse = false;
       await settle(() => expect(notice()?.action?.disabled).not.toBe(true));
       await act(async () => { await notice()!.action!.onPress(); });

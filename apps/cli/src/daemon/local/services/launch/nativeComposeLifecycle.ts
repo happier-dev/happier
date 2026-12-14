@@ -33,7 +33,7 @@ import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from 
 import { resolveEnvironmentComposeProjectName } from '@/workspaces/projectSetup/projectNativeResolution';
 import { readNativeComposeSourceBytes } from './nativeComposeSource';
 import { assertStoredComposeToolSupport } from '@/workspaces/projectSetup/nativeComposeSource';
-import { nativeComposeSourceInterpolationNames } from '@/workspaces/projectSetup/nativeComposeInterpolation';
+import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
 import { projectNativeComposeReview, type NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { abandonNativeComposeDeploymentImageReferences, createNativeComposeImageIdentity,
     resolveNativeComposeDeploymentImageReferences, normalizeNativeComposePlatform,
@@ -1313,7 +1313,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         if (input.expectedEngineId !== undefined && engineId !== input.expectedEngineId) return nativeRefusal('native_origin_changed');
         const purpose = options?.purpose;
         const { model: normalized, configInputDigests, toolVersion } = await normalize(signal);
-        const composeVariableNames = nativeComposeSourceInterpolationNames(normalized);
+        const composeVariables = nativeComposeSourceVariables(normalized);
         const declaredVolumes = normalized.volumes;
         for (const binding of input.storage?.namedVolumes ?? []) {
             if (record(declaredVolumes) && record(declaredVolumes[binding.volume])) {
@@ -1398,7 +1398,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 else if (sourceImages.has(service)) definition.image = sourceImages.get(service);
             }
             await writeFile(runtimeFile, JSON.stringify(normalized), { mode: 0o600 });
-            review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact, composeVariableNames);
+            review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact, composeVariables);
             if (unresolvedImages.length) review = { ...review, inspection: 'unknown', risks: [...review.risks,
                 ...unresolvedImages.map(service => ({ kind: 'inspection_unknown' as const,
                     service: actualLaunch.secretRedactionLease!.redact(service) }))] };

@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createNativeRailpackComposeModel } from '@/daemon/local/services/launch/nativeComposeRailpack';
+import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
+import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentBackupConfigurationV1Schema, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -6,6 +9,31 @@ import { DeploymentMachineReviewV1Schema } from '@happier-dev/protocol/deploymen
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 describe('own-server deployment review reference changes', () => {
+    it('says nothing about variable use for a Railpack app, which receives every variable it is given', () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const link = environment.targetLinks[0]!.targetLink;
+        if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Expected a repository fixture');
+        const variable = { purpose: 'variable' as const, name: 'API_URL', phase: 'runtime' as const,
+            source: { kind: 'value' as const, value: 'https://api.test' } };
+        const basisFor = (railpack?: { port: number }) => OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+            environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+            targetLinkId: link.id, targetLinkRevision: link.revision,
+            sourceIntent: { ...receipt.content.sourceIntent, ...(railpack ? { railpack } : {}) },
+            members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+            bindings: [variable], images: [], manifestFingerprint: 'review-fixture', configInputDigests: [],
+            physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['app'], profiles: [] });
+        const reviewOf = (inputBasis: ReturnType<typeof basisFor>, model: Record<string, unknown>) =>
+            projectOwnServerDeploymentReview({ machineId: 'runtime-a', environment, inputBasis, servingReceipt: null,
+                nativeReview: projectNativeComposeReview(model, '/release', value => value, nativeComposeSourceVariables(model)),
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+        const railpackModel = createNativeRailpackComposeModel({ projectName: 'app', sourceRoot: '/release', overrides: { port: 3000 },
+            runtimeVariableNames: [variable.name] });
+        expect(reviewOf(basisFor({ port: 3000 }), railpackModel)).not.toHaveProperty('variableUseWarnings');
+        // The same variable in a Compose file that never reads it is still worth saying.
+        expect(reviewOf(basisFor(), { services: { app: {} } }))
+            .toMatchObject({ variableUseWarnings: [{ kind: 'unusedBinding', name: 'API_URL' }] });
+    });
     it('reviews requested build platforms without claiming that a different CPU means emulation', () => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

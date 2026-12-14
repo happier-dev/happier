@@ -1,11 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { projectOwnServerDeploymentReview } from '@/deployments/targets/ownServer/ownServerDeploymentReview';
 
-import { nativeComposeSourceInterpolationNames } from './nativeComposeInterpolation';
+import { nativeComposeSourceVariables } from './nativeComposeInterpolation';
 import { projectNativeComposeReview } from './nativeComposeReview';
+
+const composeOutput = JSON.parse(readFileSync(new URL('./nativeComposeVariables.fixture.json', import.meta.url), 'utf8')) as
+    Readonly<Record<'authored' | 'envFile', Readonly<{ output: Readonly<Record<string, unknown>> }>>>;
 
 /** The deploy approval page reads this projection through the Protocol reader; the two must not drift. */
 describe('native Compose review projection', () => {
@@ -79,24 +83,36 @@ describe('native Compose review projection', () => {
 });
 
 
-it('reports interpolation use from the native source model without inventing empty values or disclosing source content', () => {
-    const environment = createDeploymentEnvironmentDetailV1();
-    const bindings = [
-        { purpose: 'variable' as const, name: 'USED', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'private-value-sentinel' } },
-        { purpose: 'variable' as const, name: 'UNUSED', phase: 'runtime' as const, source: { kind: 'value' as const, value: 'private-other-sentinel' } },
-    ];
-    const source = { 'x-unused': { value: '${UNUSED} ${EXTENSION_ONLY}' }, services: { web: { environment: { URL: '${USED}', OPTIONAL: '${UNBOUND:-default}',
-        LITERAL: '$$ESCAPED' }, command: ['echo', 'private-source-sentinel'] } } };
-    const nativeReview = projectNativeComposeReview({ services: { web: {} } }, '/release', value => value, nativeComposeSourceInterpolationNames(source));
-    const review = projectOwnServerDeploymentReview({ machineId: 'machine-a', environment, servingReceipt: null,
-        inputBasis: { v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: 'target', targetLinkRevision: 1,
-            sourceIntent: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, document: 'private-document-sentinel', profiles: [], services: ['web'] },
-            manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'review', toolVersion: '2.40.3',
-            services: ['web'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'install-a' }], bindings, images: [] },
-        nativeReview, target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
-    expect(review).toMatchObject({ variableUseWarnings: [
-        { kind: 'unusedBinding', name: 'UNUSED' }, { kind: 'unboundVariable', name: 'UNBOUND' },
-    ] });
-    expect(DeploymentApprovalReviewV1Schema.parse(review)).toEqual(review);
-    expect(JSON.stringify(review)).not.toMatch(/private-|default|ESCAPED|EXTENSION_ONLY|composeVariableNames/);
+describe('variables a Compose app uses, from what the real Compose CLI printed (nativeComposeVariables.fixture.json)', () => {
+    const review = (kind: 'authored' | 'envFile', names: readonly string[]) => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const bindings = names.map(name => ({ purpose: 'variable' as const, name, phase: 'runtime' as const,
+            source: { kind: 'value' as const, value: 'private-value-sentinel' }, ...(name.startsWith('OTEL_') ? { managedBy: 'telemetry' as const } : {}) }));
+        const nativeReview = projectNativeComposeReview({ services: { web: {} } }, '/release', value => value,
+            nativeComposeSourceVariables(composeOutput[kind].output));
+        return projectOwnServerDeploymentReview({ machineId: 'machine-a', environment, servingReceipt: null,
+            inputBasis: { v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: 'target', targetLinkRevision: 1,
+                sourceIntent: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, document: 'private-document-sentinel', profiles: [], services: ['web'] },
+                manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'review', toolVersion: '2.40.3',
+                services: ['web'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'install-a' }], bindings, images: [] },
+            nativeReview, target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+    };
+
+    it('reports only a variable nothing reads, and only a name left without a value', () => {
+        // Read as ${USED}; passed on bare in a list and a map; set by the file itself, which the bound value replaces;
+        // a secret's and a config's source; bare build arguments in both forms; and one Happier manages.
+        const used = ['USED', 'PASSED', 'MAPPED', 'LOG_LEVEL', 'SECRET_NAME', 'CONFIG_NAME', 'BARE_ARG', 'MAP_ARG', 'OTEL_SERVICE_NAME'];
+        const reviewed = review('authored', [...used, 'UNUSED']);
+        expect(reviewed.variableUseWarnings).toEqual([{ kind: 'unusedBinding', name: 'UNUSED' },
+            { kind: 'unboundVariable', name: 'MIXED' }, { kind: 'unboundVariable', name: 'UNBOUND' }]);
+        expect(DeploymentApprovalReviewV1Schema.parse(reviewed)).toEqual(reviewed);
+        expect(JSON.stringify(reviewed)).not.toMatch(/private-|ESCAPED|EXTENSION_ONLY|DEFAULTED|DASHED|composeVariables/);
+        // Nothing bound: what takes its value from outside has none. A bare build argument may have a default in its Dockerfile.
+        expect(review('authored', []).variableUseWarnings?.map(({ name }) => name))
+            .toEqual(['CONFIG_NAME', 'MAPPED', 'MIXED', 'PASSED', 'SECRET_NAME', 'UNBOUND', 'USED']);
+    });
+
+    it('calls nothing unused when an env file may read it, since no model shows what that file refers to', () => {
+        expect(review('envFile', ['INSIDE_FILE', 'UNUSED']).variableUseWarnings).toEqual([{ kind: 'unboundVariable', name: 'UNBOUND' }]);
+    });
 });

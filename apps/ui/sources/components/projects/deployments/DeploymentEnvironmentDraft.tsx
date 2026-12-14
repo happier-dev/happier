@@ -1434,16 +1434,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         ...(ask.projectSourceId ? { projectSourceId: ask.projectSourceId } : {}) },
         createdProject: ask.createdProject === true, requestKey: randomUUID() });
     });
-    // Try again sends the same request. An Environment that changed since is read first, so it discards the one the person
-    // was just told about; one that can't be read is refused again for the same reason.
     const retryDiscard = useEventCallback(async () => {
-      if (!refusedDiscard) return;
-      const { saved } = refusedDiscard;
-      const current = refusal?.kind === 'refused' && refusal.code === 'deployment_conflict' && props.lifetime && saved.projectSourceId
-        ? await readWizardEnvironmentDeploy(props.lifetime, { environmentId: saved.environmentId, projectSourceId: saved.projectSourceId })
-          .catch(() => null) : null;
-      await discardSaved(current && current.revision !== saved.revision
-        ? { ...refusedDiscard, saved: { ...saved, revision: current.revision }, requestKey: randomUUID() } : refusedDiscard);
+      if (refusedDiscard) await discardSaved(refusedDiscard);
     });
     const toWhere = useEventCallback(() => {
       if (createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
@@ -1671,6 +1663,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const savedEnvironment = partialEnvironment
       ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() || t('projects.deployments.newEnvironment') }) : null;
     const discardName = name.trim() || t('projects.deployments.newEnvironment');
+    const discardConflict = refusal?.kind === 'refused' && refusal.code === 'deployment_conflict';
     const withSaved = (reason: string | undefined) => [reason, savedEnvironment].filter(Boolean).join(' ') || undefined;
     const draftRefusal = refusal?.kind === 'refused' ? refusal : null;
     const refusalRecovery = draftRefusal ? readDeploymentRefusalRecovery(draftRefusal.code,
@@ -1739,15 +1732,18 @@ export const DeploymentEnvironmentDraft = React.memo(
             />
           ) : refusal && refusal.kind === 'refused' && refusedDiscard ? (
             // A refused Discard: why, and that the Environment stands. Open environment is the footer's primary, as after
-            // every stop once something exists; Try again is here (UI-FIDELITY-R5 D5).
+            // every stop once something exists; Try again is here (UI-FIDELITY-R5 D5). No refusal says what runs, so the
+            // card doesn't either. After a conflict someone else changed it, perhaps by deploying: only opening it shows
+            // what Discard would delete (SEC-BATCH-AK K6).
             <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
               title={t('newApp.deploy.discardFailed')}
               reason={isActionOutcomeUnknownErrorCodeV1(refusal.code)
                 ? t('newApp.deploy.discardUnconfirmed', { name: discardName })
-                : [refusal.code === 'deployment_conflict' ? t('newApp.deploy.discardChanged')
+                : [discardConflict ? t('newApp.deploy.discardChanged')
                   : refusal.reason === 'other' ? null : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition),
                 t('newApp.deploy.discardStillSaved', { name: discardName, project: appName })].filter(Boolean).join(' ')}
-              action={{ label: t('newApp.retry'), onPress: retryDiscard, disabled: discarding, busy: discarding }}
+              action={discardConflict ? undefined
+                : { label: t('newApp.retry'), onPress: retryDiscard, disabled: discarding, busy: discarding }}
               diagnosticCode={refusal.code} />
           ) : refusal && refusal.kind === 'refused' && stepped ? (
             // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices

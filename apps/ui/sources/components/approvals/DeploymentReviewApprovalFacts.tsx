@@ -611,20 +611,72 @@ export function useDeploymentRemovalProjectName(preview: unknown, serverId: stri
   return useRemovalProjectName(approval, serverId);
 }
 
+type ReviewGlyph = 'shield' | 'globe' | 'hard-drives' | 'cube' | 'key' | 'link';
+const reviewGlyph = (name: ReviewGlyph): HappierDecisionBlockItem['glyph'] =>
+  (ink) => <Icon name={name} size={ink.size} color={ink.color} />;
+
+type MachineReviewWarning = Readonly<{
+  id: string;
+  glyph: ReviewGlyph;
+  /** The service or variable the fact is about; a sentence that already names its service has none. */
+  subject: string | null;
+  fact: string;
+  /** The variables a counted fact covers. */
+  names: string | null;
+  /** What it means or how to change it, where the fact does not already say so. */
+  detail: string | null;
+}>;
+
+const VARIABLE_USE_FACT = {
+  unboundVariable: { fact: 'projects.deployments.editors.composeVariableUnbound', detail: 'newApp.deploy.askRemedy.unbound_variable' },
+  unusedBinding: { fact: 'projects.deployments.editors.composeBindingUnused', detail: 'newApp.deploy.askRemedy.unused_binding' },
+} as const;
+
+/**
+ * What one Machine's review flags before the person decides, the most serious first: access to the Machine, then data,
+ * then variables and addresses. The review's callout and the in-place ask both draw this list, so neither can leave out
+ * a point the other makes (SEC-BATCH-AK K4).
+ */
+function describeMachineReviewWarnings(review: DeploymentMachineReviewV1): readonly MachineReviewWarning[] {
+  return [
+    // The service leads, as the lab reads it: "worker · Can control Docker on the host". An incomplete read can arrive
+    // without naming a service; it still has to be said.
+    ...RISK_KINDS.flatMap((kind): MachineReviewWarning[] => {
+      const services = [...new Set(review.risks.filter(risk => risk.kind === kind).map(risk => risk.service))];
+      if (services.length === 0 && !(kind === 'inspection_unknown' && review.inspection === 'unknown')) return [];
+      return [{ id: `risk.${kind}`, glyph: kind === 'non_loopback_publish' ? 'globe' : 'shield',
+        subject: services.join(', ') || null, fact: t(`projects.deployments.review.risk.${kind}`), names: null,
+        detail: t(`newApp.deploy.askRemedy.${kind}`) }];
+    }),
+    ...(review.storage?.warnings ?? []).map((warning, index): MachineReviewWarning => ({
+      id: `storage.${index}`, glyph: 'hard-drives', subject: null, names: null,
+      fact: warning.kind === 'writable_source'
+        ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
+        : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
+      detail: t(`newApp.deploy.askRemedy.${warning.kind}`),
+    })),
+    // One line per kind however many variables it covers, so a long file never pushes the points above it away.
+    ...(['unboundVariable', 'unusedBinding'] as const).flatMap((kind): MachineReviewWarning[] => {
+      const names = (review.variableUseWarnings ?? []).filter(warning => warning.kind === kind).map(warning => warning.name);
+      return names.length === 0 ? [] : [{ id: `variable.${kind}`, glyph: 'key', subject: null, names: names.join(', '),
+        fact: t(VARIABLE_USE_FACT[kind].fact, { count: names.length }), detail: t(VARIABLE_USE_FACT[kind].detail) }];
+    }),
+    ...(review.referenceChanges ?? []).map((change): MachineReviewWarning => ({
+      id: `reference.${change.phase}.${change.name}`, glyph: 'link', subject: change.name, names: null,
+      fact: joinHappierFacts(
+        t(change.phase === 'build' ? 'projects.deployments.phaseBuild' : 'projects.deployments.phaseRuntime'),
+        // The path the resolver observed for a Happier network address; a native-network address has none.
+        change.route?.kind === 'iroh' ? t(REFERENCE_ROUTE_LABEL[change.route.observedPath]) : null,
+        t('projects.deployments.editors.reviewAddressChanged')),
+      detail: null,
+    })),
+  ];
+}
+
 /** Changed references and settings worth checking share one amber callout after the facts. */
 function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | null; multiple: boolean; decided: boolean; testID: string }>) {
-  const { review } = props.machine;
-  const risks = RISK_KINDS.flatMap((kind) => {
-    const services = review.risks.filter((risk) => risk.kind === kind).map((risk) => risk.service);
-    // An incomplete read can arrive without naming a service; it still has to be said.
-    return services.length > 0 || (kind === 'inspection_unknown' && review.inspection === 'unknown')
-      ? [{ kind, services: [...new Set(services)] }]
-      : [];
-  });
-  const warnings = review.storage?.warnings ?? [];
-  const referenceChanges = review.referenceChanges ?? [];
-  const variableUseWarnings = review.variableUseWarnings ?? [];
-  if (risks.length === 0 && warnings.length === 0 && referenceChanges.length === 0 && variableUseWarnings.length === 0) return null;
+  const warnings = describeMachineReviewWarnings(props.machine.review);
+  if (warnings.length === 0) return null;
   const on = props.multiple && props.name ? { machine: props.name } : null;
   return (
     <AttentionBanner
@@ -633,71 +685,34 @@ function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | n
       tone={props.decided ? 'neutral' : 'warning'}
       title={props.decided ? t('projects.deployments.review.risksNotedTitle')
         : on ? t('projects.deployments.review.risksOn', on) : t('projects.deployments.review.risksTitle')}
-      points={[
-        ...variableUseWarnings.map(warning => [
-          { code: warning.name }, ' · ', t(warning.kind === 'unusedBinding'
-            ? 'projects.deployments.editors.composeBindingUnused' : 'projects.deployments.editors.composeVariableUnbound'),
-        ]),
-        ...referenceChanges.map(change => [
-          { code: change.name }, ' · ',
-          t(change.phase === 'build' ? 'projects.deployments.phaseBuild' : 'projects.deployments.phaseRuntime'), ' · ',
-          // The path the resolver observed for a Happier network address; a native-network address has none.
-          ...(change.route?.kind === 'iroh' ? [t(REFERENCE_ROUTE_LABEL[change.route.observedPath]), ' · '] : []),
-          t('projects.deployments.editors.referenceAddressChanged'),
-        ]),
-        // The service leads, as the lab reads it: "worker · Can control Docker on the host".
-        ...risks.map((risk) => [
-          ...(risk.services.length > 0 ? [{ code: risk.services.join(', ') }, ' · '] : []),
-          t(`projects.deployments.review.risk.${risk.kind}`),
-        ]),
-        ...warnings.map((warning) => [
-          warning.kind === 'writable_source'
-            ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
-            : t('projects.deployments.review.concurrentWriters', {
-                service: warning.service, target: warning.target, count: warning.replicas ?? 2,
-              }),
-        ]),
-      ]}
+      points={warnings.map(({ subject, fact, names }) => [
+        ...(subject ? [{ code: subject }, ' · '] : []), fact, ...(names ? [' · ', { code: names }] : []),
+      ])}
     />
   );
 }
 
-type ReviewGlyph = 'shield' | 'globe' | 'hard-drives' | 'cube';
-const reviewGlyph = (name: ReviewGlyph): HappierDecisionBlockItem['glyph'] =>
-  (ink) => <Icon name={name} size={ink.size} color={ink.color} />;
-
 /**
  * A Machine's inspected review as the items of an in-place ask (lab f-d12 "Deploy with these?"): what needs the person's
- * OK first, in the warning ink (the same points `MachineRisks` says), then each service that starts with its copies,
- * ports and missing health check. The full record stays one press away under Technical details.
+ * OK first, in the warning ink, then each service that starts with its copies, ports and missing health check. Every item
+ * has one anatomy (f-d11, UI-FIDELITY-R5 D2): what it is about and the fact lead, then what that means or how to change
+ * it. The full record stays one press away under Technical details.
  */
 export function describeDeploymentMachineReviewItems(approval: DeploymentReviewApproval): readonly HappierDecisionBlockItem[] {
-  const machines = readMachines(approval.review);
-  return machines.flatMap(({ id, review }, index) => {
+  return readMachines(approval.review).flatMap(({ id, review }, index) => {
     const key = id ?? String(index);
-    const risks = RISK_KINDS.flatMap((kind): HappierDecisionBlockItem[] => {
-      const services = [...new Set(review.risks.filter(risk => risk.kind === kind).map(risk => risk.service))];
-      if (services.length === 0 && !(kind === 'inspection_unknown' && review.inspection === 'unknown')) return [];
-      // One anatomy for every item (f-d11, UI-FIDELITY-R5 D2): the service and the fact about it lead ("web · Opens a port
-      // to other Machines"), then what that means or how to change it. An inspection that could not name a service says
-      // only what happened.
-      return [{ id: `${key}.risk.${kind}`, tone: 'warning', glyph: reviewGlyph(kind === 'non_loopback_publish' ? 'globe' : 'shield'),
-        title: joinHappierFacts(services.join(', ') || null, t(`projects.deployments.review.risk.${kind}`)),
-        detail: t(`newApp.deploy.askRemedy.${kind}`) }];
-    });
-    const storage = (review.storage?.warnings ?? []).map((warning, warningIndex): HappierDecisionBlockItem => ({
-      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'),
-      title: warning.kind === 'writable_source'
-        ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
-        : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
-      detail: t(`newApp.deploy.askRemedy.${warning.kind}`),
-    }));
-    const services = review.services.map((service): HappierDecisionBlockItem => ({
-      id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
-      title: joinHappierFacts(service.name, describeService(service) || null),
-      ...(service.healthcheck === 'absent' ? { detail: t('projects.deployments.overviewStatus.noHealthCheckDetail') } : {}),
-    }));
-    return [...risks, ...storage, ...services];
+    return [
+      ...describeMachineReviewWarnings(review).map((warning): HappierDecisionBlockItem => ({
+        id: `${key}.${warning.id}`, tone: 'warning', glyph: reviewGlyph(warning.glyph),
+        title: joinHappierFacts(warning.subject, warning.fact),
+        ...(warning.names || warning.detail ? { detail: joinHappierFacts(warning.names, warning.detail) } : {}),
+      })),
+      ...review.services.map((service): HappierDecisionBlockItem => ({
+        id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
+        title: joinHappierFacts(service.name, describeService(service) || null),
+        ...(service.healthcheck === 'absent' ? { detail: t('projects.deployments.overviewStatus.noHealthCheckDetail') } : {}),
+      })),
+    ];
   });
 }
 

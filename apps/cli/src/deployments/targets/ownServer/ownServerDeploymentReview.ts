@@ -57,12 +57,16 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
             ? [{ name: current.reference.name, phase: current.reference.phase,
                 ...(current.reference.route ? { route: current.reference.route } : {}) }] : [];
     });
-    const { composeVariableNames, ...nativeReview } = input.nativeReview;
+    const { composeVariables, ...nativeReview } = input.nativeReview;
     const boundNames = new Set(inputBasis.bindings.flatMap(binding => binding.purpose === 'variable' ? [binding.name] : []));
-    const usedNames = new Set(composeVariableNames);
-    const variableUseWarnings = composeVariableNames === undefined ? undefined : [
-        ...[...boundNames].filter(name => !usedNames.has(name)).map(name => ({ kind: 'unusedBinding' as const, name })),
-        ...composeVariableNames.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
+    // Railpack's generated Compose file hands every bound variable to the app, so there is no authored use to compare.
+    const readNames = composeVariables && railpack === undefined ? composeVariables : undefined;
+    const usedNames = readNames?.used ? new Set(readNames.used) : undefined;
+    const variableUseWarnings = readNames && [
+        // Happier adds its own managed variables; only what a person set can be a mistake of theirs.
+        ...(usedNames ? [...new Set(inputBasis.bindings.flatMap(binding => binding.purpose === 'variable' && binding.managedBy === undefined
+            && !usedNames.has(binding.name) ? [binding.name] : []))] : []).map(name => ({ kind: 'unusedBinding' as const, name })),
+        ...readNames.withoutDefault.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
     ];
     const preMigrationBackup = environmentContent.ownServer?.migration
         ? resolveOwnServerPreMigrationBackupReview({

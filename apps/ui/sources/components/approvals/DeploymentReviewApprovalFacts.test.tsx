@@ -53,7 +53,7 @@ vi.mock('@/text', async () => {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { DeploymentReviewApprovalFacts, describeDeploymentReviewDecision, readDeploymentReviewApproval,
+const { DeploymentReviewApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
   readDeploymentReviewedNames, describeDeploymentEnvironmentUpdateApprove } = await import('./DeploymentReviewApprovalFacts');
@@ -397,7 +397,7 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(screen.findHostByTestId('facts.risks')).not.toBeNull();
     const text = screen.getTextContent();
     for (const fact of ['DATABASE_URL', 'BUILD_ENDPOINT', 'projects.deployments.phaseRuntime',
-      'projects.deployments.phaseBuild', 'projects.deployments.editors.referenceAddressChanged']) expect(text).toContain(fact);
+      'projects.deployments.phaseBuild', 'projects.deployments.editors.reviewAddressChanged']) expect(text).toContain(fact);
     const unchanged = await renderScreen(
       <DeploymentReviewApprovalFacts approval={{ review: { ...machineReview, risks: [] }, promotion: null }}
         serverId={getActiveServerSnapshot().serverId} testID="unchanged" />,
@@ -421,7 +421,7 @@ describe('DeploymentReviewApprovalFacts', () => {
       expect(text.split(`projects.deployments.editors.${route}`)).toHaveLength(2);
     }
     // The changed-address treatment still applies to every changed reference, routed or not.
-    expect(text.split('projects.deployments.editors.referenceAddressChanged')).toHaveLength(5);
+    expect(text.split('projects.deployments.editors.reviewAddressChanged')).toHaveLength(5);
   });
 
   it('says a redeploy of the running version as that, not "replaces" itself (PAGE-ACCEPT-100 D10)', async () => {
@@ -571,6 +571,29 @@ it.each([false, true])('presents name-only Compose use warnings from the host re
   expect(screen.findHostByTestId('facts.risks')).not.toBeNull();
   expect(screen.getTextContent()).toContain('LOG_LEVEL');
   expect(screen.getTextContent()).toContain('REDIS_URL');
+});
+
+it('asks in place about every point the review flags, in the same words and order (SEC-BATCH-AK K4)', async () => {
+  const review = { ...machineReview,
+    variableUseWarnings: [{ kind: 'unusedBinding' as const, name: 'LOG_LEVEL' },
+      ...['DB_PASSWORD', 'SMTP_HOST', 'S3_BUCKET'].map(name => ({ kind: 'unboundVariable' as const, name }))],
+    referenceChanges: [{ name: 'DATABASE_URL', phase: 'runtime' as const, route: { kind: 'iroh' as const, observedPath: 'relay' as const } }],
+    storage: { warnings: [{ kind: 'writable_source' as const, service: 'web', target: '/srv' }] },
+  };
+  const approval = { review, promotion: null };
+  const items = describeDeploymentMachineReviewItems(approval).filter(item => item.tone === 'warning');
+  // Access to the Machine leads; variables are one item per kind however many there are, with their names under it.
+  expect(items.map(item => item.id.replace(/^0\./u, ''))).toEqual(['risk.privileged', 'risk.docker_socket', 'storage.0',
+    'variable.unboundVariable', 'variable.unusedBinding', 'reference.runtime.DATABASE_URL']);
+  expect(items[3]!.detail).toContain('DB_PASSWORD, SMTP_HOST, S3_BUCKET');
+  const asked = items.map(item => item.title);
+  const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={getActiveServerSnapshot().serverId} testID="facts" />);
+  // The ask keeps a fact and its dot on one line; the callout lets them wrap.
+  const plain = (value: string) => value.replace(/\s+/gu, ' ');
+  const text = plain(screen.getTextContent());
+  const places = asked.map(point => text.indexOf(plain(point)));
+  expect(places.every(place => place >= 0), text).toBe(true);
+  expect(places).toEqual([...places].sort((left, right) => left - right));
 });
 
 describe('an Environment update approval (a data Move cutover) reads as what it changes', () => {
