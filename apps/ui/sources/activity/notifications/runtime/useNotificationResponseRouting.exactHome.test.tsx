@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { MMKV } from 'react-native-mmkv';
 
@@ -804,6 +805,29 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls).toHaveLength(0);
         await act(async () => notifications.listener!(respond('other-account', 'notice-wrong')));
         // A different signed-in Account must not inherit this notice's navigation.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(pushSpy).toHaveBeenCalledTimes(1);
+        expect(rpc.calls).toHaveLength(0);
+    });
+
+    it('opens a plain Guard tap only for its saved Account', async () => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        await saveNotificationAccount(homeA);
+        await setActiveServerId(homeA.id, { scope: 'device' });
+        await mountRouting();
+        await waitFor(() => notifications.listener !== null);
+        const warning = buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'machine-1',
+            sessionId: 'session-bound', rule: 'idle_sessions', stopAt: 300_000 });
+        const tap = (accountId: string) => ({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier: `guard-tap-${accountId}`, content: { data: {
+                ...warning, serverUrl: homeA.serverUrl, accountId,
+            } } } } });
+
+        await act(async () => notifications.listener!(tap('notification-account')));
+        await waitFor(() => pushSpy.mock.calls.length === 1);
+        expect(pushSpy).toHaveBeenLastCalledWith(`/session/session-bound?serverId=${encodeURIComponent(homeA.id)}`);
+
+        await act(async () => notifications.listener!(tap('other-account')));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         expect(pushSpy).toHaveBeenCalledTimes(1);
         expect(rpc.calls).toHaveLength(0);

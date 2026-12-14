@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 
 import type { ExpoPushReceipt } from 'expo-server-sdk';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -173,15 +175,18 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[guard]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
-    const sender = new PushNotificationClient('account-token', {}, 'https://owner-home.example.test');
-    await sender.sendToAllDevicesAsync('Session will stop soon', 'Keep it running to continue.', {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
+    const sender = new PushNotificationClient(token, {}, 'https://owner-home.example.test');
+    const warning = buildGuardStopWarningPushDataV1({
       topic: 'guard_stop_warning', machineId: 'machine-1', sessionId: 'session-1', stopAt: 300_000,
-      rule: 'memory_guard', notificationId: 'guard-stop:session-1:300000',
+      rule: 'memory_guard',
     });
-    expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
-      expect.objectContaining({ categoryId: PUSH_NOTIFICATION_CATEGORY_IDS.guardStopWarningV1,
-        data: expect.objectContaining({ notificationId: 'guard-stop:session-1:300000', topic: 'guard_stop_warning' }) }),
-    ]);
+    await sender.sendToAllDevicesAsync('Session will stop soon', 'Keep it running to continue.', warning);
+    const delivered = sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]?.[0];
+    expect(delivered?.categoryId).toBe(PUSH_NOTIFICATION_CATEGORY_IDS.guardStopWarningV1);
+    expect(readPushTapRouteV1(delivered?.data)).toMatchObject({
+      topic: 'guard_stop_warning', data: { ...warning, accountId: 'account-a' },
+    });
   });
 
   it('reports no delivery with an unbound sender or no tokens and permits the same Notify me request after repair', async () => {

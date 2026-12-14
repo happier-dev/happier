@@ -446,7 +446,7 @@ describe('machine process Actions through the captured UI Home', () => {
             dispatched.resolve(); return { status: 'kept' };
         });
         const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm',
-            sessionId: 's', rule: 'idle_sessions', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
+            sessionId: 's', rule: 'idle_sessions', stopAt: 300_000 }), serverUrl: 'https://process-actions.test', accountId: 'owner' };
         const response = {
             actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.guardKeepRunningV1,
             notification: { request: { identifier: data.notificationId, content: { data } } },
@@ -455,6 +455,13 @@ describe('machine process Actions through the captured UI Home', () => {
         expect(parsed?.command.kind).toBe('executeAction');
         if (parsed?.command.kind !== 'executeAction') return;
         const command = parsed.command;
+        const foreign = parseNotificationTap({ defaultActionIdentifier: 'default', response: {
+            ...response, notification: { request: { identifier: data.notificationId, content: { data: { ...data, accountId: 'other' } } } },
+        } });
+        expect(foreign?.command.kind).toBe('executeAction');
+        if (foreign?.command.kind !== 'executeAction') return;
+        expect(await executeGuardStopWarningAction(foreign.command)).toBeNull();
+        expect(rpc.machine).not.toHaveBeenCalled();
         const { useNotificationResponseRouting } = await import('@/activity/notifications/runtime/useNotificationResponseRouting');
         function Probe() { useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }); return null; }
         const screen = await renderScreen(React.createElement(Probe));
@@ -476,7 +483,8 @@ describe('machine process Actions through the captured UI Home', () => {
         const delivered = (identifier: string, payload: unknown) => ({ date: 1, request: { identifier, trigger: null,
             content: { title: null, subtitle: null, body: null, data: payload, sound: null, categoryIdentifier: null } } });
         const notifications = { dismissNotificationAsync, getPresentedNotificationsAsync: async () =>
-            [delivered('os-delivered-id', data), delivered('os-protected-id', protectedData)] };
+            [delivered('os-delivered-id', data), delivered('os-protected-id', protectedData),
+                delivered('os-other-account-id', { ...data, accountId: 'other' })] };
         // Replacing a deadline withdraws only the superseded delivered occurrence.
         await reconcileGuardStopWarningNotifications({ notifications });
         expect(dismissNotificationAsync.mock.calls).toEqual([['os-delivered-id'], ['os-protected-id']]);

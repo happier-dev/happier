@@ -114,6 +114,7 @@ export function buildGuardStopWarningPushDataV1(event: GuardStopWarningNotificat
 
 const guardPushEnvelope = {
   categoryId: z.literal(PUSH_NOTIFICATION_CATEGORY_IDS.guardStopWarningV1), notificationId: z.string().check(z.minLength(1)),
+  accountId: z.optional(z.string().check(z.minLength(1))),
   serverId: z.optional(z.string().check(z.minLength(1))), serverUrl: z.optional(z.string().check(z.url())),
   actions: z.strictObject({
     keepRunning: z.strictObject({ actionId: z.literal('machines.guard.idleStop.keepRunning'),

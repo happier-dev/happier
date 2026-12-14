@@ -123,7 +123,8 @@ export function parseNotificationTap(params: Readonly<{
         const home = resolveNotificationSavedHome({ serverId: warning.data.serverId, serverUrl: warning.data.serverUrl ?? '' });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         return { command: resolveActivityInteractionCommand({ actionIdentifier, defaultActionIdentifier: params.defaultActionIdentifier,
-            data: { ...warning.data, serverId: home.id, serverUrl: home.serverUrl }, requireKnownIdentity: false }), dedupeKey };
+            data: { ...warning.data, serverId: home.id, serverUrl: home.serverUrl }, requireKnownIdentity: false }),
+            dedupeKey, accountId: warning.data.accountId };
     }
 
     const machineAlert = resolveIncomingMachineRemoteAlert(data);

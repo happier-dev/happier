@@ -45,7 +45,8 @@ export async function executeGuardStopWarningAction(command: Extract<ActivityInt
     const serverId = command.target.serverId;
     if (!warning || !serverId || signal?.aborted) return null;
     const binding = await resolveServerCredentialAccountScope(serverId);
-    if (binding.kind !== 'bound' || expectedAccountId && binding.scope.accountId !== expectedAccountId || signal?.aborted) return null;
+    const accountId = expectedAccountId ?? warning.accountId;
+    if (binding.kind !== 'bound' || accountId && binding.scope.accountId !== accountId || signal?.aborted) return null;
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     if (signal?.aborted) return null;
     const key = { serverId, expectedAccountId: binding.scope.accountId, machineId: warning.machineId, ...(signal ? { signal } : {}) };
@@ -72,8 +73,8 @@ export async function reconcileGuardStopWarningNotifications(params: Readonly<{
         if (!home || params.session && (!areServerProfileIdentifiersEquivalent(params.session.serverId, home.id) || warning.rule === 'idle_terminals'
             || warning.sessionId !== params.session.sessionId)) continue;
         const binding = await resolveServerCredentialAccountScope(home.id);
-        if (binding.kind !== 'bound' || notification.request.content.accountId
-            && binding.scope.accountId !== notification.request.content.accountId) continue;
+        const accountId = notification.request.content.accountId ?? warning.accountId;
+        if (binding.kind !== 'bound' || accountId && binding.scope.accountId !== accountId) continue;
         const current = await fetchMachineGuardViewViaAction({ serverId: home.id, expectedAccountId: binding.scope.accountId, machineId: warning.machineId });
         if (!current.ok || warningCurrent(warning, current.value) !== false) continue;
         const admitted = await resolveServerCredentialAccountScope(home.id);
@@ -113,8 +114,8 @@ export function observeGuardStopWarningNotifications(notifications: GuardNotific
                         const home = resolveNotificationSavedHome({ serverId: warning.serverId, serverUrl: warning.serverUrl ?? '' });
                         if (!home) continue;
                         const binding = await resolveServerCredentialAccountScope(home.id);
-                        if (binding.kind !== 'bound' || notification.request.content.accountId
-                            && binding.scope.accountId !== notification.request.content.accountId || disposed) continue;
+                        const accountId = notification.request.content.accountId ?? warning.accountId;
+                        if (binding.kind !== 'bound' || accountId && binding.scope.accountId !== accountId || disposed) continue;
                         const key = { serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId, machineId: warning.machineId };
                         const id = JSON.stringify([key.serverId, key.expectedAccountId, key.machineId]);
                         // A push can precede an already-open view's watch answer. Invalidate before
