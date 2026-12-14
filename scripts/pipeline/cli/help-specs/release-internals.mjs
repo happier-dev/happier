@@ -27,6 +27,18 @@ import { formatPublicReleaseChannelChoices } from '../../release/lib/public-rele
 const publicReleaseChannelChoices = formatPublicReleaseChannelChoices();
 
 export const COMMAND_HELP_RELEASE_INTERNALS = {
+  'release-sign-darwin': {
+    summary: 'Sign and notarize macOS release archives and assemble their handoff directories.',
+    usage: 'node scripts/pipeline/run.mjs release-sign-darwin --product <cli|hstack|server> --version <version> --in <dir> --out <dir>',
+    options: [
+      '--target <darwin-arm64|darwin-x64>  Defaults to both architectures.',
+      '--identity <selector>               Defaults to the installed Developer ID Application identity.',
+      '--deploy-environment <dev|preview|production>',
+      '--secrets-source <auto|env|keychain>',
+    ],
+    bullets: ['Requires macOS, isolated signing dependencies and Apple notarization credentials. CLI smoke also requires Rosetta for x64.'],
+    examples: ['node scripts/pipeline/run.mjs release-sign-darwin --product cli --version 1.2.3 --in dist/release-assets/cli --out dist/signed-leaf --deploy-environment dev'],
+  },
   'release-contract': {
     summary: 'Emit the versioned public release contract as JSON.',
     usage: 'node scripts/pipeline/run.mjs release-contract',

@@ -15,10 +15,10 @@ export const COMMAND_HELP_MISC = {
   'secrets-import': {
     summary: 'Import `.env.pipeline*` values into the Keychain bundle secret (macOS only).',
     usage:
-      'node scripts/pipeline/run.mjs secrets-import [--env <preview|production>] [--env-files <csv>] [--only-missing true|false] [--dry-run]',
+      'node scripts/pipeline/run.mjs secrets-import [--env <dev|preview|production>] [--env-files <csv>] [--only-missing true|false] [--dry-run]',
     options: [
-      '--env <env>                       Optional; preview|production. When set, imports env-specific bundle for that env.',
-      '--env-files <csv>                 Optional. When omitted, uses `.env.pipeline.local` plus env overlays (preview+production by default, or just --env).',
+      '--env <env>                       Optional; dev|preview|production. When set, imports env-specific bundle for that env.',
+      '--env-files <csv>                 Optional. When omitted, uses `.env.pipeline.local` plus env overlays (dev, preview, and production by default, or just --env).',
       '--keychain-service <name>         (default: happier/pipeline).',
       '--keychain-account <name>         Optional; prefix namespace (stored as `<prefix>/base` and `<prefix>/<env>`).',
       '--only-missing <bool>             true|false (default: false).',
@@ -28,7 +28,8 @@ export const COMMAND_HELP_MISC = {
       '--dry-run',
     ],
     bullets: [
-      'Merges/upserts keys into the existing Keychain JSON bundle; it does not delete keys missing from input.',
+      'Merges keys into the existing Keychain JSON bundle and retains keys missing from input.',
+      'Writing to Keychain requires Swift from Xcode Command Line Tools.',
       'Never prints secret values (only counts and optional key names).',
     ],
     examples: [

@@ -10,9 +10,17 @@ for(const name of ['publish-cli-binaries.yml','publish-hstack-binaries.yml','pub
 const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
 assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
 assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));
-for(const arch of ['darwin-arm64','darwin-x64']){
-const signing=job.steps.find(s=>s.name?.includes('Sign, notarize')&&(Object.values(s.env??{}).includes(arch)||s.run?.includes(`finalize_archive ${arch} &`)));assert.ok(signing,arch);assert.match(signing.run,/--verify-evidence/);
-assert.ok(job.steps.some(s=>s.uses?.startsWith('actions/upload-artifact@')&&s.with.name.includes(arch)));
+const signing=job.steps.filter(s=>s.run?.includes('run.mjs release-sign-darwin'));
+if (name === 'publish-server-runtime.yml') {
+  assert.equal(signing.length, 1);
+  assert.doesNotMatch(signing[0].run, /--target/, 'the server call must let the script start both architectures');
+}
+for (const arch of ['darwin-arm64','darwin-x64']) {
+  if (name !== 'publish-server-runtime.yml') {
+    assert.ok(signing.some(s => s.run.includes(`--target ${arch}`)), arch);
+  }
+  assert.ok(job.steps.some(s => s.uses?.startsWith('actions/upload-artifact@')
+    && s.with.name.includes(arch) && s.with.path.endsWith(`/${arch}`)));
 }
 assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);
 });

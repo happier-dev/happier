@@ -7,13 +7,16 @@ import { assertApprovedReleaseIntent, readApprovedReleaseIntent } from './releas
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { loadPipelineEnv } from './env/load-pipeline-env.mjs';
 import { loadSecrets } from './secrets/load-secrets.mjs';
+import { createReleaseOutputRedactor } from './lib/release-output-redaction.mjs';
 import { importDotenvIntoKeychainBundle } from './secrets/import-keychain-bundle.mjs';
-import { resolveKeychainBundleAccounts } from './secrets/keychain-bundle-accounts.mjs';
+import { isKeychainBundleEnvironment, keychainBundleEnvironments, resolveKeychainBundleAccounts } from './secrets/keychain-bundle-accounts.mjs';
 import { assertCleanWorktree } from './git/ensure-clean-worktree.mjs';
 import { createAnsiStyle } from './cli/ansi-style.mjs';
 import { renderCommandHelp, renderPipelineHelp } from './cli/help.mjs';
@@ -241,8 +244,7 @@ function resolveEnvCleanupCandidates(opts) {
   const repoRoot = path.resolve(String(opts.repoRoot ?? ''));
   const allowedBasenames = new Set([
     '.env.pipeline.local',
-    '.env.pipeline.preview.local',
-    '.env.pipeline.production.local',
+    ...keychainBundleEnvironments.map((environment) => `.env.pipeline.${environment}.local`),
   ]);
 
   /** @type {string[]} */
@@ -325,7 +327,7 @@ function resolveAutoBool(value, name, autoValue) {
  *
  * @param {string[]} argv
  * @returns {{
- *   deployEnvironment: 'production' | 'preview';
+ *   deployEnvironment: import('./secrets/keychain-bundle-accounts.mjs').KeychainBundleEnvironment;
  *   dryRun: boolean;
  *   secretsSource: 'auto' | 'env' | 'keychain';
  *   keychainService: string;
@@ -334,7 +336,7 @@ function resolveAutoBool(value, name, autoValue) {
  * }}
  */
 function splitWrappedReleaseArgs(argv) {
-  /** @type {'production' | 'preview'} */
+  /** @type {import('./secrets/keychain-bundle-accounts.mjs').KeychainBundleEnvironment} */
   let deployEnvironment = 'production';
   let dryRun = false;
   /** @type {'auto' | 'env' | 'keychain'} */
@@ -374,8 +376,8 @@ function splitWrappedReleaseArgs(argv) {
       const { value, nextIndex } = takeValue(arg, i);
       i = nextIndex;
       const v = String(value ?? '').trim();
-      if (!isDeployEnvironment(v)) {
-        fail(`--deploy-environment must be 'production' or 'preview' (got: ${v || '<empty>'})`);
+      if (!isKeychainBundleEnvironment(v)) {
+        fail(`--deploy-environment must be 'dev', 'preview', or 'production' (got: ${v || '<empty>'})`);
       }
       deployEnvironment = v;
       continue;
@@ -1008,20 +1010,35 @@ function runGithubPromoteDeployBranch({ repoRoot, env, args, dryRun }) {
  *   args: string[];
  *   dryRun: boolean;
  *   skipExecOnDryRun?: boolean;
+ *   secretValues?: string[];
  * }} opts
  */
-function runReleaseWrappedScript({ repoRoot, env, scriptFile, args, dryRun, skipExecOnDryRun }) {
+async function runReleaseWrappedScript({
+  repoRoot, env, scriptFile, args, dryRun, skipExecOnDryRun, secretValues = [],
+}) {
   const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'release', scriptFile);
   const fullArgs = [scriptPath, ...args];
   if (dryRun) {
     console.log(`[pipeline] exec: node ${fullArgs.map((a) => JSON.stringify(a)).join(' ')}`);
     if (skipExecOnDryRun) return;
   }
-  execFileSync(process.execPath, fullArgs, {
+  const filterOutput = secretValues.length > 0;
+  const child = spawn(process.execPath, fullArgs, {
     cwd: repoRoot,
     env,
-    stdio: 'inherit',
+    stdio: filterOutput ? ['inherit', 'pipe', 'pipe'] : 'inherit',
   });
+  const closed = once(child, 'close');
+  const output = child.stdout && child.stderr
+    ? [
+      pipeline(child.stdout, createReleaseOutputRedactor(secretValues), process.stdout, { end: false }),
+      pipeline(child.stderr, createReleaseOutputRedactor(secretValues), process.stderr, { end: false }),
+    ]
+    : [];
+  const [[status, signal]] = await Promise.all([closed, ...output]);
+  if (status !== 0) {
+    throw new Error(`[pipeline] ${scriptFile} failed with ${signal ?? `exit ${status}`}`);
+  }
 }
 
 /**
@@ -1106,6 +1123,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           subcommand !== 'release-build-cli-binaries' &&
         subcommand !== 'release-build-hstack-binaries' &&
         subcommand !== 'release-build-server-binaries' &&
+        subcommand !== 'release-sign-darwin' &&
         subcommand !== 'release-prepare-binary-assets' &&
         subcommand !== 'release-publish-manifests' &&
         subcommand !== 'release-verify-artifacts' &&
@@ -2065,6 +2083,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         subcommand === 'release-build-cli-binaries' ||
         subcommand === 'release-build-hstack-binaries' ||
         subcommand === 'release-build-server-binaries' ||
+        subcommand === 'release-sign-darwin' ||
         subcommand === 'release-prepare-binary-assets' ||
         subcommand === 'release-publish-manifests' ||
         subcommand === 'release-verify-artifacts' ||
@@ -2097,25 +2116,27 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
                 ? 'build-hstack-binaries.mjs'
                 : subcommand === 'release-build-server-binaries'
                   ? 'build-server-binaries.mjs'
-                  : subcommand === 'release-prepare-binary-assets'
-                    ? 'prepare-binary-assets.mjs'
-                    : subcommand === 'release-publish-manifests'
-                      ? 'publish-manifests.mjs'
-                    : subcommand === 'release-verify-artifacts'
-                      ? 'verify-artifacts.mjs'
-                      : subcommand === 'release-analyze'
-                        ? 'analyze-release-change.mjs'
-                      : subcommand === 'release-local-candidates'
-                        ? 'execute-local-candidates.mjs'
-                        : subcommand === 'release-compute-changed-components'
-                          ? 'compute-changed-components.mjs'
-                          : subcommand === 'release-compute-versioned-component-changes'
-                            ? 'compute-versioned-component-changes.mjs'
-                            : subcommand === 'release-resolve-bump-plan'
-                              ? 'resolve-bump-plan.mjs'
-                              : subcommand === 'release-compute-deploy-plan'
-                                ? 'compute-deploy-plan.mjs'
-                                : 'build-ui-web-bundle.mjs';
+                  : subcommand === 'release-sign-darwin'
+                    ? 'sign-darwin-release.mjs'
+                    : subcommand === 'release-prepare-binary-assets'
+                      ? 'prepare-binary-assets.mjs'
+                      : subcommand === 'release-publish-manifests'
+                        ? 'publish-manifests.mjs'
+                      : subcommand === 'release-verify-artifacts'
+                        ? 'verify-artifacts.mjs'
+                        : subcommand === 'release-analyze'
+                          ? 'analyze-release-change.mjs'
+                        : subcommand === 'release-local-candidates'
+                          ? 'execute-local-candidates.mjs'
+                          : subcommand === 'release-compute-changed-components'
+                            ? 'compute-changed-components.mjs'
+                            : subcommand === 'release-compute-versioned-component-changes'
+                              ? 'compute-versioned-component-changes.mjs'
+                              : subcommand === 'release-resolve-bump-plan'
+                                ? 'resolve-bump-plan.mjs'
+                                : subcommand === 'release-compute-deploy-plan'
+                                  ? 'compute-deploy-plan.mjs'
+                                  : 'build-ui-web-bundle.mjs';
 
         const scriptArgs =
           subcommand === 'release-compute-deploy-plan' ? ['--deploy-environment', deployEnvironment, ...passthrough] : passthrough;
@@ -2133,7 +2154,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           (isHermeticWrappedReleaseCommand && !dryRun) ||
           (subcommand === 'release-local-candidates' && dryRun)
         ) {
-          runReleaseWrappedScript({
+          await runReleaseWrappedScript({
             repoRoot,
             env: process.env,
             scriptFile,
@@ -2144,7 +2165,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         }
 
         if (dryRun) {
-          runReleaseWrappedScript({
+          await runReleaseWrappedScript({
             repoRoot,
             env: process.env,
             scriptFile,
@@ -2155,12 +2176,15 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           return;
         }
 
-        const { env, sources } = loadPipelineEnv({ repoRoot, deployEnvironment });
-        const { env: mergedEnv, usedKeychain } = loadSecrets({
+        const { env, sources } = loadPipelineEnv({
+          repoRoot, deployEnvironment, includeFiles: secretsSource !== 'env',
+        });
+        const { env: mergedEnv, usedKeychain, secretValues } = loadSecrets({
           baseEnv: env,
           secretsSource,
           keychainService,
           keychainAccount,
+          deployEnvironment,
         });
       if (sources.length > 0) {
         console.log(`[pipeline] using env sources: ${sources.join(', ')}`);
@@ -2170,9 +2194,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         console.log(`[pipeline] loaded secrets from Keychain service '${keychainService}'`);
       }
 
-        runReleaseWrappedScript({
+        await runReleaseWrappedScript({
           repoRoot,
           env: mergedEnv,
+          secretValues,
           scriptFile,
           args: scriptArgs,
           dryRun: false,
@@ -3815,19 +3840,19 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         const verbose = parseBoolString(values.verbose, '--verbose');
         const dryRun = values['dry-run'] === true;
 
-        /** @type {('production'|'preview')[]} */
+        /** @type {import('./secrets/keychain-bundle-accounts.mjs').KeychainBundleEnvironment[]} */
         let envTargets = [];
         if (envRaw) {
           const parts = parseCsvList(envRaw);
           for (const env of parts) {
-            if (!isDeployEnvironment(env)) {
-              fail(`--env must be 'preview' or 'production' (got: ${env || '<empty>'})`);
+            if (!isKeychainBundleEnvironment(env)) {
+              fail(`--env must be 'dev', 'preview', or 'production' (got: ${env || '<empty>'})`);
             }
             envTargets.push(env);
           }
         } else if (!envFilesRaw) {
           // Default behavior: when importing from standard repo env files, import all env overlays.
-          envTargets = ['preview', 'production'];
+          envTargets = [...keychainBundleEnvironments];
         }
 
         const wantsEnvBundles = envTargets.length > 0;
@@ -3835,9 +3860,9 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         const envFilesList = envFilesRaw ? parseCsvList(envFilesRaw) : [];
         const envFileMatch = (filePath) => {
           const base = path.basename(String(filePath ?? '').trim());
-          if (base === '.env.pipeline.production.local') return 'production';
-          if (base === '.env.pipeline.preview.local') return 'preview';
-          return '';
+          return keychainBundleEnvironments.find((environment) =>
+            base === `.env.pipeline.${environment}.local`,
+          );
         };
 
         const baseEnvFiles = envFilesList.filter((f) => !envFileMatch(f));

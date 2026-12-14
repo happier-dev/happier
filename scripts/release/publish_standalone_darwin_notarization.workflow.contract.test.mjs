@@ -66,7 +66,7 @@ test('fresh Darwin finalizers prepare isolated trusted tooling before extraction
     const steps = workflow.jobs.finalize_darwin.steps;
     const install = steps.findIndex(step => step.uses === './.github/actions/install-signing-dependencies');
     assert.ok(install >= 0);
-    assert.ok(steps.findIndex(step => String(step.run || '').includes('node-archive.mjs')) > install);
+    assert.ok(steps.findIndex(step => String(step.run || '').includes('release-sign-darwin')) > install);
   }
 });
 
@@ -74,22 +74,16 @@ for (const product of [
   {
     id: 'cli',
     workflow: 'publish-cli-binaries.yml',
-    archiveProduct: 'happier',
-    evidenceSuffix: 'cli',
     publishNeeds: ['prepare', 'build_candidate', 'finalize_darwin'],
   },
   {
     id: 'hstack',
     workflow: 'publish-hstack-binaries.yml',
-    archiveProduct: 'hstack',
-    evidenceSuffix: 'hstack',
     publishNeeds: ['prepare', 'build_candidate', 'finalize_darwin'],
   },
   {
     id: 'server',
     workflow: 'publish-server-runtime.yml',
-    archiveProduct: 'happier-server',
-    evidenceSuffix: 'server',
     publishNeeds: ['trusted_ref_guard', 'prepare', 'build_candidate', 'finalize_darwin'],
   },
 ]) {
@@ -117,29 +111,13 @@ for (const product of [
     assert.match(source, /APPLE_API_KEY_ID/);
     assert.match(source, /APPLE_API_ISSUER_ID/);
     assert.match(source, /APPLE_API_PRIVATE_KEY/);
-    assert.match(source, /notarize-standalone-binary\.mjs/);
-    assert.match(source, /--archive/);
-    if (product.id === 'cli') {
-      assert.match(source, /for PRODUCT in happier happier-memory-runtime happier-difftastic/);
-      assert.match(source, /\$\{PRODUCT\}-v\$\{VERSION\}-\$\{TARGET\}/);
-    } else {
-      assert.match(source, new RegExp(`${product.archiveProduct}-v`));
+    const steps = darwin.steps.filter(step => step.run?.includes('release-sign-darwin'));
+    assert.equal(steps.length, product.id === 'server' ? 1 : 2);
+    for (const step of steps) {
+      assert.match(step.run, new RegExp(`run\\.mjs release-sign-darwin --product ${product.id}\\b`));
+      assert.match(step.run, /--secrets-source env/);
     }
-    assert.match(source, /--expected-payload/);
-    assert.match(source, /--identity/);
-    assert.match(source, /--out/);
-    if (product.id === 'cli') {
-      assert.match(source, /--refresh-cli-runtime-asset-manifest/);
-    } else {
-      assert.doesNotMatch(source, /--refresh-cli-runtime-asset-manifest/);
-    }
-    if (product.id === 'cli') {
-      assert.match(source, /SUFFIX=cli/);
-      assert.match(source, /\$\{PLATFORM_KEY\}\.\$\{SUFFIX\}\.json/);
-    } else {
-      assert.match(source, new RegExp(`darwin-arm64.*?${product.evidenceSuffix}\\.json`, 's'));
-    }
-    assert.match(source, /--verify-evidence/);
+    assert.doesNotMatch(source, /notarize-standalone-binary|\bcodesign\s|\bnotarytool\s|node-archive\.mjs/);
     assert.match(source, /actions\/upload-artifact/);
 
     assert.deepEqual(publish.needs, product.publishNeeds);
@@ -151,8 +129,8 @@ for (const product of [
       assert.match(publishSource, /for TARGET in darwin-arm64 darwin-x64/);
       assert.match(publishSource, /\$\{TARGET\}\.\$\{SUFFIX\}\.json/);
     } else {
-      assert.match(publishSource, new RegExp(`darwin-arm64\\.${product.evidenceSuffix}\\.json`));
-      assert.match(publishSource, new RegExp(`darwin-x64\\.${product.evidenceSuffix}\\.json`));
+      assert.match(publishSource, new RegExp(`darwin-arm64\\.${product.id}\\.json`));
+      assert.match(publishSource, new RegExp(`darwin-x64\\.${product.id}\\.json`));
     }
     assert.doesNotMatch(
       publishSource,
@@ -322,24 +300,4 @@ test('Apple certificate import and identity resolution have one reusable workflo
     assert.doesNotMatch(workflow, /security import "\$\{cert_path\}"/);
   }
   assert.ok(repoRoot.endsWith('/'));
-});
-
-test('every exact re-extracted finalized CLI product executes through the canonical smoke on its native signing runner', async () => {
-  const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
-  const finalize = workflow.jobs?.finalize_darwin;
-  const buildStep = finalize?.steps?.find((step) => step.uses === './.github/actions/install-signing-dependencies');
-  const signingStep = finalize?.steps?.find((step) => String(step.name ?? '').includes('Sign, notarize'));
-  assert.ok(buildStep, 'the isolated installer supplies the canonical archive smoke closure');
-  assert.ok(signingStep, 'missing CLI Darwin finalization step');
-  const source = String(signingStep.run ?? '');
-  const verifyEvidenceIndex = source.indexOf('--verify-evidence');
-  const smokeIndex = source.indexOf('smokeTestArchive');
-
-  assert.match(source, /for PRODUCT in happier happier-memory-runtime happier-difftastic/);
-  assert.match(source, /import \{ smokeTestArchive \} from ['"]\.\/scripts\/pipeline\/release\/verify-artifacts\.mjs['"]/);
-  assert.match(source, /smokeTestArchive\(\{ archivePath: process\.argv\[1\] \}\)/);
-  assert.doesNotMatch(source, /execute:\s*false|--skip-smoke/);
-  assert.ok(verifyEvidenceIndex >= 0, 'the finalized archive must retain notarization evidence verification');
-  assert.ok(smokeIndex > verifyEvidenceIndex, 'native execution must happen after signing and notarization verification');
-  assert.doesNotMatch(source, /"\$CLI_BIN" --version/, 'the release lane must not retain a CLI-only smoke bypass');
 });

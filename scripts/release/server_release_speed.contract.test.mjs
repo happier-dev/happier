@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import YAML from 'yaml';
 
@@ -17,46 +16,45 @@ test('server build prepares the embedded UI once and passes it into every target
 });
 
 test('server notarization overlaps both architectures and waits for failures before handing off', async (t) => {
-  const job = (await workflow('publish-server-runtime.yml')).jobs.finalize_darwin;
-  const signing = job.steps.find((step) => /Sign, notarize/.test(step.name) && /darwin-arm64/.test(step.run) && /darwin-x64/.test(step.run));
-  assert.ok(signing, 'both architectures must be finalized concurrently in one signing step');
+  const { releaseSignDarwin } = await import('../pipeline/release/sign-darwin-release.mjs');
   const dir = await mkdtemp(join(tmpdir(), 'server-signing-contract-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await mkdir(join(dir, 'bin'));
-  await writeFile(join(dir, 'bin/node'), '#!/bin/sh\nexec "$REAL_NODE" "$STUB_SCRIPT" "$@"\n', { mode: 0o755 });
-  await writeFile(join(dir, 'stub.mjs'), `
-    import { appendFileSync, readFileSync, watch } from 'node:fs';
-    const args = process.argv.slice(2);
-    const arch = args.join(' ').match(/darwin-(?:arm64|x64)/)?.[0];
-    const phase = args.includes('--archive') ? 'notarize' : args.includes('--verify-evidence') ? 'verify' : 'extract';
-    appendFileSync(process.env.EVENT_LOG, JSON.stringify({ arch, phase }) + '\\n');
-    if (phase === 'notarize') await new Promise(resolve => {
-      const watcher = watch(process.env.EVENT_LOG, check);
-      function check() {
-        const events = readFileSync(process.env.EVENT_LOG, 'utf8').trim().split('\\n').map(JSON.parse);
-        if (events.filter(event => event.phase === 'notarize').length === 2) { watcher.close(); resolve(); }
-      }
-      check();
-    });
-    if (phase === 'notarize' && arch === process.env.FAIL_ARCH) process.exit(7);
-  `);
-  for (const failArch of ['', 'darwin-arm64', 'darwin-x64']) {
-    const log = join(dir, `events-${failArch || 'success'}`);
-    const result = spawnSync('bash', ['-c', signing.run], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env,
-        PATH: `${join(dir, 'bin')}:${process.env.PATH}`, REAL_NODE: process.execPath,
-        STUB_SCRIPT: join(dir, 'stub.mjs'), EVENT_LOG: log, FAIL_ARCH: failArch,
-        GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, VERSION: '1.2.3', RELEASE_VERSION: '1.2.3',
-        SIGNING_IDENTITY: 'fixture', APPLE_SIGNING_IDENTITY: 'fixture',
-      },
-    });
-    assert.equal(result.status, failArch ? 7 : 0, result.stderr);
-    const events = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.deepEqual(new Set(events.slice(0, 2).map(event => `${event.phase}:${event.arch}`)), new Set(['notarize:darwin-arm64', 'notarize:darwin-x64']));
-    for (const arch of ['darwin-arm64', 'darwin-x64']) {
-      assert.equal(events.some(event => event.phase === 'verify' && event.arch === arch), arch !== failArch);
-    }
-  }
+  const input = join(dir, 'unsigned');
+  const out = join(dir, 'signed');
+  await mkdir(input);
+  const entered = [];
+  const { promise: otherFinished, resolve: finishOther } = Promise.withResolvers();
+  const { promise: bothEntered, resolve: resolveEntered } = Promise.withResolvers();
+  const result = releaseSignDarwin([
+    '--product', 'server', '--version', '1.2.3', '--in', input, '--out', out,
+    '--identity', 'Developer ID Application: Fixture (FIXTURE)',
+  ], {
+    env: { APPLE_API_KEY_ID: 'fixture', APPLE_API_ISSUER_ID: 'fixture', APPLE_API_PRIVATE_KEY: 'fixture' },
+    runNode: async (argv) => {
+      const archive = argv[argv.indexOf('--archive') + 1];
+      assert.ok(archive, 'server only invokes trusted notarization');
+      const evidence = argv[argv.indexOf('--out') + 1];
+      entered.push(archive);
+      if (entered.length === 2) resolveEntered();
+      if (archive.endsWith('darwin-arm64.tar.gz')) throw new Error('fixture Apple failure');
+      await otherFinished;
+      await mkdir(join(out, 'notary'), { recursive: true });
+      await writeFile(evidence, 'verified');
+      await writeFile(archive, 'signed');
+    },
+  });
+  let settled = false;
+  const beforeHandoff = () => {
+    settled = true;
+    throw new Error('settled before the second notarization completed');
+  };
+  await Promise.race([bothEntered, result.then(beforeHandoff, beforeHandoff)]);
+  assert.equal(entered.length, 2);
+  assert.deepEqual(await readdir(out), ['notary']);
+  assert.equal(settled, false);
+  finishOther();
+  await assert.rejects(result, /fixture Apple failure/);
+  assert.deepEqual(await readdir(out), ['notary']);
 });
 
 test('server, CLI and HStack publication use the isolated signing dependency owner', async () => {
