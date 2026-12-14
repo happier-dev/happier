@@ -11443,7 +11443,6 @@ const machineDetailPageTranslations = { ru: translated({
             fleet: {
                 calm: "Всё спокойно",
                 count: ({ count }) => `${count} машины требуют внимания`,
-                sentenceOne: ({ phrase }) => `${phrase}.`,
                 sentenceTwo: ({ first, second }) => `${first} и ${second}.`,
                 sentenceMore: ({ first, second, count }) => `${first}, ${second} и ещё ${count}.`,
                 sameReason: ({ word, count }) => `${word} на ${count} машинах.`,

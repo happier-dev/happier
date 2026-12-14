@@ -11294,7 +11294,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             fleet: {
                 calm: "一切平稳",
                 count: ({ count }) => `${count} 台机器需要查看`,
-                sentenceOne: ({ phrase }) => `${phrase}。`,
                 sentenceTwo: ({ first, second }) => `${first}和${second}。`,
                 sentenceMore: ({ first, second, count }) => `${first}、${second}，还有${count}项。`,
                 sameReason: ({ word, count }) => `${count}台机器上出现${word}。`,

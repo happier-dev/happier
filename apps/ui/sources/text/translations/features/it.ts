@@ -11407,7 +11407,6 @@ const machineDetailPageTranslations = { it: translated({
             fleet: {
                 calm: "Tutto tranquillo",
                 count: ({ count }) => `${count} macchine richiedono un’occhiata`,
-                sentenceOne: ({ phrase }) => `${phrase}.`,
                 sentenceTwo: ({ first, second }) => `${first} e ${second}.`,
                 sentenceMore: ({ first, second, count }) => `${first}, ${second} e altri ${count}.`,
                 sameReason: ({ word, count }) => `${word} su ${count} macchine.`,

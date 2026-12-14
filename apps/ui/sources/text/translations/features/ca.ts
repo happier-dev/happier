@@ -11400,7 +11400,6 @@ const machineDetailPageTranslations = { ca: translated({
             fleet: {
                 calm: "Tot tranquil",
                 count: ({ count }) => `${count} màquines necessiten una ullada`,
-                sentenceOne: ({ phrase }) => `${phrase}.`,
                 sentenceTwo: ({ first, second }) => `${first} i ${second}.`,
                 sentenceMore: ({ first, second, count }) => `${first}, ${second} i ${count} més.`,
                 sameReason: ({ word, count }) => `${word} en ${count} màquines.`,

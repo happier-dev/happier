@@ -11354,7 +11354,6 @@ const machineDetailPageTranslations = { ja: translated({
             fleet: {
                 calm: "すべて安定",
                 count: ({ count }) => `${count} 台のマシンを確認してください`,
-                sentenceOne: ({ phrase }) => `${phrase}。`,
                 sentenceTwo: ({ first, second }) => `${first}、${second}。`,
                 sentenceMore: ({ first, second, count }) => `${first}、${second}、ほか${count}件。`,
                 sameReason: ({ word, count }) => `${count}台のマシンで${word}。`,

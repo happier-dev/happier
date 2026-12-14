@@ -11295,7 +11295,6 @@ const machineDetailPageTranslations = { es: translated({
             fleet: {
                 calm: "Todo en calma",
                 count: ({ count }) => `${count} máquinas necesitan atención`,
-                sentenceOne: ({ phrase }) => `${phrase}.`,
                 sentenceTwo: ({ first, second }) => `${first} y ${second}.`,
                 sentenceMore: ({ first, second, count }) => `${first}, ${second} y ${count} más.`,
                 sameReason: ({ word, count }) => `${word} en ${count} máquinas.`,

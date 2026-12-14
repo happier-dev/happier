@@ -11314,7 +11314,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             fleet: {
                 calm: "一切平穩",
                 count: ({ count }) => `${count} 台機器需要查看`,
-                sentenceOne: ({ phrase }) => `${phrase}。`,
                 sentenceTwo: ({ first, second }) => `${first}和${second}。`,
                 sentenceMore: ({ first, second, count }) => `${first}、${second}，還有${count}項。`,
                 sameReason: ({ word, count }) => `${count}台機器上出現${word}。`,

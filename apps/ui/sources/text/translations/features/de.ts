@@ -11411,7 +11411,6 @@ const machineDetailPageTranslations = { de: translated({
             fleet: {
                 calm: "Alles ruhig",
                 count: ({ count }) => `${count} Rechner brauchen einen Blick`,
-                sentenceOne: ({ phrase }) => `${phrase}.`,
                 sentenceTwo: ({ first, second }) => `${first} und ${second}.`,
                 sentenceMore: ({ first, second, count }) => `${first}, ${second} und ${count} weitere.`,
                 sameReason: ({ word, count }) => `${word} auf ${count} Maschinen.`,
