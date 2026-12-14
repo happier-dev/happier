@@ -142,14 +142,17 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const accountBilling = usesAccountBilling(entry.data);
     const [width, setWidth] = React.useState(0);
     const compact = width > 0 && width < COMPACT_BELOW_PX;
-    const [pendingCheckout, setPendingCheckout] = React.useState<{
+    const [pendingCheckout, setPendingCheckout] = React.useState<({
+        kind: 'plan';
         checkoutId?: string;
         planId: string;
         interval: PlanInterval;
         planAtOpen: AccountPlanResponseV1['plan'];
         editionLabel: string;
-        scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
-    } | null>(null);
+    } | {
+        kind: 'restore';
+        acceptsSupporterCode: true;
+    }) & { scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>> } | null>(null);
     const currentCheckout = React.useRef(pendingCheckout);
     currentCheckout.current = pendingCheckout;
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
@@ -218,7 +221,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 showSupporterThanks({ editionLabel, profileName: firstName ?? null });
                 return 'changed';
             }
-            setPendingCheckout({ checkoutId: result.result.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
+            setPendingCheckout({ kind: 'plan', checkoutId: result.result.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
             return 'opened';
         } finally {
             setBusyPlanId(null);
@@ -241,7 +244,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             }
             if (pendingCheckout && result.status === 'settled') {
                 clearPendingCheckout();
-                showSupporterThanks({ editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null });
+                if (pendingCheckout.kind === 'plan') showSupporterThanks({ editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null });
             } else if (result.status === 'refused') {
                 clearPendingCheckout();
                 setInlineError(result.message);
@@ -262,17 +265,30 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope?.isCurrent()) return;
         setChecking(true);
         setInlineError(null);
         try {
-            const result = await actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, { surface: 'ui' });
-            if (!result.ok) setInlineError(formatPlanRestoreActionError(result.errorCode));
+            const result = await actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, {
+                surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
+            });
+            if (!scope.isCurrent()) return;
+            if (!result.ok) {
+                setInlineError(formatPlanRestoreActionError(result.errorCode));
+            } else if (!result.result.restored) {
+                if (result.result.supporterCodeStatus === 'pending') {
+                    setPendingCheckout({ kind: 'restore', acceptsSupporterCode: true, scope });
+                } else {
+                    setInlineError(formatPlanCheckoutActionError('checkout_failed'));
+                }
+            }
         } catch {
-            setInlineError(t('planSurface.checkFailed'));
+            if (scope.isCurrent()) setInlineError(t('planSurface.checkFailed'));
         } finally {
             setChecking(false);
         }
-    }, [actions, clearPendingCheckout, firstName, pendingCheckout]);
+    }, [actions]);
 
     // A GitHub claim opened from this page finishes in the browser; the page waits for its pass like a checkout.
     const [githubClaimPending, setGithubClaimPending] = React.useState(false);
@@ -284,13 +300,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [contributorNumber, supporterNumber]);
 
     // A changed matching Plan can prompt one receipt read. The exact receipt still decides settlement.
-    const planAtOpen = pendingCheckout?.planAtOpen;
-    const matchingPlanPublished = entry.status === 'ready' && pendingCheckout?.checkoutId !== undefined
-        && projectedPlan?.id === pendingCheckout.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
-        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingCheckout.interval)
+    const pendingPlan = pendingCheckout?.kind === 'plan' ? pendingCheckout : null;
+    const planAtOpen = pendingPlan?.planAtOpen;
+    const matchingPlanPublished = entry.status === 'ready' && pendingPlan?.checkoutId !== undefined
+        && projectedPlan?.id === pendingPlan.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
+        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingPlan.interval)
         && (planAtOpen?.id !== projectedPlan.id || planAtOpen.via !== projectedPlan.via || planAtOpen.source !== projectedPlan.source
             || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
-    const awaitingBrowser = pendingCheckout !== null || githubClaimPending;
+    const awaitingBrowser = pendingPlan !== null || (pendingCheckout === null && githubClaimPending);
     const leftForBrowser = React.useRef(false);
     const checkedPlanPublication = React.useRef<typeof pendingCheckout>(null);
     useHostActivelyFocusedEffect((hostFocused) => {
@@ -533,8 +550,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable, yearly: yearlyOffered })} />
                         </PlanFootnote>
                     </PlanFootnotes>
-                    {pendingCheckout?.scope.isCurrent() ? (
-                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
+                    {pendingPlan?.scope.isCurrent() ? (
+                        <PendingCheckoutLine browserCheckout checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
                     ) : null}
                 </ItemGroup>
             ) : null}
@@ -704,7 +721,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {storeCheckout ? (
                 <ItemGroup>
-                    <Item testID="plan-restore-purchases" title={t('planSurface.restorePurchases')} onPress={checking ? undefined : restore} />
+                    {pendingCheckout?.kind === 'restore' && pendingCheckout.scope.isCurrent() ? (
+                        <PendingCheckoutLine browserCheckout={false} checking={checking} onCheckAgain={checkAgain} onCancel={clearPendingCheckout} />
+                    ) : (
+                        <Item testID="plan-restore-purchases" title={t('planSurface.restorePurchases')} onPress={checking ? undefined : restore} />
+                    )}
                 </ItemGroup>
             ) : null}
             {inlineError ? <Text style={[styles.inlineError, contentWidth]}>{inlineError}</Text> : null}
@@ -933,10 +954,12 @@ function MemberFact(props: Readonly<{ label: string; value: string | null }>) {
     );
 }
 
-function PendingCheckoutLine(props: Readonly<{ checking: boolean; onCheckAgain: () => Promise<unknown>; onCancel: () => void }>) {
+function PendingCheckoutLine(props: Readonly<{ browserCheckout?: boolean; checking: boolean; onCheckAgain: () => Promise<unknown>; onCancel: () => void }>) {
     return (
         <View style={styles.pending} testID="plan-checkout-pending">
-            <Text style={styles.pendingText}>{t('planSurface.pendingLine')}</Text>
+            <Text style={styles.pendingText}>
+                {t(props.browserCheckout === false ? 'planSurface.restorePendingLine' : 'planSurface.pendingLine')}
+            </Text>
             <View style={styles.ctaRow}>
                 <RoundButton size="small" title={t('planSurface.checkAgain')} loading={props.checking} action={props.onCheckAgain} testID="plan-check-again" />
                 <RoundButton size="small" display="inverted" title={t('planSurface.cancel')} onPress={props.onCancel} />

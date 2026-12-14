@@ -1,6 +1,6 @@
 import { readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
     type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
-import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
+import { isSupporterPurchaseKind, SupporterCodeV1Schema, type SupporterCodeStatusV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
 
@@ -377,17 +377,25 @@ export async function openBillingManage(portalUrl: string | null, native?: { acc
     }
 }
 
-export async function restoreStorePurchases(accountId: string): Promise<boolean> {
+export async function restoreStorePurchases(accountId: string, transport?: PurchaseTransport) {
     const scope = await resolveSupporterStoreScope(accountId);
-    if (!scope || !await restoreNativePurchases(scope)) return false;
-    await settlePurchaseReference(scope);
-    return true;
+    if (!scope || transport?.signal?.aborted || !await restoreNativePurchases(scope)) return null;
+    const { supporterCodeStatus } = await settlePurchaseReference(scope, transport);
+    if (!scope.shouldContinue() || transport?.signal?.aborted) return null;
+    if (supporterCodeStatus === 'pending' || supporterCodeStatus === 'revoked') return { restored: false as const, supporterCodeStatus };
+    return { restored: true as const };
 }
 
-async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code: string, transport?: PurchaseTransport): Promise<void> {
+async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code: string, transport?: PurchaseTransport): Promise<SupporterCodeStatusV1 | undefined> {
     if (!shouldContinue()) return;
     const facts = await postSupporterLookup(HAPPIER_CLOUD_ORIGIN, code, transport?.signal);
-    if (facts && shouldContinue()) await putAccountSupporter({ code, facts }, transport?.request, transport?.signal);
+    if (!shouldContinue()) return;
+    if (!facts) return 'pending';
+    await putAccountSupporter({ code, facts }, transport?.request, transport?.signal);
+    if (!shouldContinue()) return;
+    if (facts.revokedAt !== null) return 'revoked';
+    // Gifts and GitHub claims can arrive on the same code. Only purchase facts confirm the Supporter offer.
+    return facts.number !== null && isSupporterPurchaseKind(facts.kind) ? 'applied' : 'pending';
 }
 
 /**
@@ -406,15 +414,20 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
     billingReference: 'account' | 'supporter_code';
     appUserId?: string;
     shouldContinue: () => boolean;
-}>, transport?: PurchaseTransport, checkoutId?: string): Promise<BillingCheckoutReceiptV1 | undefined> {
-    if (!shouldContinue()) return;
+}>, transport?: PurchaseTransport, checkoutId?: string): Promise<{
+    checkoutReceipt?: BillingCheckoutReceiptV1;
+    supporterCodeStatus?: SupporterCodeStatusV1;
+}> {
+    if (!shouldContinue()) return {};
     try {
         if (billingReference === 'account') {
-            return await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
-        } else {
-            const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;
-            if (code) await settleSupporterCodeFromCloud(shouldContinue, code, transport);
+            const checkoutReceipt = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
+            return checkoutReceipt ? { checkoutReceipt } : {};
         }
+        if (checkoutId !== undefined) return {};
+        const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;
+        const supporterCodeStatus = code ? await settleSupporterCodeFromCloud(shouldContinue, code, transport) : undefined;
+        return supporterCodeStatus ? { supporterCodeStatus } : {};
     } finally {
         if (shouldContinue()) await refreshAccountPlan();
     }

@@ -1758,6 +1758,7 @@ export const it: TranslationStructure = {
         checkAgain: 'Controlla di nuovo',
         cancel: 'Annulla',
         pendingLine: 'Completa nel browser. Questa pagina si aggiorna quando hai finito.',
+        restorePendingLine: 'La conferma del tuo acquisto nello store è ancora in corso.',
         packTitle: 'Il tuo pacchetto Sostenitore',
         perkNumber: 'Un numero di sostenitore permanente',
         perkNumberBody: 'Tuo per sempre, mai assegnato a nessun altro.',

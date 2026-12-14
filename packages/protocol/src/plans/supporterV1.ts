@@ -22,6 +22,10 @@ export const SupporterKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type SupporterKindV1 = z.infer<typeof SupporterKindV1Schema>;
 
+export function isSupporterPurchaseKind(kind: SupporterKindV1 | null): boolean {
+  return kind === 'supporter_once' || kind === 'supporter_monthly';
+}
+
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazyZodSchema(() => z.object({
   number: z.nullable(z.int().check(z.minimum(1))),
@@ -32,6 +36,10 @@ export const SupporterRecordFactsV1Schema = lazyZodSchema(() => z.object({
   revokedAt: z.nullable(z.int()),
 }));
 export type SupporterRecordFactsV1 = z.infer<typeof SupporterRecordFactsV1Schema>;
+
+/** Result of reading the stored code and applying its purchase facts to this Account. */
+export const SupporterCodeStatusV1Schema = lazyZodSchema(() => z.enum(['pending', 'applied', 'revoked']));
+export type SupporterCodeStatusV1 = z.infer<typeof SupporterCodeStatusV1Schema>;
 
 /** Completed UTC calendar months, with the anniversary clamped in shorter months. */
 export function countSupporterMonths(recurringSinceMs: number, nowMs: number): number {

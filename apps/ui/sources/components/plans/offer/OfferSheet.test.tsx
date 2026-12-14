@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
+import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -75,9 +75,11 @@ describe('OfferSheet', () => {
         resetRuntimeFetch();
     });
 
+    type Supporter = Readonly<{ active: boolean; since: number | null; number: number | null; recurringSince: number | null }>;
+    const inactiveSupporter = { active: false, since: null, number: null, recurringSince: null };
+
     async function openCheckoutFixture(supporterOffer: React.ComponentProps<typeof OfferSheet>['offer'],
-        supporter: Readonly<{ active: boolean; since: number | null; number: number | null; recurringSince: number | null }>
-            = { active: false, since: null, number: null, recurringSince: null },
+        supporter: Supporter | (() => Supporter) = inactiveSupporter,
         billingReference: 'account' | 'supporter_code' = 'account') {
         const accountId = 'acct-1';
         installHomeGovernanceBoundaries(homes);
@@ -87,14 +89,14 @@ describe('OfferSheet', () => {
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
         disposeAccount = binding.dispose;
-        homes.answer(serverId, '/v1/account/plan', { body: {
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
             plan: null,
             limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 10, artifactStorageBytes: null },
             usage: { pinnedSessions: 0, artifactStorageBytes: null },
-            supporter,
+            supporter: typeof supporter === 'function' ? supporter() : supporter,
             supporterRing: false,
             offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: supporterOffer, portalUrl: null, billingReference },
-        } });
+        } }) });
         const checkouts: unknown[] = [];
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkouts.push(input);
@@ -103,6 +105,92 @@ describe('OfferSheet', () => {
         await refreshAccountPlan();
         return { checkouts, serverId, supporterOffer };
     }
+
+    it('confirms the detached checkout only after Check again writes proof for the opened code', async () => {
+        const facts = { number: 42, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
+        const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
+        let record: { code: string; facts?: SupporterRecordFactsV1 } | null = null;
+        let provedCode: string | null = null;
+        let lookupFacts: SupporterRecordFactsV1 = facts;
+        const { serverId, checkouts } = await openCheckoutFixture(offer, () => record?.facts
+            ? { active: true, since: record.facts.grantedAt, number: record.facts.number, recurringSince: null }
+            : inactiveSupporter, 'supporter_code');
+        const cloudId = await homes.addHome({ name: 'Lookup', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId: null, active: false });
+        homes.answer(serverId, 'GET /v1/account/supporter', { select: () => ({ body: {
+            record: record && { code: record.code, ...pending, ...record.facts, publicName: null, publicLink: null },
+        } }) });
+        homes.answer(serverId, 'PUT /v1/account/supporter', { select: input => {
+            const write = AccountSupporterPutRequestV1Schema.parse(input);
+            if (record && record.code !== write.code) return { status: 409, body: { error: 'supporter_record_conflict' } };
+            record = write;
+            return { body: { record: { code: write.code, ...pending, ...write.facts } } };
+        } });
+        homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: input =>
+            provedCode && (input as { code: string }).code === provedCode ? { body: lookupFacts } : { status: 404, body: { error: 'not_found' } },
+        });
+        const close = vi.fn();
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={offer} accountId="acct-1" initialInterval="once" onClose={close}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        const writeCount = () => homes.requestsFor('/v1/account/supporter').filter(request => request.method === 'PUT').length;
+        const checkAgain = () => screen.root.find((node) => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function').props.action();
+        try {
+            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
+            const checkout = screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
+            await act(async () => checkout.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-check-again')).toBeTruthy());
+            expect(opened).toHaveLength(1);
+            expect(checkouts).toHaveLength(0);
+            const checkoutCode = new URL(opened[0]).searchParams.get('reference_id');
+            expect(SupporterCodeV1Schema.safeParse(checkoutCode).success).toBe(true);
+            expect(writeCount()).toBe(1);
+            await act(async () => checkAgain());
+            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(1);
+            expect(writeCount()).toBe(1);
+            expect(screen.findByTestId('supporter-check-again')).toBeTruthy();
+
+            provedCode = checkoutCode;
+            lookupFacts = { ...facts, kind: 'github_sponsor' };
+            await act(async () => checkAgain());
+            expect(writeCount()).toBe(2);
+            expect(screen.findByTestId('supporter-check-again')).toBeTruthy();
+            expect(screen.findByTestId('supporter-thanks')).toBeFalsy();
+            expect(close).not.toHaveBeenCalled();
+
+            lookupFacts = facts;
+            await act(async () => checkAgain());
+            expect(getAccountPlanEntry().data?.supporter.number).toBe(42);
+            expect(writeCount()).toBe(3);
+            expect(homes.requestsFor('/v1/supporter/lookup').map(request => request.input)).toEqual([
+                { code: checkoutCode }, { code: checkoutCode }, { code: checkoutCode },
+            ]);
+            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
+            expect(Boolean(screen.findByTestId('supporter-thanks') || close.mock.calls.length)).toBe(true);
+            expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
+        } finally {
+            await screen.unmount();
+        }
+        close.mockClear();
+        const repeat = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={offer} accountId="acct-1" initialInterval="once" onClose={close}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            const checkout = repeat.root.find(node => node.props.testID === 'supporter-checkout-cta' && typeof node.props.onPress === 'function');
+            await act(async () => checkout.props.onPress());
+            await vi.waitFor(() => expect(repeat.findByTestId('supporter-check-again')).toBeTruthy());
+            expect(opened).toHaveLength(2);
+            const check = repeat.root.find(node => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
+            await act(async () => check.props.action());
+            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(4);
+            expect(repeat.findByTestId('supporter-check-again')).toBeTruthy();
+            expect(repeat.findByTestId('supporter-thanks')).toBeFalsy();
+            expect(close).not.toHaveBeenCalled();
+        } finally {
+            await repeat.unmount();
+        }
+    });
 
     it.each([
         { existing: false, thanks: true },

@@ -261,6 +261,15 @@ same provider session ownership check and keeps its existing email response.
 The checkout and refresh Action schemas and their 0.3 SDK readers ship
 together.
 
+Detached Supporter Code checks return an optional `supporterCodeStatus` from
+`billing.refresh` after checking the stored code and applying any proof to the
+current Home. `billing.restore` keeps its `{ restored: true }` success result.
+A detached restore can also return `{ restored: false, supporterCodeStatus }`
+when proof is pending or revoked. Updated 0.3 clients can call `billing.refresh`
+to read back a pending restore without reopening the store. These Action
+results ship with their strict readers. The signed HTTP refresh route and
+the stored Supporter record keep their existing formats.
+
 The optional Team Seats `billingActions` projection is the source of truth for
 owner controls. A client connected to an older server hides those controls
 when the projection is absent. Older 0.3 development clients use a strict

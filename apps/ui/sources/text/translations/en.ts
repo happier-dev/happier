@@ -26318,6 +26318,7 @@ const enPlanSurface = {
         checkAgain: 'Check again',
         cancel: 'Cancel',
         pendingLine: 'Finish in your browser. This page updates when it’s done.',
+        restorePendingLine: 'Your store purchase is still being confirmed.',
         packTitle: 'Your Supporter pack',
         perkNumber: 'A permanent supporter number',
         perkNumberBody: 'Yours for good, never given to anyone else.',

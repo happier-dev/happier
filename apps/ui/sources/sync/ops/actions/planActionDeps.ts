@@ -194,15 +194,17 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 accountId: account.accountId, source: plan.plan?.source ?? null,
             }) ? opened : refusal('billing_manage_open_failed');
         },
-        [BILLING_RESTORE_ACTION_ID_V1]: async () => {
+        [BILLING_RESTORE_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (!await readFocusedPlan()) return refusal('plans_unavailable');
             try {
-                return await restorePurchases(account.accountId) ? { restored: true } : refusal('billing_restore_unavailable');
+                const outcome = await restorePurchases(account.accountId, { request: account.request, signal });
+                account.assertCurrent();
+                return outcome ?? refusal('billing_restore_unavailable');
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
             }
-        },
+        }),
         [BILLING_REFRESH_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             if (input.teamId) {
                 if (!input.checkoutId) return refusal('invalid_parameters');
@@ -217,9 +219,9 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             }
             const active = captureFocusedAccount();
             if (!active || (!usesAccountBilling() && !await readFocusedPlan(active))) return refusal('plans_unavailable');
-            let checkoutReceipt;
+            let billing;
             try {
-                checkoutReceipt = await refreshBilling(active.isCurrent, { request: account.request, signal }, input.checkoutId);
+                billing = await refreshBilling(active.isCurrent, { request: account.request, signal }, input.checkoutId);
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
@@ -228,10 +230,10 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 ? await readRefreshedHostedVoiceBalance(active) : undefined;
             account.assertCurrent();
             if (!active.isCurrent()) return refusal('action_account_scope_changed');
-            const result = { ok: true as const, ...(checkoutReceipt ? { checkoutReceipt } : {}) };
+            const result = { ok: true as const, ...billing };
             if (voice) {
                 if (voice.status === 'ready' && voice.data) return { ...result, voiceBalance: voice.data };
-                if (!checkoutReceipt) return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');
+                if (!billing.checkoutReceipt) return refusal(voice.status === 'unavailable' ? 'voice_unavailable' : 'voice_balance_read_failed');
             }
             return result;
         }),

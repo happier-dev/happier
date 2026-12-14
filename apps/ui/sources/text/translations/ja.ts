@@ -1742,6 +1742,7 @@ export const ja: TranslationStructure = {
         checkAgain: 'もう一度確認',
         cancel: 'キャンセル',
         pendingLine: 'ブラウザで手続きを完了してください。完了するとこのページが更新されます。',
+        restorePendingLine: 'ストアでの購入を確認しています。',
         packTitle: 'あなたのサポーターパック',
         perkNumber: '永久のサポーター番号',
         perkNumberBody: 'ずっとあなただけのもので、ほかの誰にも割り当てられません。',

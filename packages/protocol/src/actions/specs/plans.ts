@@ -8,6 +8,7 @@ import { AccountPlanResponseV1Schema, BillingCheckoutIdV1Schema, BillingRefreshI
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
   CustomerReferralClaimResultV1Schema } from '../../plans/accountPlanV1.js';
+import { SupporterCodeStatusV1Schema } from '../../plans/supporterV1.js';
 import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   BILLING_RESTORE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1,
@@ -467,7 +468,15 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'billing_restore' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'restore'], visibility: 'canonical' }] },
-    outputSchema: z.strictObject({ restored: z.literal(true) }),
+    outputSchema: z.discriminatedUnion('restored', [
+      z.strictObject({ restored: z.literal(true) }),
+      z.strictObject({
+        restored: z.literal(false),
+        supporterCodeStatus: lazyZodSchema(() => z.enum(
+          SupporterCodeStatusV1Schema.options.filter(status => status !== 'applied'),
+        )),
+      }),
+    ]),
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Restore purchases', fields: [] },
   },
@@ -484,7 +493,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'billing_refresh' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'refresh'], visibility: 'canonical' }] },
-    outputSchema: z.strictObject({ ...BillingRefreshResultV1Schema.shape, voiceBalance: z.optional(hostedVoiceBalanceSchema) }),
+    outputSchema: z.strictObject({
+      ...BillingRefreshResultV1Schema.shape,
+      supporterCodeStatus: z.optional(SupporterCodeStatusV1Schema),
+      voiceBalance: z.optional(hostedVoiceBalanceSchema),
+    }),
     inputSchema: z.strictObject({ ...BillingRefreshInputV1Schema.shape, includeVoiceBalance: z.optional(z.boolean()) }),
     inputHints: { title: 'Refresh billing', fields: [
       { path: 'checkoutId', title: 'Checkout ID', widget: 'text' },

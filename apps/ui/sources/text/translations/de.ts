@@ -1538,6 +1538,7 @@ export const de: TranslationStructure = {
         checkAgain: 'Erneut prüfen',
         cancel: 'Abbrechen',
         pendingLine: 'Schließe den Vorgang in deinem Browser ab. Diese Seite aktualisiert sich, sobald er erledigt ist.',
+        restorePendingLine: 'Dein Kauf im Store wird noch bestätigt.',
         packTitle: 'Dein Unterstützer-Paket',
         perkNumber: 'Eine dauerhafte Unterstützernummer',
         perkNumberBody: 'Für immer deine, nie an jemand anderen vergeben.',

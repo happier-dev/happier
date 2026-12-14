@@ -122,6 +122,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState(false);
     const pendingCheckout = React.useRef<{
         checkoutId?: string;
+        acceptsSupporterCode: boolean;
         joinedAtStart: boolean;
         scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
     } | null>(null);
@@ -164,7 +165,12 @@ export function OfferSheet(props: OfferSheetProps) {
                 return;
             }
             if (result.result.storePurchaseCompleted) setConfirmedFirstSupport(!joinedAtStart);
-            else pendingCheckout.current = { checkoutId: result.result.checkoutId, joinedAtStart, scope };
+            else pendingCheckout.current = {
+                checkoutId: result.result.checkoutId,
+                acceptsSupporterCode: result.result.checkoutId === undefined && !joinedAtStart,
+                joinedAtStart,
+                scope,
+            };
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));

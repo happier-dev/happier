@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
-import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
+import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -85,6 +86,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
         homes.answer(serverId, '/v1/account/plan', { body: freeWithStoreOffer() });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
             await vi.waitFor(() => expect(screen.findAllByTestId('plan-restore-purchases').length).toBeGreaterThan(0));
@@ -92,10 +94,12 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             storeSdk.restorePurchases.mockRejectedValueOnce(new Error('store_unreachable'));
             await screen.pressByTestIdAsync('plan-restore-purchases');
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.checkFailed')));
+            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
 
             storeSdk.restorePurchases.mockResolvedValueOnce(restoredCustomer);
             await screen.pressByTestIdAsync('plan-restore-purchases');
-            await vi.waitFor(() => expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
+            expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(2);
             await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.checkFailed')));
             await screen.unmount();
         } finally {
@@ -104,7 +108,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         }
     });
 
-    it('restores a Play Store purchase onto a fresh self-hosted Account using only its stored supporter code', async () => {
+    it.each(['immediate', 'delayed'] as const)('restores a Play Store purchase with %s proof using only its stored supporter code', async (settlement) => {
         Platform.OS = 'android';
         const accountId = 'new-self-hosted-account';
         const homes = createHomeGovernanceHarness();
@@ -119,9 +123,10 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         const facts = { number: 125, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
         const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
         let currentCode: string | null = null;
-        let localFacts: typeof facts | null = null;
+        let localFacts: SupporterRecordFactsV1 | null = null;
         let restoredAs: string | null = null;
         let storeIdentity: string | null = null;
+        let proofAvailable = settlement === 'immediate';
         storeSdk.configure.mockImplementation(({ appUserID }) => { storeIdentity = appUserID; });
         storeSdk.logIn.mockImplementation(async (id) => { storeIdentity = id; return {}; });
         homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: {
@@ -132,22 +137,16 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             record: currentCode ? { ...pending, ...localFacts, code: currentCode } : null,
         } }) });
         homes.answer(serverId, 'PUT /v1/account/supporter', { select: (input) => {
-            const put = input as { code: string; facts?: typeof facts };
+            const put = AccountSupporterPutRequestV1Schema.parse(input);
             if (currentCode && currentCode !== put.code) return { status: 409, body: { error: 'supporter_record_conflict' } };
-            if (put.facts) {
-                // Assert the settlement lookup before the displayed pass hydrates its public credits separately.
-                expect(homes.requestsFor('/v1/supporter/lookup')).toEqual([
-                    expect.objectContaining({ input: { code: put.code }, token: null }),
-                ]);
-            }
             currentCode = put.code;
             localFacts = put.facts ?? null;
             return { body: { record: { ...pending, ...localFacts, code: currentCode } } };
         } });
         homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: (input, request) => {
             expect(new Headers(request.init?.headers).get('authorization')).toBeNull();
-            return restoredAs && (input as { code: string }).code === restoredAs
-                ? { body: facts } : { status: 404, body: { error: 'not_found' } };
+            return proofAvailable && restoredAs && (input as { code: string }).code === restoredAs
+                ? { body: { ...facts, publicName: 'Ada Lovelace' } } : { status: 404, body: { error: 'not_found' } };
         } });
         storeSdk.restorePurchases.mockImplementation(async () => {
             restoredAs = storeIdentity;
@@ -161,11 +160,27 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                 expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
                 expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
                 await screen.pressByTestIdAsync('plan-restore-purchases');
-                await vi.waitFor(() => expect(localFacts).toEqual(facts));
+                await vi.waitFor(() => expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(1));
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
                 expect(SupporterCodeV1Schema.safeParse(restoredAs).success).toBe(true);
+                const lookup = expect.objectContaining({ input: { code: restoredAs }, token: null });
+                expect(homes.requestsFor('/v1/supporter/lookup')).toEqual([lookup]);
+                if (settlement === 'delayed') {
+                    expect(localFacts).toBeNull();
+                    expect(screen.findAllByTestId('plan-check-again').length).toBeGreaterThan(0);
+                    expect(texts(screen.root)).toContain(t('planSurface.restorePendingLine'));
+                    proofAvailable = true;
+                    const checkAgain = screen.root.find(node => node.props.testID === 'plan-check-again' && typeof node.props.action === 'function');
+                    await act(async () => checkAgain.props.action());
+                    expect(homes.requestsFor('/v1/supporter/lookup')).toEqual([lookup, lookup]);
+                }
+                await vi.waitFor(() => expect(localFacts).toMatchObject(facts));
+                expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(1);
                 expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
                 expect(homes.requestsFor('/v1/account/supporter').filter((request) => request.method === 'PUT')).toHaveLength(2);
                 await vi.waitFor(() => expect(screen.findAllByTestId('plan-supporter-block').length).toBeGreaterThan(0));
+                expect(screen.findByTestId('plan-check-again')).toBeFalsy();
+                expect(texts(screen.root)).not.toContain(t('planSurface.restorePendingLine'));
             } finally {
                 await screen.unmount();
             }

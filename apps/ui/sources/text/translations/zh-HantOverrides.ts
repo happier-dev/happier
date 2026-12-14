@@ -1649,6 +1649,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         checkAgain: '再檢查一次',
         cancel: '取消',
         pendingLine: '請在瀏覽器中完成。完成後此頁面會自動更新。',
+        restorePendingLine: '你的商店購買仍在確認中。',
         packTitle: '你的支持者禮包',
         perkNumber: '永久支持者編號',
         perkNumberBody: '永遠屬於你，絕不會分配給其他人。',

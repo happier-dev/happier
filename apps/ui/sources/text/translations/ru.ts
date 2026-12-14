@@ -1777,6 +1777,7 @@ export const ru: TranslationStructure = {
         checkAgain: 'Проверить ещё раз',
         cancel: 'Отмена',
         pendingLine: 'Завершите в браузере. Эта страница обновится, когда всё будет готово.',
+        restorePendingLine: 'Покупка в магазине ещё подтверждается.',
         packTitle: 'Ваш набор сторонника',
         perkNumber: 'Постоянный номер сторонника',
         perkNumberBody: 'Навсегда ваш и никогда не достанется никому другому.',

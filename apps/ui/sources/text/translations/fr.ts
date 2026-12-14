@@ -1708,6 +1708,7 @@ export const fr: TranslationStructure = {
         checkAgain: 'Vérifier à nouveau',
         cancel: 'Annuler',
         pendingLine: 'Termine dans ton navigateur. Cette page se met à jour une fois que c’est fait.',
+        restorePendingLine: 'La confirmation de ton achat dans la boutique est en cours.',
         packTitle: 'Ton pack Soutien',
         perkNumber: 'Un numéro de soutien permanent',
         perkNumberBody: 'À toi pour de bon, jamais attribué à quelqu’un d’autre.',

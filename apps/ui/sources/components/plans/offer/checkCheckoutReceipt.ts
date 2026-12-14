@@ -6,7 +6,7 @@ import { t } from '@/text';
 
 import { formatPlanCheckoutActionError } from '../planSurfaceCopy';
 
-type PendingCheckout = Readonly<{ checkoutId?: string; scope: ServerAccountScopeLifetime }>;
+type PendingCheckout = Readonly<{ checkoutId?: string; acceptsSupporterCode?: boolean; scope: ServerAccountScopeLifetime }>;
 type CheckoutCheck =
     | { status: 'pending' | 'settled' | 'stale' }
     | { status: 'refused' | 'failed'; message: string };
@@ -26,6 +26,10 @@ export async function checkCheckoutReceipt(
         if (result.ok) {
             const receipt = result.result.checkoutReceipt;
             if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
+            if (checkout?.acceptsSupporterCode) {
+                if (result.result.supporterCodeStatus === 'applied') return { status: 'settled' };
+                if (result.result.supporterCodeStatus === 'revoked') return { status: 'refused', message: formatPlanCheckoutActionError('checkout_failed') };
+            }
             return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
         }
     } catch {

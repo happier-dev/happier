@@ -1776,6 +1776,7 @@ export const pl: TranslationStructure = {
         checkAgain: 'Sprawdź ponownie',
         cancel: 'Anuluj',
         pendingLine: 'Dokończ w przeglądarce. Ta strona zaktualizuje się, gdy skończysz.',
+        restorePendingLine: 'Twój zakup w sklepie wciąż jest potwierdzany.',
         packTitle: 'Twój pakiet wspierającego',
         perkNumber: 'Stały numer wspierającego',
         perkNumberBody: 'Twój na zawsze, nigdy nie trafi do nikogo innego.',
