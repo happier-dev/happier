@@ -84,7 +84,7 @@ import { registerPluginWebhookDaemonRoutes } from "./routes/plugins/webhooks/reg
 import { registerPluginWebhookIngressRoute } from "./routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { registerPluginWebhookEndpointRoutes } from "./routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from "@/app/plugins/webhooks/wake";
-import { registerLocalServiceRoutes } from "./routes/local/services/registerRoutes";
+import { createLocalServiceRouteRuntimes, registerLocalServiceRoutes } from "./routes/local/services/registerRoutes";
 import { V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER } from "@/app/session/listing/timing";
 import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
 import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
@@ -221,6 +221,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     authEmailDelivery?: AuthEmailDelivery;
     resolveAuthEmailApplicationLinkTarget?: ResolveAuthEmailApplicationLinkTarget;
+    localServiceRuntimes?: ReturnType<typeof createLocalServiceRouteRuntimes>;
 }> = {}): void {
     const authEmail = {
         // Resolved per send from the Home's effective mail settings (plan §3.3), never captured at
@@ -314,7 +315,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     liveActivityRemoteUpdateRoutes(typed);
     liveActivityHostedRelayRoutes(typed);
     registerPeerMediationGrantRoutes(typed);
-    registerLocalServiceRoutes(typed);
+    registerLocalServiceRoutes(typed, { runtimes: params.localServiceRuntimes });
     registerPluginPermissionGrantRoutes(typed);
     registerPluginAvailabilityRoutes(typed);
     pluginDataRoutes(typed);
@@ -397,7 +398,8 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
 
     // Socket relay services must be available before route composition so
     // server HTTP routes can open PMS relay tunnels without a test-only seam.
-    startSocket(typed);
+    const localServiceRuntimes = createLocalServiceRouteRuntimes(process.env);
+    startSocket(typed, { resolveLocalServicePreviewContext: localServiceRuntimes.preview.resolvePreviewContext });
 
     // Home search is I/O-free until an authenticated search demands its visible Session scopes.
     const homeSearchConfig = resolveHomeSearchRuntimeConfig(process.env);
@@ -416,6 +418,7 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
         onHostedVoiceLeaseCommitted: params.onHostedVoiceLeaseCommitted,
         resolveHomeSearchCapability: homeSearch ? () => homeSearch.capability() : undefined,
         homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
+        localServiceRuntimes,
     });
     if (homeSearch) {
         registerHomeSearchRoutes(typed, {

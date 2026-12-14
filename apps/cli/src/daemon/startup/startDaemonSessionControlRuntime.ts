@@ -9708,6 +9708,7 @@ export async function startDaemonSessionControlRuntime(
         inspect: (id, signal) => inspectTemporaryRelayAccess({ provider: { kind: 'builtin', id }, ctx: temporaryRelayContext, signal }),
         acquire: (request, context) => acquireTemporaryPreview(request, context),
         open: (id, origin, signal) => openTemporaryRelayAccess({ provider: { kind: 'builtin', id }, origin, ctx: temporaryRelayContext, signal }),
+        publishStopped: change => params.getApiMachineForSessions()?.emitTemporaryPreviewStopped(change),
       },
     }),
     relocateService: createProjectServiceRelocationRoute({

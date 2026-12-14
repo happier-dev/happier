@@ -80,6 +80,9 @@ import { admitInstalledDiscussionPublisherInTx } from '@/app/discussions/install
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { ExecutionRunMachineActivityV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, ScmDiffSummaryMachineResultUpdateSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, LocalServiceTemporaryPreviewStoppedV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import type { LocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
+import { publishLocalServicePublicPreviewChange } from '@/app/local/services/public/changes';
 
 /** Connect and heartbeat share final publisher admission and one transition path. */
 export async function observeMachineAliveFromSocket(input: Readonly<{
@@ -179,6 +182,7 @@ export function machineUpdateHandler(
         operationSocketBatchLimits: ExternalSessionOperationSocketBatchLimitResolutionV1;
         restrictedInstallationOnly?: boolean;
         isMachineSocketCurrent?: () => Promise<boolean>;
+        resolveLocalServicePreviewContext?: LocalServicePreviewRuntime['resolvePreviewContext'];
         sessionPublisherPresence?: Pick<
             ReturnType<typeof createSessionPublisherPresence>,
             "captureMachineSessionTerminal" | "finalizeMachineSessionTerminal"
@@ -206,6 +210,24 @@ export function machineUpdateHandler(
     socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, captureMachineSessionTerminal);
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
     if (options.restrictedInstallationOnly) return;
+
+    socket.on(LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, async (data: unknown) => {
+        try {
+            const parsed = LocalServiceTemporaryPreviewStoppedV1Schema.safeParse(data);
+            if (!parsed.success || !socket.connected) return;
+            const { actorAccountId, previewId, exposureId } = parsed.data;
+            const preview = options.resolveLocalServicePreviewContext?.(previewId);
+            const machineId = readAuthenticatedMachineId(socket);
+            if (!machineId || !preview || preview.resource.machineId !== machineId || preview.custodianAccountId !== userId) return;
+            const { owner, sessionId, serviceTarget } = preview.resource;
+            await publishLocalServicePublicPreviewChange({ actorId: actorAccountId, owner, sessionId, serviceTarget,
+                change: { type: 'local-service-public-preview-changed', machineId, previewId, exposureId },
+            }, { actorMustBeCurrentReader: true });
+        } catch {
+            log({ module: 'websocket', level: 'warn', event: LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1 },
+                'Temporary Preview stop notification failed');
+        }
+    });
 
     socket.on(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, async (
         request: unknown, callback?: (response: SessionPendingRequesterBootstrapResponseV1) => void,

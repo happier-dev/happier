@@ -19,7 +19,9 @@ import {
     machineFindFirst,
     resetSessionRouteMocks,
     sessionFindUnique,
+    txQueryRawUnsafe,
 } from "@/app/api/routes/session/sessionRoutes.testkit";
+import { POSTGRES_SESSION_ACCESS_PROJECTION_SQL, type PostgresSessionAccessRawRow } from "@/app/session/access/sessionAccess";
 import { enableOptionalStatics } from "@/app/api/utils/enableOptionalStatics";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
 import { PERSONAL_HOME_RUNTIME_PURPOSE } from "@/app/runtime/personalHomeRuntimePurpose";
@@ -285,7 +287,7 @@ describe("registerApiRoutes", () => {
         }
     });
 
-    it("routes API requests on preview hosts to registered API handlers before local preview fallback", async () => {
+    it("routes API requests on preview hosts to registered API handlers before local preview fallback", async ({ onTestFinished }) => {
         resetSessionRouteMocks();
         machineFindFirst.mockImplementation(async ({ where }) =>
             where.accountId === "u1" && where.id === "machine_1"
@@ -298,10 +300,12 @@ describe("registerApiRoutes", () => {
                     operationProtocolCapabilitiesRevision: null,
                 }
                 : null);
-        sessionFindUnique.mockResolvedValue({
+        const session = {
             ...createSessionAccessProjectionRelations(),
             id: "session_1",
             accountId: "u1",
+            primaryTeamId: null,
+            seq: 0,
             metadata: "",
             metadataVersion: 0,
             metadataLayoutVersion: 0,
@@ -310,8 +314,27 @@ describe("registerApiRoutes", () => {
             agentStateVersion: 0,
             currentStorageState: "hosted",
             acceptedThroughServerSeq: null,
+            materializationPublicationId: null,
+            materializedThroughSourceAt: null,
             publishedThroughServerSeq: null,
+        };
+        sessionFindUnique.mockResolvedValue(session);
+        const queryRaw = txQueryRawUnsafe.getMockImplementation();
+        if (!queryRaw) throw new Error("Missing Session route database fixture");
+        txQueryRawUnsafe.mockImplementation(async (query: string, ...parameters: unknown[]) => {
+            if (query.includes('"SessionOrganizationCheckpoint"') && query.includes('AS "checkpointVersion"')) {
+                return [{ ...session.account, checkpointVersion: null, folders: [], tags: [], labels: [], orderEntries: [],
+                    pins: [], folderAssignments: [], tagAssignments: [], attentionStandings: [], sessionAppearances: [],
+                }];
+            }
+            if (query !== POSTGRES_SESSION_ACCESS_PROJECTION_SQL) return queryRaw(query, ...parameters);
+            const [ids] = parameters;
+            if (!Array.isArray(ids) || !ids.includes(session.id)) return [];
+            return [{ ...session, accountStatus: session.account.status,
+                latestTurnId: null, updatedAt: new Date(0), grants: [],
+            } satisfies PostgresSessionAccessRawRow];
         });
+        onTestFinished(() => { txQueryRawUnsafe.mockImplementation(queryRaw); });
         const uiDir = await mkdtemp(join(tmpdir(), "happier-api-route-shadow-"));
         vi.stubEnv("HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED", "1");
         vi.stubEnv("HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN", "preview.example.test");

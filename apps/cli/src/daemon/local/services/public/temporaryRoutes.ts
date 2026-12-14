@@ -9,6 +9,7 @@ import type {
     LocalServicePublicExposureV1 as Exposure,
     LocalServiceTemporaryOfferV1 as Offer,
     LocalServiceTemporaryProviderV1 as Provider,
+    LocalServiceTemporaryPreviewStoppedV1,
 } from '@happier-dev/protocol/local/services/public/v1';
 import { isLocalServicePublicPreviewCreateConfirmed, LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1 } from '@happier-dev/protocol/local/services/public/v1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
@@ -30,6 +31,7 @@ export type TemporaryPreviewInput = Readonly<{
     inspect(provider: Provider, signal?: AbortSignal): Promise<{ kind: 'available' } | Unavailable>;
     acquire(request: CreateRequest, context?: RpcHandlerContext): Promise<Origin>;
     open(provider: Provider, origin: Origin, signal?: AbortSignal): Promise<{ kind: 'ready'; handle: Handle } | Unavailable>;
+    publishStopped?(change: LocalServiceTemporaryPreviewStoppedV1): void;
     now?: () => number;
 }>;
 
@@ -61,6 +63,14 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
                 await entry.handle.stop().catch(error => recordFailureCause(error, 'local_service.temporary_preview.stop', undefined));
             }
         });
+        if (state === 'stopped' && entry.actor && input.publishStopped) {
+            try {
+                input.publishStopped({ actorAccountId: entry.actor, previewId: entry.exposure.previewId,
+                    exposureId: entry.exposure.exposureId });
+            } catch (error) {
+                recordFailureCause(error, 'local_service.temporary_preview.publish_stop', undefined);
+            }
+        }
         return entry.stop;
     }
     function scheduleExpiry(entry: Entry) {

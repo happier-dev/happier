@@ -146,6 +146,7 @@ import { WorkspaceSyncCommittedCopyPreviewResultV1Schema, WorkspaceSyncCommitted
 import { sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
+import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, type LocalServiceTemporaryPreviewStoppedV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -4811,6 +4812,12 @@ export class ApiMachineClient {
             installationId,
         };
         this.socket.emit(USAGE_SOURCES_INVALIDATION_EVENT_V1, payload);
+    }
+
+    emitTemporaryPreviewStopped(change: LocalServiceTemporaryPreviewStoppedV1): void {
+        if (!this.socket?.connected || this.projectionSchedulingClosed
+            || configuration.activeServerId !== this.machineRuntimeServerId) return;
+        this.socket.emit(LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, change);
     }
 
     emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {

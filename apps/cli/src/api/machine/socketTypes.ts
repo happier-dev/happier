@@ -10,6 +10,7 @@ import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExt
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
+import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, type LocalServiceTemporaryPreviewStoppedV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SESSION_SERVER_START_INGRESS_EVENT_V1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
@@ -65,6 +66,7 @@ export interface DaemonToServerEvents {
   [ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1]: (data: ActionOperationRevisionEphemeralV1) => void;
   'external-session-transcript-invalidated': (data: ExternalSessionTranscriptInvalidationV1) => void;
   [USAGE_SOURCES_INVALIDATION_EVENT_V1]: (data: UsageSourcesInvalidationV1) => void;
+  [LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1]: (data: LocalServiceTemporaryPreviewStoppedV1) => void;
   [EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1]: (data: ExternalSessionSourceUnavailableOccurrenceV1) => void;
   [EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1]: (
     data: ExternalSessionOperationSocketCommandV1,

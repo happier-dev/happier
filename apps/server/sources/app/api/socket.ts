@@ -271,7 +271,9 @@ function classifySocketHandshakeException(error: unknown): SocketAuthHandshakeEx
 
 const SOCKET_IO_PATH = '/v1/updates';
 
-export function startSocket(app: Fastify): () => Promise<void> {
+export function startSocket(app: Fastify, options: Readonly<{
+    resolveLocalServicePreviewContext?: Parameters<typeof machineUpdateHandler>[2]['resolveLocalServicePreviewContext'];
+}> = {}): () => Promise<void> {
     const sessionPublisherPresence = createSessionPublisherPresence({
         poolTransport: () => ({ io }),
     });
@@ -1307,6 +1309,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 restrictedInstallationOnly: ephemeralRunnerAdmission?.kind === "restricted-machine",
                 operationSocketBatchLimits: externalSessionOperationSocketBatchLimits,
                 isMachineSocketCurrent,
+                resolveLocalServicePreviewContext: options.resolveLocalServicePreviewContext,
                 sessionPublisherPresence,
                 resolveCurrentSessionMachine,
                 sessionServerStartIngress: sessionServerStartAutomationIngress,

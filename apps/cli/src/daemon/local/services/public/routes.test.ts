@@ -50,7 +50,7 @@ const snapshot: LocalServicePublicPreviewSnapshotV1 = {
 };
 
 describe('createLocalServicePublicPreviewServerRoutes', () => {
-    it.skipIf(process.platform === 'win32')('closes the loopback origin when the Quick Tunnel connector process exits', async () => {
+    it.skipIf(process.platform === 'win32')('publishes the stopped Quick Tunnel and closes its loopback origin on connector exit', async () => {
         const fixture = await mkdtemp(join(tmpdir(), 'happier-quick-tunnel-exit-'));
         const connector = join(fixture, 'connector');
         const exitFile = join(fixture, 'exit');
@@ -59,6 +59,7 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         let closePromise: Promise<void> | undefined;
         const close = () => closePromise ??= new Promise<void>(resolve => server.close(() => resolve()));
         let connectorSettled: Promise<unknown> | undefined;
+        const publishStopped = vi.fn();
         try {
             await writeFile(connector, `#!/bin/sh
 set -eu
@@ -84,6 +85,7 @@ exit 7
                         if (opened.kind === 'ready') connectorSettled = opened.handle.settled;
                         return opened;
                     },
+                    publishStopped,
                 },
             });
             const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
@@ -96,6 +98,11 @@ exit 7
             await writeFile(exitFile, '');
             await expect(connectorSettled).resolves.toMatchObject({ reason: 'connector_exited', exitCode: 7 });
             await closed;
+            expect(publishStopped).toHaveBeenCalledExactlyOnceWith({
+                actorAccountId: 'owner',
+                previewId: binding.previewId,
+                exposureId: created.exposure.exposureId,
+            });
             expect((await routes.getStatus(binding)).exposures).toEqual([
                 expect.objectContaining({ state: 'stopped', stopReason: 'connector_exited' }),
             ]);

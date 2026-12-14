@@ -79,6 +79,14 @@ export const LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1 = ['cloudflareQuick', 'tailsca
 export const LocalServiceTemporaryProviderV1Schema = lazyZodSchema(() => z.enum(LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1));
 export type LocalServiceTemporaryProviderV1 = z.infer<typeof LocalServiceTemporaryProviderV1Schema>;
 
+export const LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1 = 'local-service-temporary-preview-stopped';
+export const LocalServiceTemporaryPreviewStoppedV1Schema = lazyZodSchema(() => z.strictObject({
+    actorAccountId: z.string().check(z.minLength(1)),
+    previewId: z.string().check(z.minLength(1)),
+    exposureId: z.string().check(z.minLength(1)),
+}));
+export type LocalServiceTemporaryPreviewStoppedV1 = z.infer<typeof LocalServiceTemporaryPreviewStoppedV1Schema>;
+
 const LocalServiceTemporaryRouteV1Schema = lazyZodSchema(() => z.strictObject({
     provider: LocalServiceTemporaryProviderV1Schema,
     audience: z.enum(['public', 'tailnet']),
