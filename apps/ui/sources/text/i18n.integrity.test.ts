@@ -279,6 +279,7 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'profiles.aiBackend.claudeSubtitle',
         'profiles.aiBackend.codexSubtitle',
         'profiles.aiBackend.opencodeSubtitle',
+        'profiles.builtInNames.atlascloud',
         'profiles.builtInNames.azureOpenai',
         'profiles.builtInNames.deepseek',
         'profiles.builtInNames.geminiVertex',
