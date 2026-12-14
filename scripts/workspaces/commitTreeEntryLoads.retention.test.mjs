@@ -75,20 +75,36 @@ test('a report canceled during an entry load removes its extracted tree', { time
   }
 });
 
-test('the gate refuses before materializing when its scratch volume is below the disk floor', t => {
+test('the gate admits scratch at the emergency floor and refuses below it', t => {
   const scratch = mkdtempSync(join(tmpdir(), 'p03-tree-disk-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const bin = join(scratch, 'bin');
   const cache = join(scratch, 'gate-cache');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/mock 67108864 57671680 9437184 86%% /\\n"\n', { mode: 0o755 });
-  const git = (...args) => execFileSync('git', args, { cwd: scratch, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'base');
-  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [gate, '--base=HEAD', '--tree=HEAD'], { cwd: scratch, encoding: 'utf8',
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: scratch, P03_GATE_CACHE: cache } });
-  assert.equal(result.status, 75, result.stderr);
-  assert.match(result.stderr, /COMMIT_GATE_DISK_LOW/u);
+  writeFileSync(join(bin, 'df'), `#!/bin/sh
+printf "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mock 67108864 57671680 %s 86%% /\n" "$P03_TEST_DF_AVAILABLE_KIB"
+`, { mode: 0o755 });
+  const checkScratch = `
+    import { assertCommitGateDisk } from ${JSON.stringify(new URL('./commitGateScratch.mjs', import.meta.url).href)};
+    try {
+      assertCommitGateDisk(process.env, process.argv[1]);
+    } catch (error) {
+      if (error.code !== 'COMMIT_GATE_DISK_LOW') throw error;
+      console.error(error.message);
+      process.exitCode = 75;
+    }
+  `;
+  const run = availableKiB => spawnSync(process.execPath,
+    ['--input-type=module', '--eval', checkScratch, cache], {
+      cwd: scratch, encoding: 'utf8',
+      env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: scratch,
+        P03_COMMIT_TREE_WORK_DIR: scratch, P03_TEST_DF_AVAILABLE_KIB: String(availableKiB) },
+    });
+  // df reports whole KiB. These are the closest readings on either side of 8,619,510,272 bytes.
+  const below = run(8_417_490);
+  assert.equal(below.status, 75, below.stderr);
+  assert.match(below.stderr, /COMMIT_GATE_DISK_LOW/u);
   assert.equal(existsSync(cache), false);
+  const above = run(8_417_491);
+  assert.equal(above.status, 0, above.stderr);
 });
