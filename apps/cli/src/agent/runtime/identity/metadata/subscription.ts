@@ -43,6 +43,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     nativeSessionLogPath: string | null;
     nativeExternalTranscriptSource: ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>>;
   }> | null = null;
+  // A failed write rolls back to the last acknowledged value, never to an unacknowledged earlier attempt.
+  let acknowledgedNativeIdentity: typeof lastPublishedNativeIdentity = null;
   let nativeIdentityPublication: Readonly<{
     providerSessionId: string;
     result: ReturnType<SessionStateSyncEngine['writeHappierField']>;
@@ -52,6 +54,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let openingPublicationLifetime: AbortController | undefined;
   let runtimeEnded = false;
   let lastPublishedDescriptor: unknown = undefined;
+  let acknowledgedDescriptor: unknown = undefined;
   let lastPublishedCapabilities: unknown = undefined;
   let lastPublishedFacets: unknown = undefined;
   let capabilitySelection = params.capabilitySelection;
@@ -131,12 +134,13 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     resolveInitialProviderIdentity?.(providerSessionId);
     resolveInitialProviderIdentity = undefined;
     void result.then((result) => {
-      if (!result.ok && lastPublishedNativeIdentity === nativeIdentityKey) {
-        lastPublishedNativeIdentity = previousNativeIdentity;
+      if (result.ok) acknowledgedNativeIdentity = nativeIdentityKey;
+      else if (lastPublishedNativeIdentity === nativeIdentityKey) {
+        lastPublishedNativeIdentity = acknowledgedNativeIdentity;
       }
     }).catch(() => {
       if (lastPublishedNativeIdentity === nativeIdentityKey) {
-        lastPublishedNativeIdentity = previousNativeIdentity;
+        lastPublishedNativeIdentity = acknowledgedNativeIdentity;
       }
     });
   };
@@ -164,7 +168,6 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         if (isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
           return;
         }
-        const previousDescriptor = lastPublishedDescriptor;
         lastPublishedDescriptor = nextDescriptor;
         if (params.resolveCapabilitySelectionForDescriptor) {
           void params.resolveCapabilitySelectionForDescriptor(nextDescriptor).then(facts => {
@@ -184,12 +187,13 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
           reason: 'reconciliation',
           metadataReason: 'runtime-identity-publication',
         }).then((result) => {
-          if (!result.ok && isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
-            lastPublishedDescriptor = previousDescriptor;
+          if (result.ok) acknowledgedDescriptor = nextDescriptor;
+          else if (isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
+            lastPublishedDescriptor = acknowledgedDescriptor;
           }
         }).catch(() => {
           if (isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
-            lastPublishedDescriptor = previousDescriptor;
+            lastPublishedDescriptor = acknowledgedDescriptor;
           }
         });
         return;

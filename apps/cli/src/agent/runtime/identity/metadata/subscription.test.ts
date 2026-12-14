@@ -623,6 +623,61 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     }
   });
 
+  it('republishes an earlier provider session id after its write and a later overlapping write both fail', async () => {
+    const harness = createHarness();
+    const writes: Array<{ id: unknown; settle: (result: { ok: false; reason: 'unknown_error' } | { ok: true; version: number }) => void }> = [];
+    harness.sessionState.writeHappierField.mockImplementation((input?: unknown) => new Promise((resolve) => {
+      writes.push({ id: (input as { value: { value: unknown } }).value.value, settle: resolve });
+    }));
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session,
+      sessionState: harness.sessionState,
+      runtime: harness.runtime as never,
+      providerSessionMetadataKey: 'codexSessionId',
+    });
+    const observe = (providerSessionId: string, sequence: number) => publication.observeRuntimeEvent({
+      kind: 'provider-session-id', sequence, sessionId: 'session-1', emittedAtMs: sequence, providerSessionId,
+    });
+    try {
+      observe('thread-a', 1);
+      observe('thread-b', 2);
+      writes[0]!.settle({ ok: false, reason: 'unknown_error' });
+      await setImmediate();
+      writes[1]!.settle({ ok: false, reason: 'unknown_error' });
+      await setImmediate();
+      observe('thread-a', 3);
+      expect(writes.map(write => write.id)).toEqual(['thread-a', 'thread-b', 'thread-a']);
+    } finally {
+      publication();
+    }
+  });
+
+  it('republishes an earlier runtime descriptor after its write and a later overlapping write both fail', async () => {
+    const harness = createHarness();
+    const writes: Array<(result: { ok: false; reason: 'unknown_error' }) => void> = [];
+    harness.sessionState.writeHappierField.mockImplementation(() => new Promise((resolve) => { writes.push(resolve); }));
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session,
+      sessionState: harness.sessionState,
+      runtime: harness.runtime as never,
+    });
+    const descriptor = (providerSessionId: string) => ({
+      v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId },
+    } as const);
+    try {
+      harness.publish({ fact: 'runtimeDescriptor', value: descriptor('thread-a') });
+      harness.publish({ fact: 'runtimeDescriptor', value: descriptor('thread-b') });
+      writes[0]!({ ok: false, reason: 'unknown_error' });
+      await setImmediate();
+      writes[1]!({ ok: false, reason: 'unknown_error' });
+      await setImmediate();
+      harness.publish({ fact: 'runtimeDescriptor', value: descriptor('thread-a') });
+      expect(harness.sessionState.writeHappierField).toHaveBeenCalledTimes(3);
+    } finally {
+      publication();
+    }
+  });
+
   it('retries an unchanged runtime descriptor after a failed session-state write', async () => {
     const harness = createHarness();
     harness.sessionState.writeHappierField
