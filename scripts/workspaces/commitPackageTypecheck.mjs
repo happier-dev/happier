@@ -29,7 +29,7 @@
 // Exit status: 0 no new diagnostics, nothing to check, or warn-only mode (COMMIT_PACKAGE_TYPECHECK_BLOCKING
 // false: would-be refusals print `WARN`); when blocking, 1 for new diagnostics or a candidate compile that
 // did not complete while its parent did, 2 for usage or runtime failure (fail closed).
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -2230,7 +2230,9 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     if (!retainedPublication) child.stdout.on('data', chunk => output.push(chunk));
     let pending = firstRender;
     let terminal;
+    const retainedController = retainedPublication ? new AbortController() : undefined;
     const continuation = retainedPublication ? {
+      signal: retainedController.signal,
       render(next) {
         if (terminal) return Promise.resolve(terminal);
         if (pending) throw new Error('Publication worker already has a render in flight');
@@ -2239,8 +2241,11 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
         child.stdin.write(JSON.stringify(next) + '\n');
         return rendering.promise;
       },
-      async close() {
-        if (!terminal) child.stdin.write('null\n');
+      async close({ cancel = false } = {}) {
+        if (cancel) {
+          retainedController.abort();
+          release();
+        } else if (!terminal) child.stdin.write('null\n');
         await completion;
         child.stdin.end();
       },
@@ -2263,6 +2268,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       const stalled = finishProgress?.();
       terminal = { status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic,
         ...(refusal ? { refusal } : {}) };
+      retainedController?.abort();
       pending?.resolve(terminal);
       resolveResult(terminal);
     });
@@ -2337,6 +2343,13 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       return spawnSync('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
         { cwd: repo, encoding: 'utf8', env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) } });
     },
+    pushRetained: (ssh, commit, target, signal) => new Promise(resolve => {
+      // The admitted session already initialized the repository. Never enter
+      // the SSH initialization path or its flock from a publication turn.
+      execFile('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
+        { cwd: repo, env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) }, signal },
+        error => resolve({ status: error ? 75 : 0 }));
+    }),
     dispatch: (worker, args, ssh, controllerTree, signal, options) => runGitTypecheckWorker({
       ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths, ...options,
     }),
@@ -2433,6 +2446,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         if (publication && result.continuation) {
           const continuation = result.continuation;
           publication.renderer = {
+            signal: continuation.signal,
             async render(next) {
               const nextTrees = next.toolingTree === next.tree
                 ? [next.tree] : [next.toolingTree, next.tree];
@@ -2442,12 +2456,14 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
                   nextCommit = typecheckTreeCommit(git, id, nextCommit);
                 }
               }
-              const transferred = pushTurn(nextCommit);
+              const transferred = next.retainedOnly
+                ? await (io.pushRetained ?? io.push)(ssh, nextCommit, `refs/heads/${turnRef}`, continuation.signal)
+                : pushTurn(nextCommit);
               if (transferred.status !== 0) return unavailable('worker-git-push-failed', worker);
               commit = nextCommit;
               return await continuation.render(next);
             },
-            close: () => continuation.close(),
+            close: options => continuation.close(options),
           };
         }
         if (!retry?.(lastFailure)) return lastFailure;
@@ -2843,7 +2859,7 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
 }
 
 export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests,
-  publication, transport }) {
+  publication, transport, retainedOnly }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
@@ -2851,9 +2867,12 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
   if (!publication) throw new Error('Publication rendering requires a publication lifetime');
+  if (retainedOnly && (!publication.renderer?.signal || publication.renderer.signal.aborted)) {
+    throw Object.assign(new Error('Publication worker lost its admitted turn'), { exitCode: COMMIT_GATE_EXIT.unavailable });
+  }
   const request = { paths, generatedPaths, afterManifests };
   const outcome = publication?.renderer
-    ? await publication.renderer.render({ tree, toolingTree, request })
+    ? await publication.renderer.render({ tree, toolingTree, request, retainedOnly })
     : await dispatch([tree], {
     label: `commit publication render ${tree}`, toolingTree,
     request, publication,
@@ -3050,6 +3069,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
       for await (const line of frames) {
         const next = JSON.parse(line);
         if (next === null) return 0;
+        if (!leases.some(lease => callerHoldsWorkspaceBundleLock(slot.lockPath, lease))) return 75;
         const { tree: nextTree, toolingTree, request } = next;
         const git = gitAt(repo);
         if (![nextTree, toolingTree].every(id => typeof id === 'string' && /^[a-f0-9]{40,64}$/u.test(id)

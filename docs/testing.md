@@ -930,21 +930,22 @@ through the same checks. A failed push leaves the packet uncommitted locally.
 If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
-For packets that touch generated inputs, the gate replays source changes and
-runs the freshness registry's generators on exact candidate trees. The first
-render admits a worker and opens SSH custody. Other renders for that
-publication use the same grant, including when a new tip requires a replay
-or a stale-tooling verdict reloads the committed gate. The admitted worker
-updates its exact worktree for each render. A different dependency
-installation signature produces a typed incomplete result.
+For packets that touch generated inputs, the gate normally replays, renders and
+checks the candidate before taking the publication lock. The lock protects the
+parent re-read, compare-and-swap and push. Replay reuses passing syntax and local
+import checks when the recorded inputs still match, including resolution probes
+and working-tree producer inputs. After two lost writer turns, a packet with a
+live retained worker and worktree lease can prepare against the current parent
+under the lock. That turn uses its existing admission and releases the lock on
+worker loss or when preparation takes twice the packet's last completed
+preparation time. The gate logs elapsed time, closes a timed-out renderer after
+unlocking, and retries outside the lock. Another packet must advance the parent
+before the same packet can take a second progress turn. An unavailable or
+incompatible renderer is replaced outside the lock.
 
-The gate acquires no publication lock while admitting a worker or rendering.
-It publishes the prepared candidate only while its parent is the target tip.
-The SSH lifetime ends on a terminal verdict or cancellation, and a lost
-connection settles any pending render. These boundaries prevent a gate
-holding the publication lock while queued for a renderer and a queued
-request outliving its worker. Before publishing, the gate drops submitted
-copies of outputs owned by a producer that will run in that turn.
+Action type map outputs, the SDK census and bundled manifests come from the
+resulting candidate tree. The gate drops submitted copies of outputs owned by a
+producer that will run in that turn. A failed renderer leaves the ref unchanged.
 
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including

@@ -2991,7 +2991,7 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
-for (const ending of ['close', 'disconnect', 'abort']) {
+for (const ending of ['close', 'disconnect', 'abort', 'cancel']) {
   test(`retained publication SSH custody reuses the process and settles on ${ending}`, async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -3006,7 +3006,7 @@ for (const ending of ['close', 'disconnect', 'abort']) {
       child.stderr.end();
       child.emit('close', status, null);
     };
-    child.stdin.on('end', () => { if (ending === 'abort') finish(255); });
+    child.stdin.on('end', () => { if (ending === 'abort' || ending === 'cancel') finish(255); });
     child.stdin.on('data', chunk => {
       const row = JSON.parse(String(chunk));
       writes.push(row);
@@ -3036,6 +3036,11 @@ for (const ending of ['close', 'disconnect', 'abort']) {
     const next = { tree: 'f'.repeat(40), toolingTree: 'b'.repeat(40), request: { paths: ['successor'] } };
     const pending = first.continuation.render(next);
     if (ending === 'abort') abort.abort();
+    if (ending === 'cancel') {
+      await first.continuation.close({ cancel: true });
+      assert.equal(first.continuation.signal.aborted, true);
+      assert.equal(child.stdin.writableEnded, true);
+    }
     const result = await pending;
     if (ending === 'close') {
       assert.equal(result.stdout, frame(next).trimEnd());

@@ -779,7 +779,7 @@ for (const remote of [true, false]) {
     let publishedWhileRenderPending;
     const renderFrame = async (tree, { generatedPaths: paths, afterManifests }) => {
       generationInputs.push(git('show', `${tree}:${second}`));
-      if (generationInputs.length === 3) {
+      if (generationInputs.length === 2) {
         waitingPacket = finalizeFrozenCommit({ repo, candidate: secondPacket, ref: secondRef });
         let timer;
         try {
@@ -804,6 +804,7 @@ for (const remote of [true, false]) {
         return {
           ...await renderFrame(tree, request),
           continuation: {
+            signal: new AbortController().signal,
             render: ({ tree, request }) => renderFrame(tree, request),
             async close() { released = true; },
           },
@@ -834,10 +835,172 @@ for (const remote of [true, false]) {
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(git('rev-parse', `${ref}^`), winner);
     assert.equal(git('show', `${ref}:${output}`), '// first changed // second three');
-    assert.equal(writerTurns, 4);
-    assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second two', '// second three'] : []);
+    assert.equal(writerTurns, remote ? 3 : 4);
+    assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second three'] : []);
     assert.equal(acquisitions, remote ? 1 : 0);
     assert.equal(released, remote);
+  });
+}
+
+test('publication reuses replay checks across unrelated parents and checks a renamed imported export', async t => {
+  const consumer = 'packages/plugin-sdk/scripts/publicationSpecConsumer.mjs';
+  const producer = 'packages/plugin-sdk/scripts/producer.mjs';
+  const { repo, base, git, commit } = fixture(t, {
+    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': 'export {};',
+    [consumer]: 'export {};\n',
+    [producer]: 'export const originalName = 1;\n',
+  });
+  const candidate = commit(consumer, "export { originalName } from './producer.mjs';\n");
+  git('read-tree', base);
+  commit('unrelated.txt', 'first concurrent writer');
+  const unrelated = git('commit-tree', git('write-tree'), '-p', base, '-m', 'Unrelated writer');
+  commit(producer, 'export const renamed = 1;\n');
+  const renamed = git('commit-tree', git('write-tree'), '-p', unrelated, '-m', 'Rename an imported export');
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const log = t.mock.method(console, 'error');
+  const parents = [unrelated, renamed];
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_options, run) => {
+    const next = parents.shift();
+    if (next) git('update-ref', ref, next);
+    return await run();
+  }, async () => ({ generated: [] }));
+  assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
+  assert.match(result.gate.findings.join('\n'), /originalName/u);
+  const checks = log.mock.calls.map(({ arguments: [line] }) => String(line))
+    .filter(line => line.includes('"segment":"replay-check"') && line.includes('"check":"local import closure"'))
+    .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)).head);
+  assert.deepEqual(checks, [base, renamed]);
+});
+
+test('publication rechecks a removed export when the parent adds an importer', async t => {
+  const producer = 'packages/plugin-sdk/scripts/publicationSpecProducer.mjs';
+  const importer = 'packages/plugin-sdk/scripts/publicationSpecImporter.mjs';
+  const { repo, base, git, commit } = fixture(t, { [producer]: 'export const removed = 1;\n' });
+  const candidate = commit(producer, 'export {};\n');
+  git('read-tree', base);
+  const parent = commit(importer, "export { removed } from './publicationSpecProducer.mjs';\n");
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_options, run) => {
+    git('update-ref', ref, parent);
+    return await run();
+  }, async () => ({ generated: [] }));
+  assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
+  assert.match(result.gate.findings.join('\n'), /publicationSpecImporter.*removed/u);
+  assert.equal(git('rev-parse', ref), parent);
+});
+
+for (const state of ['retained', 'lost during turn', 'waiting for admission', 'tooling reload',
+  'legacy renderer', 'aborted renderer', 'stalled turn', 'yield to waiting writer']) {
+  test(`publication has a bounded writer turn using only an admitted worker (${state})`, async t => {
+    const source = 'packages/plugin-sdk/scripts/publicationSpecSource.mjs';
+    const { repo, base, git, commit } = fixture(t, {
+      'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': 'export {};',
+      [source]: 'export const value = 0;\n',
+    });
+    const candidate = commit(source, 'export const value = 1;\n');
+    git('read-tree', base);
+    const parents = [];
+    for (let index = 0; index < 4; index++) {
+      commit('shared.txt', String(index));
+      parents.push(git('commit-tree', git('write-tree'), '-p', parents.at(-1) ?? base, '-m', 'Competing writer'));
+    }
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    const terminal = new AbortController();
+    const renderStopped = Promise.withResolvers();
+    const admission = { signal: terminal.signal, async close() {} };
+    let releases = 0;
+    const stalledRender = Promise.withResolvers();
+    const staleRenderer = {
+      signal: state === 'aborted renderer' ? AbortSignal.abort() : undefined,
+      async close() {
+        assert.equal(locked, false, 'obsolete renderer closes outside the lock');
+        releases++;
+      },
+    };
+    const resumed = ['tooling reload', 'legacy renderer', 'aborted renderer', 'yield to waiting writer'].includes(state);
+    const publication = resumed ? {
+      lostWriterTurns: 2,
+      lastPreparationMs: 2000,
+      renderer: ['tooling reload', 'yield to waiting writer'].includes(state) ? admission : staleRenderer,
+      ...(state === 'yield to waiting writer' ? { lastProgressHead: base } : {}),
+    } : {};
+    const underLock = [];
+    let turns = resumed ? 2 : 0;
+    let locked = false;
+    let acquisitions = 0;
+    const segments = t.mock.method(console, 'error');
+    const result = await finalizeFrozenCommit({ repo, candidate, ref, publication }, undefined, async (_options, run) => {
+      const competing = state === 'stalled turn' && turns >= 3 ? undefined : parents[turns];
+      turns++;
+      if (competing) git('update-ref', ref, competing);
+      locked = true;
+      try { return await run(); }
+      finally {
+        locked = false;
+        if (terminal.signal.aborted) renderStopped.resolve();
+      }
+    }, async ({ retainedOnly }) => {
+      if (state === 'waiting for admission' || !publication.renderer) {
+        assert.equal(locked, false, 'initial admission stays outside the lock');
+        acquisitions++;
+        if (state !== 'waiting for admission') {
+          publication.renderer = state === 'stalled turn' && acquisitions === 1 ? {
+            signal: terminal.signal,
+            async close({ cancel } = {}) {
+              assert.equal(locked, false, 'cancel the stalled renderer after releasing the lock');
+              assert.equal(cancel, true);
+              releases++;
+              stalledRender.resolve();
+            },
+          } : admission;
+        }
+      }
+      if (locked) {
+        assert.equal(retainedOnly, true);
+        underLock.push(turns);
+        if (state === 'lost during turn') {
+          terminal.abort();
+          await renderStopped.promise;
+          throw Object.assign(new Error('retained worker was lost'), { exitCode: 75 });
+        }
+        if (state === 'stalled turn') {
+          let watchdog;
+          try {
+            await Promise.race([stalledRender.promise, new Promise((_, reject) => {
+              watchdog = setTimeout(() => reject(new Error('publication lock did not release a stalled turn')), 5000);
+            })]);
+          } finally {
+            clearTimeout(watchdog);
+          }
+          throw new Error('stalled render cancelled');
+        }
+      }
+      return { generated: [] };
+    }).catch(error => ({ error }));
+    const expectedTurn = ['legacy renderer', 'aborted renderer', 'yield to waiting writer'].includes(state) ? 4 : 3;
+    assert.deepEqual(underLock, state === 'waiting for admission' ? [] : [expectedTurn]);
+    assert.equal(acquisitions, state === 'waiting for admission' ? 5 : ['tooling reload', 'yield to waiting writer'].includes(state) ? 0
+      : state === 'stalled turn' ? 2 : 1);
+    if (['legacy renderer', 'aborted renderer', 'stalled turn'].includes(state)) assert.equal(releases, 1);
+    if (state === 'stalled turn') {
+      const elapsed = segments.mock.calls.map(({ arguments: [line] }) => String(line))
+        .filter(line => line.includes('"segment":"progress-turn"'))
+        .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)));
+      assert.equal(elapsed.length, 1);
+      assert.equal(elapsed[0].reason, 'preparation-budget-exceeded');
+      assert.ok(elapsed[0].elapsedMs >= elapsed[0].budgetMs);
+    }
+    assert.equal(locked, false);
+    if (state === 'lost during turn') {
+      assert.equal(result.gate?.reason?.code, 'publication_worker_lost', JSON.stringify(result));
+      assert.equal(git('rev-parse', ref), parents[2]);
+    } else {
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', `${ref}^`), state === 'waiting for admission' || expectedTurn === 4 ? parents[3] : parents[2]);
+    }
   });
 }
 

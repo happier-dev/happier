@@ -9,7 +9,7 @@ import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
   selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
-  commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
+  commitProducerClosure, createRevisionViewReader, gitIn, recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
@@ -110,7 +110,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, retainedOnly }) {
   const git = gitIn(repo);
   const paths = commitChangedPaths({ repo, base, tree });
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
@@ -119,14 +119,24 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
-    const syntaxStarted = performance.now();
-    const syntax = await commitSourceSyntax({ repo, base, tree });
-    onCheck?.('syntax', Math.round(performance.now() - syntaxStarted));
-    if (syntax.findings.length) return refusal('syntax', syntax.findings);
-    const importsStarted = performance.now();
-    const imports = commitLocalImportClosure({ repo, base, tree });
-    onCheck?.('local import closure', Math.round(performance.now() - importsStarted));
-    if (imports.findings.length) return refusal('local import closure', imports.findings);
+    const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
+    const prior = replay?.passed;
+    if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
+      && recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, prior, base, tree })) {
+      onCheck?.('reused syntax and local import closure', 0);
+    } else {
+      const syntaxStarted = performance.now();
+      const syntax = await commitSourceSyntax({ repo, base, tree, local: retainedOnly });
+      onCheck?.('syntax', Math.round(performance.now() - syntaxStarted));
+      if (syntax.findings.length) return refusal('syntax', syntax.findings);
+      const observe = replay && { files: new Set(sources.map(({ path }) => path)), missingDirectories: new Set(),
+        reverseTerms: new Set(), workingSources: new Map() };
+      const importsStarted = performance.now();
+      const imports = commitLocalImportClosure({ repo, base, tree, observe });
+      onCheck?.('local import closure', Math.round(performance.now() - importsStarted));
+      if (imports.findings.length) return refusal('local import closure', imports.findings);
+      if (replay) replay.passed = { base, tree, sources, observe };
+    }
   }
   if (paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
     const lockfile = commitLockfile({ repo, base, tree });
@@ -234,20 +244,26 @@ export async function finalizeFrozenCommit({
   const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
   const ownsPublication = !publication;
   publication ??= { arrivedAt: Date.now() };
+  publication.lostWriterTurns ??= 0;
+  const releaseRenderer = async options => {
+    const renderer = publication.renderer;
+    delete publication.renderer;
+    await renderer?.close(options);
+  };
   const publicationEnv = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(publication.arrivedAt ??= Date.now()) };
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
-  const workerRender = async (head, request) => {
+  const workerRender = async (head, request, retainedOnly) => {
     renderOnWorker ??= (await import('./commitPackageTypecheck.mjs')).renderCommitPublicationOnWorker;
     const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
     const requested = performance.now();
-    const rendered = await renderOnWorker({ repo, env: publicationEnv, toolingTree, publication, ...request });
+    const rendered = await renderOnWorker({ repo, env: publicationEnv, toolingTree, publication, retainedOnly, ...request });
     reportCommitPublicationSegment('render-done', { candidate, tree: request.tree, toolingTree,
       elapsedMs: Math.round(performance.now() - requested) });
     return rendered;
   };
-  const renderGenerated = async (head, tree, paths, afterManifests) => {
+  const renderGenerated = async (head, tree, paths, afterManifests, retainedOnly) => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender(head, { tree, generatedPaths: paths, afterManifests });
+      const packet = await workerRender(head, { tree, generatedPaths: paths, afterManifests }, retainedOnly);
       if (!Array.isArray(packet?.generated)) throw new Error(`Worker did not render registered outputs for tree ${tree}`);
       return packet.generated;
     }
@@ -255,11 +271,11 @@ export async function finalizeFrozenCommit({
   };
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
-  const renderManifestPacket = async (head, tree) => {
+  const renderManifestPacket = async (head, tree, retainedOnly) => {
     const request = { repo, tree, paths: changedPaths, env: process.env };
     const { planBundledManifestPublication, renderBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
     if (targetRef !== 'refs/heads/v0.3') return await renderBundledManifestPublication(request);
-    if (await planBundledManifestPublication(request)) return await workerRender(head, { tree, paths: changedPaths });
+    if (await planBundledManifestPublication(request)) return await workerRender(head, { tree, paths: changedPaths }, retainedOnly);
   };
   const mayGenerate = generated || renderManifests;
   if (!mayGenerate) {
@@ -299,7 +315,8 @@ export async function finalizeFrozenCommit({
     }
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
-  const prepare = async head => {
+  const replay = {};
+  const prepare = async (head, retainedOnly = false) => {
     const prepareStarted = performance.now();
     const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
@@ -339,7 +356,7 @@ export async function finalizeFrozenCommit({
       elapsedMs: Math.round(performance.now() - prepareStarted) });
     const renderIntoTree = async (paths, afterManifests) => {
       if (!needsRegisteredGeneration({ repo, tree, paths, afterManifests })) return;
-      const outputs = await renderGenerated(head, tree, paths, afterManifests);
+      const outputs = await renderGenerated(head, tree, paths, afterManifests, retainedOnly);
       tree = replaceOutputs(tree, outputs.map(([path, output]) => {
         if (typeof path !== 'string' || path.startsWith('/') || path.split('/').some(part => !part || part === '.' || part === '..')
           || /[\t\r\n\0]/u.test(path)) throw new Error(`Invalid generated path: ${path}`);
@@ -349,7 +366,7 @@ export async function finalizeFrozenCommit({
     if (generated) await renderIntoTree(changedPaths, false);
     let outputPaths = [];
     if (renderManifests) {
-      const packet = await renderManifestPacket(head, tree);
+      const packet = await renderManifestPacket(head, tree, retainedOnly);
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
       const files = packet?.files ?? [];
       outputPaths = files.map(([path]) => path);
@@ -361,7 +378,7 @@ export async function finalizeFrozenCommit({
     if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
     if (mayGenerate || head !== base) {
       const checksStarted = performance.now();
-      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv,
+      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv, replay, retainedOnly,
         onCheck: mayGenerate ? (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
           candidate, head, tree, check, elapsedMs,
         }) : undefined });
@@ -426,13 +443,78 @@ export async function finalizeFrozenCommit({
       });
     };
     do {
+      const needsProgress = !dry && mayGenerate && publication.lostWriterTurns >= 2;
+      const retained = publication.renderer?.signal;
+      const budgetMs = Math.ceil(2 * publication.lastPreparationMs);
+      if (needsProgress && publication.renderer && (!retained || retained.aborted)) {
+        await releaseRenderer();
+      } else if (needsProgress && retained && budgetMs > 0 && readHead() !== publication.lastProgressHead) {
+        let progressPreparation;
+        let timedOut = false;
+        result = await finalize(async () => {
+          if (retained.aborted) return { retryOrigin: true };
+          const head = readHead();
+          publication.lastProgressHead = head;
+          const started = performance.now();
+          const elapsed = () => performance.now() - started;
+          const workerLost = { gate: { verdict: 'incomplete', check: 'publication worker',
+            reason: { code: 'publication_worker_lost', message: 'Publication worker lost its admitted turn' } } };
+          const interrupted = Promise.withResolvers();
+          const onLoss = () => interrupted.resolve(workerLost);
+          const expire = () => {
+            timedOut = true;
+            interrupted.resolve({ retryOrigin: true });
+          };
+          retained.addEventListener('abort', onLoss, { once: true });
+          const timer = setTimeout(expire, budgetMs);
+          try {
+            progressPreparation = prepare(head, true);
+            const prepared = await Promise.race([
+              progressPreparation.then(value => ({ value }), error => ({ error })),
+              interrupted.promise,
+            ]);
+            if (timedOut || elapsed() >= budgetMs) {
+              timedOut = true;
+              return { retryOrigin: true };
+            }
+            if (retained.aborted) return workerLost;
+            if (readHead() !== head) return { retryOrigin: true };
+            if ('error' in prepared) throw prepared.error;
+            if (prepared.value.commit) publication.lastPreparationMs = elapsed();
+            return publish(prepared.value);
+          } finally {
+            clearTimeout(timer);
+            retained.removeEventListener('abort', onLoss);
+            reportCommitPublicationSegment('progress-turn', {
+              candidate, head, lostWriterTurns: publication.lostWriterTurns, budgetMs, elapsedMs: Math.round(elapsed()),
+              ...(timedOut ? { reason: 'preparation-budget-exceeded' } : {}),
+            });
+          }
+        });
+        // Release flock before closing the renderer or draining the private index.
+        if (timedOut) {
+          try {
+            await releaseRenderer({ cancel: true });
+          } finally {
+            await progressPreparation?.catch(() => {});
+          }
+        } else if (retained.aborted) {
+          await progressPreparation?.catch(error => {
+            if (error.publicationWorkerPrerequisite) throw error;
+          });
+        }
+        continue;
+      }
       const head = readHead();
+      const started = performance.now();
       const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
+      if (prepared.value?.commit) publication.lastPreparationMs = performance.now() - started;
       result = await finalize(() => {
         const currentHead = readHead();
         if (currentHead !== head) {
+          publication.lostWriterTurns++;
           reportCommitPublicationSegment('prepare-retry', {
-            candidate, head, currentHead, reason: 'parent-moved-after-prepare',
+            candidate, head, currentHead, lostWriterTurns: publication.lostWriterTurns, reason: 'parent-moved-after-prepare',
           });
           return { retryOrigin: true };
         }
@@ -454,7 +536,7 @@ export async function finalizeFrozenCommit({
   } finally {
     if (ownsPublication) {
       try {
-        await publication.renderer?.close();
+        await releaseRenderer();
       } catch (error) {
         console.error(`WARNING HSTACK_PUBLICATION_WORKER_RELEASE: ${error.message}`);
       }

@@ -748,7 +748,8 @@ export function rootsDependingOnSources({ roots, changed, view }) {
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
-export function commitLocalImportClosure({ repo, base, tree, readView = createRevisionViewReader(repo, { trackedOnly: true }), observe }) {
+export function commitLocalImportClosure({ repo, base, tree, observe,
+  readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const paths = commitChangedPaths({ repo, base, tree });
   const faults = localImportFaults({ repo, base, tree, readView, paths, checkUncommitted: true });
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
@@ -766,6 +767,21 @@ export function commitLocalImportClosure({ repo, base, tree, readView = createRe
       faults.keys.set(key, finding);
   }
   return { findings: [...faults.keys.values()].sort() };
+}
+
+export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree }) {
+  if (observe.unstable) return false;
+  const git = gitIn(repo);
+  const moved = [...commitChangedPaths({ repo, base: prior.base, tree: base }),
+    ...commitChangedPaths({ repo, base: prior.tree, tree })];
+  if (moved.some(({ path, status }) => observe.files.has(path) || /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u.test(path)
+    || (observe.reverseTerms.size && COMMIT_SOURCE_PATH.test(path))
+    || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/'))))) return false;
+  if (!observe.workingSources.size) return true;
+  const dirty = workingTreeChanges(git);
+  const checkoutRoot = realpathSync(repo);
+  return [...observe.workingSources].every(([file, digest]) =>
+    (dirty.has(file) ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null) === digest);
 }
 
 function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), checkUncommitted = false }) {
