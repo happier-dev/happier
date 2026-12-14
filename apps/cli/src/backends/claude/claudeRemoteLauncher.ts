@@ -1790,12 +1790,15 @@ export async function claudeRemoteLauncher(
                             const nextMode = msg.mode;
                             mode = nextMode;
                             unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
-                            permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
+                            const startsAtSdkSubmission = selection && msg.pendingProviderAction !== 'steer';
+                            if (!startsAtSdkSubmission) permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
                             const providerMessage = await resolveQueuedPromptForProvider(msg);
-                            if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
-                                await beginPromptTurn();
-                            } else {
-                                unifiedBinding.noteNextInjectedPromptShouldSuppressEcho();
+                            if (!startsAtSdkSubmission) {
+                                if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
+                                    await beginPromptTurn();
+                                } else {
+                                    unifiedBinding.noteNextInjectedPromptShouldSuppressEcho();
+                                }
                             }
 
                             launchDeliveredPrompt = true;
@@ -1977,12 +1980,11 @@ export async function claudeRemoteLauncher(
                             await unifiedBinding.sessionOptions.onReady?.();
                             return;
                         }
-                        if (outcome !== 'interrupted') {
-                            try {
-                                await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
-                            } catch (error) {
-                                logger.debug('[remote]: Failed to record Claude remote turn completion (non-fatal)', error);
-                            }
+                        if (outcome === 'interrupted') return;
+                        try {
+                            await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
+                        } catch (error) {
+                            logger.debug('[remote]: Failed to record Claude remote turn completion (non-fatal)', error);
                         }
                         readyHandler(readyTurnContext);
                     },
@@ -2030,11 +2032,12 @@ export async function claudeRemoteLauncher(
                         inFlightSteerAvailabilitySnapshot = snapshot;
                         agentSdkInFlightSteerCapabilityPublisher?.publish(snapshot);
                     },
-                    onProviderPromptStarted: () => {
+                    onProviderPromptStarted: (promptMode?: EnhancedMode) => {
                         if (isUnifiedTerminalTranscriptActive()) {
                             return unifiedBinding.sessionOptions.onProviderPromptStarted?.();
                         }
                         if (activeRemoteRunnerKind === 'agentSdk') {
+                            if (promptMode) permissionHandler.admitPromptPermissionMode(promptMode.permissionMode);
                             return beginPromptTurn();
                         }
                         beginReadyNotificationTurn();

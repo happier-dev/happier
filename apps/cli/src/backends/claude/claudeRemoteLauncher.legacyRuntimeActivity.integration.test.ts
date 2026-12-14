@@ -695,7 +695,8 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
   });
 
 
-  it('admits exact interrupt-and-send ahead of retained ordinary input (#1211)', async () => {
+  it.each(['locally queued', 'durable'] as const)('settles the turn before sending a %s replacement (#1211)', async (delivery) => {
+    const hasOrdinaryLocalInput = delivery === 'locally queued';
     const { session } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
@@ -731,7 +732,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
           user_message_uuid: first?.uuid, errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
         };
         const replacement = await replacementInput;
-        const ordinaryInput = readPrompt();
+        const ordinaryInput = hasOrdinaryLocalInput ? readPrompt() : null;
         await finishReplacement.promise;
         yield { type: 'result', subtype: 'success', session_id: 'sess_exact', result: 'Replaced', is_error: false,
           user_message_uuid: replacement?.uuid };
@@ -748,17 +749,43 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
     ));
     const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
+    const pendingChanges = new EventEmitter();
+    let replacementPending = false;
+    session.client.waitForPendingEligibilityUpdate = async (signal) => {
+      if (signal?.aborted) return false;
+      try {
+        await once(pendingChanges, 'changed', { signal });
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return false;
+        throw error;
+      }
+    };
+    session.client.materializeNextPendingMessageSafely = async () => {
+      if (!replacementPending) return { type: 'no_pending' };
+      replacementPending = false;
+      session.queue.unshift('replacement', mode, {
+        userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send',
+      });
+      return { type: 'materialized', localId: 'replacement', seq: null, content: { text: 'replacement' } };
+    };
     session.queue.push('first', mode, { userMessageLocalId: 'first' });
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
       await firstStarted.promise;
-      session.queue.push('ordinary', mode, { userMessageLocalId: 'ordinary', pendingProviderAction: 'send' });
-      await vi.waitFor(() => expect(session.queue.size()).toBe(1));
-      session.queue.push('replacement', mode, { userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send' });
+      if (hasOrdinaryLocalInput) {
+        session.queue.push('ordinary', mode, { userMessageLocalId: 'ordinary' });
+        session.queue.unshift('replacement', mode, {
+          userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send',
+        });
+      } else {
+        replacementPending = true;
+        pendingChanges.emit('changed');
+      }
       await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
       expect(received).toHaveLength(1);
-      expect(session.queue.size()).toBe(1);
+      expect(session.queue.size()).toBe(hasOrdinaryLocalInput ? 1 : 0);
       finishFirst.resolve();
       await vi.waitFor(() => expect(received).toHaveLength(2));
       expect(received[1]).toEqual([{ type: 'text', text: 'replacement' }]);
@@ -766,8 +793,13 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         .map(([, body]) => body.type)
         .filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted');
       expect(lifecycle).toEqual(['task_started', 'turn_aborted', 'task_started']);
+      expect(session.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
       finishReplacement.resolve();
-      await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
+      if (hasOrdinaryLocalInput) {
+        await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
+      } else {
+        await vi.waitFor(() => expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+      }
     } finally {
       finishFirst.resolve();
       finishReplacement.resolve();

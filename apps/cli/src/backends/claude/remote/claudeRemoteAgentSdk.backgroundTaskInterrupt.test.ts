@@ -295,6 +295,95 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         expect(reactionTextEmissions).toHaveLength(1);
     });
 
+    it('keeps a prepared ordinary batch behind a reopened foreground turn', async () => {
+        const preparationEntered = createDeferred<void>();
+        const finishPreparation = createDeferred<void>();
+        const emitReaction = createDeferred<void>();
+        const reactionOpened = createDeferred<void>();
+        const finishReaction = createDeferred<void>();
+        const finishQuery = createDeferred<void>();
+        const termination = new AbortController();
+        const mode = makeMode();
+        let dispatched = false;
+        let sentInitial = false;
+        let sentOrdinary = false;
+        const onReady = vi.fn();
+        const createQuery: QueryFactory = ({ prompt }) => ({
+            async *[Symbol.asyncIterator]() {
+                if (typeof prompt === 'string') throw new Error('Expected prompt stream');
+                const input = prompt[Symbol.asyncIterator]();
+                const first = await input.next();
+                yield { type: 'system', subtype: 'init', session_id: 'sess_review_race' };
+                yield { type: 'system', subtype: 'task_started', task_id: 'task_review', session_id: 'sess_review_race' };
+                yield { type: 'result', subtype: 'success', session_id: 'sess_review_race', user_message_uuid: first.value?.uuid, result: 'first finished', is_error: false };
+                await emitReaction.promise;
+                yield { type: 'system', subtype: 'task_notification', status: 'completed', task_id: 'task_review', session_id: 'sess_review_race' };
+                yield { type: 'assistant', session_id: 'sess_review_race', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_review', name: 'Bash', input: { command: 'echo review' } }] } };
+                const next = input.next().then((step) => { if (!step.done) dispatched = true; return step; });
+                await finishReaction.promise;
+                yield { type: 'result', subtype: 'success', session_id: 'sess_review_race', result: 'reaction finished', is_error: false };
+                const followup = await next;
+                yield { type: 'result', subtype: 'success', session_id: 'sess_review_race', user_message_uuid: followup.value?.uuid, result: 'ordinary finished', is_error: false };
+                await finishQuery.promise;
+            },
+            interrupt: vi.fn(),
+            stopTask: vi.fn(),
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }) as unknown as Query;
+        const runner = claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: process.cwd(), claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            signal: termination.signal,
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            nextMessage: async (selection) => {
+                if (!sentInitial) {
+                    sentInitial = true;
+                    return { message: 'initial', mode };
+                }
+                if (!sentOrdinary && selection?.accepts('send')) {
+                    sentOrdinary = true;
+                    return { message: 'ordinary', mode, pendingProviderAction: 'send', prepareForProvider: async () => {
+                        preparationEntered.resolve();
+                        await finishPreparation.promise;
+                        return { message: 'ordinary', mode, pendingProviderAction: 'send' };
+                    } };
+                }
+                if (selection?.signal && !selection.signal.aborted) {
+                    await new Promise<void>(resolve => selection.signal.addEventListener('abort', () => resolve(), { once: true }));
+                }
+                return null;
+            },
+            onReady,
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onProviderPromptStarted: () => { reactionOpened.resolve(); },
+            createQuery,
+        });
+        try {
+            await Promise.race([preparationEntered.promise, runner]);
+            emitReaction.resolve();
+            await Promise.race([reactionOpened.promise, runner]);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(onReady).toHaveBeenCalledTimes(1);
+            finishPreparation.resolve();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(dispatched).toBe(false);
+            finishReaction.resolve();
+            await vi.waitFor(() => expect(dispatched).toBe(true));
+        } finally {
+            finishPreparation.resolve();
+            emitReaction.resolve();
+            finishReaction.resolve();
+            finishQuery.resolve();
+            termination.abort();
+            await runner;
+        }
+    }, 7000);
+
     it('interrupts the foreground on the first Abort when a local agent is running', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-f-'));
         const transcriptPath = join(dir, 'sess_fix_f.jsonl');

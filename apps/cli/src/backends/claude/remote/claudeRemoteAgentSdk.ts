@@ -209,7 +209,7 @@ export async function claudeRemoteAgentSdk(opts: {
     onThinkingChange?: (thinking: boolean) => void;
     /** Capture request-scoped evidence at submission, never while reading queued input ahead. */
     onBeforeProviderPrompt?: () => void | Promise<void>;
-    onProviderPromptStarted?: () => void | Promise<void>;
+    onProviderPromptStarted?: (promptMode?: EnhancedMode) => void | Promise<void>;
     onMessage: (message: SDKMessage) => void;
     /** Live provider ingress, before transcript filtering or buffering. */
     onProviderEvent?: () => void;
@@ -1577,6 +1577,17 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             return false;
         };
 
+        const waitForForegroundRelease = (turn: NonNullable<typeof foregroundTurn>) =>
+            waitForAbort(AbortSignal.any([abortSignal, turn.released.signal]));
+
+        const startForegroundTurn = () => {
+            idleInput.abort();
+            awaitingNextTurnStart = false;
+            didFinalizeTurn = false;
+            resetForegroundTurn();
+            foregroundTurn = createForegroundTurn();
+        };
+
         const scheduleNextMessagePump = () => {
             if (nextMessagePump) return;
 
@@ -1602,9 +1613,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         const activeTurn = foregroundTurn;
                         const action = selected.pendingProviderAction;
                         if (activeTurn && action !== 'steer') {
-                            const release = waitForAbort(
-                                AbortSignal.any([abortSignal, activeTurn.released.signal]),
-                            );
+                            const release = waitForForegroundRelease(activeTurn);
                             if (action === 'interrupt_and_send') {
                                 const requested = await Promise.race([
                                     requestForegroundInterrupt(activeTurn, 'pending-interrupt-and-send'),
@@ -1631,10 +1640,17 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             return;
                         }
                         promptSettlements.track(next);
+                        const startsTurn = next.pendingProviderAction !== 'steer';
+                        while (startsTurn && foregroundTurn && !abortSignal.aborted) {
+                            await waitForForegroundRelease(foregroundTurn);
+                        }
                         if (abortSignal.aborted) return;
                         const completesLocalTurn = !foregroundTurn;
                         if (await handleFileCheckpointCommand(next)) {
-                            if (completesLocalTurn) await opts.onReady();
+                            if (completesLocalTurn) {
+                                if (startsTurn) await opts.onProviderPromptStarted?.(next.mode);
+                                await opts.onReady();
+                            }
                             continue;
                         }
 
@@ -1656,18 +1672,22 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             continue;
                         }
 
+                        if (startsTurn) {
+                            await opts.onBeforeProviderPrompt?.();
+                            // Claude can begin an autonomous reaction while this prompt's settings
+                            // or credentials are being prepared. The native turn retains ownership
+                            // until its own result, even if this batch was collected while idle.
+                            while (foregroundTurn && !abortSignal.aborted) {
+                                await waitForForegroundRelease(foregroundTurn);
+                            }
+                        }
+                        if (abortSignal.aborted) return;
+                        if (startsTurn) startForegroundTurn();
                         if (nextSpecial.type === 'compact') {
                             isCompactCommand = true;
                             emitManualCompactionStarted();
                         }
 
-                        const pendingProviderAction = next.pendingProviderAction;
-                        if (pendingProviderAction !== 'steer') {
-                            if (opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
-                            idleInput.abort();
-                            resetForegroundTurn();
-                            foregroundTurn = createForegroundTurn();
-                        }
                         messages.push({
                             type: 'user',
                             uuid: promptSettlements.submit(next),
@@ -1679,8 +1699,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             },
                         });
 
+                        const turnStarted = startsTurn ? opts.onProviderPromptStarted?.(next.mode) : undefined;
                         updateThinking(true);
                         opts.onInFlightSteerAvailabilityChange?.(true);
+                        await turnStarted;
                     }
                 } finally {
                     nextMessagePump = null;
@@ -1810,11 +1832,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         };
 
         const reopenForegroundTurn = async (): Promise<void> => {
-            idleInput.abort();
-            awaitingNextTurnStart = false;
-            didFinalizeTurn = false;
-            resetForegroundTurn();
-            foregroundTurn = createForegroundTurn();
+            startForegroundTurn();
             await opts.onProviderPromptStarted?.();
             updateThinking(true);
             opts.onInFlightSteerAvailabilityChange?.(true);
