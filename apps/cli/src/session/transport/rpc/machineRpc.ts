@@ -85,7 +85,7 @@ import { readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/depl
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
-import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
+import type { AdmittedDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
@@ -145,12 +145,17 @@ export async function withSharedMachineRpcTransport<R>(run: () => Promise<R>): P
   });
 }
 
+type DeploymentArchiveContinuation = Readonly<{
+  origin: DeploymentArchiveOriginForHost;
+  receiver: AdmittedDeploymentArchiveChildForHost;
+}>;
+
 type MachineRpcExternalAction = Readonly<{
   context: ActionExecutorContext;
   effectActionId: string;
   installationId: string;
   privateKey: ExternalActionMachineRequestSigningKey;
-  deploymentArchiveOrigin?: DeploymentArchiveOriginForHost;
+  deploymentArchive?: DeploymentArchiveContinuation;
 }>;
 
 export class MachineRpcEncryptionModeMismatchError extends RpcError {
@@ -385,7 +390,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
               installationId: !params.deploymentArchiveExecution && isOriginalRequesterSource(params.externalAction)
                 ? externalAuthorization.binding.installationId : params.externalAction.installationId,
               ...(params.deploymentArchiveExecution ? { deploymentChildExecution: params.deploymentArchiveExecution,
-                deploymentArchiveOrigin: params.externalAction.deploymentArchiveOrigin } : {}),
+                deploymentArchiveOrigin: params.externalAction.deploymentArchive?.origin } : {}),
               ...(params.deploymentSetupExecution ? { deploymentChildExecution: params.deploymentSetupExecution } : {}),
               method: 'GET',
               path,
@@ -487,24 +492,17 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
 export async function verifyDeploymentArchiveOriginForHost(input: Readonly<{
   credentials: StoredCredentials; machineId: string; serverUrl?: string; signal?: AbortSignal;
   expectedInstallationId?: string;
-  externalAction: MachineRpcExternalAction & Readonly<{ deploymentArchiveOrigin: DeploymentArchiveOriginForHost }>;
+  externalAction: MachineRpcExternalAction & Readonly<{ deploymentArchive: DeploymentArchiveContinuation }>;
 }>) {
-  const job = readRequesterAccountActionContext(input.externalAction.context.externalActionExecutionAuthorization)?.deploymentChild;
-  if (!job) throw new MachineRpcTargetNotCurrentError(input.machineId, 'archive_child_unavailable');
-  const admitted = await assertDeploymentArchiveChildCurrentForHost({ context: input.externalAction.context,
-    machineId: job.machineId,
-    installationId: input.externalAction.installationId });
-  const origin = input.externalAction.deploymentArchiveOrigin;
+  const { origin, receiver } = input.externalAction.deploymentArchive;
   const expectedInstallationId = input.machineId === origin.holderMachineId ? origin.holderInstallationId
-    : input.machineId === admitted.job.machineId ? admitted.job.installationId : null;
+    : input.machineId === receiver.job.machineId ? receiver.job.installationId : null;
   if (!expectedInstallationId || input.expectedInstallationId && input.expectedInstallationId !== expectedInstallationId) {
     throw new MachineRpcTargetNotCurrentError(input.machineId, 'archive_origin_mismatch');
   }
   const target = await resolveMachineRpcContentCodec({ ...input, timeoutMs: DEFAULT_MACHINE_RPC_TIMEOUT_MS,
     requireCurrentMachine: true, requiredMachineKind: 'persistent', expectedInstallationId,
-    deploymentArchiveExecution: admitted.execution });
-  await assertDeploymentArchiveChildCurrentForHost({ context: input.externalAction.context,
-    machineId: admitted.job.machineId, installationId: input.externalAction.installationId });
+    deploymentArchiveExecution: receiver.execution });
   return { installationId: expectedInstallationId, endpoint: target.endpoint };
 }
 
@@ -588,22 +586,17 @@ export async function callExactMachineRpc(params: Readonly<{
       rootPreparationAdmission: moveAuthorization.binding.deploymentPreparationAdmission, reviewedChild,
       method: params.method, params: params.request }) : null;
     const archiveEffect = readDeploymentArchiveRpcEffectV1(params.method);
-    const archiveRequester = moveAuthorization ? readRequesterAccountActionContext(moveAuthorization) : null;
-    const archiveJob = archiveRequester?.deploymentChild;
     const deploymentArchive = params.externalAction && archiveEffect === params.externalAction.effectActionId
-      && archiveJob && (archiveJob.kind === 'build' || archiveJob.kind === 'member')
-      ? await assertDeploymentArchiveChildCurrentForHost({ context: params.externalAction.context,
-          machineId: archiveJob.machineId, installationId: params.externalAction.installationId }) : null;
+      ? params.externalAction.deploymentArchive : undefined;
     if (moveAuthorization && (moveAuthorization.binding.deploymentChildRoot === true)
       && archiveEffect && !deploymentArchive) throw new MachineRpcTargetNotCurrentError(machineId, 'archive_child_unavailable');
-    const archiveOrigin = params.externalAction?.deploymentArchiveOrigin;
-    const archiveInstallationId = deploymentArchive && archiveOrigin
-      ? machineId === archiveOrigin.holderMachineId ? archiveOrigin.holderInstallationId
-        : machineId === deploymentArchive.job.machineId ? deploymentArchive.job.installationId : null
+    const archiveInstallationId = deploymentArchive
+      ? machineId === deploymentArchive.origin.holderMachineId ? deploymentArchive.origin.holderInstallationId
+        : machineId === deploymentArchive.receiver.job.machineId ? deploymentArchive.receiver.job.installationId : null
       : undefined;
-    if (deploymentArchive && (!archiveOrigin || !archiveInstallationId
-      || archiveEffect === 'daemon.filesystem.download' && machineId !== archiveOrigin.holderMachineId
-      || archiveEffect === 'daemon.filesystem.copy' && machineId !== deploymentArchive.job.machineId)) {
+    if (deploymentArchive && (!archiveInstallationId
+      || archiveEffect === 'daemon.filesystem.download' && machineId !== deploymentArchive.origin.holderMachineId
+      || archiveEffect === 'daemon.filesystem.copy' && machineId !== deploymentArchive.receiver.job.machineId)) {
       throw new MachineRpcTargetNotCurrentError(machineId, 'archive_origin_mismatch');
     }
     const moveChild = childFamily !== null;
@@ -632,8 +625,8 @@ export async function callExactMachineRpc(params: Readonly<{
           effectActionId: externalAction.effectActionId,
           installationId: externalAction.installationId,
           ...(deploymentChild ? { deploymentChildRouting: projectDeploymentChildRoutingV1(deploymentChild) } : {}),
-          ...(deploymentArchive ? { deploymentChildExecution: deploymentArchive.execution,
-            deploymentArchiveOrigin: archiveOrigin } : {}),
+          ...(deploymentArchive ? { deploymentChildExecution: deploymentArchive.receiver.execution,
+            deploymentArchiveOrigin: deploymentArchive.origin } : {}),
           ...(referenceExecution ? { deploymentChildExecution: referenceExecution } : {}),
           ...request,
           privateKey: externalAction.privateKey,
@@ -766,7 +759,7 @@ export async function callExactMachineRpc(params: Readonly<{
         ...(params.requiredMachineKind ? { requiredMachineKind: params.requiredMachineKind } : {}),
         ...(params.externalAction ? { externalAction: params.externalAction } : {}),
         ...(deploymentSetupExecution ? { deploymentSetupExecution } : {}),
-        ...(deploymentArchive ? { deploymentArchiveExecution: deploymentArchive.execution } : {}),
+        ...(deploymentArchive ? { deploymentArchiveExecution: deploymentArchive.receiver.execution } : {}),
         ...(archiveInstallationId ? { expectedInstallationId: archiveInstallationId } : {}),
         ...(attemptSignal ? { signal: attemptSignal } : {}),
       });
@@ -881,8 +874,6 @@ export async function callExactMachineRpc(params: Readonly<{
               || Reflect.get(request, 'kind') === 'requester_session_handoff_bootstrap_v1'
               || Reflect.get(request, 'kind') === 'requester_session_handoff_preflight_bootstrap_v1'
               || Reflect.get(request, 'kind') === 'requester_session_handoff_workspace_capture_v1');
-          if (deploymentArchive) await assertDeploymentArchiveChildCurrentForHost({ context: externalAction!.context,
-            machineId: deploymentArchive.job.machineId, installationId: externalAction!.installationId });
           let foreignCustodian = false;
           if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && needsPrivateCustody) {
             const encodedKey = machineTarget.installationPublicKey;

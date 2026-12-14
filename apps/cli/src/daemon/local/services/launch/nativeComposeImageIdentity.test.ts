@@ -1,11 +1,23 @@
 import { createHash } from 'node:crypto';
+import * as filesystem from 'node:fs/promises';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { create as createTar } from 'tar';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { createNativeComposeImageIdentity, removeNativeComposeDeploymentImageReferences, resolveNativeComposeDeploymentImageReferences } from './nativeComposeImageIdentity';
 import { withFiniteComposeFixture } from './serviceExec.testkit';
+
+function failImageScratchRemoval(prefix: string) {
+    const removeDirectory = filesystem.rm;
+    return vi.spyOn(filesystem, 'rm').mockImplementation(async (path, options) => {
+        if (typeof path === 'string' && basename(path).startsWith(prefix)) {
+            throw Object.assign(new Error('Cannot remove the image export'), { code: 'EIO' });
+        }
+        return removeDirectory(path, options);
+    });
+}
 
 describe('native Compose image CONFIG identity', () => {
     it('proves an exact classic-store receipt with one inspection and zero archive exports', async () => {
@@ -29,7 +41,7 @@ describe('native Compose image CONFIG identity', () => {
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
-    it('reads a tagless local image CONFIG and platform through native archive bytes, not its different native Id', async () => {
+    it.each([{ cleanupFails: false }, { cleanupFails: true }])('reads tagless local image CONFIG and platform from the archive (cleanup fails: $cleanupFails)', async ({ cleanupFails }) => {
         await withFiniteComposeFixture(async ({ docker, exec, root }) => {
             const image = await docker.registerImage('dangling-local-reader', 'exact-config');
             // Only Docker's external state is changed. Identity parsing and
@@ -44,10 +56,16 @@ describe('native Compose image CONFIG identity', () => {
                 return { stdout: Buffer.from(result.stdout).toString('utf8'), exitCode: result.termination.observed.exitCode };
             } });
             const read = Reflect.get(owner, 'readLocalImage') as ((reference: string) => Promise<unknown>) | undefined;
-            // Missing method stays an intended runtime RED, not a future
-            // export/import failure before the real Docker fixture is ready.
-            expect(await read?.(nativeId)).toEqual({ nativeId, repoTags: [], repoDigests: [],
-                variants: [{ configDigest: image.configDigest, platform: image.platform }] });
+            const remove = cleanupFails ? failImageScratchRemoval('local-') : undefined;
+            try {
+                expect(await read?.(nativeId)).toEqual({ nativeId, repoTags: [], repoDigests: [],
+                    variants: [{ configDigest: image.configDigest, platform: image.platform }] });
+            } finally { remove?.mockRestore(); }
+            if (cleanupFails) {
+                const retained = await readdir(directory);
+                expect(retained).toHaveLength(1);
+                await rm(join(directory, retained[0]), { recursive: true, force: true });
+            }
             // The same invocation must not cache a stale tagless observation.
             await docker.setImagePruneState(nativeId, { repoTags: ['foreign/keep:latest'], repoDigests: [] });
             expect(await read?.(nativeId)).toMatchObject({ nativeId, repoTags: ['foreign/keep:latest'],
@@ -171,8 +189,10 @@ describe('native Compose image CONFIG identity', () => {
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
-    it('refuses a substituted CONFIG even when native descriptor and archive name claim the selected digest', async () => {
+    it.each(['prove', 'resolve'] as const)('keeps the substituted CONFIG refusal when %s scratch removal fails', async operation => {
         const root = await mkdtemp(join(tmpdir(), 'happier-image-substitution-'));
+        const cleanupWarnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const remove = failImageScratchRemoval(operation === 'prove' ? 'prove-' : 'candidate-');
         try {
             const config = Buffer.from(JSON.stringify({ os: 'linux', architecture: 'amd64', config: { Labels: { version: 'A' } } }));
             const configDigest = `sha256:${createHash('sha256').update(config).digest('hex')}`;
@@ -186,11 +206,18 @@ describe('native Compose image CONFIG identity', () => {
                 await copyFile(archive, args[args.indexOf('--output') + 1]);
                 return { stdout: '' };
             } });
-            await expect(owner.prove(configDigest, { service: 'app', platform: 'linux/amd64', configDigest, manifestDigest }))
-                .rejects.toMatchObject({ details: { reason: 'deployment_image_identity_mismatch' } });
-            await expect(owner.resolve({ service: 'app', reference: `app@${manifestDigest}`, platform: 'linux/amd64' }))
-                .rejects.toMatchObject({ details: { reason: 'deployment_image_identity_mismatch' } });
-        } finally { await rm(root, { recursive: true, force: true }); }
+            const image = { service: 'app', platform: 'linux/amd64', configDigest, manifestDigest };
+            const outcome = operation === 'prove' ? owner.prove(configDigest, image)
+                : owner.resolve({ service: image.service, reference: `app@${manifestDigest}`, platform: image.platform });
+            await expect(outcome).rejects.toMatchObject({ code: 'native_failed', details: { reason: 'deployment_image_identity_mismatch' } });
+            expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                failureCause: expect.objectContaining({ errorCode: 'EIO' }),
+            }));
+        } finally {
+            remove.mockRestore();
+            cleanupWarnings.mockRestore();
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('batches docker image rm --no-prune into one spawn and falls back per-ref only on batch failure', async () => {

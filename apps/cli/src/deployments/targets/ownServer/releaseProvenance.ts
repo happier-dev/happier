@@ -3,7 +3,7 @@ import { chmod, copyFile, lstat, mkdir, open, readdir, realpath } from 'node:fs/
 import { createHash } from 'node:crypto';
 import { basename, join, posix, relative, win32 } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { DeploymentImageV1, OwnServerDeploymentImageArchiveV1 } from '@happier-dev/deployments/contracts/v1';
+import type { OwnServerDeploymentImageArchiveV1 } from '@happier-dev/deployments/contracts/v1';
 import { readNativeComposeArchiveTransportIdentity, verifyNativeComposeImageArchive,
     type NativeComposeImageArchive } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { resolveDeploymentSourcePathForHost, type DeploymentSourceAdmissionForHost } from './exactCommitRelease';
@@ -187,33 +187,41 @@ export async function retireOwnServerImageArchiveOriginsForHost(input: Readonly<
     return failed ? 'image_archive_removal_failed' : null;
 }
 
-/** Holder-side filesystem admission consumes the verified parent receipt identity.
- * Native adoption owns these exact files; no receipt decryption or path grant is introduced. */
-export async function verifyOwnServerImageArchiveForHost(input: Readonly<{
+type OwnServerImageArchiveLocation = Readonly<{
     deploymentRoot: string;
     serverId: string;
     environmentId: string;
     selectedDeploymentId: string;
     source: Readonly<{ rootPath: string; path: string }>;
-    expected?: Readonly<{ sizeBytes: number; sha256: string; image?: DeploymentImageV1 }>;
-    retainReadFile?: boolean;
-}>): Promise<Readonly<{ rootPath: string; path: string; sizeBytes: number; sha256: string; readFile?: PreparedFilesystemReadFile }>> {
+}>;
+
+/** Prove that the path is the canonical file owned by the selected receipt. */
+export async function resolveOwnServerImageArchiveForHost(input: OwnServerImageArchiveLocation, expectedSha256?: string) {
     const match = /^([a-f0-9]{64})\.tar$/u.exec(basename(input.source.path));
     if (!match || !isFilesystemPathAbsolute(input.source.rootPath) || !isFilesystemPathAbsolute(input.source.path)) return custodyRequired();
+    const sha256 = match[1]!;
     const placement = { deploymentRoot: input.deploymentRoot,
         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(input.serverId, input.environmentId),
         deploymentId: input.selectedDeploymentId };
-    const target = resolveOwnServerImageArchivePathForHost(placement, match[1]!);
+    const target = resolveOwnServerImageArchivePathForHost(placement, sha256);
     if (filesystemPathComparisonKey(target.rootPath) !== filesystemPathComparisonKey(input.source.rootPath)
         || filesystemPathComparisonKey(target.path) !== filesystemPathComparisonKey(input.source.path)
-        || input.expected && input.expected.sha256 !== match[1]) return custodyRequired();
+        || expectedSha256 !== undefined && expectedSha256 !== sha256) return custodyRequired();
     if (!(await lstat(target.path)).isFile()) return custodyRequired();
-    const physical = await verifyArchiveRoot(placement, match[1]!);
+    const physical = await verifyArchiveRoot(placement, sha256);
     if (filesystemPathComparisonKey(await realpath(target.path)) !== filesystemPathComparisonKey(physical.path)) return custodyRequired();
+    return { ...target, sha256 };
+}
+
+/** The holder proves the bytes before adoption or a confined transfer read. */
+export async function verifyOwnServerImageArchiveForHost(input: OwnServerImageArchiveLocation & Readonly<{
+    expected?: Readonly<{ sizeBytes: number; sha256: string }>;
+    retainReadFile?: boolean;
+}>): Promise<Readonly<{ rootPath: string; path: string; sizeBytes: number; sha256: string; readFile?: PreparedFilesystemReadFile }>> {
+    const target = await resolveOwnServerImageArchiveForHost(input, input.expected?.sha256);
     if (!input.retainReadFile) {
         const actual = await readNativeComposeArchiveTransportIdentity(target.path);
-        if (actual.sha256 !== match[1] || input.expected && actual.sizeBytes !== input.expected.sizeBytes) return identityMismatch();
-        if (input.expected?.image) await verifyNativeComposeImageArchive(target.path, input.expected.image);
+        if (actual.sha256 !== target.sha256 || input.expected && actual.sizeBytes !== input.expected.sizeBytes) return identityMismatch();
         return { ...target, ...actual };
     }
     // The already-owned Linux confinement primitive pins every directory. The
@@ -237,8 +245,7 @@ export async function verifyOwnServerImageArchiveForHost(input: Readonly<{
         const sha256 = hash.digest('hex');
         if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
             || before.mtimeMs !== after.mtimeMs || before.mode !== after.mode || sizeBytes !== after.size
-            || sha256 !== match[1] || input.expected && sizeBytes !== input.expected.sizeBytes) return identityMismatch();
-        if (input.expected?.image) await verifyNativeComposeImageArchive(`/proc/self/fd/${handle.fd}`, input.expected.image);
+            || sha256 !== target.sha256 || input.expected && sizeBytes !== input.expected.sizeBytes) return identityMismatch();
         return { ...target, sizeBytes, sha256, readFile: { ...target, handle, sizeBytes, sha256 } };
     } catch (error) { await handle.close(); throw error; }
 }

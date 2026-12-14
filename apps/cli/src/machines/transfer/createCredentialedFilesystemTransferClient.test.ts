@@ -1,9 +1,10 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import * as filesystem from 'node:fs/promises';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, IrohMachineHandshakeV1Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2 } from '@happier-dev/protocol';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
@@ -16,11 +17,13 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import * as persistence from '@/persistence';
+import { logger } from '@/ui/logger';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from './createPreparedFilesystemTransferActionExecutor';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -91,7 +94,8 @@ describe('credentialed deployment archive byte transport', () => {
         // Profile and credential files are OS boundaries. The same real resolver
         // captures them before the private target_copy invocation.
         vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(fixture.ann);
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
+        const settings = await persistence.readSettingsWithServerProfileObservations();
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings,
             activeServerId: fixture.profileId, servers: { [fixture.profileId]: { id: fixture.profileId, name: 'Home',
             serverUrl: fixture.serverHttpBaseUrl, webappUrl: fixture.serverHttpBaseUrl, createdAt: 0, updatedAt: 0,
             homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: { v: 1,
@@ -221,10 +225,11 @@ describe('credentialed deployment archive byte transport', () => {
         };
         nativeBoundary.dial.mockImplementation(dialArchiveTunnel);
         const startEndpoint = vi.fn(async () => ({ endpointHandle: 'archive-endpoint', endpointId: 'a'.repeat(64) }));
+        const shutdownEndpoint = vi.fn(closeAllArchiveTunnels);
         nativeBoundary.load.mockReturnValue({ available: true, native: {
             createEndpoint: startEndpoint,
             getEndpointStatus: async () => ({ active: true, endpointId: 'a'.repeat(64), relayUrls: [], directAddresses: [] }),
-            startMachineTunnel: nativeBoundary.dial, stopMachineTunnel: closeArchiveTunnel, shutdownEndpoint: closeAllArchiveTunnels,
+            startMachineTunnel: nativeBoundary.dial, stopMachineTunnel: closeArchiveTunnel, shutdownEndpoint,
         } });
         let prepared: Awaited<ReturnType<typeof fixture.prepare>> | undefined;
         let client: Awaited<ReturnType<typeof createCredentialedFilesystemTransferClient>> | undefined;
@@ -232,9 +237,11 @@ describe('credentialed deployment archive byte transport', () => {
             prepared = await fixture.prepare();
             const context = { externalActionExecutionAuthorization: prepared.authorization, originalActionEnvelope: fixture.envelope,
                 externalActionTarget: fixture.root.binding.target, signal: new AbortController().signal };
+            const receiver = await admitDeploymentArchiveChildForHost({ context,
+                machineId: fixture.job.machineId, installationId: fixture.installed.installationId });
             client = await createCredentialedFilesystemTransferClient({ credentials: fixture.ann, serverId: fixture.profileId,
                 serverApiUrl: fixture.serverHttpBaseUrl, executeAction: async () => { throw new Error('No filesystem phase requested by carrier admission'); },
-                deploymentArchive: { context, machineId: fixture.job.machineId, installationId: fixture.installed.installationId,
+                deploymentArchive: { context, receiver, installationId: fixture.installed.installationId,
                     privateKey: fixture.installed.privateKey, archiveOrigin, async assertCurrent() {} } });
             let failure: unknown;
             try {
@@ -302,7 +309,7 @@ describe('credentialed deployment archive byte transport', () => {
                                         request: { operationId, waitForTerminal: true }, timeoutMs: null,
                                         externalAction: { context, effectActionId: 'action.operations.get',
                                             installationId: fixture.installed.installationId, privateKey: fixture.installed.privateKey,
-                                            deploymentArchiveOrigin: archiveOrigin } }));
+                                            deploymentArchive: { origin: archiveOrigin, receiver } } }));
                                 }
                             }
                             response = result.ok ? result.result : result;
@@ -320,7 +327,7 @@ describe('credentialed deployment archive byte transport', () => {
             const copy = (name: string, origin = archiveOrigin, signal = context.signal) => executor.executeDeploymentChildFilesystemAction({ actionId: 'daemon.filesystem.copy',
                 input: { kind: 'target_copy', source: { serverId: fixture.profileId, machineId: 'holder', rootPath: sourceRoot, path: 'image.tar' },
                     destination: { serverId: fixture.profileId, machineId: fixture.job.machineId, rootPath: destinationRoot, path: name },
-                    overwrite: false, recursive: false }, context: { ...context, signal }, archiveOrigin: origin, async assertCurrent() {} });
+                    overwrite: false, recursive: false }, context: { ...context, signal }, receiver, archiveOrigin: origin, async assertCurrent() {} });
             const transport = await readNativeComposeArchiveTransportIdentity(join(sourceRoot, 'image.tar'));
             const archivePath = join(sourceRoot, `${transport.sha256}.tar`);
             await writeFile(archivePath, bytes);
@@ -345,7 +352,7 @@ describe('credentialed deployment archive byte transport', () => {
                 signal: context.signal, async assertCurrent() {} } satisfies Parameters<typeof hostCopy>[0];
             const beforeArchive = { ...homeReads };
             const received = await hostCopy(archiveCopyRequest);
-            expect(received).toMatchObject({ path: receivingPath, ...transport });
+            expect(received).toMatchObject({ path: receivingPath });
             expect(await readFile(receivingPath)).toEqual(bytes);
             expect(boundaryErrors).toEqual([]);
             expect(homeReads).toEqual(beforeArchive);
@@ -362,11 +369,40 @@ describe('credentialed deployment archive byte transport', () => {
                 expect.objectContaining({ operation: expect.objectContaining({ actionId: 'daemon.filesystem.download', state: 'succeeded' }) }),
                 expect.objectContaining({ operation: expect.objectContaining({ actionId: 'daemon.filesystem.copy', state: 'succeeded' }) })]));
             expect(boundaryErrors).toEqual([]);
+            const remove = filesystem.rm;
+            let failedCleanupDirectory: string | undefined;
+            const scratchRemove = vi.spyOn(filesystem, 'rm').mockImplementation(async (path, options) => {
+                if (!failedCleanupDirectory && typeof path === 'string' && basename(path).startsWith('filesystem-copy-destination-')) {
+                    failedCleanupDirectory = path;
+                    throw Object.assign(new Error('Receiver scratch directory could not be removed'), { code: 'EIO' });
+                }
+                await remove(path, options);
+            });
+            const cleanupWarnings = vi.spyOn(logger, 'warnLocalFile');
+            try {
+                expect(await copy('receiver-cleanup.tar')).toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(await readFile(join(destinationRoot, 'receiver-cleanup.tar'))).toEqual(bytes);
+                expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String),
+                    expect.objectContaining({ phase: 'daemon.filesystem.copy.cleanup.destination_scratch', errorCode: 'EIO' }));
+            } finally {
+                scratchRemove.mockRestore();
+                if (failedCleanupDirectory) await Promise.all([
+                    remove(failedCleanupDirectory, { recursive: true, force: true }),
+                    remove(`${failedCleanupDirectory}.owner.json`, { force: true }),
+                ]);
+            }
             refuseSource = true;
+            shutdownEndpoint.mockImplementationOnce(async () => {
+                await closeAllArchiveTunnels();
+                throw Object.assign(new Error('Native endpoint shutdown was not acknowledged'), { code: 'EIO' });
+            });
             let sourceFailure: unknown;
             try { await hostCopy(archiveCopyRequest); } catch (error) { sourceFailure = error; }
             expect(projectDeploymentReceiptFailure(projectDeploymentFailure('filesystem_transfer_custody_required', sourceFailure),
                 'activate')).toMatchObject({ code: 'filesystem_transfer_custody_required', failureCause: sourceFailureCause });
+            expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String),
+                expect.objectContaining({ phase: 'daemon.filesystem.copy.cleanup.source_transport', errorCode: 'EIO' }));
+            cleanupWarnings.mockRestore();
             refuseSource = false;
             const phasesBeforeWrongOrigin = phases.length;
             expectedSignedOrigin = { ...archiveOrigin, holderInstallationId: 'replaced-holder-installation' };
@@ -420,7 +456,7 @@ describe('credentialed deployment archive byte transport', () => {
                 actionId: 'daemon.filesystem.copy', input: { kind: 'target_copy',
                     source: { serverId: fixture.profileId, machineId: 'holder', rootPath: sourceRoot, path: 'image.tar' },
                     destination: { serverId: fixture.profileId, machineId: fixture.job.machineId, rootPath: destinationRoot, path: name },
-                    overwrite: false, recursive: false }, context: { ...context, signal }, archiveOrigin, assertCurrent });
+                    overwrite: false, recursive: false }, context: { ...context, signal }, receiver, archiveOrigin, assertCurrent });
             const contentFailure = deploymentArtifactReadFailureV1('body');
             expect(await childCopy('content.tar', async () => refuseDeploymentArtifactRead(contentFailure))).toMatchObject({
                 ok: false, errorCode: 'deployment_content_unavailable', failureCause: contentFailure.failureCause,

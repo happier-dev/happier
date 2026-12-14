@@ -1,11 +1,14 @@
 import axios from 'axios';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { create as createTar } from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
+import * as externalActionEncryption from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -25,13 +28,21 @@ import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths'
 
 afterEach(() => vi.restoreAllMocks());
 
+vi.mock('node:fs', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs')>();
+    return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
+
 describe('installed receipt image archive copy', () => {
-    it.each(['explicit', 'compact_match', 'compact_mismatch', 'carrier_refusal'] as const)('settles admitted archive copies with exact byte custody and typed refusals (%s)', async kind => {
+    it.each(['explicit', 'compact_match', 'compact_mismatch', 'carrier_refusal', 'encrypted_carrier_refusal', 'staging_full'] as const)('settles admitted archive copies with exact byte custody and typed refusals (%s)', async kind => {
         const channel = await createRequesterCurrentnessSocketHarness();
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-image-copy-'));
         let prepared: Awaited<ReturnType<typeof prepareInstalledRequesterAccountActionContext>> = null;
         let custodyReads = 0;
         try {
+            const encryptedCarrier = kind === 'encrypted_carrier_refusal';
+            const carrierRefusal = kind === 'carrier_refusal' || encryptedCarrier;
+            const stagingFull = kind === 'staging_full';
             const credentials = { token: 'installed-account', encryption: null, credentialProvenance: 'stored_session' as const };
             const storedCredentials = vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credentials);
             const primary = createDeploymentReceiptDetailV1().content;
@@ -40,9 +51,8 @@ describe('installed receipt image archive copy', () => {
             const sourceReads: string[] = [];
             vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
                 if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
-                if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-                    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+                if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: requester.settingsContent, version: 1 } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: requester.currentness };
                 if (url.endsWith('/v1/artifacts/candidate')) {
                     sourceReads.push(url);
                     return { status: 200, data: { id: 'candidate', ownerAccountId: 'requester', access: 'owner',
@@ -59,10 +69,10 @@ describe('installed receipt image archive copy', () => {
                 input: { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link', expectedRevision: 1,
                     expectedTargetLinkRevision: 1, requestKey: 'request', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } });
             if (job.kind !== 'member') throw new Error('Expected member deployment job');
-            const requester = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain', job,
+            const requester = await createDeploymentChildRequesterHarness({ encryptionMode: encryptedCarrier ? 'e2ee' : 'plain', job,
                 receivingIdentity: { machineId: job.machineId, installationId: job.installationId, homeIdentityId: 'srv_archive_home' },
                 source: { id: primary.sourceIntent.projectSourceId, revision: primary.sourceIntent.sourceRevision },
-                rootInput: kind === 'explicit' || kind === 'carrier_refusal' ? job.input : {
+                rootInput: kind === 'explicit' || carrierRefusal || stagingFull ? job.input : {
                     serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link', requestKey: 'request', sha: 'a'.repeat(40),
                 } });
             const { installed: identity, envelope, sealed, purpose, packet } = requester;
@@ -111,9 +121,9 @@ describe('installed receipt image archive copy', () => {
             // admitted finite deployment's archive acquisition.
             storedCredentials.mockResolvedValue({ ...credentials, token: 'next-login' });
             const admittedCredentialReads = storedCredentials.mock.calls.length;
-            if (kind === 'carrier_refusal') {
-                const settings = await persistence.readSettings();
-                vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: {
+            if (carrierRefusal || stagingFull) {
+                const settings = await persistence.readSettingsWithServerProfileObservations();
+                vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: {
                     profile: { id: 'profile', name: 'QA Home', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
                         createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
                         homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_archive_home', canonicalServerUrl: 'https://home.test',
@@ -122,7 +132,7 @@ describe('installed receipt image archive copy', () => {
                 const failureCause = { errorClass: 'Error', phase: 'daemon.filesystem.copy', httpStatus: null, errorCode: null };
                 // The Machine RPC boundary supplies the safe failure facts. The installed
                 // requester, copy executor, deployment mapper and Receipt projection stay real.
-                vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ machineId }) => {
+                const sourceRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ machineId }) => {
                     if (machineId !== 'holder') throw new Error('Copy must ask the archive holder for bytes first');
                     return { ok: false, errorCode: 'machine_carrier_unavailable', error: 'machine_carrier_unavailable', failureCause };
                 });
@@ -130,8 +140,29 @@ describe('installed receipt image archive copy', () => {
                 const remoteDestination = resolveOwnServerImageArchivePathForHost({ deploymentRoot,
                     environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('srv_archive_home', 'environment'),
                     deploymentId: job.deploymentId }, archive.sha256);
+                const allocateScratch = filesystem.mkdtemp;
+                const rejectedAllocation = vi.fn();
+                if (stagingFull) vi.spyOn(filesystem, 'mkdtemp').mockImplementation((path, options) => {
+                    if (path !== join(tmpdir(), 'happier-filesystem-entry-copy-')) return allocateScratch(path, options);
+                    rejectedAllocation();
+                    return Promise.reject(Object.assign(new Error('Receiver staging exhausted'), { code: 'ENOSPC' }));
+                });
+                const openRoot = vi.spyOn(externalActionEncryption, 'openExternalActionRequestV2');
                 const settled = await copy({ archive: remoteArchive, destination: remoteDestination, context,
                     signal: new AbortController().signal, async assertCurrent() {} }).catch(error => projectDeploymentException(error));
+                if (stagingFull) {
+                    expect(rejectedAllocation).toHaveBeenCalledOnce();
+                    expect(sourceRpc).not.toHaveBeenCalled();
+                    if (!('ok' in settled)) throw new Error('Expected a typed staging refusal');
+                    expect(settled).toMatchObject({ ok: false, errorCode: 'ENOSPC', details: { success: false, status: 'failed' } });
+                    const receipt = projectDeploymentReceiptFailure(settled, 'activate');
+                    expect(receipt).toMatchObject({ code: 'ENOSPC' });
+                    expect(readDeploymentFailureRecoveryV1(receipt.code, { failure: receipt })).toMatchObject({
+                        nextAction: { kind: 'navigate', destination: 'machines', label: 'Review Machine storage' },
+                    });
+                    return;
+                }
+                expect(sourceRpc).toHaveBeenCalledOnce();
                 expect(settled).toMatchObject({ ok: false, errorCode: 'machine_carrier_unavailable', failureCause,
                     details: { success: false, status: 'failed', errorCode: 'machine_carrier_unavailable' } });
                 if (!('ok' in settled)) throw new Error('Expected a typed copy refusal');
@@ -140,6 +171,7 @@ describe('installed receipt image archive copy', () => {
                 expect(readDeploymentFailureRecoveryV1(receipt.code, { failure: receipt })).toMatchObject({
                     nextAction: { kind: 'navigate', destination: 'machines' },
                 });
+                if (encryptedCarrier) expect(openRoot, 'the receiver opens the signed root only at transfer admission').toHaveBeenCalledOnce();
                 return;
             }
             if (kind === 'compact_mismatch') {
@@ -148,16 +180,46 @@ describe('installed receipt image archive copy', () => {
                 expect(sourceReads).toHaveLength(1);
                 return;
             }
-            await expect(copy({ archive, destination, context, signal: new AbortController().signal, async assertCurrent() {} }))
-                .resolves.toEqual({ path: destination.path, ...transport });
+            let loads = 0;
+            const acquire = () => {
+                let loaded = false;
+                const receiver = createNativeComposeImageIdentity({ directory: async () => source, async run(args) {
+                    if (args[1] === 'inspect') return loaded
+                        ? { stdout: JSON.stringify([{ Id: 'receiver-native-id' }]), exitCode: 0 }
+                        : { stdout: '', exitCode: 1 };
+                    if (args[1] === 'load') {
+                        expect(args).toEqual(['image', 'load', '--platform', image.platform, '--input', destination.path]);
+                        loaded = true;
+                        loads++;
+                        return { stdout: '', exitCode: 0 };
+                    }
+                    if (args[1] === 'save') {
+                        await copyFile(tar, args[args.indexOf('--output') + 1]!);
+                        return { stdout: '', exitCode: 0 };
+                    }
+                    throw new Error('Unexpected image acquisition operation');
+                } });
+                return machineNativeEffectAdmission.run({ operation: { operationId: 'archive-import', kind: 'deployment' }, keys: effectKeys },
+                    authority => receiver.acquire(image, { references: ['owned:retained'], authority: { context: authority },
+                        acquisition: { operation: 'deploy', archives: [{ image, ...transport,
+                            acquire: () => copy({ archive, destination, context, signal: new AbortController().signal, async assertCurrent() {} }) }] },
+                        async pull() { throw new Error('The receiver has no registry reference to pull'); } }));
+            };
+            vi.mocked(createReadStream).mockClear();
+            await expect(acquire()).resolves.toMatchObject({ config: { os: 'linux' } });
+            expect(loads).toBe(1);
+            const fullHashReads = () => vi.mocked(createReadStream).mock.calls.filter(([file, options]) =>
+                file === destination.path && typeof options === 'object' && options.start === 0 && options.end === archive.sizeBytes - 1);
             // The finite child already holds exact signed custody. Local byte
             // verification and the authorized source read do not re-admit it.
             expect(custodyReads).toBe(admittedCustodyReads);
             expect(storedCredentials.mock.calls.length - admittedCredentialReads).toBe(0);
             expect(sourceReads).toHaveLength(kind === 'explicit' ? 0 : 1);
-            await writeFile(destination.path, 'substituted');
-            await expect(copy({ archive, destination, context, signal: new AbortController().signal, async assertCurrent() {} }))
-                .rejects.toMatchObject({ details: { reason: 'deployment_image_archive_identity_mismatch' } });
+            const successfulLoadHashReads = fullHashReads().length;
+            await writeFile(destination.path, Buffer.alloc(archive.sizeBytes, 'x'));
+            await expect(acquire()).rejects.toMatchObject({ details: { reason: 'deployment_image_archive_identity_mismatch' } });
+            expect(loads).toBe(1);
+            expect(successfulLoadHashReads, 'one complete receiver hash before Docker imports the archive').toBe(1);
         } finally { await prepared?.dispose(); await channel.close(); await rm(directory, { recursive: true, force: true }); }
     });
 });

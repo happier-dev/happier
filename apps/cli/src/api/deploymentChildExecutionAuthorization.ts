@@ -3,9 +3,10 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { DeploymentDeployActionInputV1Schema, type DeploymentDeployActionInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { isReviewedDeploymentChild, readReviewedDeploymentDeployInput } from './externalActionExecutionAuthorization';
+import { readReviewedDeploymentChildRoot, readReviewedDeploymentDeployInput } from './externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { assertReviewedDeploymentSource } from '@/deployments/reviewedSource';
 
@@ -28,13 +29,19 @@ export function retainLocalDeploymentChildContext(context: ActionExecutorContext
 
 /** The signed current receipt pins this Artifact id; its current head retains
  * the primary source even when archive restoration selects a different release. */
-export async function assertReviewedDeploymentArchiveSourceForHost(input: Readonly<{
+async function assertReviewedLocalArchiveSource(input: Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1; envelope: unknown;
     contentArtifactId: string; signal?: AbortSignal;
 }>): Promise<void> {
-    const refuse = (code = 'action_forbidden'): never => { throw Object.assign(new Error(code), { code }); };
     if (input.authorization.binding.actionId !== 'deployments.deploy') return;
     const root = await readReviewedDeploymentDeployInput(input);
+    await assertReviewedArchiveSource(input, root);
+}
+
+async function assertReviewedArchiveSource(input: Readonly<{
+    authorization: ExternalActionExecutionAuthorizationV1; contentArtifactId: string; signal?: AbortSignal;
+}>, root: DeploymentDeployActionInputV1 | null) {
+    const refuse = (code = 'action_forbidden'): never => { throw Object.assign(new Error(code), { code }); };
     if (!root) return refuse();
     // Explicit roots already pin the exact prepared Artifact. Legacy semantic
     // roots do not promise an event SHA and retain their existing admission.
@@ -68,10 +75,16 @@ export async function assertReviewedDeploymentArchiveSourceForHost(input: Readon
     assertReviewedDeploymentSource({ intent: root, content: opened.content });
 }
 
-/** Private installed custody for the existing finite archive driver, never a path or byte grant. */
-export async function assertDeploymentArchiveChildCurrentForHost(input: Readonly<{
+type ArchiveChildRequest = Readonly<{
     context: ActionExecutorContext; machineId: string; installationId: string;
-}>): Promise<Readonly<{ job: NativeDeploymentChild; execution: WorkspaceSyncSourceExecutionV1; placement: 'local' | 'rpc' }>> {
+}>;
+
+export type AdmittedDeploymentArchiveChildForHost = Readonly<{
+    job: NativeDeploymentChild; execution: WorkspaceSyncSourceExecutionV1; placement: 'local' | 'rpc';
+}>;
+
+/** Prove reviewed receiver custody and exact source once before the byte continuation. */
+export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequest): Promise<AdmittedDeploymentArchiveChildForHost> {
     const refuse = (): never => { throw Object.assign(new Error('action_forbidden'), { code: 'action_forbidden' }); };
     input.context.signal?.throwIfAborted();
     const authorization = input.context.externalActionExecutionAuthorization;
@@ -83,12 +96,22 @@ export async function assertDeploymentArchiveChildCurrentForHost(input: Readonly
     if (!authorization || !execution || !job || (job.kind !== 'build' && job.kind !== 'member')
         || job.kind === 'member' && job.phase === 'cleanup'
         || job.machineId !== input.machineId || job.installationId !== input.installationId) return refuse();
-    if (!local && (execution.externalActionExecution.authorization.token !== authorization.token
-        || !sameStrictJsonValue(execution.externalActionExecution.authorization.binding, authorization.binding)
-        || !sameStrictJsonValue(execution.externalActionExecution.deploymentChildRouting, projectDeploymentChildRoutingV1(job))
-        || !await isReviewedDeploymentChild({ authorization, envelope: execution.originalActionEnvelope,
+    const source = { authorization, envelope: execution.originalActionEnvelope, contentArtifactId: job.input.contentArtifactId, signal: input.context.signal };
+    if (local) {
+        await assertReviewedLocalArchiveSource(source);
+    } else {
+        if (execution.externalActionExecution.authorization.token !== authorization.token
+            || !sameStrictJsonValue(execution.externalActionExecution.authorization.binding, authorization.binding)
+            || !sameStrictJsonValue(execution.externalActionExecution.deploymentChildRouting, projectDeploymentChildRoutingV1(job))) return refuse();
+        const reviewed = await readReviewedDeploymentChildRoot({ authorization, envelope: execution.originalActionEnvelope,
             actionId: job.actionId, machineId: job.machineId, params: job, signal: input.context.signal,
-            reviewedChild: execution.externalActionExecution.reviewedChild }))) return refuse();
+            reviewedChild: execution.externalActionExecution.reviewedChild });
+        if (!reviewed) return refuse();
+        if (reviewed.actionId === 'deployments.deploy') {
+            const root = DeploymentDeployActionInputV1Schema.safeParse(reviewed.input);
+            await assertReviewedArchiveSource(source, root.success ? root.data : null);
+        }
+    }
     input.context.signal?.throwIfAborted();
     return { job, execution, placement: local ? 'local' : 'rpc' };
 }

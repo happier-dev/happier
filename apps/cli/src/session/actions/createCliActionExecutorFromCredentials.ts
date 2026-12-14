@@ -181,8 +181,9 @@ import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedFilesystemTransferClient } from '@/machines/transfer/createCredentialedFilesystemTransferClient';
 import type { createPreparedFilesystemTransferClient } from '@/machines/transfer/preparedFilesystemTransferClient';
+import { settleFilesystemTransferCleanup } from '@/machines/transfer/settleFilesystemTransferCleanup';
 import { resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
-import { assertDeploymentArchiveChildCurrentForHost, assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
+import type { AdmittedDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -2642,6 +2643,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
 /** Public caller ingress; concrete byte drivers alone consume the private transport core. */
 export type DeploymentChildFilesystemActionRequest = Readonly<{
   actionId: 'daemon.filesystem.copy'; input: unknown; context: ActionExecutorContext; assertCurrent(): Promise<void>;
+  receiver: AdmittedDeploymentArchiveChildForHost;
   archiveOrigin: Readonly<{ environmentId: string; deploymentId: string; holderMachineId: string; holderInstallationId: string }>;
 }>;
 type DeploymentChildFilesystemExecutor = Readonly<{
@@ -2659,6 +2661,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
   const wrap = (executor: CliActionExecutor, invocationSignal?: AbortSignal): CliActionExecutor & DeploymentChildFilesystemExecutor => {
     const prepareConcreteCopy = async (input: unknown, context: ActionExecutorContext | undefined, deploymentAdmission?: Readonly<{
       assertCurrent(): Promise<void>; archiveOrigin: DeploymentChildFilesystemActionRequest['archiveOrigin'];
+      receiver: AdmittedDeploymentArchiveChildForHost;
     }>) => {
       const copy = FilesystemPreparedCopyInputSchema.safeParse(input);
       const targetCopy = copy.success ? null : FilesystemTargetCopyInputSchema.safeParse(input);
@@ -2752,7 +2755,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                     ? { externalAction: { context: { ...endpointContext,
                         externalActionTarget: endpointContext.externalActionExecutionAuthorization?.binding.target }, effectActionId: id,
                         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey,
-                        deploymentArchiveOrigin: deploymentAdmission.archiveOrigin } } : {}),
+                        deploymentArchive: { origin: deploymentAdmission.archiveOrigin, receiver: deploymentAdmission.receiver } } } : {}),
                   ...(admittedContext.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
                   ...(admittedContext.actionRequestId ? { requestId: admittedContext.actionRequestId } : {}), ...(signal ? { signal } : {}) });
                 const method = (await loadActionSpec(id)).bindings?.rpcMethod;
@@ -2773,7 +2776,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
             const deploymentArchive = deploymentAdmission && params.machineId && params.externalActionMachineInstallationId
               && params.externalActionMachineRequestPrivateKey ? {
                 context: { ...admittedContext, externalActionTarget: admittedContext.externalActionExecutionAuthorization?.binding.target },
-                machineId: params.machineId, installationId: params.externalActionMachineInstallationId,
+                receiver: deploymentAdmission.receiver, installationId: params.externalActionMachineInstallationId,
                 privateKey: params.externalActionMachineRequestPrivateKey, archiveOrigin: deploymentAdmission.archiveOrigin, assertCurrent,
               } : undefined;
             if (pat) {
@@ -2813,7 +2816,12 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                 } else throw new Error('Copy endpoint is outside the captured operation');
                 await assertCurrent();
                 const tunnel = await transport.openMachineTunnel(request);
-                try { await assertCurrent(); } catch (error) { await tunnel.close(); throw error; }
+                try {
+                  await assertCurrent();
+                } catch (error) {
+                  await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.tunnel', tunnel.close);
+                  throw error;
+                }
                 return tunnel;
               },
               executeAction: async (id, value, targetContext) => {
@@ -2837,7 +2845,10 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               : error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string' ? error.errorCode : 'target_unavailable',
               error: error instanceof Error ? error.message : 'Copy target is unavailable' };
           } finally {
-            try { await sourceTransport?.close(); } finally { await destinationTransport?.close(); }
+            await Promise.all([
+              settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.source_transport', () => sourceTransport?.close()),
+              settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_transport', () => destinationTransport?.close()),
+            ]);
           }
         };
         if (pat) return { patRun: () => run(concreteContext) };
@@ -2868,25 +2879,11 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
       executeDeploymentChildFilesystemAction: async request => {
         if (!params.machineId || !params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey
           || !FilesystemTargetCopyInputSchema.safeParse(request.input).success) return actionFailure('action_forbidden');
-        const readCurrent = async () => {
-          const admitted = await assertDeploymentArchiveChildCurrentForHost({ context: request.context, machineId: params.machineId!,
-            installationId: params.externalActionMachineInstallationId! });
-          await request.assertCurrent();
-          return admitted;
-        };
-        const assertCurrent = async () => { await readCurrent(); };
         try {
-          const admitted = await readCurrent();
-          const authorization = request.context.externalActionExecutionAuthorization;
-          if (!authorization) return actionFailure('action_forbidden');
-          // The installed receiver proves source intent before signing its
-          // byte continuation. Archive holders receive no requester keys.
-          await assertReviewedDeploymentArchiveSourceForHost({ authorization,
-            envelope: admitted.execution.originalActionEnvelope, contentArtifactId: admitted.job.input.contentArtifactId,
-            signal: request.context.signal });
-          await assertCurrent();
+          await request.assertCurrent();
           const copy = await prepareConcreteCopy(request.input, { ...request.context,
-            externalActionTarget: { kind: 'machine', machineId: params.machineId } }, { assertCurrent, archiveOrigin: request.archiveOrigin });
+            externalActionTarget: { kind: 'machine', machineId: params.machineId } }, {
+            assertCurrent: request.assertCurrent, archiveOrigin: request.archiveOrigin, receiver: request.receiver });
           if (copy?.failure) return copy.failure;
           if (!copy || !('deploymentRun' in copy) || !copy.deploymentRun) return actionFailure('filesystem_transfer_custody_required');
           return await copy.deploymentRun();

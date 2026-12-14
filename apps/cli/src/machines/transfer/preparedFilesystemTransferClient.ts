@@ -24,6 +24,7 @@ import { readJsonResponseWithBodyLimit } from './directPeerTransport/requestTran
 import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
 import { carryActionFailureDiagnostic, withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { settleFilesystemTransferCleanup } from './settleFilesystemTransferCleanup';
 
 const ENTRY_TREE_PAYLOAD_CONCURRENCY = 6;
 
@@ -145,7 +146,10 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         return withActionFailureDiagnostic(withActionFailureCauseDiagnostic(failure(normalized.error,
           readTransferFailureCode(error)), normalized, 'daemon.filesystem.upload'),
           { phase: 'daemon.filesystem.upload', causeKind: 'native_failure', error });
-      } finally { try { await file?.close(); } finally { await tunnel?.close(); } }
+      } finally {
+        await settleFilesystemTransferCleanup('daemon.filesystem.upload.cleanup.file', () => file?.close());
+        await settleFilesystemTransferCleanup('daemon.filesystem.upload.cleanup.carrier', () => tunnel?.close());
+      }
     },
     async download(input: Readonly<{ targetMachineId: string; serverId?: string; rootPath: string; path: string;
       destinationPath: string; destinationId?: string; asZip: boolean; signal?: AbortSignal }>): Promise<FilesystemDownloadOutput | ActionApprovalRequestCreatedResult> {
@@ -200,16 +204,19 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           error: normalized.error,
           ...(destinationClosed ? { errorCode: 'indeterminate' } : { errorCode: readTransferFailureCode(error) }) }, normalized, 'daemon.filesystem.download'),
           { phase: 'daemon.filesystem.download', causeKind: 'native_failure', error });
-      } finally { await tunnel?.close(); }
+      } finally {
+        await settleFilesystemTransferCleanup('daemon.filesystem.download.cleanup.carrier', () => tunnel?.close());
+      }
     },
     async copy(input: (Omit<FilesystemPreparedCopyInput, 'kind'> | Omit<FilesystemTargetCopyInput, 'kind'>) & Readonly<{ signal?: AbortSignal;
       preparedAdmission?: Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }> }>): Promise<FilesystemCopyOutput | ActionApprovalRequestCreatedResult> {
       if ('kind' in input.source && input.source.kind === 'entry_tree') return { success: false, status: 'failed',
         error: 'The original prepared entry export capability is required.', errorCode: 'filesystem_transfer_custody_required' };
       if (!('kind' in input.source)) return await copyEntry(input);
-      const temporaryDirectory = await mkdtemp(join(tmpdir(), 'happier-filesystem-copy-'));
-      const sourcePath = join(temporaryDirectory, 'source');
+      let temporaryDirectory: string | undefined;
       try {
+        temporaryDirectory = await mkdtemp(join(tmpdir(), 'happier-filesystem-copy-'));
+        const sourcePath = join(temporaryDirectory, 'source');
         const downloaded = await client.download({ targetMachineId: input.source.machineId, serverId: input.source.serverId,
           rootPath: input.source.rootPath, path: input.source.path, destinationPath: sourcePath, asZip: false,
           ...(input.signal ? { signal: input.signal } : {}) });
@@ -234,11 +241,15 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           error: normalized.error,
           ...(input.preparedAdmission ? { errorCode: 'indeterminate' } : { errorCode: readTransferFailureCode(error) }) }, normalized, 'daemon.filesystem.copy'),
           { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error });
-      } finally { await rm(temporaryDirectory, { recursive: true, force: true }); }
+      } finally {
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.staging',
+          () => temporaryDirectory && rm(temporaryDirectory, { recursive: true, force: true }),
+          'Private copy bytes may remain in the temporary directory');
+      }
     },
   };
   const copyEntry = async (input: (Omit<FilesystemPreparedCopyInput, 'kind'> | Omit<FilesystemTargetCopyInput, 'kind'>) & Readonly<{ signal?: AbortSignal }>): Promise<FilesystemCopyOutput | ActionApprovalRequestCreatedResult> => {
-    const custody = await mkdtemp(join(tmpdir(), 'happier-filesystem-entry-copy-'));
+    let stagingDirectory: string | undefined;
     let sourceTunnel: FiniteTransferMachineTunnel | undefined;
     let destinationTunnel: Awaited<ReturnType<typeof openCopyTunnel>> | undefined;
     let sourceReceipt: Extract<FilesystemDownloadOutput, { success: true; status: 'accepted' }> | undefined;
@@ -246,6 +257,8 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
     let retainImports = false;
     let sourceClosed = false;
     try {
+      const custody = await mkdtemp(join(tmpdir(), 'happier-filesystem-entry-copy-'));
+      stagingDirectory = custody;
       const destinationId = randomUUID();
       const [admissionOutcome, sourceTunnelOutcome] = await Promise.allSettled([
         invoke('daemon.filesystem.download', { rootPath: input.source.rootPath, path: input.source.path,
@@ -368,7 +381,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               uploadAbort.abort();
             }
             return;
-          } finally { await file.close(); }
+          } finally {
+            await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.payload', () => file.close());
+          }
         }
       }));
       if (anyIndeterminate) retainImports = true;
@@ -412,7 +427,13 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               return candidate ? postJson(appendEndpoint(carrierUrl(candidate.url, port), 'abort')).catch(() => undefined) : Promise.resolve(); }));
           }
         }
-      } finally { try { await sourceTunnel?.close(); } finally { try { await destinationTunnel?.close(); } finally { await rm(custody, { recursive: true, force: true }); } } }
+      } finally {
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.source_carrier', () => sourceTunnel?.close());
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_carrier', () => destinationTunnel?.close());
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.staging',
+          () => stagingDirectory && rm(stagingDirectory, { recursive: true, force: true }),
+          'Private copy bytes may remain in the temporary directory');
+      }
     }
   };
   return client;

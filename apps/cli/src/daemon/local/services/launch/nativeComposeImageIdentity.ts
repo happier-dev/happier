@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { createFileTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
 import type { MachineNativeEffectContext } from './machineNativeEffectAdmission';
 import { MachineNativeEffectAdmissionError } from './machineNativeEffectAdmission';
@@ -41,15 +42,12 @@ export type NativeComposeRegistryAcquisition = Readonly<{
 }>;
 export type ReceivedNativeComposeImageArchive = Readonly<{
     path: string;
-    sizeBytes: number;
-    sha256: string;
     /** Only a completed receiving copy can release its file after native load. */
     dispose?(): Promise<void>;
 }>;
 
 export async function disposeReceivedNativeComposeImageArchive(dispose: ReceivedNativeComposeImageArchive['dispose']): Promise<void> {
-    try { await dispose?.(); }
-    catch { logger.infoFile('[Deployment] Receiver archive was kept', { code: 'image_archive_removal_failed' }); }
+    await settleDeploymentCleanup('image_archive_removal_failed', dispose, 'deployment.image.cleanup');
 }
 
 export type NativeComposeImageAcquisition = Readonly<{
@@ -405,7 +403,8 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                     return snapshot;
                 } finally {
                     inFlightProofs.delete(nativeKey);
-                    await rm(dir, { recursive: true, force: true });
+                    await settleDeploymentCleanup('native_image_proof_scratch',
+                        () => rm(dir, { recursive: true, force: true }), 'deployment.image.cleanup');
                 }
             })();
             inFlightProofs.set(nativeKey, pending);
@@ -477,7 +476,10 @@ export function createNativeComposeImageIdentity(input: Readonly<{
             }
             retained = true;
             return image;
-        } finally { if (!retained) await rm(scratch, { recursive: true, force: true }); }
+        } finally {
+            if (!retained) await settleDeploymentCleanup('native_image_candidate_scratch',
+                () => rm(scratch, { recursive: true, force: true }), 'deployment.image.cleanup');
+        }
     };
     const identity = {
         /** Host-private repo:tag from the canonical ownedTag/activationRef
@@ -515,7 +517,10 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                 const image = await readNativeComposeImageArchiveConfig(file, { ...(manifestDigest ? { manifestDigest } : {}) });
                 return { nativeId, repoTags, repoDigests,
                     variants: [{ configDigest: image.configDigest, platform: nativeArchivePlatform(image.config) }] };
-            } finally { await rm(scratch, { recursive: true, force: true }); }
+            } finally {
+                await settleDeploymentCleanup('native_image_observation_scratch',
+                    () => rm(scratch, { recursive: true, force: true }), 'deployment.image.cleanup');
+            }
         },
         async resolve(selection: Readonly<{ service: string; reference: string; platform: string }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<DeploymentImageV1> {
             return resolveImage(selection, options);
@@ -792,7 +797,6 @@ export function createNativeComposeImageIdentity(input: Readonly<{
             const received = await archive.acquire();
             let mayRelease = true;
             try {
-                if (received.sizeBytes !== archive.sizeBytes || received.sha256 !== archive.sha256) return refuse('deployment_image_archive_identity_mismatch');
                 const actual = await readNativeComposeArchiveTransportIdentity(received.path);
                 if (actual.sizeBytes !== archive.sizeBytes || actual.sha256 !== archive.sha256) return refuse('deployment_image_archive_identity_mismatch');
                 await verifyNativeComposeImageArchive(received.path, image);

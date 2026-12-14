@@ -125,7 +125,7 @@ describe('receipt-owned image archive custody', () => {
             expect(OwnServerDeploymentImageArchiveV1Schema.parse(retained)).toEqual(retained);
             expect(retained!.holder.path).toBe(join(root, 'deployments', instance, 'image-archives', 'release', `${archive.sha256}.tar`));
             const proof = { deploymentRoot: admission.deploymentRoot, serverId: 'home', environmentId: 'environment', selectedDeploymentId: 'release',
-                source: retained!.holder, expected: { sizeBytes: retained!.sizeBytes, sha256: retained!.sha256, image } };
+                source: retained!.holder, expected: { sizeBytes: retained!.sizeBytes, sha256: retained!.sha256 } };
             expect(readOwnServerImageArchiveOriginHint(retained!)).toEqual({ environmentId: 'environment', deploymentId: 'release' });
             await expect(verifyOwnServerImageArchiveForHost(proof)).resolves.toMatchObject({ path: retained!.holder.path,
                 sizeBytes: retained!.sizeBytes, sha256: retained!.sha256 });
@@ -137,8 +137,8 @@ describe('receipt-owned image archive custody', () => {
                 .rejects.toMatchObject({ code: 'filesystem_transfer_custody_required' });
             await expect(verifyOwnServerImageArchiveForHost({ ...proof, source: { ...proof.source, path: nativeArchive } }))
                 .rejects.toMatchObject({ code: 'filesystem_transfer_custody_required' });
-            await expect(verifyOwnServerImageArchiveForHost({ ...proof, expected: { ...proof.expected,
-                image: { ...image, platform: 'linux/arm64' } } }))
+            await expect(adoptOwnServerImageArchives({ archives: [{ ...archive, image: { ...image, platform: 'linux/arm64' } }],
+                admission, serverId: 'home', signal: new AbortController().signal, async assertCurrent() {} }))
                 .rejects.toMatchObject({ details: { reason: 'deployment_image_platform_mismatch' } });
             await rm(retained!.holder.path);
             await symlink(nativeArchive, retained!.holder.path, 'file');

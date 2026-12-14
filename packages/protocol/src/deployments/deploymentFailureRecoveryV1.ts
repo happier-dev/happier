@@ -437,7 +437,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     const placementDiagnostic = DeploymentMachinePlacementDiagnosticV1Schema.safeParse(details.diagnostic).data;
     const codes = [sourceAdmission?.reason, failure?.reason, failureCause?.errorCode, failure?.code,
         diagnostic?.reason, placementDiagnostic?.reason, details.reason, details.code, errorCode];
-    const code = codes.find((candidate): candidate is keyof typeof recoveries =>
+    const code = codes.map(candidate => candidate === 'ENOSPC' ? 'deployment_disk_full' : candidate)
+        .find((candidate): candidate is keyof typeof recoveries =>
         typeof candidate === 'string' && Object.hasOwn(recoveries, candidate));
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;

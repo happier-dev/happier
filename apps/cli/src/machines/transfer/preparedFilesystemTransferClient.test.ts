@@ -17,6 +17,7 @@ import { FilesystemUploadOutputSchema, type FilesystemPreparedCopyInput, type Fi
 import { prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { logger } from '@/ui/logger';
 
 
 const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
@@ -77,6 +78,26 @@ describe('headless prepared filesystem client', () => {
     await expect(client.copy({ source: { serverId: 'home', machineId: 'holder', rootPath: '/deployments', path: 'image.tar' },
       destination: { serverId: 'home', machineId: 'receiver', rootPath: '/deployments', path: 'image.tar' },
       overwrite: false, recursive: false })).resolves.toMatchObject({ success: false, status: 'failed', errorCode });
+  });
+
+  it('keeps the typed source refusal when closing the entry-copy carrier fails', async () => {
+    const cleanupFailure = Object.assign(new Error('Native tunnel did not stop'), { code: 'EIO' });
+    const close = async () => { throw cleanupFailure; };
+    const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    try {
+      const client = createPreparedFilesystemTransferClient({
+        openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close }),
+        executeAction: async () => ({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }),
+      });
+      const result = await client.copy({
+        source: { serverId: 'home', machineId: 'holder', rootPath: '/deployments', path: 'image.tar' },
+        destination: { serverId: 'home', machineId: 'receiver', rootPath: '/deployments', path: 'image.tar' },
+        overwrite: false, recursive: false,
+      });
+      expect(result).toMatchObject({ success: false, status: 'failed', errorCode: 'action_forbidden' });
+      expect(warn).toHaveBeenCalledWith(expect.any(String),
+        expect.objectContaining({ phase: 'daemon.filesystem.copy.cleanup.source_carrier', errorCode: 'EIO' }));
+    } finally { warn.mockRestore(); }
   });
 
   it.each([Buffer.from([0, 255]), Buffer.alloc(0)])(

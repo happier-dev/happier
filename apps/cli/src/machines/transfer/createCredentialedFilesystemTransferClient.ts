@@ -15,13 +15,14 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { awaitMachineCarrierTunnelOpen, machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { verifyDirectRouteGrantV2 } from '@/daemon/peer/mediation/verifyDirectRouteGrant';
-import { assertDeploymentArchiveChildCurrentForHost } from '@/api/deploymentChildExecutionAuthorization';
+import type { AdmittedDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { createExternalActionAuthorizedRequestHeaders, type DeploymentArchiveOriginForHost,
   type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { verifyDeploymentArchiveOriginForHost } from '@/session/transport/rpc/machineRpc';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { createPreparedFilesystemTransferClient } from './preparedFilesystemTransferClient';
+import { settleFilesystemTransferCleanup } from './settleFilesystemTransferCleanup';
 
 function filesystemCarrierUnavailableError(
   phase: 'iroh.runtime_start' | 'iroh.tunnel_open',
@@ -34,7 +35,7 @@ function filesystemCarrierUnavailableError(
 
 /** Captured installed custody for the existing byte driver, never Action input. */
 export type DeploymentArchiveTransferAuthorityForHost = Readonly<{
-  context: ActionExecutorContext; machineId: string; installationId: string;
+  context: ActionExecutorContext; receiver: AdmittedDeploymentArchiveChildForHost; installationId: string;
   privateKey: ExternalActionMachineRequestSigningKey; archiveOrigin: DeploymentArchiveOriginForHost;
   assertCurrent(): Promise<void>;
 }>;
@@ -70,7 +71,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
   const runtime = await createDaemonMachineIrohRuntime({ happyHomeDir: configuration.happyHomeDir,
     identity: 'ephemeral', relayConfig: readIrohRelayConfigFromEnv(process.env) });
   if (!runtime.available) {
-    await runtime.shutdown();
+    await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.unavailable_transport', runtime.shutdown);
     throw filesystemCarrierUnavailableError('iroh.runtime_start', {
       nativeErrorReason: runtime.reason,
       ...(runtime.reason === 'startup_failed' && runtime.error instanceof IrohNativeOperationError
@@ -84,10 +85,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
       const deployment = input.deploymentArchive;
       const assertCurrent = async () => {
         signal?.throwIfAborted();
-        if (deployment) {
-          await deployment.assertCurrent();
-          await assertDeploymentArchiveChildCurrentForHost(deployment);
-        }
+        await deployment?.assertCurrent();
         signal?.throwIfAborted();
       };
       await assertCurrent();
@@ -101,7 +99,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
               machineId: request.targetMachineId, serverUrl: input.serverApiUrl, signal,
               externalAction: { context: deployment.context, effectActionId: 'daemon.filesystem.download',
                 installationId: deployment.installationId, privateKey: deployment.privateKey,
-                deploymentArchiveOrigin: deployment.archiveOrigin } });
+                deploymentArchive: { origin: deployment.archiveOrigin, receiver: deployment.receiver } } });
             await assertCurrent();
             if (!target.endpoint) return null;
             const { revision: _projectionRevision, ...endpoint } = target.endpoint;
@@ -121,13 +119,12 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
           await assertCurrent();
           let authorizationHeaders: Readonly<Record<string, string>> | undefined;
           if (deployment) {
-            const admitted = await assertDeploymentArchiveChildCurrentForHost(deployment);
             const authorization = deployment.context.externalActionExecutionAuthorization;
             if (!authorization) throw Object.assign(new Error('action_forbidden'), { code: 'action_forbidden' });
             authorizationHeaders = createExternalActionAuthorizedRequestHeaders({ authorization,
               effectActionId: authorization.binding.actionId, target: authorization.binding.target,
               installationId: deployment.installationId, privateKey: deployment.privateKey,
-              deploymentChildExecution: admitted.execution, deploymentArchiveOrigin: deployment.archiveOrigin,
+              deploymentChildExecution: deployment.receiver.execution, deploymentArchiveOrigin: deployment.archiveOrigin,
               method: 'POST', path: '/v1/machines/peer/mediation/route-grants', body: grantRequest });
           }
           const grant = await runWithServerHttpBaseUrl(input.serverApiUrl, () => api.mintPeerMediationRouteGrant(grantRequest,
@@ -154,8 +151,16 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
           }
           throw error;
         });
-      try { await assertCurrent(); } catch (error) { await tunnel.close(); throw error; }
-      if (tunnel.remoteEndpointId !== minted.endpoint.endpointId) { await tunnel.close(); throw new Error('transport_identity_mismatch'); }
+      try {
+        await assertCurrent();
+      } catch (error) {
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.tunnel', tunnel.close);
+        throw error;
+      }
+      if (tunnel.remoteEndpointId !== minted.endpoint.endpointId) {
+        await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.tunnel', tunnel.close);
+        throw new Error('transport_identity_mismatch');
+      }
       return homeId ? { ...tunnel, finiteAdmission: { homeId, accountId, grantId: handshake.grant.payload.grantId } } : tunnel;
     };
   const client = createPreparedFilesystemTransferClient({ executeAction: input.executeAction, openMachineTunnel });

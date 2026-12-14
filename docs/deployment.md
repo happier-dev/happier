@@ -3356,9 +3356,11 @@ lock. Separate daemon scopes in the same CLI home retain their own configs.
 When no eligible recorded registry variant is available, the native owner can
 consume an exact receipt-owned single-platform archive. Its holder is recorded
 with size and raw SHA-256, outside immutable source releases. The receiving
-daemon mounts the existing finite filesystem transfer driver; the controller
-coordinates references, never image bytes. Archive bytes, CONFIG and platform
-are verified before load, then verified again in the receiving Docker store.
+daemon mounts the existing finite filesystem transfer driver. The controller
+coordinates references only. The receiver's native import verifies the archive
+size, SHA-256, CONFIG and platform before load, then verifies CONFIG and platform
+in the receiving Docker store. A staging allocation that returns `ENOSPC`
+retains that cause in the receipt and points to Machine storage.
 Local CONFIG/platform equality remains portable when Docker store ids and
 manifest metadata differ. A selected registry failure does not fall back to an
 archive, and unknown transfer/load settlement never triggers blind replay.

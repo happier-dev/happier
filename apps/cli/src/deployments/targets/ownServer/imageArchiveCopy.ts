@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure, ActionExecutorContext } from '@happier-dev/protocol';
 import type { OwnServerDeploymentImageArchiveV1 } from '@happier-dev/deployments/contracts/v1';
-import { disposeReceivedNativeComposeImageArchive, readNativeComposeArchiveTransportIdentity,
+import { disposeReceivedNativeComposeImageArchive,
     type ReceivedNativeComposeImageArchive } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
@@ -9,9 +9,9 @@ import { getServerProfile } from '@/server/serverProfiles';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
-import { assertDeploymentArchiveChildCurrentForHost, assertReviewedDeploymentArchiveSourceForHost } from '@/api/deploymentChildExecutionAuthorization';
+import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { filesystemPathComparisonKey } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { captureOwnServerImageArchiveDisposal, prepareOwnServerImageArchiveDestinationForHost, readOwnServerImageArchiveOriginHint, verifyOwnServerImageArchiveForHost } from './releaseProvenance';
+import { captureOwnServerImageArchiveDisposal, prepareOwnServerImageArchiveDestinationForHost, readOwnServerImageArchiveOriginHint, resolveOwnServerImageArchiveForHost } from './releaseProvenance';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 
 export type DeploymentImageArchiveCopyRequest = Readonly<{
@@ -38,7 +38,8 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
         await request.assertCurrent();
         const identity = readInstallationIdentityIfExistsSync();
         if (identity?.installationId !== host.installationId) return refuse('filesystem_transfer_custody_required');
-        const admitted = await assertDeploymentArchiveChildCurrentForHost({ context: request.context, machineId: host.machineId, installationId: host.installationId });
+        const admitted = await admitDeploymentArchiveChildForHost({ context: { ...request.context, signal: request.signal },
+            machineId: host.machineId, installationId: host.installationId });
         const assertCurrent = async () => { request.signal.throwIfAborted(); };
         await assertCurrent();
         // This hint carries no authority. The existing proof-scoped Machine
@@ -49,18 +50,12 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
             && request.archive.holder.installationId === host.installationId
             && filesystemPathComparisonKey(request.archive.holder.rootPath) === filesystemPathComparisonKey(request.destination.rootPath)
             && filesystemPathComparisonKey(request.archive.holder.path) === filesystemPathComparisonKey(request.destination.path)) {
-            const authorization = request.context.externalActionExecutionAuthorization;
-            if (!authorization) return refuse('action_forbidden');
-            await assertReviewedDeploymentArchiveSourceForHost({ authorization,
-                envelope: admitted.execution.originalActionEnvelope, contentArtifactId: admitted.job.input.contentArtifactId,
-                signal: request.signal });
-            await assertCurrent();
-            const retained = await verifyOwnServerImageArchiveForHost({ deploymentRoot: host.deploymentRoot, serverId: host.serverId,
+            const retained = await resolveOwnServerImageArchiveForHost({ deploymentRoot: host.deploymentRoot, serverId: host.serverId,
                 environmentId: admitted.job.input.environmentId,
                 selectedDeploymentId: admitted.job.kind === 'member' ? admitted.job.selectedDeploymentId : admitted.job.deploymentId,
-                source: request.archive.holder, expected: request.archive });
+                source: request.archive.holder }, request.archive.sha256);
             await assertCurrent();
-            return { path: retained.path, sizeBytes: retained.sizeBytes, sha256: retained.sha256 };
+            return { path: retained.path };
         }
         if (admitted.placement === 'local') return refuse('filesystem_transfer_custody_required');
         const target = await resolveActionCliCredentialTarget({ requestedServerId: host.credentialProfileId, requireServerIdentityId: true,
@@ -85,7 +80,8 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
                 machineId: request.archive.holder.machineId, rootPath: request.archive.holder.rootPath, path: request.archive.holder.path },
                 destination: { serverId: target.fixedServer.serverId, machineId: host.machineId,
                     rootPath: request.destination.rootPath, path: request.destination.path }, overwrite: false, recursive: false },
-            context: { ...request.context, serverId: target.fixedServer.serverId, signal: request.signal }, assertCurrent, archiveOrigin });
+            context: { ...request.context, serverId: target.fixedServer.serverId, signal: request.signal }, assertCurrent, archiveOrigin,
+            receiver: admitted });
         if (!result.ok) return refuse(result.errorCode, result);
         const output = result.result;
         if (!output || typeof output !== 'object' || !('success' in output) || output.success !== true
@@ -94,9 +90,7 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
         const dispose = await captureOwnServerImageArchiveDisposal(placement, request.archive.sha256);
         try {
             await assertCurrent();
-            const actual = await readNativeComposeArchiveTransportIdentity(request.destination.path);
-            if (actual.sha256 !== request.archive.sha256 || actual.sizeBytes !== request.archive.sizeBytes) return refuse('source_identity_mismatch');
-            return { path: request.destination.path, ...actual, dispose };
+            return { path: request.destination.path, dispose };
         } catch (error) {
             await disposeReceivedNativeComposeImageArchive(dispose);
             throw error;

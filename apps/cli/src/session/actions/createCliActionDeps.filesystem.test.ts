@@ -29,6 +29,7 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import * as persistence from '@/persistence';
 import * as serverProfiles from '@/server/serverProfiles';
 import { ApiMachineClient } from '@/api/apiMachine';
+import { admitDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, decodePlainArtifactStoredContent, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
@@ -55,6 +56,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from '@/machines/transfer/createPreparedFilesystemTransferActionExecutor';
 import { createPreparedFilesystemTransferClient } from '@/machines/transfer/preparedFilesystemTransferClient';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -686,6 +688,12 @@ describe('exact-machine filesystem Actions', () => {
     const prepared: { value?: Awaited<ReturnType<typeof fixture.prepare>> } = {};
     const clients: ApiMachineClient[] = [];
     const lifecycles = new Map<string, ReturnType<typeof createDirectTransferServerLifecycle>>();
+    const archiveTunnels = new Map<string, () => Promise<void>>();
+    const closeArchiveTunnels = async () => {
+      const close = [...archiveTunnels.values()];
+      archiveTunnels.clear();
+      await Promise.all(close.map(dispose => dispose()));
+    };
     const networkPhases: string[] = [];
     try {
       vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
@@ -711,9 +719,8 @@ describe('exact-machine filesystem Actions', () => {
         canonicalServerUrl: fixture.serverHttpBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: fixture.serverHttpBaseUrl }] });
       const profile = { id: fixture.profileId, name: 'Home', serverUrl: fixture.serverHttpBaseUrl, webappUrl: fixture.serverHttpBaseUrl,
         createdAt: 0, updatedAt: 0, lastUsedAt: 0, homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'exact' as const };
-      const savedSettings = await persistence.readSettings();
-      vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...savedSettings, servers: { [fixture.profileId]: profile } });
-      vi.spyOn(serverProfiles, 'getServerProfile').mockResolvedValue(profile);
+      const savedSettings = await persistence.readSettingsWithServerProfileObservations();
+      vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...savedSettings, servers: { [fixture.profileId]: profile } });
       const { deploymentRoot, environmentInstanceId } = await resolveOwnServerDeploymentIdentityForHost({
         happierHomeDir: configuration.happyHomeDir, serverId: fixture.profileId, environmentId });
       removeArchive = () => rm(join(deploymentRoot, environmentInstanceId), { recursive: true, force: true });
@@ -843,6 +850,18 @@ describe('exact-machine filesystem Actions', () => {
           return result;
       };
       const unavailableNative = async (): Promise<never> => { throw new Error('Unexpected native archive transport operation'); };
+      const openArchiveTunnel = async (targetMachineId: string, grantId: string, accountId: string) => {
+        const abort = new AbortController();
+        const lifecycle = lifecycles.get(targetMachineId);
+        if (!lifecycle) throw new Error('Unexpected archive tunnel destination');
+        const finiteAdmission = { homeId: fixture.homeIdentityId, accountId, grantId };
+        const tunnel = await startAdmittedTransferTcpProxy(() =>
+          lifecycle.resolveFiniteTransferApplicationTarget(grantId, abort.signal, finiteAdmission));
+        return { ...tunnel, finiteAdmission, close: async () => {
+          abort.abort();
+          await tunnel.close();
+        } };
+      };
       const nativeTransport = {
         getAvailability: () => { throw new Error('Unexpected native availability read'); },
         startHomeAcceptor: unavailableNative, stopHomeAcceptor: unavailableNative, ensureHomeTunnel: unavailableNative,
@@ -857,10 +876,18 @@ describe('exact-machine filesystem Actions', () => {
           networkPhases.push('native:startMachineTunnel');
           const handshake = IrohMachineHandshakeV1Schema.parse(JSON.parse(request.handshakeJson));
           expect(handshake.accountId).toBe('ann');
-          return { machineTunnelId: `archive-tunnel-${++sequence}`, endpointHandle: 'client',
-            localPort: await lifecycles.get(handshake.target.machineId)!.ensureListening(), connectionActive: true,
+          const tunnel = await openArchiveTunnel(handshake.target.machineId, handshake.grant.payload.grantId, handshake.accountId);
+          const machineTunnelId = `archive-tunnel-${++sequence}`;
+          archiveTunnels.set(machineTunnelId, tunnel.close);
+          return { machineTunnelId, endpointHandle: 'client', localPort: tunnel.localPort, connectionActive: true,
             remoteEndpointId: 'b'.repeat(64), observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null } as const;
-        }, stopMachineTunnel: async () => {}, shutdownEndpoint: async () => {},
+        },
+        stopMachineTunnel: async ({ machineTunnelId }) => {
+          const close = archiveTunnels.get(machineTunnelId);
+          archiveTunnels.delete(machineTunnelId);
+          await close?.();
+        },
+        shutdownEndpoint: closeArchiveTunnels,
       } satisfies Extract<ReturnType<typeof irohNative.loadIrohNodeNative>, { available: true }>['native'];
       vi.spyOn(irohNative, 'loadIrohNodeNative').mockReturnValue({ available: true, native: nativeTransport, addonPath: '/test/iroh.node' });
       const invocation = { signal: new AbortController().signal, originalActionEnvelope: fixture.envelope,
@@ -889,15 +916,15 @@ describe('exact-machine filesystem Actions', () => {
         if (!current) throw Object.assign(new Error('action_forbidden'), { code: 'action_forbidden' });
       } });
       const copied = await copyArchive().catch((error: unknown) => { throw new Error(JSON.stringify({ error: error instanceof Error ? error.message : 'Unknown factory failure',
+        cause: error instanceof Error ? error.cause : undefined,
         acceptedCount: accepted.length, terminalCount: terminal.length, networkPhases,
         boundaryErrors: boundaryErrors.map(value => value instanceof Error ? { message: value.message,
           frames: value.stack?.split('\n').filter(frame => /^\s+at /u.test(frame) && /\/src\//u.test(frame)) }
           : 'Unknown boundary failure') })); });
-      expect(copied).toEqual({ path: destination.path, sizeBytes: archive.sizeBytes, sha256: archive.sha256, dispose: expect.any(Function) });
+      expect(copied).toEqual({ path: destination.path, dispose: expect.any(Function) });
       expect(boundaryErrors).toEqual([]);
       const transfer = createPreparedFilesystemTransferClient({ executeAction: executePhase,
-        openMachineTunnel: async ({ targetMachineId }) => ({ localPort: await lifecycles.get(targetMachineId)!.ensureListening(),
-          observedPath: 'direct', close: async () => {} }) });
+        openMachineTunnel: async ({ targetMachineId }) => await openArchiveTunnel(targetMachineId, `archive-control-${++sequence}`, 'ann') });
       const copy = () => transfer.copy({ source: { machineId: archive.holder.machineId, rootPath: archive.holder.rootPath,
         path: sourcePath, serverId: fixture.profileId },
         destination: { ...destination, serverId: fixture.profileId, machineId: job.machineId }, overwrite: false, recursive: false });
@@ -906,11 +933,13 @@ describe('exact-machine filesystem Actions', () => {
         expect.objectContaining({ status: 'accepted', prepared: expect.objectContaining({ manifest: expect.any(Object) }) })]);
       const sourceReceipt = FilesystemDownloadOutputSchema.parse(accepted[0]);
       if (!sourceReceipt.success || sourceReceipt.status !== 'accepted') throw new Error('Missing accepted archive export');
+      const receiver = await admitDeploymentArchiveChildForHost({ context: invocation,
+        machineId: job.machineId, installationId: fixture.installed.installationId });
       const sourceTerminal = await callExactMachineRpc({ credentials: fixture.ann, machineId: archive.holder.machineId,
         serverUrl: fixture.serverHttpBaseUrl, method: ACTION_OPERATION_RPC_METHODS_V2.get,
         request: { operationId: sourceReceipt.operationId, waitForTerminal: true }, timeoutMs: null,
         externalAction: { context: invocation, effectActionId: 'action.operations.get', installationId: fixture.installed.installationId,
-          privateKey: fixture.installed.privateKey, deploymentArchiveOrigin: origin } });
+          privateKey: fixture.installed.privateKey, deploymentArchive: { origin, receiver } } });
       expect(sourceTerminal).toMatchObject({ operation: { actionId: 'daemon.filesystem.download', state: 'succeeded' } });
       expect(terminal).toEqual([expect.objectContaining({ operation: expect.objectContaining({ actionId: 'daemon.filesystem.copy', state: 'succeeded' }) }),
         expect.objectContaining({ operation: expect.objectContaining({ actionId: 'daemon.filesystem.download', state: 'succeeded' }) })]);
@@ -938,6 +967,7 @@ describe('exact-machine filesystem Actions', () => {
       expect(await readFile(destination.path)).toEqual(originalBytes);
       await copied.dispose?.();
     } finally {
+      await closeArchiveTunnels();
       await Promise.all(clients.map(client => client.shutdown()));
       await Promise.all([...lifecycles.values()].map(lifecycle => lifecycle.stop()));
       await prepared.value?.dispose(); await channel.close();

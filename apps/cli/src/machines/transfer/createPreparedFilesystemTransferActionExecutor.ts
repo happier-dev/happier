@@ -16,6 +16,7 @@ import type { DirectTransferServerLifecycle } from './directTransferServerLifecy
 import { prepareWorkspaceFileExport, prepareWorkspaceEntryExport } from './prepareWorkspaceFileExport';
 import { createPreparedFilesystemEntryCopyDestination } from './preparedFilesystemEntryCopyDestination';
 import { readFilesystemTransferErrorCode, type PreparedFilesystemReadFile, type PreparedFilesystemTransferScope } from './preparedFilesystemTransferScope';
+import { settleFilesystemTransferCleanup } from './settleFilesystemTransferCleanup';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { createFilesystemEffectTransferAdapter } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -175,7 +176,10 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
               const code = error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string' ? error.errorCode : undefined;
               return { error: error instanceof Error ? error.message : 'Copy import failed', errorCode: code };
             });
-            if (results) { retainCustody = results.errorCode === 'indeterminate'; await cancelAll(); return transferFailure(results); }
+            if (results) {
+              retainCustody = results.errorCode === 'indeterminate';
+              return transferFailure(results);
+            }
             if (!nativeEntry) await mkdir(join(custody, 'recovery'));
             const outcome = nativeEntry ? await nativeEntry.apply(imports.map(record => ({ transferId: record.transferId,
               uploadId: record.prepared.uploadId }))) : await createPreparedFilesystemEntryCopyDestination(params)({ operationId: entryTree.operationId,
@@ -191,8 +195,12 @@ export function createPreparedFilesystemTransferActionExecutor(params: Readonly<
             if (outcome.status === 'restored') return failure('Filesystem copy failed and the destination was restored', 'filesystem_copy_restored');
             return { success: true, status: 'completed', sourceId: copy.source.sourceId, path: target.path, expectation: entryTree.expectation };
           } finally {
-            if (nativeEntry) { await cancelAll().catch(() => undefined); await nativeEntry.dispose(retainCustody); }
-            else if (!retainCustody) { await cancelAll().catch(() => undefined); await removeHappierTempDirAsync(custody); }
+            await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_imports', cancelAll);
+            if (nativeEntry || !retainCustody) {
+              await settleFilesystemTransferCleanup('daemon.filesystem.copy.cleanup.destination_scratch',
+                () => nativeEntry ? nativeEntry.dispose(retainCustody) : removeHappierTempDirAsync(custody),
+                'Private copy bytes may remain in the destination staging directory');
+            }
           }
         }
         const prepared = await params.lifecycle.prepareImportSession({ t: 'session_file_upload_v1', workingDirectory: target.rootPath,

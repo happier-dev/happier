@@ -91,7 +91,7 @@ async function fixture(run: (input: {
                             if (copyError) throw copyError;
                             await copyFile(archive, path);
                             if (corrupt) await writeFile(path, Buffer.from('corrupt archive'));
-                            return { path, sizeBytes: bytes.length, sha256, async dispose() { await rm(path); } };
+                            return { path, async dispose() { await rm(path); } };
                         } }],
                 }, async pull() { operations.push(['pull']); throw Object.assign(new Error('Registry denied'), { code: 'registry_denied' }); },
             }); },
