@@ -4,7 +4,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { BrowserLocalServicePreviewTargetV1Schema } from '../../../browser/target/v1.js';
 import { LocalServiceLoopbackHostV1Schema } from '../hosts.js';
 import { LocalServicePreviewDiagnosticV1Schema } from './diagnostics/v1.js';
-import { LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
+import { LocalServiceInventoryEntryActionTargetV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
 
 export type LocalServiceDeclarationPreviewLocatorV1 = Readonly<{ serverId: string; machineId: string; targetId: string }>;
 
@@ -84,6 +84,20 @@ export type LocalServicePreviewOriginModeV1 = z.infer<typeof LocalServicePreview
 export const LocalServicePreviewServiceTargetV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(z.required(LocalServiceManagedServiceActionTargetV1Schema, { cwd: true, declaration: true }), { sessionId: true })));
 export type LocalServicePreviewServiceTargetV1 = z.infer<typeof LocalServicePreviewServiceTargetV1Schema>;
 
+const LocalServicePreviewInventoryTargetV1Schema = lazyZodSchema(() => z.required(LocalServiceInventoryEntryActionTargetV1Schema, { sessionId: true }));
+const LocalServicePreviewBindingTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  LocalServicePreviewServiceTargetV1Schema, LocalServicePreviewInventoryTargetV1Schema,
+]));
+
+function refineSessionInventoryPreviewBinding(
+  binding: Readonly<{ sessionId?: string; owner: LocalServicePreviewOwnerV1 }>,
+  context: z.core.$RefinementCtx,
+): void {
+  if (!binding.sessionId || binding.owner.kind !== 'session' || binding.owner.id !== binding.sessionId) {
+    context.addIssue({ code: 'custom', path: ['sessionId'], message: 'A detected listener must belong to the owning Session.' });
+  }
+}
+
 export function refineLocalServicePreviewServiceBindingV1(
   value: Readonly<{ machineId: string; sessionId?: string; serviceTarget?: LocalServicePreviewServiceTargetV1; owner?: LocalServicePreviewOwnerV1 }>,
   context: z.core.$RefinementCtx,
@@ -99,6 +113,8 @@ const LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => z.strictObj
     previewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     serviceTarget: z.optional(LocalServicePreviewServiceTargetV1Schema),
+    // Set by the daemon only for an exact inventory occurrence owned by this Session.
+    inventoryEntryId: z.optional(LocalServicePreviewInventoryTargetV1Schema.shape.inventoryEntryId),
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     owner: LocalServicePreviewOwnerV1Schema,
     target: LocalServicePreviewTargetV1Schema,
@@ -108,23 +124,42 @@ const LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => z.strictObj
     policy: z.optional(LocalServicePreviewPolicyV1Schema),
     browserTarget: z.optional(BrowserLocalServicePreviewTargetV1Schema),
   }));
-export const LocalServicePreviewResourceV1Schema: typeof LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => LocalServicePreviewResourceShapeV1Schema.check(z.superRefine(refineLocalServicePreviewServiceBindingV1)));
+export const LocalServicePreviewResourceV1Schema: typeof LocalServicePreviewResourceShapeV1Schema = lazyZodSchema(() => LocalServicePreviewResourceShapeV1Schema.check(z.superRefine((resource, context) => {
+  refineLocalServicePreviewServiceBindingV1(resource, context);
+  if (resource.inventoryEntryId) refineSessionInventoryPreviewBinding(resource, context);
+})));
 export type LocalServicePreviewResourceV1 = z.infer<typeof LocalServicePreviewResourceV1Schema>;
 
 // The authority-bearing subset stays bound to one registered resource. Display and
 // navigation changes do not retarget an admitted preview.
-export const LocalServicePreviewDirectBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.pick(LocalServicePreviewResourceShapeV1Schema, {
-  previewId: true, machineId: true, sessionId: true, serviceTarget: true, owner: true, target: true, policy: true,
-})).check(z.superRefine(refineLocalServicePreviewServiceBindingV1)));
+export const LocalServicePreviewDirectBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.pick(LocalServicePreviewResourceShapeV1Schema, {
+    previewId: true, machineId: true, sessionId: true, owner: true, target: true, policy: true,
+  }).shape,
+  serviceTarget: z.optional(LocalServicePreviewBindingTargetV1Schema),
+}).check(z.superRefine((binding, context) => {
+  const target = binding.serviceTarget;
+  if (target?.kind === 'inventory_entry') {
+    refineSessionInventoryPreviewBinding(binding, context);
+    if (target.sessionId !== binding.sessionId || target.machineId !== binding.machineId) {
+      context.addIssue({ code: 'custom', path: ['serviceTarget'], message: 'Detected listener must address the same Machine and Session.' });
+    }
+  } else {
+    refineLocalServicePreviewServiceBindingV1({ ...binding, serviceTarget: target }, context);
+  }
+})));
 export type LocalServicePreviewDirectBindingV1 = z.infer<typeof LocalServicePreviewDirectBindingV1Schema>;
 
 export function localServicePreviewDirectBindingV1(resource: LocalServicePreviewResourceV1): LocalServicePreviewDirectBindingV1 {
-  const { previewId, machineId, sessionId, serviceTarget, owner, target, policy } = resource;
+  const { previewId, machineId, sessionId, inventoryEntryId, owner, target, policy } = resource;
+  const serviceTarget = sessionId && inventoryEntryId
+    ? { kind: 'inventory_entry' as const, inventoryEntryId, machineId, sessionId }
+    : resource.serviceTarget;
   return { previewId, machineId, ...(sessionId ? { sessionId } : {}), ...(serviceTarget ? { serviceTarget } : {}), owner, target, ...(policy ? { policy } : {}) };
 }
 
 export const DaemonLocalServicePreviewAdmissionRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ v: z.literal(1), kind: z.literal('read'), target: LocalServicePreviewServiceTargetV1Schema }),
+  z.strictObject({ v: z.literal(1), kind: z.literal('read'), target: LocalServicePreviewBindingTargetV1Schema }),
   z.strictObject({ v: z.literal(1), kind: z.literal('wait_retirement'), target: LocalServicePreviewServiceTargetV1Schema,
     instanceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) }),
 ]).check(z.refine(request => request.kind !== 'wait_retirement' || request.instanceId === request.target.managedServiceId, { message: 'Retirement must address the admitted service occurrence.', path: ['instanceId'] })));
@@ -132,7 +167,7 @@ export type DaemonLocalServicePreviewAdmissionRequestV1 = z.infer<typeof DaemonL
 
 export const DaemonLocalServicePreviewAdmissionResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ v: z.literal(1), kind: z.literal('admitted'), instanceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    serviceTarget: LocalServicePreviewServiceTargetV1Schema, starterAccountId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    serviceTarget: LocalServicePreviewBindingTargetV1Schema, starterAccountId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     endpoint: LocalServicePreviewTargetV1Schema }),
   z.strictObject({ v: z.literal(1), kind: z.literal('retired'), instanceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)) }),
   z.strictObject({ v: z.literal(1), kind: z.literal('refused'), reasonCode: z.literal('service_unavailable') }),

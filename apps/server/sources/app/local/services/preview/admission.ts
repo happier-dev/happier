@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { LOCAL_SERVICES_PREVIEW_ADMISSION_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonLocalServicePreviewAdmissionResponseV1Schema,
+import { DaemonLocalServicePreviewAdmissionResponseV1Schema, localServicePreviewDirectBindingV1,
     type DaemonLocalServicePreviewAdmissionRequestV1, type LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { eventRouter } from '@/app/events/connectionEventRouter';
@@ -55,7 +55,8 @@ async function forwardAdmission(input: Readonly<{
         });
         const parsed = response?.ok ? DaemonLocalServicePreviewAdmissionResponseV1Schema.safeParse(response.result) : null;
         log({ module: 'local-services-preview', level: 'info', machineId: input.admission.machineId,
-            instanceId: input.request.target.managedServiceId, operation: input.request.kind,
+            instanceId: input.request.target.kind === 'managed_service' ? input.request.target.managedServiceId : input.request.target.inventoryEntryId,
+            operation: input.request.kind,
             replyKind: parsed?.success ? parsed.data.kind : 'unavailable',
             ...(!response?.ok && response && 'errorCode' in response ? { errorCode: response.errorCode } : {}) },
             'Declared Service preview admission reply');
@@ -64,17 +65,18 @@ async function forwardAdmission(input: Readonly<{
     } finally { input.signal?.removeEventListener('abort', cancel); }
 }
 
-/** The current Machine owner and actual managed occurrence, never caller-supplied service facts. */
+/** Read the exact current occurrence from the registered Machine owner. */
 export async function readLocalServicePreviewAdmission(input: Readonly<{
     accountId: string;
     resource: LocalServicePreviewResourceV1;
     signal?: AbortSignal;
 }>): Promise<AdmittedMachine | null> {
-    const target = input.resource.serviceTarget;
+    const target = localServicePreviewDirectBindingV1(input.resource).serviceTarget;
     if (!target) return null;
+    const instanceId = target.kind === 'managed_service' ? target.managedServiceId : input.resource.previewId;
     const decision = (stage: string, admitted: AdmittedMachine | null = null) => {
         log({ module: 'local-services-preview', level: 'info', previewId: input.resource.previewId,
-            instanceId: target.managedServiceId, stage, admitted: admitted !== null }, 'Declared Service preview admission decision');
+            instanceId, stage, admitted: admitted !== null }, 'Service preview admission decision');
         return admitted;
     };
     const admission = await resolveMachineAdmission({ actorAccountId: input.accountId, machineId: input.resource.machineId,
@@ -82,8 +84,12 @@ export async function readLocalServicePreviewAdmission(input: Readonly<{
     if (admission.kind !== 'admitted') return decision(`machine_${admission.code}`);
     const result = await forwardAdmission({ admission, request: { v: 1, kind: 'read', target }, signal: input.signal });
     if (result?.kind !== 'admitted') return decision('daemon_admission_unavailable');
-    if (result.instanceId !== target.managedServiceId || !isDeepStrictEqual(result.serviceTarget, target)) return decision('service_target_mismatch');
+    if (result.instanceId !== instanceId || !isDeepStrictEqual(result.serviceTarget, target)) return decision('service_target_mismatch');
     if (!isDeepStrictEqual(result.endpoint, input.resource.target)) return decision('service_endpoint_mismatch');
+    if (target.kind === 'inventory_entry') {
+        return result.starterAccountId === admission.custodianAccountId && !input.signal?.aborted
+            ? decision('admitted', admission) : decision('inventory_custodian_required');
+    }
     if (input.resource.owner.kind !== 'user' || input.resource.owner.id !== result.starterAccountId) return decision('service_starter_mismatch');
     const starter = await resolveMachineAdmission({ actorAccountId: result.starterAccountId, machineId: admission.machineId,
         rpcMethod: method, requireOnline: true });

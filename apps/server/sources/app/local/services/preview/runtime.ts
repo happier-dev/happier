@@ -213,6 +213,7 @@ export function createLocalServicePreviewRuntime(
             || previous.resource.machineId !== parsed.data.machineId
             || previous.resource.sessionId !== parsed.data.sessionId
             || !isDeepStrictEqual(previous.resource.owner, parsed.data.owner)
+            || previous.resource.inventoryEntryId !== parsed.data.inventoryEntryId
             || !isDeepStrictEqual(previous.resource.serviceTarget, parsed.data.serviceTarget)
             || !isDeepStrictEqual(previous.resource.target, parsed.data.target))) {
             return { ok: false, reasonCode: "invalid_preview_resource" };

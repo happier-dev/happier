@@ -451,6 +451,10 @@ async function isPreviewLifecycleAuthorized(
     }
     const registeredAccountId = options.resolvePreviewAccountId?.(preview.previewId);
     if (registeredAccountId && registeredAccountId !== userId) return false;
+    if (purpose === 'register' && preview.inventoryEntryId && preview.sessionId !== undefined) {
+        // The registration route admits this binding against the receiving Machine.
+        return isSessionAuthorized(request, options, { sessionId: preview.sessionId, purpose });
+    }
     if (await readMachineAvailabilityState({ machineId: preview.machineId, accountId: userId }) !== 'available') return false;
     return preview.sessionId === undefined || await isSessionAuthorized(request, options, {
         sessionId: preview.sessionId, purpose,
@@ -667,6 +671,10 @@ async function handleRegisterPreviewRequest(
             sendError(reply, 403, "preview_access_denied", "session_not_authorized");
             return;
         }
+        if (parsedResource.data.inventoryEntryId && !await readLocalServicePreviewAdmission({ accountId: userId, resource: parsedResource.data })) {
+            sendError(reply, 403, "preview_access_denied", "service_unavailable");
+            return;
+        }
 
         const previous = options.resolvePreview(parsedResource.data.previewId);
         const accountId = serviceAdmission && parsedResource.data.owner.kind === 'user' ? parsedResource.data.owner.id : userId;
@@ -789,7 +797,10 @@ export function registerLocalServicePreviewRoutes(
             }
             if (options.resolvePreview(previewId) !== resource) { sendError(reply, 404, 'preview_not_found', 'preview_not_found'); return rawReply; }
             const accountId = options.resolvePreviewAccountId?.(previewId);
-            if (options.isPreviewPortAllowed?.(resource, serviceAdmission ? resource : undefined) === false) return reply.code?.(403)
+            // Inventory registration already verified the daemon's exact binding. Data-plane requests
+            // use that immutable occurrence and still go through Session access above.
+            const admittedPreview = serviceAdmission || resource.inventoryEntryId ? localServicePreviewDirectBindingV1(resource) : undefined;
+            if (options.isPreviewPortAllowed?.(resource, admittedPreview) === false) return reply.code?.(403)
                 .send?.(createLocalServicePreviewPortPolicyRefusal(resource.target.port));
             if ('kind' in parsed.data) {
                 if (!accountId || !options.registerPreview) { sendError(reply, 503, 'preview_transport_unavailable', 'server_preview_unavailable'); return rawReply; }

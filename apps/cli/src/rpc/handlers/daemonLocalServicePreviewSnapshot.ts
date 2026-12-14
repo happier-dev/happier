@@ -25,7 +25,7 @@ export type DaemonLocalServicePreviewSnapshotHandlerOptions = Readonly<{
     serverId?: string;
     localServicesPreview?:
         | (Pick<LocalServicePreviewRoutes, 'getSnapshot'>
-            & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke'>>)
+            & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke' | 'readInventoryAdmission'>>)
         | null;
 }>;
 
@@ -39,27 +39,37 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
     rpc: RpcHandlerRegistrar,
     options: DaemonLocalServicePreviewSnapshotHandlerOptions = {},
 ): void {
-    if (options.projectManagedServices && options.serverId && options.machineId) rpc.registerHandler(RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION, async (raw: unknown, context): Promise<DaemonLocalServicePreviewAdmissionResponseV1> => {
+    if ((options.projectManagedServices || options.localServicesPreview?.readInventoryAdmission) && options.serverId && options.machineId) rpc.registerHandler(RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION, async (raw: unknown, context): Promise<DaemonLocalServicePreviewAdmissionResponseV1> => {
         const refused = { v: 1, kind: 'refused', reasonCode: 'service_unavailable' } as const;
         const request = DaemonLocalServicePreviewAdmissionRequestV1Schema.parse(raw);
         const reply = (result: DaemonLocalServicePreviewAdmissionResponseV1, reason?: string) => {
             logger.debug('[LocalServicePreview] Service admission reply', { requestId: context?.transportRequestId,
-                instanceId: request.target.managedServiceId, operation: request.kind, kind: result.kind,
+                instanceId: request.target.kind === 'managed_service' ? request.target.managedServiceId : request.target.inventoryEntryId,
+                operation: request.kind, kind: result.kind,
                 ...(reason ? { reason } : {}) });
             return result;
         };
         const admission = context?.machineAdmission;
-        if (!options.projectManagedServices || !options.serverId || !options.machineId || !admission
+        if (!options.serverId || !options.machineId || !admission
             || !isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext(context?.authorization)
             || !context?.verifyMachineAdmissionCurrent || context.signal.aborted
             || admission.machineId !== options.machineId || request.target.machineId !== options.machineId) return reply(refused, 'machine_admission_unavailable');
+        const target = request.target;
+        if (target.kind === 'inventory_entry') {
+            if (admission.actorAccountId !== admission.custodianAccountId) return reply(refused, 'inventory_custodian_required');
+            const resource = await options.localServicesPreview?.readInventoryAdmission?.(target, admission.custodianAccountId);
+            if (!resource || context.signal.aborted) return reply(refused, 'inventory_preview_unavailable');
+            return reply({ v: 1, kind: 'admitted', instanceId: resource.previewId, serviceTarget: target,
+                starterAccountId: admission.custodianAccountId, endpoint: resource.target });
+        }
+        if (!options.projectManagedServices) return reply(refused, 'service_target_unresolved');
         await options.projectManagedServices.restoreProjectServices?.();
-        const resolved = options.projectManagedServices.resolveProjectService(request.target);
+        const resolved = options.projectManagedServices.resolveProjectService(target);
         if (resolved.status !== 'found') return reply(refused, 'service_target_unresolved');
         const handle = resolved.handle;
         if (handle.kind !== 'workspace') return reply(refused, 'workspace_service_required');
         const current = () => {
-            const latest = options.projectManagedServices?.resolveProjectService(request.target);
+            const latest = options.projectManagedServices?.resolveProjectService(target);
             return !context.signal.aborted && !handle.retirementSignal.aborted && handle.isCurrent()
                 && handle.workspace.machineId === options.machineId && handle.requester.machineId === admission.machineId
                 && handle.requester.installationId === admission.installationId && latest?.status === 'found' && latest.handle === handle;
@@ -92,7 +102,7 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
         return reply(DaemonLocalServicePreviewAdmissionResponseV1Schema.parse({ v: 1, kind: 'admitted', instanceId: handle.instanceId,
             serviceTarget: { kind: 'managed_service', managedServiceId: handle.instanceId, machineId: handle.workspace.machineId,
                 cwd: handle.cwd, declaration: handle.declaration,
-                ...(request.target.workspaceId !== undefined ? { workspaceId: handle.workspace.id } : {}) },
+                ...(target.workspaceId !== undefined ? { workspaceId: handle.workspace.id } : {}) },
             starterAccountId: handle.requester.accountId, endpoint }));
     });
     const routes = options.localServicesPreview;

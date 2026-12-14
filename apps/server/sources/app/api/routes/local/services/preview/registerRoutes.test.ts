@@ -17,7 +17,7 @@ import { createLocalServicePublicRateLimitChecker } from '@/app/local/services/p
 import { DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { OpenLocalServicePreviewTunnel } from '@/app/local/services/preview/httpAdapter';
 import { createLocalServiceRouteRuntimes, registerLocalServiceRoutes } from '../registerRoutes';
-import type { SessionAccessProjectionRow } from '@/app/session/access/sessionAccess';
+import type { PostgresSessionAccessRawRow, SessionAccessProjectionRow } from '@/app/session/access/sessionAccess';
 import { LocalServicePreviewNativeDirectAccessV1Schema, LocalServicePreviewServerAccessV1Schema } from '@happier-dev/protocol/local/services/preview/nativeDirect';
 import type { Fastify } from '@/app/api/types';
 import { enableServeUi } from '@/app/api/utils/enableServeUi';
@@ -47,6 +47,19 @@ vi.mock('@/storage/db', async () => {
     const { createDbTransactionMock, inTxPostgresControlStatementMock } = await import('@/app/api/testkit/dbMocks');
     const { homeConfigSnapshotPostgresQueryMock } = await import('@/app/home/settings/homeConfigSnapshot.testkit');
     const boundary = { ...inTxPostgresControlStatementMock, ...homeConfigSnapshotPostgresQueryMock,
+        async $queryRawUnsafe(query: string, ...args: unknown[]): Promise<unknown[]> {
+            const { POSTGRES_SESSION_ACCESS_PROJECTION_SQL } = await import('@/app/session/access/sessionAccess');
+            if (query !== POSTGRES_SESSION_ACCESS_PROJECTION_SQL) {
+                return Reflect.apply(homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe, this, [query, ...args]);
+            }
+            const [ids, accounts] = args;
+            const session = await sessionFindUnique();
+            if (!session || !Array.isArray(ids) || !ids.includes(session.id) || !Array.isArray(accounts)) return [];
+            return [{ ...session, accountStatus: session.account.status,
+                metadataLayoutVersion: 1, latestTurnId: null, updatedAt: new Date(0),
+                grants: JSON.stringify(session.grants.filter(grant => accounts.includes(grant.accountId))),
+            } satisfies PostgresSessionAccessRawRow];
+        },
         machine: { findFirst: machineFindFirst, findUnique: machineFindUnique,
             findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
                 (await Promise.all(where.id.in.map(id => machineFindUnique({ where: { id } })))).filter(row => row !== null),
@@ -1190,6 +1203,63 @@ describe('local service preview routes', () => {
         }
     }, 15_000);
 
+    it('serves the exact daemon-admitted Session listener on its own port without allowing a different port', async () => {
+        const account = { id: 'user_1', status: 'active', encryptionMode: 'plain' };
+        machineFindUnique.mockResolvedValue({ id: 'machine_1', kind: 'persistent', accountId: account.id,
+            installationId: 'installation_1', active: true, revokedAt: null, replacedByMachineId: null,
+            metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+            metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'machine', platform: 'linux',
+                happyCliVersion: '0.3', homeDir: '/home/user', happyHomeDir: '/home/user/.happier' })),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), account, grants: [], });
+        sessionFindUnique.mockResolvedValue(sharedSession);
+        const resource = { ...preview, target: { ...preview.target, port: 45097 }, inventoryEntryId: 'inventory_1' };
+        const serviceTarget = { kind: 'inventory_entry' as const, inventoryEntryId: resource.inventoryEntryId,
+            machineId: preview.machineId, sessionId: preview.sessionId! };
+        const socket = { id: 'custodian_socket', data: { clientType: 'machine-scoped', userId: 'user_1', machineId: preview.machineId,
+            verifiedMachineInstallationId: 'installation_1', accountStoredContentCompatibility: {
+                supportsCurrentProtocol: true, supportsPluginDataProtocol: false, supportsSessionAccessWitnessProtocol: false,
+                supportsMachinePoolChangeProtocol: false, supportsSavedSecretResourceChangeProtocol: false,
+                outcome: 'accepted', declaration: { v: 1, protocolVersion: 2 }, upgradeRequired: null } },
+            timeout: () => ({ emitWithAck: async () => ({ v: 1, kind: 'admitted', instanceId: resource.previewId,
+                serviceTarget, starterAccountId: 'user_1', endpoint: resource.target }) }) };
+        const room = { timeout: () => room, fetchSockets: async () => [socket], emit() {}, disconnectSockets() {} };
+        const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
+        eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
+        try {
+            const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier-preview.test',
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
+            const app = createFakeRouteApp();
+            registerLocalServiceRoutes(app as never, { env });
+            const register = getRouteHandler(app, 'POST', '/v1/local-services/preview');
+            const allowed = createReplyStub();
+            await register({ userId: 'user_1', authAuthority: 'present_user', body: resource }, allowed);
+            expect(allowed.statusCode, JSON.stringify(allowed.send.mock.calls[0]?.[0])).toBe(201);
+            const denied = createReplyStub();
+            await register({ userId: 'user_1', authAuthority: 'present_user', body: { ...resource,
+                target: { ...resource.target, port: 45098 } } }, denied);
+            expect(denied.statusCode).toBe(403);
+            expect(denied.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'service_unavailable' });
+            const access = getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access');
+            const viewer = createReplyStub();
+            await access({ userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: resource.previewId },
+                body: { v: 1, kind: 'server_preview' } }, viewer);
+            expect(viewer.statusCode, JSON.stringify(viewer.send.mock.calls[0]?.[0])).toBe(200);
+            expect(LocalServicePreviewServerAccessV1Schema.safeParse(viewer.send.mock.calls[0]?.[0]).success).toBe(true);
+
+            const unbound = { ...preview, previewId: 'unbound_preview', target: { ...preview.target, port: 45098 } };
+            const unboundRegistration = createReplyStub();
+            await register({ userId: 'user_1', authAuthority: 'present_user', body: unbound }, unboundRegistration);
+            expect(unboundRegistration.statusCode).toBe(201);
+            const unboundAccess = createReplyStub();
+            await access({ userId: 'viewer_1', authAuthority: 'present_user', params: { previewId: unbound.previewId },
+                body: { v: 1, kind: 'server_preview' } }, unboundAccess);
+            expect(unboundAccess.statusCode).toBe(403);
+            expect(unboundAccess.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 45098 });
+        } finally { eventRouter.clearIo(); }
+    });
+
     it('applies arbitrary-port policy to native preview admission too', async () => {
         sessionFindUnique.mockResolvedValue(sharedSession);
         const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
@@ -1219,7 +1289,7 @@ describe('local service preview routes', () => {
             HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
             HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: allowedPorts };
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: env.HAPPIER_PUBLIC_SERVER_URL,
-            hostOriginBaseDomain: 'preview.happier.test' });
+            hostOriginBaseDomain: 'preview.happier-preview.test' });
         expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
         const app = createFakeRouteApp();
         registerLocalServiceRoutes(app as never, { env, runtimes: { ...createLocalServiceRouteRuntimes(env), preview: runtime } });

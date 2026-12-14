@@ -53,6 +53,8 @@ export type LocalServicePreviewLifecycleResult<TResponse> =
 
 export type LocalServicePreviewRoutes = Readonly<{
     resolveApplication(binding: LocalServicePreviewDirectBindingV1): Promise<LocalServicePreviewResourceV1>;
+    readInventoryAdmission(target: Extract<NonNullable<LocalServicePreviewDirectBindingV1['serviceTarget']>, { kind: 'inventory_entry' }>,
+        custodianAccountId: string): Promise<LocalServicePreviewResourceV1 | null>;
     acquireNativeApplication(binding: LocalServicePreviewDirectBindingV1, grantId: string, signal?: AbortSignal): Promise<Readonly<{
         destination: Readonly<{ host: string; port: number }>; signal: AbortSignal; close: () => Promise<void>;
     }>>;
@@ -93,6 +95,7 @@ function buildInventoryPreviewInput(input: Readonly<{
     return {
         previewId: previewIdForInventoryEntry(input.accountId, input.machineId, input.sessionId, input.entry.id),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.sessionId && input.entry.provenance?.session?.id === input.sessionId ? { inventoryEntryId: input.entry.id } : {}),
         machineId: input.machineId,
         owner: input.sessionId
             ? { kind: 'session', id: input.sessionId }
@@ -190,6 +193,15 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
 
     return {
         resolveApplication: binding => resolveLocalServicePreviewApplication(input.registry, binding),
+        async readInventoryAdmission(target, custodianAccountId) {
+            if (custodianAccountId !== input.accountId) return null;
+            const previewId = previewIdForInventoryEntry(custodianAccountId, target.machineId, target.sessionId, target.inventoryEntryId);
+            const row = input.registry.previewsById.get(previewId);
+            if (!row?.occurrence) return null;
+            const binding = localServicePreviewDirectBindingV1(row.resource);
+            if (!isDeepStrictEqual(binding.serviceTarget, target)) return null;
+            return await resolveLocalServicePreviewApplication(input.registry, binding).catch(() => null);
+        },
         async acquireTemporaryApplication(request, context) {
             const deny = () => new RpcError('public_preview_denied', RPC_ERROR_CODES.FORBIDDEN);
             if (!request.temporaryProvider || request.machineId !== input.machineId) throw deny();
@@ -208,7 +220,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
             if (!shareServer) throw deny();
             const { binding, ttlMs } = await shareServer.admitTemporaryShare(request, context?.signal);
             if (binding.machineId !== input.machineId || binding.previewId !== request.previewId || binding.sessionId !== request.sessionId
-                || !isDeepStrictEqual(binding.serviceTarget, request.serviceTarget)) throw deny();
+                || !isDeepStrictEqual(binding.serviceTarget?.kind === 'managed_service' ? binding.serviceTarget : undefined, request.serviceTarget)) throw deny();
             const resource = await resolveLocalServicePreviewApplication(input.registry, binding);
             context?.signal.throwIfAborted();
             const lifetime = retainLocalServicePreviewLifetime(input.registry, binding.previewId);

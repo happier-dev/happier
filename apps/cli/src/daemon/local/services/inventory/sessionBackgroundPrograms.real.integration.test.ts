@@ -83,10 +83,17 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discov
             const worker = backgroundPrograms!.find(program => program.pid === pids.worker)!;
             const listener = backgroundPrograms!.find(program => program.pid === pids.listener)!;
             const target = (inventoryEntryId: string) => ({ kind: 'inventory_entry' as const, inventoryEntryId, machineId, sessionId });
+            const listenerTarget = target(listener.ports[0]!.inventoryId);
             await expect(execute({ actionId: 'localServices.actions.openPreview', context,
-                input: { action: 'open_preview', requestId: 'open-pine-pty', target: target(listener.ports[0]!.inventoryId) },
+                input: { action: 'open_preview', requestId: 'open-pine-pty', target: listenerTarget },
             })).resolves.toMatchObject({ status: 'created', preview: { resource: { sessionId,
-                target: { scheme: 'http', host: '127.0.0.1', port: pids.port }, owner: { kind: 'session', id: sessionId } } } });
+                target: { scheme: 'http', host: '127.0.0.1', port: pids.port }, owner: { kind: 'session', id: sessionId },
+                inventoryEntryId: listenerTarget.inventoryEntryId } } });
+            await expect(runtime.previewRoutes.readInventoryAdmission(listenerTarget, 'owner')).resolves.toMatchObject({
+                target: { port: pids.port }, sessionId, inventoryEntryId: listenerTarget.inventoryEntryId,
+            });
+            await expect(runtime.previewRoutes.readInventoryAdmission({ ...listenerTarget, sessionId: 'other-session' }, 'owner')).resolves.toBeNull();
+            await expect(runtime.previewRoutes.readInventoryAdmission(listenerTarget, 'other-account')).resolves.toBeNull();
             const stop = (inventoryEntryId: string) => execute({ actionId: 'localServices.actions.terminateDetected', context,
                 input: { action: 'terminate_detected', requestId: inventoryEntryId, target: target(inventoryEntryId) },
             });

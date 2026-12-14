@@ -55,14 +55,16 @@ export const LocalServiceManagedServiceActionTargetV1Schema = lazyZodSchema(() =
   }));
 export type LocalServiceManagedServiceActionTargetV1 = z.infer<typeof LocalServiceManagedServiceActionTargetV1Schema>;
 
-export const LocalServiceActionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
+export const LocalServiceInventoryEntryActionTargetV1Schema = lazyZodSchema(() => z.strictObject({
       kind: z.literal('inventory_entry'),
       inventoryEntryId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
       machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
       sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
       workspaceId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    }),
+}));
+
+export const LocalServiceActionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  LocalServiceInventoryEntryActionTargetV1Schema,
   LocalServiceManagedServiceActionTargetV1Schema,
 ]));
 export type LocalServiceActionTargetV1 = z.infer<typeof LocalServiceActionTargetV1Schema>;
