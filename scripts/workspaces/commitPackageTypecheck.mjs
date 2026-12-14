@@ -3111,6 +3111,19 @@ async function workerRuntimeEntryLoads(argv, entry) {
     const first = await execute(base, tree, controllerTree);
     if (!retainPublication || first !== 0) return first;
 
+    const { setCommitAdmissionDiskIdle } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+    const setDiskIdle = async idle => {
+      try {
+        await setCommitAdmissionDiskIdle(process.env, idle);
+        return true;
+      } catch (error) {
+        if (error.code !== 'HSTACK_DISK_UNAVAILABLE') throw error;
+        console.error(`[preferred-execution] heavyweight admission refused (${error.code}): ${error.message}`);
+        return false;
+      }
+    };
+    if (!await setDiskIdle(true)) return 75;
+
     const frames = createInterface({ input: process.stdin, crlfDelay: Infinity });
     try {
       for await (const line of frames) {
@@ -3125,9 +3138,11 @@ async function workerRuntimeEntryLoads(argv, entry) {
           console.error('HSTACK_PUBLICATION_WORKER_PREREQUISITE: successor tooling requires a different dependency installation');
           return 75;
         }
+        if (!await setDiskIdle(false)) return 75;
         writeFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, JSON.stringify(request));
         const status = await execute(nextTree, nextTree, toolingTree);
         if (status !== 0) return status;
+        if (!await setDiskIdle(true)) return 75;
       }
     } finally {
       frames.close();

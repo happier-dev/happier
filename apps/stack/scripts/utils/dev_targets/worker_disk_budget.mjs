@@ -145,7 +145,7 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -159,8 +159,9 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
   const roots = { repoDir, cacheBaseDir, scratchRoot };
-  for (const root of writeRootsByClass[commandClass]) {
-    const path = roots[root];
+  const writes = writeRootsByClass[commandClass].map(root => roots[root]);
+  if (diskScratch && requiredAdditionalBytes > 0) writes.push(diskScratch);
+  for (const path of new Set(writes)) {
     const fs = observeFilesystem(path);
     observations.set(fs.device, { ...fs, path });
   }
@@ -180,8 +181,8 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
       : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
-  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
+  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, diskScratch, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   const reclamation = [];
   let current = initial;

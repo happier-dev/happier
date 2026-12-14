@@ -108,6 +108,16 @@ export async function releaseSourceBuildAdmission(env) {
   } finally { socket.destroy(); }
 }
 
+export async function setCommitAdmissionDiskIdle(env, idle) {
+  const address = env.HAPPIER_ADMISSION_DISK_SLOT;
+  if (!address) return;
+  const response = await requestAdmissionSample(env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
+    { kind: 'slot-disk-phase', address, idle });
+  if (response.kind !== 'admitted') {
+    throw new AdmissionRefusal(response.reason, response.cause);
+  }
+}
+
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
 export async function* watchAdmissionSamples(root, { signal } = {}) {
@@ -342,6 +352,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB
       ?? Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+    const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+    const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
+    const diskScratch = commandScratch && effectiveScratch === commandScratch ? commandScratch : undefined;
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
@@ -352,6 +365,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_WRITER_PRIORITY === '1' ? { commitWriterPriority: true } : {}),
       ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
       ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
+      ...(diskScratch ? { diskScratch } : {}),
       ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) } : {}),
       pid: process.pid, arrivedAt,
       repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
@@ -366,6 +380,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let selectedWorkers;
     let selectedCpuCores;
     let releaseAddress;
+    let diskSlotAddress;
     const address = brokerAddress(root);
     const readSocketIdentity = () => {
       const state = lstatSync(address, { bigint: true, throwIfNoEntry: false });
@@ -428,6 +443,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               continue;
             }
             releaseAddress = className === 'source-bundle' ? response.slotAddress : undefined;
+            diskSlotAddress = response.diskPhase === true ? response.slotAddress : undefined;
             slotServer = createServer(socket => {
               slotConnections.add(socket);
               socket.once('close', () => slotConnections.delete(socket));
@@ -435,6 +451,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
+                ...(diskScratch ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch,
+                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
@@ -500,6 +518,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             delete acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
             if (releaseAddress) acquiredEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS = releaseAddress;
+            delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
+            if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
             if (workers !== undefined) applyWorkerLimit(acquiredEnv, workers, className, { explicitVitestArg: hasExplicitVitestWorkerFlag(commandArgs) });
             // Include the terminal scope observation before the lifetime socket

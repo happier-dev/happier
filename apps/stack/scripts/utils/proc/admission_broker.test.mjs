@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
-import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net, { createConnection, createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
@@ -3858,6 +3858,62 @@ test('focused validation reserves disk scratch until its slot releases', linux, 
   assert.equal(held.waitingCount, 1);
   await first.release();
   await (await second.admit()).release();
+});
+
+test('discounts only disk blocks already written in the running job scratch', linux, async t => {
+  const capacity = 192 * 1024;
+  const bytes = 128 * 1024;
+  let available = capacity;
+  const diskBudget = ({ reservations = new Map(), repoDir }) => {
+    const device = String(fs.statSync(repoDir).dev);
+    const fitsAlone = available >= bytes;
+    const admitted = available - (reservations.get(device) ?? 0) >= bytes;
+    return { admitted, waitingForReservations: fitsAlone && !admitted, requiredAdditionalBytes: bytes,
+      filesystems: [{ device, path: repoDir }] };
+  };
+  const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget });
+  const scratch = join(root, 'job-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const first = await acquire(root, 10, t, { diskScratch: scratch });
+  const contender = await acquire(root, 10, t, { noWait: true });
+  assert.equal((await contender.next()).reason, 'HSTACK_DISK_UNAVAILABLE',
+    'an outstanding offer holds its entire share before the payload starts');
+  const holder = await first.admit();
+  const scratchFile = join(scratch, 'allocated');
+  await writeFile(scratchFile, Buffer.alloc(bytes));
+  const written = fs.statSync(scratchFile).blocks * 512;
+  assert.ok(written >= bytes);
+  // Free space between observations also gained one scratch-sized deletion by a third job.
+  available = capacity - written + bytes;
+  const next = await acquire(root, 10, t, { noWait: true });
+  const started = await next.admit();
+  await started.release();
+  await holder.release();
+});
+
+test('a rendered commit worker drops its disk charge and checks capacity before rendering again', linux, async t => {
+  const bytes = 128 * 1024;
+  const diskBudget = ({ reservations = new Map(), repoDir }) => {
+    const device = String(fs.statSync(repoDir).dev);
+    const admitted = (reservations.get(device) ?? 0) === 0;
+    return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
+      filesystems: [{ device, path: repoDir }] };
+  };
+  const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget });
+  const scratch = join(root, 'render-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const holder = await (await acquire(root, 10, t, {
+    resourceClass: 'gate-entry-loads', diskScratch: scratch,
+  })).admit();
+  const phase = async idle => (await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle })).next();
+  const waiting = await acquire(root, 10, t);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  assert.equal((await phase(true)).kind, 'admitted');
+  const started = await waiting.admit();
+  assert.equal((await phase(false)).reason, 'HSTACK_DISK_UNAVAILABLE');
+  await started.release();
+  assert.equal((await phase(false)).kind, 'admitted');
+  await holder.release();
 });
 
 test('a typecheck declaring its own class cannot reserve more than half of host memory', linux, async t => {
