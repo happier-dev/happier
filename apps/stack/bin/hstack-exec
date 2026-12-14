@@ -2093,6 +2093,7 @@ acquire_placement_decision "$cache_dir" || {
 }
 : > "$candidates"
 typecheck_running_target=
+mac_cpu_refused=0
 if [ -n "$typecheck_affinity_key" ] && [ -z "$explicit_target_number" ] && [ "$policy_kind" = typecheck ]; then
   for typecheck_active in "$cache_dir"/*.active.*; do
     [ -f "$typecheck_active" ] || continue
@@ -2172,16 +2173,33 @@ EOF
       fi
     fi
   fi
-  # A broker sample can predate a burst of runnable work. Admit against
-  # actual cores, not Linux load average, which also counts I/O wait.
+  # Linux load counts I/O wait. Its broker uses runnable tasks instead.
+  # Apply the Darwin limit to this dispatch's sample, even for a pin.
+  candidate_cpu_saturation=
   if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
-    && [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ] \
-    && [ "$candidate_name" != local ] && [ "$command_class" != host-observation ] \
-    && awk '$16 == "linux" && $1 > 0 && $6 > $1 {saturated = 1} END {exit !saturated}' \
-      "$cache_dir/$candidate_name.telemetry" 2>/dev/null; then
-    candidate_available=0
-    candidate_cache=cpu-saturation
+    && [ "$candidate_name" != local ]; then
+    candidate_cpu_saturation=$(awk -v mode="$command_mode" -v pin="$explicit_target_number" -v class="$command_class" '
+      FILENAME == ARGV[1] && FNR == 2 && $16 == "darwin" && $1 > 0 && $2 + 0 > 1.5 * $1 {
+        printf "darwin load=%s limit=%g\n", $2, 1.5 * $1; exit
+      }
+      FILENAME == ARGV[2] && mode == "auto" && pin == "" && class != "host-observation" && $16 == "linux" && $1 > 0 && $6 > $1 {
+        print "linux"; exit
+      }
+    ' "$result_path" "$cache_dir/$candidate_name.telemetry" 2>/dev/null)
   fi
+  case "$candidate_cpu_saturation" in
+    darwin\ *)
+      candidate_available=0
+      candidate_cache=cpu-saturation
+      mac_cpu_refused=1
+      printf 'HSTACK_PLACEMENT_CPU_REFUSED target=%s reason=cpu-saturation %s\n' \
+        "$candidate_name" "${candidate_cpu_saturation#darwin }" >&2
+      ;;
+    linux)
+      candidate_available=0
+      candidate_cache=cpu-saturation
+      ;;
+  esac
   if [ "$candidate_available" != 1 ] && [ "$candidate_available" != busy ]; then
     report_placement_exclusion "$candidate_name" "$candidate_cache"
   fi
@@ -2379,6 +2397,7 @@ selected=$(awk '
 ' "$candidates")
 if [ -z "$selected" ]; then
   release_placement_decision
+  [ "$mac_cpu_refused" = 0 ] || exit 75
   for refusal in ${HSTACK_EXEC_PRE_DISPATCH_REFUSALS-}; do
     case "$refusal" in
       *=ssh) ;;

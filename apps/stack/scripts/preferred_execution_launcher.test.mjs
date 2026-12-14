@@ -2522,6 +2522,34 @@ test('AUTO routes away from a CPU-saturated worker even when its broker cache st
   assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=cpu-saturation/);
 });
 
+test('Mac CPU saturation refuses pinned and automatic dispatch above 1.5 times its cores', async t => {
+  const mac = { platform: 'darwin', cores: 18, totalKiB: gibKiB(128), availableKiB: gibKiB(60) };
+  const hot = await placementFleet(t, { 'mac-host': placementSample({ ...mac, load: 27.1 }) });
+  const payload = ['--', 'node', '--test', 'focused.test.mjs'];
+  const pin = ['--allow-target', '--target=mac-host'];
+  for (const placement of [pin, []]) {
+    const result = spawnSync('/bin/sh', [launcher, ...placement, ...payload], hot.invocation);
+    assert.equal(result.status, 75, result.stderr);
+    assert.match(result.stderr, /target=mac-host reason=cpu-saturation.*load=27\.1.*limit=27/u);
+    assert.equal(result.stdout, '');
+  }
+  await assert.rejects(access(hot.invocation.env.DISPATCHES), { code: 'ENOENT' });
+
+  const hotWithPeer = await placementFleet(t, {
+    'mac-host': placementSample({ ...mac, load: 27.1 }),
+    nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),
+  });
+  const alternate = spawnSync('/bin/sh', [launcher, ...payload], hotWithPeer.invocation);
+  assert.equal(alternate.status, 0, alternate.stderr);
+  assert.match(alternate.stderr, /target=mac-host reason=cpu-saturation/u);
+  assert.equal(await readFile(hotWithPeer.invocation.env.DISPATCHES, 'utf8'), 'nl1\n');
+
+  const atLimit = await placementFleet(t, { 'mac-host': placementSample({ ...mac, load: 27 }) });
+  const allowed = spawnSync('/bin/sh', [launcher, ...pin, ...payload], atLimit.invocation);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(allowed.stdout, 'remote:mac-host\n');
+});
+
 test('AUTO typecheck affinity requires the active worker to pass the host memory floor', { skip: process.platform !== 'linux' }, async t => {
   const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(18), totalKiB: gibKiB(125) };
   const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) });
