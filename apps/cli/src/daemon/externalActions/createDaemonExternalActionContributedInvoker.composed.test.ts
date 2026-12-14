@@ -864,6 +864,73 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     } } });
   });
 
+  it.each(['reject', 'approve'] as const)('settles signed API consent in the Account runtime that owns the pending write (%s)', async decision => {
+    const source = createSharedBotContributedContext('pat');
+    const effect = vi.fn();
+    const runtime = createExternalActionRuntime('global', 'acme.account-api', effect,
+      undefined, undefined, undefined, undefined, 'writesRemote', undefined, { executionTarget: 'account' });
+    // The portable Account registry does not own Machine placement resolution.
+    const { resolveCurrentPluginApprovalReplayPlacement: _placement, ...registry } = runtime;
+    const lease: PluginRuntimeRegistryLease = { registry, source: 'ephemeral', durableRevision: -1, release: async () => {} };
+    const artifactId = `account-api-${decision}`;
+    const records = new Map<string, TargetActionApprovalRequestV1>();
+    let artifactCreates = 0;
+    let publish!: () => void;
+    const published = new Promise<void>(resolve => { publish = resolve; });
+    const read = async () => records.get(artifactId) ?? null;
+    const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+      const current = records.get(artifactId);
+      if (!current) throw new Error('Expected the persisted approval');
+      const admission = admitTargetActionApprovalTransition(current, request);
+      if (!admission.ok) return admission;
+      records.set(artifactId, request);
+      return { ok: true as const };
+    };
+    const adapter = createTargetActionCurrentIntentAdapter({
+      create: async request => {
+        artifactCreates++;
+        records.set(artifactId, request);
+        publish();
+        return { artifactId };
+      }, read, update,
+    });
+    const reportUnavailable = vi.fn();
+    const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => lease,
+      requestCurrentIntent: request => adapter({ ...request, reportUnavailable }) });
+    const list = createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: () => lease });
+    const controller = new AbortController();
+    const action = { action: { pluginId: 'acme.account-api', localId: 'inspect' }, input: { siteId: 'owned-site' } };
+    const pending = createExternalActionExecutor(invoke, list).execute('action.invoke', action, {
+      ...source.context, surface: 'api', serverId: 'local-home-profile', defaultSessionId: undefined, signal: controller.signal,
+    });
+    try {
+      const observed = await Promise.race([published.then(() => ({ created: true })), pending]);
+      expect({ observed, diagnostic: reportUnavailable.mock.calls }).toEqual({ observed: { created: true }, diagnostic: [] });
+      expect(await read()).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', requestedSurface: 'api',
+        replayPlacement: { serverId: 'local-home-profile', machineId: 'machine-local' },
+        executionOriginV1: { accountId: 'alice', serverIdentityId: 'server-external', machineId: 'machine-local' } });
+      expect(artifactCreates).toBe(1);
+      expect(effect).not.toHaveBeenCalled();
+      const decide = createDaemonExternalActionContributedApprovalReplay({ credentials: { token: 'fixture', encryption: null },
+        acquireRuntimeRegistryLease: async () => lease, isApprovalExecutionOriginCurrent: source.isApprovalExecutionOriginCurrent,
+        targetActionApprovals: { targetActionApprovalsGet: read, targetActionApprovalsUpdate: update } });
+      const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'alice' } as const;
+      await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(1));
+      expect(await decide({ artifactId, decision, context })).toMatchObject({ ok: true });
+      expect(await pending).toMatchObject(decision === 'approve' ? { ok: true }
+        : { ok: false, errorCode: 'plugin_action_current_intent_rejected' });
+      const status = decision === 'approve' ? 'executed' : 'rejected';
+      expect(await read()).toMatchObject({ status });
+      expect(await decide({ artifactId, decision, context })).toMatchObject({ ok: true, result: { status } });
+      expect(effect).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+      expect(artifactCreates).toBe(1);
+    } finally {
+      controller.abort();
+      await pending.catch(() => undefined);
+      await runtime.dispose();
+    }
+  });
+
   it.each([
     { requester: 'unknown', waive: false },
     { requester: 'bob', waive: false },

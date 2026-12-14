@@ -1029,6 +1029,16 @@ export async function executeContributedAction(params: Readonly<{
             },
             targetSessionId: placement?.defaultSessionId ?? params.context.defaultSessionId ?? null,
           }));
+          // A portable Account registry has no Machine resolver. Signed API consent
+          // returns to the daemon already bound into its immutable execution origin.
+          if (liveOnly && requestedSurface === 'api' && !placement
+            && executionOriginV1?.externalActionExecutionAuthorization && executionOriginV1.machineId) {
+            placement = Object.freeze({
+              serverId: executionOriginV1.serverId,
+              machineId: executionOriginV1.machineId,
+              ...(executionOriginV1.sessionId ? { defaultSessionId: executionOriginV1.sessionId } : {}),
+            });
+          }
           if (requesterConfirmation && (!executionOriginV1?.externalActionExecutionAuthorization || !executionOriginV1.externalActionInputSignature)) {
             return { status: 'unavailable', code: 'approval_requester_unavailable' };
           }
