@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     buildSessionOrganizationListViewState,
@@ -54,6 +54,34 @@ function projectOrganizationPins(
 }
 
 describe('buildSessionOrganizationListViewState', () => {
+    it('projects 100 ordered folders without per-comparison locale lookup', () => {
+        const serverId = 'home-a';
+        const folderIds = Array.from({ length: 100 }, (_, index) => `folder-${String(index).padStart(3, '0')}`);
+        const foldersById = Object.fromEntries([...folderIds].reverse().map((folderId, index) => {
+            const parentFolderId = folderId === folderIds[0] ? null : folderIds[0]!;
+            const value = { name: folderId };
+            return [folderId, {
+                folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId,
+                sortKey: `a${String(Math.floor((99 - index) / 2)).padStart(3, '0')}`,
+                display: { t: 'plain', v: value }, displayState: { status: 'available', value },
+                archivedAt: null, createdAt: 1, updatedAt: 1,
+            } satisfies UiSessionOrganizationFolder];
+        }));
+        const compare = vi.spyOn(String.prototype, 'localeCompare');
+        try {
+            const state = buildSessionOrganizationListViewState({ serverId, projection: {
+                ...projectOrganizationPins(serverId), foldersById,
+            } });
+            const localeLookups = compare.mock.calls.length;
+            expect(state.sections.map(section => section.address.sectionId)).toEqual(folderIds);
+            expect(state.sessionFoldersV1.folders.map(folder => folder.id)).toEqual(folderIds);
+            expect(state.sessionFoldersV1.folders.at(-1)?.parentId).toBe(folderIds[0]);
+            expect(localeLookups).toBe(0);
+        } finally {
+            compare.mockRestore();
+        }
+    });
+
     it('retains private assignment evidence without projecting an internal membership as a locked tag chip', () => {
         const value = { kind: 'space_membership', spaceId: 'a', spaceSettingsTarget: { serverId: 'catalog', accountId: 'owner' } };
         const internal = { tagId: 'private', tagKey: 'private', display: { t: 'plain' as const, v: value },
@@ -164,7 +192,7 @@ describe('buildSessionOrganizationListViewState', () => {
         });
         expect(state.sections).toEqual([
             { address: { serverId: 'home-a', sectionId: 'locked' }, parentId: null, project: null, sortKey: '0001',
-                display: { status: 'locked', reason: 'account_key_unavailable' } },
+                projectLockedReason: 'account_key_unavailable', display: { status: 'locked', reason: 'account_key_unavailable' } },
             { address: { serverId: 'home-a', sectionId: 'launch' }, parentId: null, project: null, sortKey: '0002',
                 display: { status: 'available', value: { name: 'Launch', icon: 'rocket-outline' } } },
         ]);

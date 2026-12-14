@@ -58,11 +58,16 @@ export type SessionSectionV1 = z.infer<typeof SessionSectionV1Schema>;
 export function compareSessionSectionOrderV1(
   left: Pick<SessionSectionV1, 'sectionId' | 'sortKey'>,
   right: Pick<SessionSectionV1, 'sectionId' | 'sortKey'>,
+  compareIds: (left: string, right: string) => number = compareSectionIds,
 ): number {
   if (left.sortKey === null && right.sortKey !== null) return 1;
   if (left.sortKey !== null && right.sortKey === null) return -1;
   if (left.sortKey !== right.sortKey) return (left.sortKey ?? '') < (right.sortKey ?? '') ? -1 : 1;
-  return left.sectionId.localeCompare(right.sectionId);
+  return compareIds(left.sectionId, right.sectionId);
+}
+
+function compareSectionIds(left: string, right: string): number {
+  return left.localeCompare(right);
 }
 
 /** The fresh key and its next neighbor in the canonical Section order; retained rows are never repaired. */

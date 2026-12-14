@@ -12,7 +12,7 @@ import {
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from './keys';
 import type { SessionOrganizationProjection } from './types';
 import type { SessionFolderWorkspaceRefV1 } from '../folders/types';
-import { buildSessionFolderTreeFromFilteredFolders, type SessionFolderTreeNode } from '../folders/tree';
+import { buildSessionFolderTreeFromFilteredFolders, getSessionFolderLocaleComparator, type SessionFolderTreeNode } from '../folders/tree';
 import { t } from '@/text';
 
 export type SectionAddress = QualifiedSessionSectionV1;
@@ -147,7 +147,8 @@ export function projectSessionOrganizationSections(
     projection: Pick<SessionOrganizationProjection, 'foldersById'>,
 ): SessionSection[] {
     const folders = projectSessionOrganizationFolderTreeV1(Object.values(projection.foldersById));
-    return [...folders.values()].sort(compareSessionSectionOrderV1).map(section => ({
+    const compareIds = getSessionFolderLocaleComparator();
+    return [...folders.values()].sort((left, right) => compareSessionSectionOrderV1(left, right, compareIds)).map(section => ({
             address: { serverId, sectionId: section.sectionId },
             display: section.displayState,
             parentId: section.parentId,

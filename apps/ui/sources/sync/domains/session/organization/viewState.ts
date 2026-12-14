@@ -499,37 +499,28 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
     }
 
     const sections = projectSessionOrganizationSections(serverId, projection);
-    const sectionsById = new Map(sections.map(section => [section.address.sectionId, section]));
     const folderDisplayStatesByFolderKey: Record<string, HumanDisplayState> = {};
-    const folders = Object.values(projection.foldersById)
-        .filter((folder) => folder.archivedAt == null)
-        .map((folder) => {
-            const section = sectionsById.get(folder.folderId)!;
-            const name = section.display.status === 'available' ? section.display.value.name : null;
-            const workspace = section.project;
-            mintFolderItemKey(folder.folderId);
-            const folderKey = sessionFolderAddressKey({ serverId, folderId: folder.folderId });
-            folderDisplayStatesByFolderKey[folderKey] = name
-                ? { status: 'available', value: name }
-                : section.display.status === 'locked'
-                    ? section.display
-                    : lockedUnreadable;
-            return {
-                id: folder.folderId,
-                serverId,
-                workspace: workspace ?? null,
-                parentId: section.parentId ?? null,
-                name: name ?? '',
-                createdAt: folder.createdAt,
-                updatedAt: folder.updatedAt,
-                ...(folder.sortKey ? { sortKey: folder.sortKey } : {}),
-                displayState: folderDisplayStatesByFolderKey[folderKey]!,
-            };
-        })
-        .filter((folder): folder is NonNullable<typeof folder> => folder != null)
-        .sort((a, b) => compareBySortKey(a, b)
-            || a.name.localeCompare(b.name)
-            || a.id.localeCompare(b.id));
+    const folders = sections.map(section => {
+        const folderId = section.address.sectionId;
+        const folder = projection.foldersById[folderId]!;
+        const name = section.display.status === 'available' ? section.display.value.name : null;
+        mintFolderItemKey(folderId);
+        const displayState = name
+            ? { status: 'available' as const, value: name }
+            : section.display.status === 'locked' ? section.display : lockedUnreadable;
+        folderDisplayStatesByFolderKey[sessionFolderAddressKey({ serverId, folderId })] = displayState;
+        return {
+            id: folderId,
+            serverId,
+            workspace: section.project ?? null,
+            parentId: section.parentId ?? null,
+            name: name ?? '',
+            createdAt: folder.createdAt,
+            updatedAt: folder.updatedAt,
+            ...(section.sortKey ? { sortKey: section.sortKey } : {}),
+            displayState,
+        };
+    });
 
     const sessionListGroupOrderV1: Record<string, string[]> = {};
     const sessionWorkspaceOrderV1: Record<string, string[]> = {};
