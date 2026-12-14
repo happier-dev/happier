@@ -17,6 +17,8 @@ import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/session
 import { readCapabilitySelectionApplyV1, readPendingCapabilityApplyV1, resolveSelectionRestartMarkersForStartupV1, writeCapabilitySelectionApplyV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchronizerInput } from './capabilitySelectionSynchronizer';
+import { projectCapabilitySelectionOwnerMetadata } from './capabilitySelectionApply';
+import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './identity/metadata/ownerRuntimeFacts';
 import type { SkillRuleV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionCapabilityApplyChange, sessionCapabilityApplyNotice } from '../../../../ui/sources/components/sessions/capabilities/sessionCapabilityApplyNotice';
@@ -50,6 +52,43 @@ function fixture(results: RestartSessionRunnerResultV1[] = [{ ok: true, status: 
       { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [id] } }, { sessionActive: true }); sync.syncFromMetadata(); },
   };
 }
+
+describe('capability selection on a Session-key-only runner', () => {
+  it('reads the selection through its daemon, sends each marker write there and asks for the restart', async () => {
+    // The daemon's owner layer. The runner's own snapshot never carries these keys.
+    let owner = createTestMetadata();
+    const runnerSnapshot = createTestMetadata();
+    const published: SessionOwnerRuntimeFacts[] = [];
+    const localWrites: string[] = [];
+    const requests: RestartSessionRunnerRequestV1[] = [];
+    const results: RestartSessionRunnerResultV1[] = [{ ok: false, status: 'busy', sessionId: 'session', reasonCode: 'turn_in_progress' },
+      { ok: true, status: 'restarted', sessionId: 'session' }];
+    let settled = false;
+    const sync = createCapabilitySelectionSynchronizer({
+      session: { sessionId: 'session', getMetadataSnapshot: () => runnerSnapshot, canWriteOwnerMetadata: () => false,
+        updateMetadataAsCurrentPublisher: async () => { localWrites.push('owner write'); throw new Error('metadata_privacy_upgrade_required'); } },
+      ownerMetadata: { initial: projectCapabilitySelectionOwnerMetadata(owner),
+        read: async () => projectCapabilitySelectionOwnerMetadata(owner),
+        publish: async facts => { published.push(facts); owner = applySessionOwnerRuntimeFacts(owner, facts); } },
+      agent: { vendorResume: 'supported', skillsLiveReload: 'unsupported' },
+      isStarted: () => true, isSettled: () => settled,
+      requestRestart: async request => { requests.push(request); return results.shift() ?? { ok: true, status: 'restarted', sessionId: 'session' }; },
+    });
+    try {
+      owner = writeSessionCapabilitySelectionToMetadataV1(owner,
+        { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: ['github'] } }, { sessionActive: true });
+      sync.syncFromMetadata();
+      settled = true;
+      await sync.flushAfterSettledTurn('one');
+      expect(requests).toEqual([expect.objectContaining({ sessionId: 'session', reason: 'capability_selection_change' })]);
+      expect(readCapabilitySelectionApplyV1(owner)).toEqual({ mcp: { reason: 'next_turn' } });
+      await sync.flushAfterSettledTurn('two');
+      expect(requests).toHaveLength(2);
+      expect(localWrites).toEqual([]);
+      expect(published.map(facts => Object.keys(facts))).toEqual([['capabilitySelectionApply']]);
+    } finally { await sync.dispose(); }
+  });
+});
 
 describe('capability selection settled-turn apply', () => {
   it('keeps an equivalent skill-rule selection applied across reordered and retimestamped observations', async () => {

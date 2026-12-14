@@ -13695,6 +13695,12 @@ export async function startDaemonSessionControlRuntime(
                   : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings(settings) }),
               } } };
             }
+            if (demand.kind === 'capability_selection') {
+              const { readAdmittedCapabilitySelection } = await import('../agentRuntime/readAdmittedCapabilitySelection');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({
+                sessionId, bootstrap, signal: context.signal, isCurrent,
+              }));
+            }
             if (demand.kind === 'session_project_prompt') {
               const { readAdmittedSessionProjectPrompt } = await import('../agentRuntime/readAdmittedSessionProjectPrompt');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({

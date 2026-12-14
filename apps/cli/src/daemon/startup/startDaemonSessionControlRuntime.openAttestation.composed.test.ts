@@ -16,6 +16,7 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createDeferred } from '@/testkit/async/deferred';
+import { readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 
 const boundary = vi.hoisted(() => ({ control: null as unknown }));
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
@@ -154,6 +155,8 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
       requesterCredentials: credentials,
       machineAccess: { custodianAccountId: 'custodian', role: 'use' },
       freshRequesterCustody: true,
+      homeServerIdentityId: 'srv_open_attestation',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_open_attestation' }),
       readAdditionalHttpResponse: async (url, request) => {
         if (request?.headers?.Authorization !== `Bearer ${token}`) return undefined;
         const path = new URL(url).pathname;
@@ -274,6 +277,37 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   expect(JSON.stringify(openShared(row.metadata))).not.toContain('startSeqInclusive');
   // The daemon labels the work state with the Session's own Agent, never the process's claim.
   expect(JSON.stringify(sealed)).not.toContain('not-the-runner-agent');
+
+  // Capability selection: the runner reads only that key set through its daemon, and the marker compare runs there.
+  const appliedMcp = readSessionCapabilitySelectionFromMetadataV1({}).mcp;
+  const desiredMcp = { v: 1 as const, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: ['github'] };
+  const withSelection = sealMetadata(writeSessionCapabilitySelectionToMetadataV1(createTestMetadata({ flavor: 'codex',
+    codexSessionId: 'native-open', terminal: { mode: 'plain' } }), { mcp: desiredMcp }, { sessionActive: true }));
+  row.metadata = withSelection.sharedMetadata.ciphertext;
+  row.ownerMetadata = withSelection.ownerMetadata;
+  const readSelection = () => fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'capability_selection' } });
+  const selection = await readSelection();
+  expect(selection).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: { kind: 'capability_selection', metadata: {
+    mcpSelectionV1: { forceExcludeServerIds: ['github'] }, mcpSelectionRestartRequiredV1: { v: 1 } } } } });
+  if (!selection.ok || selection.result.kind !== 'admitted_facts' || selection.result.facts.kind !== 'capability_selection') {
+    throw new Error('Expected the capability selection');
+  }
+  expect(Object.keys(selection.result.facts.metadata).sort()).toEqual(['mcpSelectionRestartRequiredV1', 'mcpSelectionV1']);
+  const statusFacts = (captured: typeof desiredMcp) => ({ ...publication, requestId: 'capability-status', ownerRuntimeFacts: {
+    capabilitySelectionApply: { op: 'status' as const, status: { reason: 'next_turn' }, mcp: { applied: appliedMcp, captured } } } });
+  // A refusal decided for an older desired selection writes no status for the newer one.
+  expect(await fixture.dispatch(statusFacts({ ...desiredMcp, forceExcludeServerIds: [] }))).toMatchObject({ ok: true });
+  expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })?.ownerMetadata.runtime)
+    .not.toHaveProperty('capabilitySelectionApplyV1');
+  expect(await fixture.dispatch(statusFacts(desiredMcp))).toMatchObject({ ok: true });
+  expect(await readSelection()).toMatchObject({ ok: true, result: { facts: { metadata: {
+    capabilitySelectionApplyV1: { mcp: { reason: 'next_turn' } } } } } });
+  expect(JSON.stringify(openShared(row.metadata as string))).not.toContain('capabilitySelectionApplyV1');
+  // A shared person is served their projection without the owner leaf, so the read is refused with its typed cause.
+  const { ownerMetadata: selectionOwnerLeaf, ...selectionSharedProjection } = row;
+  row = { ...selectionSharedProjection, share: { accessLevel: 'edit', canApprovePermissions: true } };
+  expect(await readSelection()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  row = { ...row, share: null, ownerMetadata: selectionOwnerLeaf };
   const committedVersion = row.metadataVersion;
   expect(await fixture.dispatch({
     ...publication, requestId: 'foreign-session-facts',

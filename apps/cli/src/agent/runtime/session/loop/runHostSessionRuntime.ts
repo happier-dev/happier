@@ -4211,6 +4211,23 @@ async function runHostedSessionRuntime(
     },
   });
   runtimeForSessionRollback = nativeRuntime;
+  // A Session-key-only runner reads its capability selection through its daemon and sends marker writes there.
+  // Without a launch read there is no applied baseline, so the synchronizer keeps today's behavior.
+  const readCapabilitySelectionFacts = !currentLifecycleSession.canWriteOwnerMetadata() && publishOwnerRuntimeFacts
+    && protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+    ? daemonTurnContributionsBridge?.readAdmittedFacts : undefined;
+  const readCapabilitySelectionOwnerMetadata = readCapabilitySelectionFacts
+    ? async (signal: AbortSignal) => {
+      const facts = await readCapabilitySelectionFacts({ kind: 'capability_selection' }, signal)
+        .catch((error: unknown) => {
+          signal.throwIfAborted();
+          logger.debug('[HostSessionRuntime] Capability selection read unavailable', { error: String(error) });
+          return null;
+        });
+      return facts?.kind === 'capability_selection' ? facts.metadata : null;
+    } : undefined;
+  const capabilitySelectionInitialOwnerMetadata = readCapabilitySelectionOwnerMetadata
+    ? await readCapabilitySelectionOwnerMetadata(startupRegistrationLifetime.signal) : null;
   const capabilitySelectionAgentFacts = await resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,
     registry: config.pluginRuntimeRegistryLease?.registry,
     ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}),
@@ -4529,6 +4546,9 @@ async function runHostedSessionRuntime(
       },
       capabilitySelection: {
         agent: capabilitySelectionAgentFacts,
+        ...(capabilitySelectionInitialOwnerMetadata && readCapabilitySelectionOwnerMetadata && publishOwnerRuntimeFacts
+          ? { ownerMetadata: { initial: capabilitySelectionInitialOwnerMetadata, read: readCapabilitySelectionOwnerMetadata,
+            publish: publishOwnerRuntimeFacts } } : {}),
         initialSkillRules: runnerSkills?.reach,
         initialMcpRules: runnerMcpReach,
         readMcpRules: () => {

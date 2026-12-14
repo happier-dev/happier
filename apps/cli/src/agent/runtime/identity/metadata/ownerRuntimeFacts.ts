@@ -20,6 +20,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { applySessionWorkStateSourcePublication } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
+import { applyCapabilitySelectionApply, CapabilitySelectionApplyFactSchema } from '@/agent/runtime/capabilitySelectionApply';
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import {
   SessionActivityHeadlineBundleV1Schema,
@@ -57,6 +58,8 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   rollbackRanges: z.optional(z.strictObject({
     ranges: z.array(asHostProtocolZod(SessionRollbackRangeV1Schema)).check(z.minLength(1)),
   })),
+  /** One capability-selection marker write; the daemon runs its compare against the current owner layer. */
+  capabilitySelectionApply: z.optional(CapabilitySelectionApplyFactSchema),
 });
 
 export type SessionOwnerRuntimeFacts = z.infer<typeof SessionOwnerRuntimeFactsSchema>;
@@ -78,6 +81,7 @@ export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: Session
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
   if (facts.activityHeadline) next = applySessionActivityHeadlines(next, facts.activityHeadline);
+  if (facts.capabilitySelectionApply) next = applyCapabilitySelectionApply(next, facts.capabilitySelectionApply);
   return next;
 }
 

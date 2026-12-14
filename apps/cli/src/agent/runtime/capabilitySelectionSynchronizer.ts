@@ -11,9 +11,10 @@ import { realpathReachRules } from '@/mcp/servers/createRealpathNormalizer';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { areSessionCapabilitySelectionsEquivalentV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readAppliedSessionCapabilitySelectionFromMetadataV1, readSessionCapabilitySelectionFromMetadataV1,
-  resolveSelectionRestartMarkersForStartupV1, patchCapabilitySelectionApplyV1,
-  clearCapabilitySelectionApplyV1, readPendingCapabilityRuleApplyV1,
-  type CapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+  readPendingCapabilityRuleApplyV1, type CapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { applyCapabilitySelectionApply, projectCapabilitySelectionOwnerMetadata, type CapabilitySelectionApplyFact,
+  type CapabilitySelectionOwnerMetadata } from './capabilitySelectionApply';
+import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './identity/metadata/ownerRuntimeFacts';
 
 type SkillRuleObservation = NonNullable<RunnerSkillsResult['reach']>;
 
@@ -31,6 +32,16 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
     sessionId: string;
     getMetadataSnapshot: () => Metadata | null;
     updateMetadataAsCurrentPublisher: (update: (metadata: Metadata) => Metadata) => Promise<void>;
+    canWriteOwnerMetadata?: () => boolean;
+  }>;
+  /**
+   * A Session-key-only runner can't open these owner keys. It reads them through its daemon,
+   * starting from the launch read, and sends its marker writes there as one fact.
+   */
+  ownerMetadata?: Readonly<{
+    initial: CapabilitySelectionOwnerMetadata;
+    read: (signal: AbortSignal) => Promise<CapabilitySelectionOwnerMetadata | null>;
+    publish: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
   }>;
   agent: CapabilityApplyTimingInputV1['agent'];
   isStarted: () => boolean;
@@ -47,7 +58,35 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
 }>;
 
 export function createCapabilitySelectionSynchronizer(input: CapabilitySelectionSynchronizerInput) {
-  const initialMetadata = input.session.getMetadataSnapshot();
+  let ownerMetadata = input.ownerMetadata?.initial;
+  const snapshot = (): Metadata | null => {
+    const metadata = input.session.getMetadataSnapshot();
+    return metadata && ownerMetadata ? { ...metadata, ...ownerMetadata } : metadata;
+  };
+  const write = async (fact: CapabilitySelectionApplyFact) => {
+    await writeSessionOwnerRuntimeFacts({
+      session: { canWriteOwnerMetadata: () => input.session.canWriteOwnerMetadata?.() ?? true },
+      facts: { capabilitySelectionApply: fact },
+      writeLocally: () => input.session.updateMetadataAsCurrentPublisher(metadata => applyCapabilitySelectionApply(metadata, fact)),
+      publishToDaemon: input.ownerMetadata?.publish,
+    });
+    // The daemon ran this same compare on the owner layer; keep the local view in step without a re-read.
+    const current = snapshot();
+    if (!ownerMetadata || !current) return;
+    ownerMetadata = projectCapabilitySelectionOwnerMetadata(applyCapabilitySelectionApply(current, fact));
+  };
+  // Reads run in order, so an older answer never replaces a newer one; apply() waits for the latest.
+  let ownerRead: Promise<void> | undefined;
+  const readOwnerMetadata = () => {
+    const source = input.ownerMetadata;
+    if (!source) return;
+    ownerRead = (ownerRead ?? Promise.resolve()).then(() => source.read(lifetime.signal)).then(next => {
+      if (next) ownerMetadata = next;
+    }, (error: unknown) => {
+      logger.debug('[CapabilitySelection] Owner selection read unavailable; keeping the last one', { error: String(error) });
+    });
+  };
+  const initialMetadata = snapshot();
   let applied = readAppliedSessionCapabilitySelectionFromMetadataV1(initialMetadata);
   let desired = readSessionCapabilitySelectionFromMetadataV1(initialMetadata);
   let blocked = false;
@@ -107,8 +146,8 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   let observedMcpCatalog = initialMcpRules?.catalog ?? null;
 
   const observe = () => {
-    const next = readSessionCapabilitySelectionFromMetadataV1(input.session.getMetadataSnapshot());
-    const nextAgentFacts = readSessionCapabilityAgentFactsV1(input.session.getMetadataSnapshot());
+    const next = readSessionCapabilitySelectionFromMetadataV1(snapshot());
+    const nextAgentFacts = readSessionCapabilityAgentFactsV1(snapshot());
     if (JSON.stringify(nextAgentFacts) !== JSON.stringify(observedAgentFacts)) blocked = false;
     observedAgentFacts = nextAgentFacts;
     if (!areSessionCapabilitySelectionsEquivalentV1(desired, next)) blocked = false;
@@ -138,29 +177,20 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   });
   const publishReason = async (captured: Required<SessionCapabilitySelectionV1>, kinds: Readonly<{ mcp: boolean; skills: boolean }>,
     status: NonNullable<CapabilitySelectionApplyV1['mcp']>) => {
-    await input.session.updateMetadataAsCurrentPublisher(metadata => {
-      // Active presence can expire while the process remains alive. Restore the
-      // known runtime baseline if an offline desired write carried no marker.
-      const withAppliedBaseline = resolveSelectionRestartMarkersForStartupV1({ current: metadata, applied: {
-        ...(kinds.mcp ? { mcp: applied.mcp } : {}), ...(kinds.skills ? { skills: applied.skills } : {}),
-      } });
-      const current = readSessionCapabilitySelectionFromMetadataV1(withAppliedBaseline);
-      const mcpRulePending = mcpRulesAvailable ? desiredMcpRules !== appliedMcpRules : readPendingCapabilityRuleApplyV1(metadata, 'mcp');
-      const skillRulePending = skillRulesAvailable ? desiredSkillRules !== appliedSkillRules : readPendingCapabilityRuleApplyV1(metadata, 'skills');
-      return patchCapabilitySelectionApplyV1(withAppliedBaseline, {
-        ...(kinds.mcp && areSessionCapabilitySelectionsEquivalentV1({ mcp: captured.mcp }, { mcp: current.mcp }) ? { mcp: {
-          ...status, ...(mcpRulePending ? { source: 'rules' as const } : {}),
-        } } : {}),
-        ...(kinds.skills && areSessionCapabilitySelectionsEquivalentV1({ skills: captured.skills }, { skills: current.skills }) ? { skills: {
-          ...status, ...(skillRulePending ? { source: 'rules' as const } : {}),
-        } } : {}),
-      });
+    const rulePending = (available: boolean, observed: string | null, appliedRules: string | null) =>
+      available ? { rulePending: observed !== appliedRules } : {};
+    await write({ op: 'status', status,
+      ...(kinds.mcp ? { mcp: { applied: applied.mcp, captured: captured.mcp,
+        ...rulePending(mcpRulesAvailable, desiredMcpRules, appliedMcpRules) } } : {}),
+      ...(kinds.skills ? { skills: { applied: applied.skills, captured: captured.skills,
+        ...rulePending(skillRulesAvailable, desiredSkillRules, appliedSkillRules) } } : {}),
     }).catch(() => {
       logger.debug('[CapabilitySelection] Apply status publication unavailable; selection remains pending');
     });
   };
 
   const apply = async () => {
+    if (ownerRead) await ownerRead;
     observe();
     if (lifetime.signal.aborted || !input.isStarted() || restartAccepted) return;
     const captured = desired;
@@ -170,7 +200,7 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     const capturedMcpCatalog = observedMcpCatalog;
     const capturedSkillRulesAvailable = skillRulesAvailable;
     const capturedMcpRulesAvailable = mcpRulesAvailable;
-    const agent = readSessionCapabilityAgentFactsV1(input.session.getMetadataSnapshot()) ?? input.agent;
+    const agent = readSessionCapabilityAgentFactsV1(snapshot()) ?? input.agent;
     const kinds = pending();
     const changes = {
       mcpSelection: !areSessionCapabilitySelectionsEquivalentV1({ mcp: applied.mcp }, { mcp: captured.mcp }),
@@ -182,8 +212,8 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     // settlement. It never acknowledges an unavailable observation.
     for (const kind of ['mcp', 'skills'] as const) {
       const available = kind === 'mcp' ? mcpRulesAvailable : skillRulesAvailable;
-      if (!kinds[kind] && available && readPendingCapabilityRuleApplyV1(input.session.getMetadataSnapshot(), kind)) {
-        await input.session.updateMetadataAsCurrentPublisher(metadata => clearCapabilitySelectionApplyV1(metadata, kind));
+      if (!kinds[kind] && available && readPendingCapabilityRuleApplyV1(snapshot(), kind)) {
+        await write({ op: 'clear', kind });
       }
     }
     if (blocked) return;
@@ -194,27 +224,25 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
     // fact before waiting for settlement or native acknowledgment, through the
     // same status owner used for an apply refusal.
     if (kinds.skills && skillRulesAvailable && desiredSkillRules !== appliedSkillRules
-      && !readPendingCapabilityRuleApplyV1(input.session.getMetadataSnapshot(), 'skills')) {
+      && !readPendingCapabilityRuleApplyV1(snapshot(), 'skills')) {
       await publishReason(captured, { mcp: false, skills: true }, { reason: 'next_turn' });
     }
     if (kinds.mcp && mcpRulesAvailable && desiredMcpRules !== appliedMcpRules
-      && !readPendingCapabilityRuleApplyV1(input.session.getMetadataSnapshot(), 'mcp')) {
+      && !readPendingCapabilityRuleApplyV1(snapshot(), 'mcp')) {
       await publishReason(captured, { mcp: true, skills: false }, { reason: 'next_turn' });
     }
     if (!input.isSettled() || waitForNextSettlement) return;
     const nativeChanged = !areSessionCapabilitySelectionsEquivalentV1(
       { skills: { ...applied.skills, forceIncludeSkillIds: [], forceExcludeSkillIds: [] } },
       { skills: { ...captured.skills, forceIncludeSkillIds: [], forceExcludeSkillIds: [] } });
-    const launchRestart = readCapabilityLaunchRestartFromMetadataV1(input.session.getMetadataSnapshot());
+    const launchRestart = readCapabilityLaunchRestartFromMetadataV1(snapshot());
     if (kinds.skills && !nativeChanged && agent.skillsLiveReload === 'supported' && input.skillsRunner) {
       const runner = input.skillsRunner;
       const capturedInput = runner.readInput();
       const { reapplySessionSkills } = await import('@/prompts/skills/runtime/reapplySessionSkills');
       const result = await reapplySessionSkills({ ...runner, readInput: () => capturedInput }, input.skillsTransports);
       if (result.applied === 'live') {
-        await input.session.updateMetadataAsCurrentPublisher(metadata => resolveSelectionRestartMarkersForStartupV1({
-          current: metadata, applied: { skills: captured.skills },
-        }));
+        await write({ op: 'skills_applied', skills: captured.skills });
         applied = { ...applied, skills: captured.skills };
         appliedSkillRules = capturedSkillRules;
         appliedSkillCatalog = capturedSkillCatalog;
@@ -294,6 +322,7 @@ export function createCapabilitySelectionSynchronizer(input: CapabilitySelection
   };
   const syncFromMetadata = () => {
     if (lifetime.signal.aborted) return;
+    readOwnerMetadata();
     observe();
     if (!input.isStarted() || metadataApplyScheduled) return;
     metadataApplyScheduled = true;
