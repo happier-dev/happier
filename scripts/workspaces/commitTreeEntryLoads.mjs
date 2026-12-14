@@ -1250,7 +1250,7 @@ const standaloneProductProjections = [
     inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
       'packages/protocol/src/plugins/contributionKey.ts', 'scripts/workspaces/collectBundledArtifactViewers.mjs'],
     capture: ['apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'] },
-  { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput],
+  { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput], requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions/settings', 'apps/ui/sources/text/translations'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/deployment-protocol', '@happier-dev/plugins-telemetry'],
     capture: ['apps/ui/package.json'] },
@@ -1302,7 +1302,9 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const files = await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings, waitForDependencies: false, paths: archivePaths }, async ({ dir }) => {
     const generated = [];
-    if (selected.routes || selected.dto || selected.translations) await prepareGeneratedOutputInputs(dir, env);
+    if (selected.routes || selected.dto || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
+      await prepareGeneratedOutputInputs(dir, env);
+    }
     if (selected.translations) {
       const result = await probeRuntimeImport({
         entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),

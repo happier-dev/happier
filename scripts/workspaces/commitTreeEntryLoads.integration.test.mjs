@@ -1188,3 +1188,33 @@ test('verified graph inputs skip repeat probes across unrelated commits and inva
   await run(unrelatedTree, changed);
   assert.equal(probes, 3);
 });
+
+test('the Settings English projection prepares embedded feature policy on a Settings-only commit', async t => {
+  const producer = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts';
+  const input = 'apps/ui/sources/text/translations/en.ts';
+  const output = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
+  const policy = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.js';
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/ui/package.json': '{"name":"@fixture/ui","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      export function writeEmbeddedFeaturePolicies({ repoRoot }) {
+        writeFileSync(join(repoRoot, ${JSON.stringify(policy)}), 'prepared');
+      }
+    `,
+    'packages/protocol/src/features/fixture.ts': 'export {};',
+    [producer]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(output)}, readFileSync(${JSON.stringify(policy)}));
+    `,
+    [input]: 'export {};',
+    [output]: 'old',
+  });
+  const { renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const result = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [input], env: process.env });
+  assert.deepEqual(result.files, [[output, 'prepared']]);
+});
