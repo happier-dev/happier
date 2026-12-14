@@ -793,8 +793,8 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
   const candidate = git.git(['commit-tree', ...(sign ? ['-S'] : []), original.tree, '-p', original.base],
     { input: message, encoding: 'utf8' }).trim();
-  const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling) => gate.finalizeFrozenCommit({
-    repo, ref, label: 'checkCommitTypeCoherence', candidate, sign, verifyTooling,
+  const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling, publication) => gate.finalizeFrozenCommit({
+    repo, ref, label: 'checkCommitTypeCoherence', candidate, sign, verifyTooling, publication,
   }));
   if (result.commit && git.gitText(['rev-parse', '--is-bare-repository']).trim() === 'false'
     && git.gitText(['rev-parse', '--symbolic-full-name', ref]).trim() === git.gitText(['rev-parse', '--symbolic-full-name', 'HEAD']).trim()) {

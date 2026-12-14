@@ -61,6 +61,8 @@ export async function withCommittedCommitGate({
       await publication.renderer?.close();
     } catch (error) {
       console.error(`WARNING HSTACK_PUBLICATION_WORKER_RELEASE: ${error.message}`);
+    } finally {
+      publication.releasePreparation?.();
     }
   }
 }

@@ -32,7 +32,7 @@ function preparationHolders(dir) {
   });
 }
 
-export async function withCommitPreparation({ repo, onWait }, run) {
+export async function acquireCommitPreparation({ repo, onWait }) {
   const dir = commitGateLockPath(repo) + '.prepare';
   mkdirSync(dir, { recursive: true });
   const marker = join(dir, 'active-' + process.pid + '-' + randomUUID());
@@ -62,10 +62,15 @@ export async function withCommitPreparation({ repo, onWait }, run) {
       observer.close();
     }
   }, { lockPath: join(dir, 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
+  return () => rmSync(marker, { force: true });
+}
+
+export async function withCommitPreparation(options, run) {
+  const release = await acquireCommitPreparation(options);
   try {
     return await run();
   } finally {
-    rmSync(marker, { force: true });
+    release();
   }
 }
 

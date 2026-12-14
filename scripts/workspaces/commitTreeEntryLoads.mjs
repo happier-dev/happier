@@ -18,6 +18,8 @@ import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/p
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { pluginSdkPreparedScriptEnv } from './pluginSdkPreparedScriptEnv.mjs';
+import { BUNDLED_VOICE_RUNTIME_PLATFORMS, resolveBundledVoiceRuntimeProjectionOutPath,
+  resolveGeneratorHostProjectionOutPaths } from '../../apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const tooling = new URL('../../', import.meta.url);
@@ -699,11 +701,11 @@ class BundledManifestPublicationValidationError extends Error {
   }
 }
 
-export async function planBundledManifestPublication({ repo, tree, paths, includeOutputChanges = false }) {
+export async function planBundledManifestPublication({ repo, tree, paths, includeOutputChanges = false, selection }) {
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
-  const candidate = await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges });
+  const candidate = selection ?? await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges });
   if (!candidate) return;
   const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
   const manifestPath = id => `apps/cli/assets/bundled-plugin-manifests/${id}.json`;
@@ -874,12 +876,41 @@ const isRuntimeGeneratedOutput = path => path === AUTO_APPROVAL_OUTPUT || path =
   || path === SDK_TOOLCHAIN_OUTPUT || ACTION_ROUTING_OUTPUTS.includes(path);
 
 export function isRollingGeneratedOutput(path) {
-  if (isRuntimeGeneratedOutput(path)) return false;
-  return isWebsiteActionCatalogOutput(path) || isActionDtoOutput(path) || WORKFLOW_STARTERS_OUTPUTS.includes(path)
-    || path === SDK_API_CENSUS
-    || BUNDLED_MANIFEST_ASSET.test(path);
+  return isWebsiteActionCatalogOutput(path) || WORKFLOW_STARTERS_OUTPUTS.includes(path) || path === SDK_API_CENSUS;
 }
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
+
+const projectionRoot = fileURLToPath(tooling);
+const bundledHostProjectionPaths = resolveGeneratorHostProjectionOutPaths(projectionRoot);
+const bundledProductEntries = new Set([
+  ...Object.values(bundledHostProjectionPaths),
+  ...BUNDLED_VOICE_RUNTIME_PLATFORMS.map(platform => resolveBundledVoiceRuntimeProjectionOutPath(projectionRoot, platform)),
+].map(path => relative(projectionRoot, path).split(/[\\/]/u).join('/')).concat([
+  'apps/cli/src/plugins/projection/registry/sources/generatedBundledActionCliHelp.ts',
+  'apps/cli/src/plugins/projection/registry/sources/generatedBundledCliHelpFacts.ts',
+  'apps/cli/src/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths.ts',
+  'packages/agents/src/generated/agentIds.ts',
+  'packages/agents/src/generated/bundledAgentDefinitions.ts',
+  'packages/agents/src/generated/runtimeDescriptorReaders.ts',
+  'packages/protocol/src/agents/codex/nativeHomePolicy.ts',
+  'packages/protocol/src/agents/generated/sessionPresentationCompatV1.ts',
+  'packages/protocol/src/agents/generated/externalSession/sources.ts',
+  'packages/protocol/src/connect/generatedBuiltInLegacyConnectedAccountCompatibility.ts',
+  'packages/protocol/src/generated/agents/bundledAgentIdentitiesV1.ts',
+  'packages/protocol/src/generated/providers/agentProviderIdsV1.ts',
+]));
+const BUNDLED_REMOVED_PRODUCT = /^(?:apps\/cli\/src\/prompts\/assets\/generated\/pluginDescriptors|packages\/agents\/src\/(?:agentSettings\/generated\/bundledAgentSettings|generated\/sessionControlAdapters)|packages\/protocol\/src\/agents\/generated\/runtime\/(?:descriptorContributionsV1|descriptors\/[^/]+))\.ts$/u;
+const isBundledProductEntry = path => bundledProductEntries.has(path) || BUNDLED_REMOVED_PRODUCT.test(path);
+const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS || path.startsWith(PLUGIN_TRANSLATION_DIR + '/');
+const isPluginProductOutput = path => BUNDLED_MANIFEST_ASSET.test(path)
+  || isBundledProductEntry(path) || isPluginTranslationOutput(path);
+const isHostModuleProjection = path => /^packages\/protocol\/src\/plugins\/ui\/hostProvidedProtocol(?:ModuleLoaders|Modules|Subpaths)\.generated\.ts$/u.test(path);
+
+export function isProductGeneratedOutput(path) {
+  return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
+    || isPluginProductOutput(path) || standaloneProductProjections.some(({ outputs }) => outputs.includes(path))
+    || (!TEST_OR_DOC.test(path) && /(?:\.generated\.(?:(?:d\.)?[cm]?[jt]sx?|json)$|\/generated(?:\/|\.ts$))/u.test(path)));
+}
 
 function generatedOutputProducer(path) {
   if (path === SDK_API_CENSUS) return 'sdk-api';
@@ -935,7 +966,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
   const sdkApi = families.has('sdk-api');
   const workspaces = treeWorkspacePackages(git, tree);
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
-  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol', ...workspaces,
     ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
     ...(dto ? ['@happier-dev/plugin-sdk'] : []),
     ...(cli ? [...workspaces].filter(([, { root }]) => root === 'apps/cli'
@@ -1069,7 +1100,7 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
     && hasWorkspace('apps/website/package.json');
   const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`);
   const toolchain = sdkToolchainPathsTouched(paths) && hasWorkspace(SDK_TOOLCHAIN_ENTRY);
-  const dto = actionDtoPathsTouched(paths) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
+  const dto = (actionDtoPathsTouched(paths) || paths.some(isActionDtoOutput)) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
   const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
     'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
@@ -1140,32 +1171,78 @@ function pluginTranslationSourcesTouched(repo, base, tree, paths) {
   return depends(tree) || depends(base);
 }
 
+const serverSchemaEntry = 'apps/server/scripts/schemaSync.ts';
+const serverSchemas = [
+  'apps/server/prisma/sqlite/schema.prisma', 'apps/server/prisma/mysql/schema.prisma',
+  'apps/server/sources/storage/enums.generated.ts',
+];
+const sdkActionsEntry = 'packages/sdk/scripts/generateActions.ts';
+const sdkActionsOutput = 'packages/sdk/src/actions/generated.ts';
+const artifactViewersEntry = 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs';
+const artifactViewersOutputs = [
+  'apps/ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.d.ts',
+  'apps/ui/sources/components/artifacts/artifactReadOnlyViewerIds.generated.ts',
+];
+const settingsEnglishEntry = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts';
+const settingsEnglishOutput = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
+const publicProfileFontsEntry = 'apps/server/scripts/generatePublicProfileFontCoverage.mjs';
+const publicProfileFontsOutput = 'apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts';
+
+const standaloneProductProjections = [
+  { entry: serverSchemaEntry, args: ['--quiet'], outputs: serverSchemas,
+    inputs: ['apps/server/prisma/schema.prisma', 'apps/server/sources/app/kv/userKvKeyStorage.ts'] },
+  { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput],
+    inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces'] },
+  { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,
+    inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
+      'packages/protocol/src/plugins/contributionKey.ts', 'scripts/workspaces/collectBundledArtifactViewers.mjs'],
+    capture: ['apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'] },
+  { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput],
+    inputs: ['packages/protocol/src/actions/settings', 'apps/ui/sources/text/translations'],
+    workspaceInputs: ['@happier-dev/brand', '@happier-dev/deployment-protocol', '@happier-dev/plugins-telemetry'],
+    capture: ['apps/ui/package.json'] },
+  { entry: publicProfileFontsEntry, args: [], outputs: [publicProfileFontsOutput],
+    inputs: ['apps/server/assets/public-profile', 'apps/ui/sources/assets/fonts/Inter-Regular.ttf',
+      'apps/ui/sources/assets/fonts/Inter-Medium.ttf', 'apps/ui/sources/assets/fonts/Inter-SemiBold.ttf'] },
+];
+
+function selectStandaloneProductProjections(git, tree, paths) {
+  return standaloneProductProjections.filter(({ entry, inputs, outputs }) =>
+    paths.some(path => [entry, ...inputs, ...outputs].some(input => path === input || path.startsWith(input + '/')))
+      && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0);
+}
+
 function runtimeGeneratedSelection(repo, git, base, tree, paths) {
   const contains = path => [tree, base].some(revision =>
     git(['ls-tree', '--name-only', revision, '--', path]).length > 0);
   const archivesDiffer = paths.some(path => /(?:^|\/)\.gitattributes$/u.test(path));
   const actionCatalogChanged = archivesDiffer || actionDtoPathsTouched(paths);
   return {
-    translations: (archivesDiffer || pluginTranslationSourcesTouched(repo, base, tree, paths))
+    translations: (archivesDiffer || paths.some(isPluginTranslationOutput) || pluginTranslationSourcesTouched(repo, base, tree, paths))
       && contains(PLUGIN_TRANSLATION_KEYS) && contains(BUNDLED_MANIFEST_GRAPH.entry),
     routes: (actionCatalogChanged || paths.includes(ACTION_ROUTING_ENTRY)) && contains(ACTION_ROUTING_ENTRY),
     toolchain: (archivesDiffer || sdkToolchainPathsTouched(paths)) && contains(SDK_TOOLCHAIN_ENTRY),
-    dto: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY),
+    dto: actionCatalogChanged && contains(CATALOG_METADATA_ENTRY) && !contains(ACTION_TYPE_MAP_ENTRY),
     api: (archivesDiffer || sdkApiPathsTouched(paths)) && contains(SDK_BROWSER_OUTPUT) && contains(SDK_API_SURFACE_ENTRY),
   };
 }
 
 export function runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs }) {
   const selected = runtimeGeneratedSelection(repo, gitAt(repo), base, tree, paths);
-  return Object.values(selected).some(Boolean) || recordedGeneratedInputsChanged(inputs, paths);
+  return Object.values(selected).some(Boolean) || recordedGeneratedInputsChanged(inputs, paths)
+    || selectStandaloneProductProjections(gitAt(repo), tree, paths).length > 0;
 }
 
-export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env }) {
+export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
-  if (!Object.values(selected).some(Boolean)) return { files: [], inputs: [] };
+  if (!translations) selected.translations = false;
+  const standalone = selectStandaloneProductProjections(git, tree, paths);
+  if (!Object.values(selected).some(Boolean) && !standalone.length) return { files: [], inputs: [], verified: () => false };
 
-  const inputs = generatedOutputInputs(git, tree, selected);
+  const workspaces = standalone.flatMap(({ workspaceInputs = [] }) => workspaceInputs);
+  const inputs = [...new Set([...generatedOutputInputs(git, tree, { ...selected, workspaces }),
+    ...standalone.flatMap(({ entry, inputs, outputs, capture = [] }) => [entry, ...inputs, ...outputs, ...capture])])];
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
   const archivePaths = inputs.filter(path => tracked.some(file => file === path || file.startsWith(path + '/')));
   const timings = {};
@@ -1219,12 +1296,25 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
         + (result.loadError?.message ?? result.signal ?? result.exitCode));
       generated.push([SDK_TOOLCHAIN_OUTPUT, readFileSync(join(dir, SDK_TOOLCHAIN_OUTPUT), 'utf8')]);
     }
+    for (const { entry, args, outputs } of standalone) {
+      const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
+        nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+        args, cwd: dir, env: treeEnvironment(dir, env),
+      });
+      if (result.status !== 'passed') throw new Error(`${outputs.join(', ')}: `
+        + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      for (const path of outputs) generated.push([path, readFileSync(join(dir, path), 'utf8')]);
+    }
     for (const [path, content] of generated) {
       if (typeof content !== 'string' || !content) throw new Error('Empty runtime projection: ' + path);
     }
     return generated;
   });
-  return { files, inputs, actionRoutingMs: timings.actionRoutingMs };
+  const verified = path => (selected.translations && isPluginTranslationOutput(path))
+    || (selected.routes && ACTION_ROUTING_OUTPUTS.includes(path)) || (selected.dto && path === AUTO_APPROVAL_OUTPUT)
+    || (selected.api && path === SDK_BROWSER_OUTPUT) || (selected.toolchain && path === SDK_TOOLCHAIN_OUTPUT)
+    || standalone.some(({ outputs }) => outputs.includes(path));
+  return { files, inputs, verified, actionRoutingMs: timings.actionRoutingMs };
 }
 
 export function recordedGeneratedInputsChanged(inputs, paths) {
@@ -1234,15 +1324,76 @@ export function recordedGeneratedInputsChanged(inputs, paths) {
 
 export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs }) {
   if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(isRollingGeneratedOutput)) return true;
-  const { protocolExports, toolchain, ...generated } = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
-  return Object.values(generated).some(Boolean)
-    || Boolean(await planBundledManifestPublication({ repo, tree, paths, includeOutputChanges: true }));
+  const { website, workflowStarters, api } = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
+  return website || workflowStarters || api;
+}
+
+export async function renderBundledProductOutputs({ repo, tree, paths, env }) {
+  const git = gitAt(repo);
+  const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
+  if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
+  const entryPacket = paths.some(isBundledProductEntry);
+  const plan = await planBundledManifestCheck({ repo, tree, paths, includeOutputChanges: true });
+  if (!plan && !entryPacket) return;
+  const uiEntry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
+  if (!has(uiEntry) && !entryPacket) {
+    if (!has('apps/cli/assets/bundled-plugin-manifests') && !paths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) return;
+    const packet = await renderBundledManifestPublication({ repo, tree, paths, env, includeOutputChanges: true });
+    if (packet) return { ...packet, verified: path => packet.files?.some(([file]) => path === file) };
+    return;
+  }
+
+  const membershipChanged = paths.some(path => path === 'apps/cli/package.json' || /^packages\/plugins\/[^/]+\/package\.json$/u.test(path));
+  const publication = plan && !membershipChanged
+    ? await planBundledManifestPublication({ repo, tree, paths, includeOutputChanges: true, selection: plan }) : undefined;
+  const scoped = publication && publication.outputs.length === plan.selected.size;
+  const workspaceArgs = scoped
+    ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
+
+  const inputs = [...new Set([...generatedOutputInputs(git, tree, { translations: true }), ...(plan?.capturePaths ?? []),
+    'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',
+    PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR, 'apps/ui/package.json', uiEntry])];
+  const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...inputs]).toString().split('\0').filter(Boolean);
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
+    timings: {}, waitForDependencies: false, paths: inputs.filter(path =>
+      tracked.some(file => file === path || file.startsWith(path + '/'))) }, async ({ dir }) => {
+    await prepareGeneratedOutputInputs(dir, env);
+    const before = sourceSnapshot(dir);
+    const result = await probeRuntimeImport({ entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
+      nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
+      args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
+      env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' },
+    });
+    if (result.status !== 'passed') throw new Error(`Bundled plugin projections failed (${result.signal ?? result.exitCode}): `
+      + (result.loadError?.message ?? 'No producer diagnostic'));
+    const after = sourceSnapshot(dir);
+    const productPaths = new Set([...before.keys(), ...after.keys()].filter(isPluginProductOutput));
+    const files = [...productPaths].flatMap(path => {
+      if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
+      return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
+    });
+    return { files, inputs, translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
+      verified: path => productPaths.has(path) };
+  });
+}
+
+export async function renderRegisteredProductOutputs(options) {
+  const { repo, tree, paths, env } = options;
+  const git = gitAt(repo);
+  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
+  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
+    ...options, productFamilies: { dto, protocolExports },
+  }) : [];
+  const verified = path => (dto && isActionDtoOutput(path)) || (protocolExports && isHostModuleProjection(path));
+  return { entries: entries ?? [], verified, inputs: dto || protocolExports
+    ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [] };
 }
 
 export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {
-  const { protocolExports, toolchain, website, dto, ...rest } = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths);
-  const pending = { dto, ...rest, website };
-  const families = Object.keys(pending).filter(family => pending[family]
+  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths);
+  const { api, website, workflowStarters } = pending;
+  const informational = { api, website, workflowStarters };
+  const families = Object.keys(informational).filter(family => informational[family]
     && (catalogOnly === undefined || (family === 'website') === catalogOnly));
   if (!families.length) return null;
   try {
@@ -1278,7 +1429,7 @@ async function renderSelectedGeneratedOutputs(options) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, render = false, rollingBroad = false, rollingFamilies }) {
+  protocolParity, protocolOnly = false, render = false, rollingBroad = false, rollingFamilies, productFamilies }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
     recordInputs?.([path]);
@@ -1286,8 +1437,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
   });
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports }
-    : rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]]))
-      : render || rollingBroad ? publicationGeneratedChecks(selected) : selected;
+    : productFamilies ?? (rollingFamilies ? Object.fromEntries(rollingFamilies.map(family => [family, selected[family]]))
+      : render || rollingBroad ? publicationGeneratedChecks(selected) : selected);
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
   const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
@@ -1428,9 +1579,9 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
   return { context, run };
 }
 
-function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters, translations }) {
+function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters, translations, workspaces = [] }) {
   const packages = treeWorkspacePackages(git, tree);
-  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol', ...workspaces,
     ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
     ...(translations ? [...packages].filter(([, { root }]) => root === 'apps/cli'
       || BUNDLED_MANIFEST_GRAPH.commitInputs.workspaceRoots.test(root)).map(([name]) => name) : []),
@@ -1439,10 +1590,10 @@ function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protoc
   const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   return [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
-    ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
+    ...(api || dto || protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc'] : []),
+    ...(api ? ['scripts/api-governance'] : []),
     ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
-    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
-    ...(protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
+    ...(protocolExports ? ['apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
     ...(translations ? [PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR,
       'apps/stack/scripts', 'scripts', 'pnpm-lock.yaml', '.npmrc', 'patches'] : []),
     ...(workflowStarters ? WORKFLOW_STARTERS_INPUTS : [])])];

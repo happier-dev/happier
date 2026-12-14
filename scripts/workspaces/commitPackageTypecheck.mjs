@@ -51,7 +51,7 @@ import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
-  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, renderBundledManifestPublication, isRollingGeneratedOutput } from './commitTreeEntryLoads.mjs';
+  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -3638,28 +3638,17 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         };
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
         if (sdk?.length) tree = treeWithGeneratedOutputs(git, tree, sdk);
-        let manifest;
-        try {
-          manifest = await renderBundledManifestPublication({ repo, tree, paths, env, includeOutputChanges: true, recordInputs });
-          if (manifest?.findings?.length) failures.push(...manifest.findings);
-        } catch (error) {
-          onFailure(error);
-        }
-        const manifestOutputs = (manifest?.files ?? []).map(([path, content]) => [path, content === null ? null : { mode: '100644', content }]);
-        if (manifestOutputs.length) tree = treeWithGeneratedOutputs(git, tree, manifestOutputs);
-        const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree,
-          paths: manifestOutputs.length ? [...paths, ...manifestOutputs.map(([path]) => path)] : paths,
-        });
+        const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths });
         const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
         let landed;
         if (renderedTree !== sourceTree) {
           const candidate = generatedFollowupCommit(git, revision, renderedTree);
           let gate;
-          const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling) => {
+          const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
             gate = loaded;
             if (!loaded.supportsRollingGeneratedOutputs) return;
             return loaded.finalizeFrozenCommit({
-              repo, candidate, ref, verifyTooling, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
+              repo, candidate, ref, verifyTooling, publication, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
               label: 'rolling-generated',
             });
           });
@@ -3690,7 +3679,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
         renameSync(`${checkpoint}.tmp`, checkpoint);
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
-        if (sdk || manifest || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        if (sdk || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
           appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
         }
