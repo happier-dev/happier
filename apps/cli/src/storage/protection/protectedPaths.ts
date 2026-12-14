@@ -177,7 +177,7 @@ export function storagePhysicalPathComparisonKey(path: string, platform: NodeJS.
   if (path.startsWith('bytes:')) return storageAbsolutePath(path);
   let value = path;
   if (platform === 'win32') value = value.replace(/^\\\\\?\\UNC\\/iu, '\\\\').replace(/^\\\\\?\\/u, '');
-  if (platform === 'win32' || platform === 'darwin') value = value.normalize('NFC').toLowerCase();
+  if (platform === 'win32' || platform === 'darwin') value = value.normalize('NFC').toLowerCase().normalize('NFC');
   return resolveCanonicalAbsolutePath(value, { platform })?.path ?? value;
 }
 

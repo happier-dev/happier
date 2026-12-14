@@ -82,6 +82,21 @@ describe('storage physical path protection', () => {
     expect(classifyPhysicalPath(decomposed, facts).tier).toBe('keep');
     expect(classifyPhysicalPath(`${decomposed}${separator}child`, facts).tier).toBe('keep');
   });
+  it.each(['darwin', 'win32'] as const)('protects an in-use path whose lowercase spelling composes on %s', platform => {
+    const root = platform === 'win32' ? 'D:\\work\\' : '/work/';
+    const path = `${root}J\u030Corf`;
+    const facts: StorageProtectionFacts = { platform, homeDir: `${root}home`, inUsePaths: [path] };
+    expect(classifyPhysicalPath(path, facts).tier).toBe('keep');
+  });
+  it.each(['darwin', 'win32'] as const)('honors the managed data-child exception for a composing name on %s', platform => {
+    const root = platform === 'win32' ? 'D:\\work\\' : '/work/';
+    const separator = platform === 'win32' ? '\\' : '/';
+    const dataHome = `${root}data`;
+    const path = `${dataHome}${separator}J\u030Corf`;
+    const facts: StorageProtectionFacts = { platform, homeDir: `${root}home`, dataHomes: [dataHome] };
+    expect(classifyPhysicalPath(path, facts).tier).toBe('forbidden');
+    expect(classifyPhysicalPath(path, { ...facts, managedItemPath: path }).tier).toBeNull();
+  });
   it.skipIf(process.platform === 'win32')('joins byte-spelled holder facts without losing Session order or names', () => {
     const path = '/projects/held';
     const byteAlias = `bytes:${Buffer.from(path).toString('base64')}`;
