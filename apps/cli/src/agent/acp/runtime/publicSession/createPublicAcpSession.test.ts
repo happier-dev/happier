@@ -97,6 +97,7 @@ import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtens
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import {
   createExternalContributionFixtures,
   createLease,
@@ -1195,7 +1196,7 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-conversation' || scenario.startsWith('bundled-retained-')) {
+            } else if (scenario === 'retained-conversation' || scenario === 'launch-argv' || scenario.startsWith('bundled-retained-')) {
               const nativeTurn = retainedPromptCount;
               retainedPromptCount += 1;
               const text = JSON.stringify({ turn: retainedPromptCount, previousInput: retainedPreviousInput,
@@ -2735,9 +2736,9 @@ describe('createPublicAcpSession', () => {
     },
   );
 
-  it.each(['mapped', 'unmapped'] as const)('enforces raw ACP input policy before native prompts despite an explicit wider mode (%s)', async (mapping) => {
+  it.each(['mapped', 'unmapped', 'default'] as const)('enforces raw ACP input policy before native prompts despite an explicit wider mode (%s)', async (mapping) => {
     await withTempDir('happier-public-acp-input-policy-', async dir => {
-      const fixture = createFixture(dir, 'configuration-update-input-policy');
+      const fixture = createFixture(dir, mapping === 'default' ? 'retained-conversation' : 'configuration-update-input-policy');
       const authored = applyAcpBackendUpsertV1({ settings: undefined, nowMs: 1, backend: {
         id: 'raw-policy', name: 'raw-policy', title: 'Raw policy',
         launch: { kind: 'command', command: 'fixture-agent', args: [] },
@@ -2757,14 +2758,60 @@ describe('createPublicAcpSession', () => {
         status: 'ready', revision: 1, record: opened.record,
       });
       if (!backend) throw new Error('Configured ACP definition must resolve');
+      const runtimeOptions = { ...fixture.options, definition: configuredAcpRuntimeConfiguration(backend) };
+      if (mapping === 'default') {
+        const pluginId = 'acme.plugin';
+        const agentId = 'raw-policy';
+        const runId = 'raw-policy-retained';
+        const runtime = await createHostDeclarativeAcpAgentRuntimeFactory(runtimeOptions, { executionRunContextV1: true })({
+          plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agentId }, signal: fixture.dependencies.signal,
+        });
+        const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1,
+          retainedConversation: true, supportsResume: false, generationSignal: fixture.dependencies.signal,
+          lease: { pluginId, pluginVersion: '0.0.0', agentId: `${pluginId}/${agentId}`, localAgentId: agentId,
+            occurrenceId: runId, isCurrent: () => true },
+          options: { cwd: dir, runId, scope: 'detached', backendId: `${pluginId}/${agentId}`, permissionMode: 'default',
+            start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+          createExecutionRunContext: ({ services, signal }) => createAcpExecutionRunRuntimeContextFixture({
+            pluginId, agentId, executionRunId: runId, directory: dir, signal, services,
+            protocols: { acp: {
+              async open() { throw new Error('Detached ACP conversation cannot open a Happier Session'); },
+              openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options,
+                { ...fixture.dependencies, signal }),
+            } },
+          }),
+        });
+        const replies: string[] = [];
+        const unsubscribe = host.subscribeMessages(message => {
+          if (message.type === 'model-output' && message.textDelta) replies.push(message.textDelta);
+        });
+        try {
+          await host.provisionRuntime({ initialPrompt: 'first input' });
+          await host.waitForTurnCompletion?.();
+          expect(JSON.parse(replies.splice(0).join(''))).toMatchObject({ turn: 1, previousInput: null });
+          await host.deliverInput(runId, { text: 'second input' }, { localId: 'follow-up' });
+          await host.waitForTurnCompletion?.();
+          expect(JSON.parse(replies.join(''))).toMatchObject({ turn: 2, previousInput: 'first input' });
+        } finally { unsubscribe?.(); await host.dispose(); }
+        return;
+      }
       const conversation = await createPublicAcpExecutionRunConversation({ kind: 'create', runId: 'raw-policy', cwd: dir,
         profile: { pluginId: 'acme.plugin', localId: 'default' }, input: { text: 'host owns this input' },
         configuration: { mode: { value: 'bypass', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
           permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {} },
-      }, { ...fixture.options, definition: configuredAcpRuntimeConfiguration(backend) }, fixture.dependencies);
+      }, runtimeOptions, fixture.dependencies);
       const events: AgentExecutionRunConversationEventV1[] = [];
       conversation.watch(event => events.push(event));
       try {
+        const defaultTurn = 'default-under-bypass';
+        await expect(conversation.send({
+          inputIds: [defaultTurn], input: { text: 'must not prompt in bypass mode' },
+          delivery: { kind: 'newTurn', turnId: defaultTurn },
+        }, { permissionIntent: 'default' })).resolves.toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+        });
+        expect(events.some(event => 'turnId' in event && event.turnId === defaultTurn)).toBe(false);
+
         for (const [index, permissionIntent] of (['plan', 'read-only'] as const).entries()) {
           const turnId = `policy-${index}`;
           const result = await conversation.send({ inputIds: [turnId], input: { text: 'report configuration' },
@@ -2782,6 +2829,51 @@ describe('createPublicAcpSession', () => {
           }
         }
       } finally { await conversation.dispose(); }
+    });
+  });
+
+  it.each(['launch-applied', 'only-requested'] as const)('requires native launch evidence to reuse an unmapped retained ACP permission intent (%s)', async (enforcement) => {
+    await withTempDir('happier-public-acp-retained-policy-', async dir => {
+      await mkdir(path.join(dir, 'generated'), { recursive: true });
+      const fixture = createFixture(dir, 'launch-argv');
+      const conversation = await createPublicAcpExecutionRunConversation({
+        kind: 'create', runId: 'launch-policy', cwd: dir,
+        profile: { pluginId: 'acme.plugin', localId: 'default' }, input: { text: 'host owns this input' },
+        configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+          permissionIntent: { value: 'safe-yolo', updatedAtMs: 1 }, options: {} },
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, ...(enforcement === 'launch-applied' ? {
+        permissionModeArgv: { flag: '--approval-mode', map: { 'safe-yolo': 'auto-edit' } },
+      } : {}) } }, fixture.dependencies);
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      const subscription = conversation.watch(event => events.push(event));
+      try {
+        expect(JSON.parse(readFileSync(path.join(dir, 'generated', 'generated.png'), 'utf8')))
+          .toEqual(enforcement === 'launch-applied' ? ['--approval-mode', 'auto-edit'] : []);
+        for (const [index, turnId] of ['first', 'follow-up'].entries()) {
+          const result = await conversation.send({ inputIds: [turnId], input: { text: turnId },
+            delivery: { kind: 'newTurn', turnId },
+          }, { permissionIntent: 'safe-yolo' });
+          if (enforcement === 'only-requested') {
+            expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' } });
+            expect(events.some(event => 'turnId' in event && event.turnId === turnId)).toBe(false);
+          } else {
+            expect(result).toMatchObject({ status: 'admitted' });
+            await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId,
+              text: JSON.stringify({ turn: index + 1, previousInput: index === 0 ? null : 'first' }),
+            }));
+          }
+        }
+        for (const permissionIntent of ['default', 'read-only'] as const) {
+          const turnId = `unsupported-${permissionIntent}`;
+          await expect(conversation.send({ inputIds: [turnId], input: { text: 'must not prompt' },
+            delivery: { kind: 'newTurn', turnId },
+          }, { permissionIntent })).resolves.toMatchObject({
+            status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+          });
+          expect(events.some(event => 'turnId' in event && event.turnId === turnId)).toBe(false);
+        }
+      } finally { subscription.dispose(); await conversation.dispose(); }
     });
   });
 

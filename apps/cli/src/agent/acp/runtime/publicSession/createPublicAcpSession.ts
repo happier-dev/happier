@@ -536,27 +536,33 @@ function projectPermissionModeLaunchTransport(
   transport: PluginAgentAcpTransport,
   request: PublicAcpOpenRequest,
   definition: AgentAcpRuntimeDefinition | undefined,
-): PluginAgentAcpTransport {
+): Readonly<{
+  transport: PluginAgentAcpTransport;
+  launchPermissionIntent?: NonNullable<AgentSessionConfigurationSnapshot['permissionIntent']['value']>;
+}> {
   const permissionIntent = request.configuration?.permissionIntent.value;
   const argv = definition?.permissionModeArgv;
-  if (!permissionIntent || !argv) return transport;
+  if (!permissionIntent || !argv) return { transport };
 
+  const baseArgs = transport.kind === 'stdio' ? transport.args ?? [] : [];
   const args = appendAcpPermissionModeArgs({
-    args: transport.kind === 'stdio' ? transport.args ?? [] : [],
+    args: baseArgs,
     spec: argv,
     permissionMode: permissionIntent,
     requireMappedValue: permissionIntent !== 'default',
   });
-  if (args.length === 0) return transport;
+  // The launch request alone cannot prove enforcement. The argv owner returns
+  // the original array when it has no native arguments to apply.
+  if (args === baseArgs) return { transport };
   if (transport.kind !== 'stdio') {
     throw new Error(
       `ACP permission intent '${permissionIntent}' requires a stdio launch transport.`,
     );
   }
-  return Object.freeze({
-    ...transport,
-    args: Object.freeze(args),
-  });
+  return {
+    transport: Object.freeze({ ...transport, args: Object.freeze(args) }),
+    launchPermissionIntent: permissionIntent,
+  };
 }
 
 async function resolveTransport(
@@ -644,7 +650,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     throw Object.assign(new Error('This ACP Agent cannot enforce the hands-off role policy.'), { code: 'role_policy_unenforceable' });
   }
   assertComposerCurrent(dependencies);
-  const transport = projectPermissionModeLaunchTransport(
+  const { transport, launchPermissionIntent } = projectPermissionModeLaunchTransport(
     PluginAgentAcpTransportSchema.parse(options.transport),
     request,
     options.definition,
@@ -2383,6 +2389,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     applyOptions?: Readonly<{
       initial?: boolean;
       signal?: AbortSignal;
+      admittedInputMode?: string;
     }>,
   ): Promise<AgentSessionConfigurationResult> => {
     const changed: string[] = [];
@@ -2451,7 +2458,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // retain the provider's actual policy rather than inventing a reset mode.
         const permissionIntent = nextConfiguration.permissionIntent.value;
         const selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
-        const mappedMode = resolvePermissionMode(selection, backend.getSessionModeState());
+        const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, backend.getSessionModeState());
         if (Array.isArray(selection) && mappedMode === undefined) {
           return {
             status: 'unsupported',
@@ -2710,17 +2717,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         };
       }
       if (executionRunRequest && sendOptions?.permissionIntent !== undefined) {
-        const mappedMode = resolvePermissionMode(
-          options.definition?.permissionModeMapping?.[sendOptions.permissionIntent],
-          backend.getSessionModeState(),
-        );
-        if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
-          return { status: 'unsupported', retryable: false,
-            diagnostic: diagnostic('execution_run_permission_intent_unsupported',
-              'ACP cannot apply the admitted input permission policy.') };
-        }
         const permissionIntent = sendOptions.permissionIntent;
-        const apply = async () => {
+        const apply = async (): Promise<AgentSessionConfigurationResult> => {
+          const mappedMode = resolvePermissionMode(permissionMapping?.[permissionIntent], backend.getSessionModeState());
+          if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
+            const currentPermissionIntent = currentConfiguration?.permissionIntent.value ?? 'default';
+            if (permissionIntent === currentPermissionIntent && currentConfiguration?.mode.value == null
+              && (permissionIntent === 'default' || permissionIntent === launchPermissionIntent)) {
+              return { status: 'applied', changed: [] };
+            }
+            return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',
+              'ACP cannot apply the admitted input permission policy.') };
+          }
           const previous = currentConfiguration ?? {
             mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
@@ -2730,7 +2738,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const update = { ...previous, ...(!permissionSessionModeIds ? { mode: { value: null, updatedAtMs } } : {}),
             permissionIntent: { value: permissionIntent, updatedAtMs },
           };
-          const result = await applyConfigurationControls(update, previous, { signal: sendOptions.signal });
+          const result = await applyConfigurationControls(update, previous, { signal: sendOptions.signal, admittedInputMode: mappedMode });
           if (result.status === 'applied') currentConfiguration = mergeConfigurationSnapshot(previous, update);
           return result;
         };
