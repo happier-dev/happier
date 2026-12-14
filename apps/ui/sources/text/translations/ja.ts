@@ -4437,6 +4437,7 @@ export const ja: TranslationStructure = {
     signInWithKeySubmit: "サインイン",
     enterSecretKey: "復旧キーを入力してください",
     recoveryKeyHomeRequired: "復旧キーでサインインするには、Home を選択するか追加してください。",
+    recoveryKeyContactHomeOperator: "この Home では暗号化されたデータへのアクセスを復元できませんでした。Home の管理者にお問い合わせください。",
     invalidSecretKey:
       "復旧キーが無効です。確認して再試行してください。",
     enterUrlManually: "URLを手動で入力",

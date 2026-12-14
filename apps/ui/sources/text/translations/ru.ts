@@ -3808,6 +3808,7 @@ export const ru: TranslationStructure = {
     signInWithKeySubmit: "Войти",
     enterSecretKey: "Пожалуйста, введите ключ восстановления",
     recoveryKeyHomeRequired: "Выберите или добавьте Home, чтобы войти с ключом восстановления.",
+    recoveryKeyContactHomeOperator: "Этому Home не удалось восстановить доступ к зашифрованным данным. Обратитесь за помощью к администратору своего Home.",
     invalidSecretKey: "Неверный ключ восстановления. Проверьте и попробуйте снова.",
     enterUrlManually: "Ввести URL вручную",
     usePairingLinkTitle: "Использовать ссылку для связывания",

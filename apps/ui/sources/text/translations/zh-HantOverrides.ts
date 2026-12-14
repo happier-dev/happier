@@ -4294,6 +4294,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         secretKeyInputLabel: '復原金鑰',
         createAccountWithKeyInstead: "改為建立新帳號",
         recoveryKeyHomeRequired: "請選擇或新增一個 Home，再使用復原金鑰登入。",
+        recoveryKeyContactHomeOperator: "此 Home 無法恢復對加密資料的存取。請聯絡你的 Home 管理員尋求協助。",
         invalidSecretKey: '無效的復原金鑰，請檢查後重試。',
         enterUrlManually: '手動輸入 URL',
         usePairingLinkTitle: '使用配對連結',

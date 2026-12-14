@@ -3528,6 +3528,7 @@ const enConnect = {
   signInWithKeySubmit: 'Sign in',
   enterSecretKey: 'Please enter a recovery key',
   recoveryKeyHomeRequired: "Choose or add a Home to sign in with your recovery key.",
+  recoveryKeyContactHomeOperator: "This Home couldn’t restore encrypted access. Ask your Home operator for help.",
   invalidSecretKey: 'Invalid recovery key. Please check and try again.',
   enterUrlManually: 'Enter URL manually',
   usePairingLinkTitle: 'Use a pairing link',

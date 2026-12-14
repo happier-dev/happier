@@ -3882,6 +3882,7 @@ export const zhHans: TranslationStructure = {
     signInWithKeySubmit: "登录",
     enterSecretKey: "请输入恢复密钥",
     recoveryKeyHomeRequired: "请选择或添加一个 Home，再使用恢复密钥登录。",
+    recoveryKeyContactHomeOperator: "此 Home 无法恢复对加密数据的访问。请联系你的 Home 管理员寻求帮助。",
     invalidSecretKey: "无效的恢复密钥，请检查后重试。",
     enterUrlManually: "手动输入 URL",
     usePairingLinkTitle: "使用配对链接",

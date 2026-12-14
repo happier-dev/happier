@@ -155,7 +155,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             } else if (result.kind === 'home_required') {
                 setError(t('connect.recoveryKeyHomeRequired'));
             } else if (result.error instanceof AccountRecipientKeyUnavailableError && result.error.reason === 'encryption_inconsistent') {
-                setError(t('status.encryptedRepairNeeded'));
+                setError(t('connect.recoveryKeyContactHomeOperator'));
             } else if (result.error instanceof HappyError && result.error.kind === 'auth') {
                 setError(authenticationErrorMessage(result.error, result.home));
                 // A rotated key always belongs to an existing Account, so it never offers a new one.

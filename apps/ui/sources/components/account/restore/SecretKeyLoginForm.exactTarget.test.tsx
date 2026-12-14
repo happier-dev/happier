@@ -368,7 +368,7 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
         expect(ops).toEqual(['currentness', 'prepare_pq_enrollment']);
         expect(onAuthenticated).not.toHaveBeenCalled();
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toBeNull();
-        expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe(t('status.encryptedRepairNeeded'));
+        expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe(t('connect.recoveryKeyContactHomeOperator'));
         expect(signInActive).toBe(false);
     } else {
         await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce());

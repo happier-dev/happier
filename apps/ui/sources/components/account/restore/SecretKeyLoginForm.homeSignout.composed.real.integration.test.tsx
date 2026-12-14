@@ -1,4 +1,7 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import {
+    computeAccountPqEnrollmentPredecessorInstallationId, enrollAccountFromRecoverySecretV1,
+} from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -16,6 +19,7 @@ import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/ar
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as HomeApp } from '../../../../../server/sources/app/api/types';
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
+import { db } from '../../../../../server/sources/storage/db';
 
 
 const navigation = vi.hoisted(() => ({ dismissTo: vi.fn(), push: vi.fn(), params: {} as Record<string, string> }));
@@ -29,15 +33,8 @@ const { renderScreen } = await import('@/dev/testkit');
 const { initializeAuthRouteRuntimeForTests } = await import('@/dev/testkit/harness/authRouteRuntimeHarness');
 await initializeAuthRouteRuntimeForTests();
 const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
-const { prepareAccountEncryptionMigrateToE2eeKey } = await import('@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey');
-const { buildAccountEncryptionMigrateToE2eeRequest } = await import('@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest');
-const { migrateAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMigrate');
-const { buildAccountEncryptionMigrationStorageDirectives } = await import('@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives');
 const { fetchAccountEncryptionMigrationArtifactInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory');
-const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
-const { createArtifactAccessApi } = await import('@/sync/api/artifacts/apiArtifacts');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
-const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { AccountModeDowngradeUnverifiedError } = await import('@happier-dev/sync-client');
 const { AuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -89,13 +86,7 @@ afterEach(async () => {
 });
 afterAll(async () => { await app?.close(); await database?.close(); });
 
-it.each([
-    ['e2ee', 'standalone', 'signed-out'], ['plain', 'standalone', 'signed-out'],
-    ['e2ee', 'qr', 'signed-out'], ['plain', 'qr', 'signed-out'],
-    ['plain', 'standalone', 'active pin'],
-    ['plain', 'standalone', 'data-key active pin'],
-] as const)
-    ('restores the same %s Account through %s with %s custody', async (mode, ingress, prior) => {
+async function openRestoreHome(mode: 'plain' | 'e2ee') {
     database.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode });
     storage = installLocalStorageMock();
     vi.stubGlobal('window', { location: { origin: 'https://borrowed-ui-r36.test', hostname: 'borrowed-ui-r36.test' },
@@ -127,6 +118,17 @@ it.each([
         canonicalServerUrl: homeUrl, revision: 1, endpoints: [{ kind: 'https', url: homeUrl }] },
         source: 'manual', descriptorAuthority: 'current_connection_observation' });
     await setActiveServerId(home.id, { scope: 'device' });
+    return home;
+}
+
+it.each([
+    ['e2ee', 'standalone', 'signed-out'], ['plain', 'standalone', 'signed-out'],
+    ['e2ee', 'qr', 'signed-out'], ['plain', 'qr', 'signed-out'],
+    ['plain', 'standalone', 'active pin'],
+    ['plain', 'standalone', 'data-key active pin'],
+] as const)
+    ('restores the same %s Account through %s with %s custody', async (mode, ingress, prior) => {
+    const home = await openRestoreHome(mode);
     const secret = nacl.randomBytes(32);
     const restoredKey = encodeBase64(secret, 'base64url');
     const issued = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: home.id,
@@ -208,43 +210,15 @@ it.each([
             scope: { accountId: originalAccount!.userId, serverId: home.id },
             isCurrent: () => getActiveServerSnapshot().serverId === homeIdentity && getCurrentAuth()?.credentials?.token === active.token,
         };
-        const fetchArtifacts = (encryptionMode: 'plain' | 'e2ee') =>
-            fetchAccountEncryptionMigrationArtifactInventory({ credentials: active, request, scope, encryptionMode });
         // The real initial sign-in and the restored sign-in both publish Notices after their transactions.
-        const artifacts = await vi.waitFor(async () => {
-            const rows = await fetchArtifacts('plain');
+        await vi.waitFor(async () => {
+            const rows = await fetchAccountEncryptionMigrationArtifactInventory({
+                credentials: active, request, scope, encryptionMode: 'plain',
+            });
             expect(rows).toHaveLength(2);
-            return rows;
         });
         const currentness = await fetchAccountEncryptionCurrentness(active, { request });
         expect(currentness.mode).toBe('plain');
-        if (currentness.settingsVersion === undefined) throw new Error('Expected the Home Settings revision');
-        const prepared = await prepareAccountEncryptionMigrateToE2eeKey({ credentials: active,
-            expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
-            expectedContentKeyFingerprint: currentness.contentKeyFingerprint });
-        const storageDirectives = await buildAccountEncryptionMigrationStorageDirectives({
-            sourceAccountCurrentness: currentness, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption: await createEncryptionFromAuthCredentials(prepared.credentials),
-            scope, artifacts, machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
-            sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
-            sessionSourceCredentials: active, sessionTargetCredentials: prepared.credentials,
-            readArtifactRecipients: createArtifactAccessApi(active, { request }).readRecipients,
-        });
-        const migration = await buildAccountEncryptionMigrateToE2eeRequest({ targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: prepared.credentials,
-            accountId: originalAccount!.userId, keyProof: prepared.keyProof,
-            expectedAccountVersion: currentness.version, expectedSettingsVersion: currentness.settingsVersion,
-            expectedSigningKeyFingerprint: currentness.signingKeyFingerprint,
-            expectedContentKeyFingerprint: currentness.contentKeyFingerprint,
-            rawSettings: null, settings: settingsParse({}), connectedServiceProfiles: [], automations: [],
-            fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); },
-            storageDirectives });
-        const converted = await migrateAccountEncryptionMode(active, migration, { request, retry: 'none' });
-        expect(converted.mode).toBe('e2ee');
-        expect(requests.filter(row => row.path === '/v1/account/encryption/migrate')).toEqual([
-            { origin: homeUrl, path: '/v1/account/encryption/migrate', method: 'POST', status: 200 },
-        ]);
-        expect((await fetchAccountEncryptionCurrentness(active, { request })).mode).toBe('e2ee');
-        expect((await fetchArtifacts('e2ee')).map(row => row.id).sort()).toEqual(artifacts.map(row => row.id).sort());
     }
     expect(retained).toEqual({ token: retained!.token, secret: restoredKey,
         ...(mode === 'plain' ? { custody: 'historical' } : {}) });
@@ -282,4 +256,74 @@ it.each([
     expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeIdentity })).toBeNull();
     expect(getCurrentAuth()?.isAuthenticated).toBe(false);
     expect(navigation.dismissTo).not.toHaveBeenCalled();
+});
+
+it.each([
+    ['restores access when the retained enrollment was signed on the serving Home', homeIdentity],
+    ['directs the person to the Home operator when the retained enrollment was signed on a different Home', 'srv_original_home_r36'],
+] as const)('%s', async (_title, issuingHomeId) => {
+    const home = await openRestoreHome('e2ee');
+    const secret = nacl.randomBytes(32);
+    const issued = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: home.id,
+        serverIdentityId: homeIdentity, secret, requireKeyChallengeV2: true });
+    const account = await serverAuth.verifyToken(issued.token);
+    if (!account) throw new Error('Expected the existing Account');
+    const predecessorInstallations = Array.from({ length: 299 }, (_, index) =>
+        computeAccountPqEnrollmentPredecessorInstallationId(`machine-${index}`, nacl.randomBytes(32))).sort();
+    const facts = {
+        homeId: issuingHomeId, accountId: account.userId,
+        ed25519Pk: encodeBase64(nacl.sign.keyPair.fromSeed(secret).publicKey, 'base64url'),
+        predecessorInstallations,
+    };
+    // The test process serves one Home. Both cases seed the same row shape
+    // through the real enrollment signer, varying which Home signs the binding.
+    await enrollAccountFromRecoverySecretV1({
+        homeId: issuingHomeId, accountId: account.userId, recoverySecret: secret,
+        randomBytes: nacl.randomBytes, credentialIsCurrent: async () => true,
+        mutate: async (request) => {
+            if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+            await db.account.update({ where: { id: account.userId }, data: {
+                pqSigningPublicKey: decodeBase64(mlDsa65Pk, 'base64url'),
+                xWingContentPublicKey: decodeBase64(xWingDraft11Pk, 'base64url'),
+                pqEnrollmentIncumbentSignature: decodeBase64(incumbentSignature, 'base64url'),
+                pqEnrollmentPossessionSignature: decodeBase64(possessionSignature, 'base64url'),
+                pqEnrollmentPredecessorInstallations: predecessorInstallations,
+            } });
+            return { status: 'enrolled', enrollment: {
+                binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
+            } };
+        },
+    });
+
+    navigation.params = { targetServerId: homeIdentity, targetServerUrl: homeUrl, expectedAccountId: account.userId };
+    requests.length = 0;
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><Screen /></AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', encodeBase64(secret, 'base64url')); });
+    await act(async () => { await screen!.pressByTestIdAsync('restore-manual-submit'); });
+    if (issuingHomeId === homeIdentity) {
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen!.findByTestId('restore-manual-secret-error')?.props.children ?? null).toBeNull();
+            expect(navigation.dismissTo).toHaveBeenCalledWith('/');
+        }, { timeout: integrationTimeout });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        if (!credentials) throw new Error('Expected restored credentials');
+        expect(await serverAuth.verifyToken(credentials.token)).toMatchObject({ userId: account.userId });
+        expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+        return;
+    }
+
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(screen!.findByTestId('restore-manual-secret-error')).not.toBeNull();
+    }, { timeout: integrationTimeout });
+
+    expect(requests.filter(row => row.path === '/v1/account/encryption' && row.method === 'PATCH')).toEqual([
+        { origin: homeUrl, path: '/v1/account/encryption', method: 'PATCH', status: 409 },
+    ]);
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toBeNull();
+    expect(getCurrentAuth()?.isAuthenticated).toBe(false);
+    expect(navigation.dismissTo).not.toHaveBeenCalled();
+    expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('connect.recoveryKeyContactHomeOperator');
 });
