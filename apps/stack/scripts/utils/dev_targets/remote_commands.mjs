@@ -1434,7 +1434,7 @@ function renderNativeCpuPolicy() {
 }
 
 const HOST_MEMORY_FLOOR_CLASSES = Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES)
-  .filter(([className, resource]) => className === 'package-dist'
+  .filter(([className, resource]) => className === 'package-dist' || className === SOURCE_RELOAD_ADMISSION_CLASS
     || ['compilation', 'runtime-build', 'source-bundle', 'source-web-export'].includes(resource.diskClass))
   .map(([className]) => className);
 

@@ -174,7 +174,7 @@ async function probeControlledPlacement({ config, env, targetName, observeMemory
 }
 
 export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir,
-  excludeTargetNames = [], daemonLaunchRequested = false, env = process.env },
+  excludeTargetNames = [], runtimeMode, daemonLaunchRequested = false, env = process.env },
   { runCaptureResult: runCaptureResultImpl = runCaptureResult, logger = console } = {}) {
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
   const { config } = loaded;
@@ -206,7 +206,9 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
     ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ loaded, config,
       qa: { mode: 'prefer-target', targets: [daemonOverride.target], fallback: 'error' },
       retained: daemonOverride.target, authorityLabel: 'daemon', env, logger, runCaptureResultImpl,
-      enforcePinnedFloor: daemonLaunchRequested && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
+      // Source preparation already admits the pinned floor on the selected worker.
+      enforcePinnedFloor: daemonLaunchRequested && runtimeMode !== 'source-snapshot'
+        && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
   const policy = { server: target ? { mode: 'prefer-target', target: target.name, fallback: 'error' } : { mode: 'local' },
     daemons: daemon ? { mode: 'prefer-target', target: daemon.target.name, fallback: 'error' } : { mode: 'local' },
     expo: { mode: 'local' }, commands: { mode: 'local' } };

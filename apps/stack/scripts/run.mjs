@@ -215,7 +215,8 @@ async function main() {
     watchStackRunnerLogRetention({ logPath: process.env.HAPPIER_STACK_RUNNER_LOG_PATH });
   }
   delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
-  const pendingSourceStart = !json && resolveStackRuntimeMode({ argv, env: process.env }).mode === 'source-snapshot'
+  const requestedRuntimeMode = resolveStackRuntimeMode({ argv, env: process.env }).mode;
+  const pendingSourceStart = !json && requestedRuntimeMode === 'source-snapshot'
     ? await beginPendingSourceStart({ stackBaseDir: autostart.baseDir,
       requestId: kv.get('--source-start-request-id'),
       activation: process.env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1',
@@ -233,10 +234,11 @@ async function main() {
     });
   }
   const daemonRequested = resolveStackDaemonStartRequested({ env: process.env, noDaemon: flags.has('--no-daemon') });
-  let controlledPlacement = resolveStackRuntimeMode({ argv, env: process.env }).mode !== 'source'
+  let controlledPlacement = requestedRuntimeMode !== 'source'
     && !flags.has('--no-dev-targets')
     ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
-      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, daemonLaunchRequested: daemonRequested, env: process.env })
+      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, runtimeMode: requestedRuntimeMode,
+      daemonLaunchRequested: daemonRequested, env: process.env })
     : null;
   const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
   let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
@@ -286,7 +288,7 @@ async function main() {
       console.warn(`[dev-targets] QA target ${controlledPlacement.target.name} became unavailable before dispatch; selecting another runtime host`);
       controlledPlacement = await resolveControlledRuntimePlacement({ stackName: autostart.stackName,
         stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir), daemonLaunchRequested: daemonRequested,
-        env: process.env, excludeTargetNames: unavailableTargets });
+        runtimeMode: requestedRuntimeMode, env: process.env, excludeTargetNames: unavailableTargets });
       runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
         target: controlledPlacement.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
       runtimeSnapshot = runtimeLaunchContext.snapshot;

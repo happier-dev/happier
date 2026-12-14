@@ -1750,9 +1750,14 @@ test('authored source reload preparation never builds or reads workspace dist pr
   const policy = resolveRemoteCommandPolicy(args, { cwd: root });
   assert.equal(policy.kind, 'source-test');
   assert.equal(policy.selfPublisher, '1');
+  assert.equal(commandPolicy.commandUsesHostMemoryFloor(policy, args), true,
+    'the worker forwards the pinned host floor to its finite reload producer');
   if (process.platform !== 'win32') {
     const artifact = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
-    const native = spawnSync('/bin/sh', ['-c', '. "$1"; repo_root=$2; invoked_cwd=$2; shift 2; resolve_native_command_policy "$@"; printf "%s,%s" "$policy_kind" "$policy_selfPublisher"', 'policy', artifact, root, ...args], { encoding: 'utf8' });
+    const native = spawnSync('/bin/sh', ['-c', `. "$1"; repo_root=$2; invoked_cwd=$2; shift 2;
+      resolve_native_command_policy "$@"; heavyweight_host_memory_floor_class "$policy_heavyClass" &&
+      printf "%s,%s" "$policy_kind" "$policy_selfPublisher"`,
+      'policy', artifact, root, ...args], { encoding: 'utf8' });
     assert.equal(native.status, 0, native.stderr);
     assert.equal(native.stdout, 'source-test,1');
   }

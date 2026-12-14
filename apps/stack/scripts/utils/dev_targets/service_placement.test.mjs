@@ -468,8 +468,13 @@ test('shared database QA pins its Machine to one named host independently of cha
       }, logger: { warn() {} },
     };
     const result = await placement.resolveControlledRuntimePlacement(request, probe);
-    await assert.rejects(placement.resolveControlledRuntimePlacement({ ...request, daemonLaunchRequested: true }, probe),
-      { code: 'HSTACK_HOST_MEMORY_FLOOR', message: /host below memory floor on mac3-linux.*retry or pick another host/ });
+    const preparing = await placement.resolveControlledRuntimePlacement({
+      ...request, runtimeMode: 'source-snapshot', daemonLaunchRequested: true,
+    }, probe);
+    assert.equal(preparing.daemonTarget.name, 'mac3-linux', 'source preparation reaches admission on the saved Machine');
+    await assert.rejects(placement.resolveControlledRuntimePlacement({
+      ...request, runtimeMode: 'require', daemonLaunchRequested: true,
+    }, probe), { code: 'HSTACK_HOST_MEMORY_FLOOR' });
     assert.equal(result.target.name, 'mac-host');
     assert.equal(result.daemonTarget.name, 'mac3-linux');
     assert.deepEqual(result.daemonRuntimeTarget, { platform: 'linux', arch: 'x64' });
