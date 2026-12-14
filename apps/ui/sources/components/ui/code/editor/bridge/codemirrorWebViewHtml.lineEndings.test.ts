@@ -86,7 +86,7 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, r
     const windowListeners = vi.spyOn(window, 'addEventListener');
     new Function(script)();
     expect(messages).toEqual([{ v: 1, type: 'ready', payload: { ok: true } }]);
-    const send = (type: string, payload: object) => window.dispatchEvent(new MessageEvent('message', {
+    const send = (type: string, payload: object | null) => window.dispatchEvent(new MessageEvent('message', {
         data: JSON.stringify({ v: 1, type, payload }),
     }));
     const getView = () => {
@@ -133,7 +133,7 @@ describe('native CodeMirror WebView line endings', () => {
         let text = 'seed';
         const ref = React.createRef<CodeEditorHandle>();
         const screen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
-            ref, resetKey: 'conditional-replace', value: text, history,
+            ref, resetKey: 'conditional-replace', value: text, language: null, history,
             onChange: next => { history.record(text, next); text = next; },
         }));
         const outbound: string[] = [];
