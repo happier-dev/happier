@@ -682,7 +682,7 @@ function isFiniteDirectVitestCommand(commandArgs) {
   return finite;
 }
 
-export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [] }) {
+export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = process.cwd(), command, args = [], forPlacement = false }) {
   const tokens = admissionPayloadArgv(commandArgv(command, args));
   const program = index => admissionExecutableName(tokens[index]);
   const entry = [program(0)];
@@ -691,7 +691,12 @@ export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = proces
   // (`vitest run <files>`) never split it into a new identity per file list.
   if (SCRIPT_HOSTS.has(program(0))) for (const token of tokens.slice(1)) {
     if (token === '--test') { entry.push(token); break; }
-    if (token.startsWith('-')) continue;
+    if (token.startsWith('-')) {
+      // Only the chosen worker may see interpreter option values or inline
+      // programs. For candidate probes stop before an ambiguous operand.
+      if (forPlacement && !(entry[0] === 'node' && /^--(?:conditions|import)=/.test(token))) break;
+      continue;
+    }
     entry.push(token);
     if (!['run', 'exec', 'x', 'dlx'].includes(token)) break;
   }

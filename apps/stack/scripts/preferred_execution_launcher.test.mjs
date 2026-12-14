@@ -2436,6 +2436,66 @@ esac
 
 const gibKiB = gib => Math.round(gib * 1024 * 1024);
 
+test('exact tests rank by the authored admission identity before transferring any tree', { skip: process.platform !== 'linux' }, async t => {
+  const { runExactTreeValidation } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const idle = placementSample({ availableKiB: gibKiB(8), unreservedKiB: gibKiB(8), ceilingKiB: gibKiB(8) });
+  const fixture = await placementFleet(t, {
+    linux1: idle,
+    nl3: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), ceilingKiB: gibKiB(32), load: 6 }),
+  }, { diskFloors: { linux1: 1, nl3: 1 }, belowDiskFloor: false });
+  for (const target of fixture.config.targets) target.sshConfigFile = '/dev/null';
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const repo = join(fixture.root, 'repo');
+  const state = join(fixture.root, 'state');
+  await mkdir(join(repo, 'apps/stack/bin'), { recursive: true });
+  await mkdir(state);
+  await executable(join(repo, 'apps/stack/bin/hstack-exec'), `#!/bin/sh
+cd ${posixQuote(repoRoot)} && exec ${posixQuote(launcher)} "$@"
+`);
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'protocol.ssh.allow', 'never');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'basis', '--allow-empty');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  for (const worker of fixture.config.commandExecution.targets) {
+    await writeFile(join(state, `worker-${worker}-rolling-exact-tests.tip`), git('rev-parse', 'HEAD'));
+  }
+  // SSH supplies a learned floor for this suite and stops at repository initialization.
+  const ssh = join(fixture.binDir, 'ssh');
+  await executable(`${ssh}.fixture`, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/sh
+case "$*" in
+  *getconf*)
+    printf '%s\\n' "$*" >> "$FIXTURE_TRACE"
+    case "$*" in
+      *linux1-host*--identity-cwd=apps/ui/sources*--projects=.*--identity-arg=vitest*)
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })}'; exit 0 ;;
+    esac ;;
+  *receive.denyNonFastForwards*) printf '%s\\n' "$*" >> "$DISPATCHES"; exit 1 ;;
+esac
+exec "${ssh}.fixture" "$@"
+`);
+  const warm = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
+    './apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation-ui',
+    '--identity-cwd=apps/ui/sources', '--projects=.', '--identity-arg=node', '--identity-arg=--test', '--', 'true'], fixture.invocation);
+  assert.equal(warm.stdout, 'linux1\n', warm.stderr);
+  for (const file of ['private-file.test.ts', 'another-file.test.ts']) {
+    const result = await runExactTreeValidation({ repo, toolingTree: tree,
+      env: { ...fixture.invocation.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 nl3' },
+      request: { green: tree, component: 'apps/ui/sources', resourceClass: 'focused-validation-ui',
+        command: ['pnpm', 'exec', 'vitest', 'run', file] } });
+    assert.deepEqual(result, { code: 'worker-git-push-failed', worker: 'nl3' });
+  }
+  assert.doesNotMatch(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /linux1-host/);
+  const probes = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.doesNotMatch(probes, /private-file|another-file/);
+  assert.equal(probes.match(/--heavyweight-memory-sample/g)?.length, 4, 'one observation per worker for each distinct identity');
+});
+
 test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
   // Reported 2026-11-16: nl1's achievable memory dipped below a UI compiler
   // floor and placement refused it, although its broker would admit it later.

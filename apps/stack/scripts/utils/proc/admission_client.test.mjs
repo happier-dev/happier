@@ -1012,6 +1012,15 @@ test('old-format inheritance refuses a forged incarnation, mismatched machine an
     assert.equal(await owner.unchanged(), true);
   });
 
+test('placement leaves inline programs and option values on the selected worker', () => {
+  const entry = (...args) => admissionClient.admissionCommandIdentity({ command: 'pnpm', args: ['exec', ...args], forPlacement: true }).entry;
+  assert.equal(entry('node', '--test', 'private.test.mjs'), 'node --test');
+  assert.equal(entry('node', '--conditions=happier-source', '--import=./setup.mjs', '--test', 'private.test.mjs'), 'node --test');
+  assert.equal(entry('node', 'scripts/suite.mjs', 'private.test.mjs'), 'node scripts/suite.mjs');
+  assert.equal(entry('node', '--eval=void(0)', 'private.test.mjs'), 'node');
+  assert.equal(entry('bash', '-c', 'private/input'), 'bash');
+});
+
 test('a command identity names the program it runs, not its env prefix or package-manager launcher', () => {
   // P03-INFRA-SWEEP-5 (2026-11-18): `env HAPPIER_E2E_…=1 pnpm run …` became the identity
   // `env HAPPIER_E2E_…=1` and `pnpm exec node <script>` became `pnpm exec node`, so a core

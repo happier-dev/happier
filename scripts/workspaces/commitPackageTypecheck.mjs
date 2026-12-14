@@ -2101,14 +2101,15 @@ function typecheckWorkerConnections(repo, env, resourceClass, includeDiskFloor =
   return connections;
 }
 
-function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass, lockScope, requiredTools) {
+function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass, lockScope, exact) {
   const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
   // private index on the primary checkout and has a different placement policy.
   const argv = scope === EXACT_TESTS_LANE
     ? ['--', './apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
-      ...(requiredTools ? [`--required-tools=${requiredTools}`] : []), '--', 'bash', '-c', 'true']
+      ...(exact.requiredTools ? [`--required-tools=${exact.requiredTools}`] : []),
+      `--identity-cwd=${exact.component}`, '--projects=.', ...exact.entry.map(arg => `--identity-arg=${arg}`), '--', 'true']
     : isAppScope(scope)
     ? [`--cwd=${scope}`, '--', 'pnpm', 'run', 'typecheck']
     : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
@@ -2370,8 +2371,19 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const remaining = new Set(rollingCli || exactTests ? pool.filter(worker => LINUX_GIT_WORKERS.includes(worker)) : pool);
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
+    let exact;
+    if (exactTests && !transport) {
+      // Only the chosen worker receives the command. Candidates get the same
+      // compact identity as admission, with opaque interpreter bodies omitted.
+      const { admissionCommandIdentity } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+      const { diagnosticRequester } = await import('../../apps/stack/scripts/utils/proc/admission_broker.mjs');
+      const [command, ...args] = request.command;
+      const { entry } = admissionCommandIdentity({ command, args, forPlacement: true });
+      const requester = diagnosticRequester(request.component, entry);
+      exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
+    }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, request?.requiredTools));
+      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();

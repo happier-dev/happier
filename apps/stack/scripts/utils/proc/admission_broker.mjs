@@ -182,7 +182,7 @@ const identityKey = item => typeof item.entry === 'string' && item.entry && type
 
 const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
   && !value.split('/').includes('..');
-function diagnosticRequester(component, entry) {
+export function diagnosticRequester(component, entry) {
   if (component === undefined) return null;
   // An interpreter's identity can be an opaque inline program. Report only
   // recognizable repository script paths and package script names.
