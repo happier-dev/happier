@@ -63,3 +63,22 @@ it('draws no second line when its title says it all', () => {
   expect(view.container.querySelector('[data-testid="state:subtitle"]')).toBeNull();
   expect(view.container.querySelector('[data-testid="state:action"]')).not.toBeNull();
 });
+
+it.each(['list', 'card'] as const)('keeps a wrapped action on its sentence edge: one wrapping row beside the mark holds both (%s)', placement => {
+  const view = mountThroughReactNativeWeb(<HappierInlineStateRow theme={theme} testID="state" placement={placement}
+    leading={<span data-testid="mark" />} title="Daytona is not connected on NLDW6-3-11-20, so nothing can run there yet"
+    subtitle="" action={{ label: 'Connect Daytona', onPress: () => {} }} />);
+  onTestFinished(() => view.unmount());
+  const title = view.container.querySelector<HTMLElement>('[data-testid="state:title"]')!;
+  const action = view.container.querySelector<HTMLElement>('[data-testid="state:action"]')!;
+  const mark = view.container.querySelector<HTMLElement>('[data-testid="state:leading"]')!;
+  // The row that wraps is the one the sentence and the action share, so a wrapped action begins where the sentence does.
+  let wrapping: HTMLElement | null = action.parentElement;
+  while (wrapping !== null && getComputedStyle(wrapping).flexWrap !== 'wrap') wrapping = wrapping.parentElement;
+  expect(wrapping).not.toBeNull();
+  expect(wrapping!.contains(title)).toBe(true);
+  expect(wrapping!.contains(mark)).toBe(false);
+  // The gap between the sentence and an action beside it is the row's, never a margin that survives the wrap.
+  expect(getComputedStyle(wrapping!).columnGap).toBe('12px');
+  expect(getComputedStyle(action.parentElement!).marginLeft).toBe('0px');
+});
