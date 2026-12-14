@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -24,9 +25,10 @@ vi.mock('@noble/post-quantum/ml-dsa.js', () => {
 });
 
 it.each([
-    { title: 'shows a typed warning when the PQ module rejects after prepare', replaceSignIn: false },
-    { title: 'skips the PQ module warning when the sign-in changes after prepare has started', replaceSignIn: true },
-])('$title', async ({ replaceSignIn }) => {
+    { title: 'shows a typed warning when the PQ module rejects after prepare', replaceSignIn: false, refusePrepare: false },
+    { title: 'skips the PQ module warning when the sign-in changes after prepare has started', replaceSignIn: true, refusePrepare: false },
+    { title: 'logs the typed cause of a recipient key refusal without showing a module warning', replaceSignIn: false, refusePrepare: true },
+])('$title', async ({ replaceSignIn, refusePrepare }) => {
     const accountId = 'module-load-account';
     const homeId = 'srv_module_load_home';
     const recoverySecret = new Uint8Array(32).fill(5);
@@ -63,7 +65,10 @@ it.each([
             return;
         }
         if (replaceStoredCredential) replacementStored = await replaceStoredCredential();
-        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(prepared));
+        const reply = refusePrepare ? AccountRecipientKeyUnavailableResponseSchema.parse({
+            error: 'recipient_key_unavailable', reason: 'encryption_inconsistent',
+        }) : prepared;
+        response.writeHead(refusePrepare ? 409 : 200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply));
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -73,6 +78,7 @@ it.each([
         server.closeAllConnections();
         closed.resolve();
     };
+    const info = vi.spyOn(console, 'info');
     try {
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('Expected a loopback HTTP address');
@@ -93,10 +99,16 @@ it.each([
         );
 
         await closed.promise;
-        expect(moduleLoad.reached).toBe(true);
+        if (refusePrepare) {
+            const tag = '[fireAndForget] auth.createdAccountPqEnrollment';
+            await vi.waitFor(() => expect(info.mock.calls.some(([label]) => label === tag)).toBe(true));
+            expect(info.mock.calls.filter(([label]) => label === tag)).toEqual([[tag, 'recipient_key_unavailable']]);
+        } else {
+            expect(moduleLoad.reached).toBe(true);
+        }
         expect(operations).toEqual(['prepare_pq_enrollment']);
         expect(replacementStored).toBe(replaceSignIn);
-        expect(readPresentationNotices()).toEqual(replaceSignIn ? [] : [
+        expect(readPresentationNotices()).toEqual(replaceSignIn || refusePrepare ? [] : [
             expect.objectContaining({
                 severity: 'warning',
                 code: 'account_pq_module_load_failed',
@@ -104,6 +116,7 @@ it.each([
             }),
         ]);
     } finally {
+        info.mockRestore();
         retirePresentationNotice();
         if (server.listening) await close();
     }

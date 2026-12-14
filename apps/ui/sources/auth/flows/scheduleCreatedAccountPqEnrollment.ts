@@ -41,12 +41,16 @@ export function scheduleCreatedAccountPqEnrollment(
             await acquired?.close();
         }
     }), {
-        tag: ENROLLMENT_NOTICE_KEY,
-        logError: false,
-        onError: () => {
-            // Report the operation without including Home URLs or enrollment material.
+        onError: (error) => {
+            // Report only codes owned by enrollment. Transport errors may contain sensitive details.
+            const code = error instanceof AccountPqModuleLoadError
+                ? error.code
+                : error instanceof Error && 'code' in error && error.code === 'recipient_key_unavailable'
+                    ? error.code
+                    : 'account_pq_enrollment_failed';
+            console.info(`[fireAndForget] ${ENROLLMENT_NOTICE_KEY}`, code);
             captureExceptionIfEnabled(new Error('Account post-quantum enrollment failed'), {
-                tags: { operation: 'account_pq_enrollment' },
+                tags: { operation: 'account_pq_enrollment', failure_code: code },
             });
         },
     });
