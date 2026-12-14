@@ -6,7 +6,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { buildTurnChangeSetDiffInput } from '../../../../../cli/src/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { AGENT_IDS, getAgentCore, getAgentStaticModels } from '@happier-dev/agents';
+import { getAgentCore, getAgentStaticModels } from '@happier-dev/agents';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { projectScmDiffSummaryModelSelector, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@/settings/scmDiffSummary/settings';
 import { buildScmDiffSummaryModelProfiles } from '@/settings/scmDiffSummary/models';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -49,8 +51,18 @@ const turn = { sessionId: 'checkpoint-session', turnId: 'checkpoint-turn', statu
 function message(changeSet: TurnChangeSet = turn) {
     return createToolCallMessageFixture({ id: 'checkpoint-diff', tool: { name: 'Diff', state: 'completed',
         createdAt: 5, startedAt: 5, completedAt: 6, description: null,
-        input: buildTurnChangeSetDiffInput({ turnChangeSet: changeSet, protocol: 'codex', rawToolName: 'RepositoryCheckpointDiff' }),
+        input: buildTurnChangeSetDiffInput({ turnChangeSet: changeSet,
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, rawToolName: 'RepositoryCheckpointDiff' }),
     } });
+}
+function pendingCheckpointResult(payload: unknown, comparisonId: string, runId: string) {
+    const input = ScmDiffSummaryGenerateInputSchema.parse(payload);
+    return ScmDiffSummaryGenerateOutputSchema.parse({ success: true, sourceKey: comparisonId,
+        metadata: { source: input.source, sourceKey: comparisonId },
+        comparison: { id: comparisonId, source: input.source, repository: { rootPath: '/repo' },
+            endpoints: { before: 'start', after: 'final' }, inventory: { state: 'complete', files: [], reasons: [] } },
+        analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
+        requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'pending' } }, runId });
 }
 let session: ReturnType<typeof createSessionFixture>;
 beforeEach(async () => {
@@ -81,24 +93,19 @@ afterEach(() => { retireScmDiffSummaryScope(scope); network.generate.mockReset()
 
 describe('completed checkpoint transcript prefetch', () => {
     it.each(['unset', 'saved'] as const)('preserves the %s model preference through checkpoint generation and reuses its run on replay', async preference => {
-        network.generate.mockImplementation(async ({ payload }) => {
-            const input = ScmDiffSummaryGenerateInputSchema.parse(payload);
-            return ScmDiffSummaryGenerateOutputSchema.parse({ success: true, sourceKey: 'checkpoint-comparison',
-                metadata: { source: input.source, sourceKey: 'checkpoint-comparison' },
-                comparison: { id: 'checkpoint-comparison', source: input.source, repository: { rootPath: '/repo' },
-                    endpoints: { before: 'start', after: 'final' }, inventory: { state: 'complete', files: [], reasons: [] } },
-                analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
-                requestedOutputs: input.outputs, outputs: input.outputs?.includes('walkthrough')
-                    ? { walkthrough: { state: 'pending' } } : { summary: { state: 'pending' } }, runId: 'checkpoint-run' });
-        });
+        network.generate.mockImplementation(async ({ payload }) => pendingCheckpointResult(payload, 'checkpoint-comparison', 'checkpoint-run'));
         const { lifetime } = createLifetime();
-        const saved = preference === 'saved' ? AGENT_IDS.flatMap(agentId => buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: agentId },
-            models: getAgentStaticModels(agentId, { catalogOnly: true }), agentFormats: getAgentCore(agentId)?.structuredOutput?.formats }))
-            .find(profile => profile.structuredOutput === 'supported') : null;
-        if (preference === 'saved' && !saved?.modelSelector) throw new Error('Expected a structured model from the real Agent catalog');
-        const params = { session, messages: [message()], settings: { 'scm.diffSummary.prefetch': true,
-            ...(saved ? { 'scm.diffSummary.modelProfileOverride': saved.catalogId } : {}),
-        }, lifetime };
+        const profile = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' },
+            models: getAgentStaticModels('claude', { catalogOnly: true }), agentFormats: getAgentCore('claude')?.structuredOutput?.formats,
+        }).find(candidate => candidate.structuredOutput === 'supported');
+        if (!profile?.modelSelector?.backendTargetKey || !profile.modelSelector.modelId) throw new Error('Expected a structured Claude model');
+        const runner = preference === 'saved' ? { v: 1 as const, modelSelection: {
+            agentTargetKey: profile.modelSelector.backendTargetKey, providerConnectionId: null, modelId: profile.modelSelector.modelId,
+        }, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1, overrides: {
+            reasoning_effort: { updatedAt: 1, value: 'low' },
+        } } } : null;
+        const persistedSettings = JSON.stringify({ 'scm.diffSummary.prefetch': true, [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: runner });
+        const params = { session, messages: [message()], settings: settingsParse(JSON.parse(persistedSettings)), lifetime };
         await Promise.all([prefetchCompletedCheckpointMessages(params), prefetchCompletedCheckpointMessages(params)]);
         await prefetchCompletedCheckpointMessages(params);
         expect(network.generate, JSON.stringify({ http: harness.requests.map(({ serverUrl, path }) => ({ serverUrl, path })),
@@ -111,11 +118,51 @@ describe('completed checkpoint transcript prefetch', () => {
             outputs: ['walkthrough'],
         });
         const request = ScmDiffSummaryGenerateInputSchema.parse(network.generate.mock.calls[0]?.[0]?.payload);
-        if (preference === 'unset') expect(request).not.toHaveProperty('modelSelector');
-        else expect(request.modelSelector).toEqual(saved?.modelSelector);
+        if (runner) expect(request.modelSelector).toEqual(projectScmDiffSummaryModelSelector(runner));
+        else expect(request).not.toHaveProperty('modelSelector');
         expect(Object.values(getScmDiffSummaryState().entriesByKey)).toEqual([expect.objectContaining({ executionRunId: 'checkpoint-run' })]);
         expect(selectSessionScmWalkthroughKey(getScmDiffSummaryState(), session.id,
             { kind: 'turnCheckpoint', turnId: turn.turnId }, 'walkthrough', serverAccountScopeKeySuffix(scope))).not.toBeNull();
+        if (!runner) return;
+
+        // Reopening first changes the Session default. Then the Agent metadata is absent.
+        // Both new checkpoints use the same separately saved Account runner.
+        for (const [index, flavor] of ['gemini', undefined].entries()) {
+            retireScmDiffSummaryScope(scope);
+            const reopenedTurn = { ...turn, turnId: `reopened-checkpoint-turn-${index}` };
+            const reopenedSession = createSessionFixture({ id: session.id, serverId: scope.serverId,
+                latestTurnId: reopenedTurn.turnId, latestTurnStatus: 'completed',
+                metadata: { path: '/repo', host: 'fixture', homeDir: '/home/fixture', machineId: 'fixture-machine',
+                    ...(flavor ? { flavor } : {}) } });
+            storage.setState({ sessions: { [session.id]: reopenedSession } });
+            await prefetchCompletedCheckpointMessages({ session: reopenedSession, messages: [message(reopenedTurn)],
+                settings: settingsParse(JSON.parse(persistedSettings)), lifetime: createLifetime().lifetime });
+            expect(network.generate).toHaveBeenCalledTimes(index + 2);
+            const reopenedRequest = ScmDiffSummaryGenerateInputSchema.parse(network.generate.mock.calls[index + 1]?.[0]?.payload);
+            expect(reopenedRequest).toMatchObject({ source: { kind: 'turnCheckpoint', turnId: reopenedTurn.turnId },
+                modelSelector: projectScmDiffSummaryModelSelector(runner) });
+        }
+    });
+
+    it('starts one Auto run without Session Agent metadata only when checkpoint preparation is enabled', async () => {
+        const sessionWithoutAgent = createSessionFixture({ id: session.id, serverId: scope.serverId,
+            latestTurnId: turn.turnId, latestTurnStatus: 'completed',
+            metadata: { path: '/repo', host: 'fixture', homeDir: '/home/fixture', machineId: 'fixture-machine' } });
+        storage.setState({ sessions: { [session.id]: sessionWithoutAgent } });
+        network.generate.mockImplementation(async ({ payload }) => pendingCheckpointResult(payload, 'auto-comparison', 'auto-run'));
+        const { lifetime } = createLifetime();
+        const params = { session: sessionWithoutAgent, messages: [message()], lifetime };
+        await prefetchCompletedCheckpointMessages({ ...params, settings: settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch]: false }) });
+        expect(network.generate).not.toHaveBeenCalled();
+        expect(getScmDiffSummaryState().entriesByKey).toEqual({});
+
+        const enabled = { ...params, settings: settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch]: true }) };
+        await prefetchCompletedCheckpointMessages(enabled);
+        await prefetchCompletedCheckpointMessages(enabled);
+        expect(network.generate).toHaveBeenCalledTimes(1);
+        const request = ScmDiffSummaryGenerateInputSchema.parse(network.generate.mock.calls[0]?.[0]?.payload);
+        expect(request).not.toHaveProperty('modelSelector');
+        expect(Object.values(getScmDiffSummaryState().entriesByKey)).toEqual([expect.objectContaining({ executionRunId: 'auto-run' })]);
     });
 
     it('stays off by default and ignores old turns, provider evidence and foreign-session receipts', async () => {
@@ -128,17 +175,17 @@ describe('completed checkpoint transcript prefetch', () => {
         expect(network.generate).not.toHaveBeenCalled();
     });
 
-    it('aborts an admitted request and discards its late publication when the captured Account retires', async () => {
+    it('discards a late admitted Run receipt when its captured Account retires', async () => {
         let resolve!: (value: unknown) => void;
         network.generate.mockImplementation(() => new Promise((done) => { resolve = done; }));
         const { lifetime, retire } = createLifetime();
         const request = prefetchCompletedCheckpointMessages({ session, messages: [message()], lifetime, settings: { 'scm.diffSummary.prefetch': true } });
         await vi.waitFor(() => expect(network.generate).toHaveBeenCalledTimes(1));
-        const signal = network.generate.mock.calls[0]?.[0]?.signal as AbortSignal;
+        const admitted = network.generate.mock.calls[0]?.[0];
         retire();
-        expect(signal.aborted).toBe(true);
-        resolve({ success: true, sourceKey: 'late-comparison', metadata: { source: { kind: 'turnCheckpoint' }, sourceKey: 'late-comparison' },
-            requestedOutputs: ['summary'], outputs: { summary: { state: 'pending' } }, runId: 'late-run' });
+        // The signed Action can still return a receipt after the local observer retires.
+        expect(admitted?.signal?.aborted).toBe(false);
+        resolve(pendingCheckpointResult(admitted?.payload, 'late-comparison', 'late-run'));
         await request;
         expect(getScmDiffSummaryState().entriesByKey).toEqual({});
     });
