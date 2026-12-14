@@ -1802,16 +1802,17 @@ Workspace package outputs use their existing 48-hour publisher retention and
 per-entry lock; the same owner serves explicit maintenance. Cache reads continue
 to renew the output entry's retention timestamp.
 
-The same sweep reclaims stale identity `tools/` payloads in every `agent-qa-*` stack
-under the stacks root; `--qa-stack-dir=<stack-state-directory>` limits it to one
-stack. An optional `KEEP_IDENTITIES` file (one identity per line, `#` comments)
-keeps further identities. Every identity named in runtime daemon intent remains,
-as do identities with a live recorded daemon. A live stack-level daemon record
-retains the whole inventory because its PID list does not attribute identities.
-Other identities qualify only when their entire directory tree is older than 72
-hours. Identity records, credentials, sessions, databases, logs and
-connected-service homes remain intact. A stack whose identities cannot be read
-keeps its payloads and is reported as incomplete. Each identity home's
+The same sweep reclaims stale identity `tools/`, `mutagen/versions/` and
+`cache/pnpm/` payloads in `agent-qa-*` stacks under the stacks root.
+`--qa-stack-dir=<stack-state-directory>` limits it to one stack. An optional
+`KEEP_IDENTITIES` file (one identity per line, `#` comments) pins named
+identities. Running daemon intent, a live identity daemon, active install or
+lifecycle leases, and live process references protect payloads. A live
+stack-level PID retains the inventory only when no default or named identity
+daemon record accounts for it. Other identities qualify when their entire
+directory tree is older than 72 hours. Identity records, credentials, sessions,
+databases, logs and connected-service homes remain intact. Unreadable state or
+process references prevent removal and are reported. Each identity home's
 `cache/node-compile-cache` follows the 48-hour compile-cache retention. These
 sweeps do not stop processes. They run in host maintenance and explicit
 invocations, never in ordinary test preparation or worker admission.
