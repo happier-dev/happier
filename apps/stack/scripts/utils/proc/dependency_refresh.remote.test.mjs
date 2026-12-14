@@ -15,6 +15,26 @@ import { assertDependenciesReady, inspectDependencyRefresh, resolveDependencyRef
 
 const execFileAsync = promisify(execFile);
 
+test('remote dependency refresh retries a transient registry failure before publishing', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-remote-install-retry-' });
+  const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8'));
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  delete env.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+  await mkdir(fixture.path('node_modules'));
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager }));
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages: []\n');
+  const options = { installDir: fixture.root, env, signal: t.signal };
+  let installs = 0;
+  await withDependencyRefresh(options, async () => {
+    installs += 1;
+    if (installs === 1) throw Object.assign(new Error('registry returned HTTP 503'), { code: 'ERR_PNPM_FETCH_503' });
+    await writeFile(fixture.path('node_modules', 'installed'), 'complete');
+  });
+  assert.equal(await readFile(fixture.path('node_modules', 'installed'), 'utf8'), 'complete');
+  assert.equal(installs, 2);
+  assert.equal((await inspectDependencyRefresh(options)).required, false);
+});
+
 test('remote consumers recover reverted inputs after a failed partial installation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-reverted-install-' });
   const { packageManager } = JSON.parse(await readFile(new URL('../../../../../package.json', import.meta.url), 'utf8'));

@@ -641,9 +641,11 @@ link (one rename per path, so every path always names a complete generation).
 Root entries of older generations that the new one lacks are removed. A real
 entry a hand-run `pnpm install` wrote over a link moves aside into the
 container's trash and is replaced. Output
-preparation runs on the new generation as before. A failed install never
-switches, so the live tree and its marker stay as they were. The failure is
-recorded with `liveTreeIntact`, so consumers don't retry the same inputs. The
+preparation runs on the new generation as before. A remote installer that
+reports `ERR_PNPM_FETCH_503` can retry once under the same writer before the
+generation switches. If the install still fails, the live tree and its marker
+stay as they were. The failure is recorded with `liveTreeIntact`, so consumers
+don't retry the same inputs. The
 replaced generation stays while any reader registered before the switch is
 alive, and while any Stack process running on this checkout at the switch is
 alive (a server or daemon loads modules lazily without custody; Node caches the

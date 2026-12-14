@@ -677,7 +677,7 @@ function installerFailureDiagnostic(error) {
 export function dependencyInstallationFailure(error) {
   if (error?.code === 'HAPPIER_DEPENDENCY_REFRESH_FAILED' || error?.name === 'AbortError') return error;
   const pnpmErrorCode = [error?.pnpmErrorCode, error?.code, error?.stdout, error?.stderr, error?.message]
-    .map(value => String(value ?? '').match(/\bERR_PNPM_[A-Z_]+\b/u)?.[0]).find(Boolean) ?? null;
+    .map(value => String(value ?? '').match(/\bERR_PNPM_[A-Z0-9_]+\b/u)?.[0]).find(Boolean) ?? null;
   const diagnostic = installerFailureDiagnostic(error);
   return Object.assign(new Error(`Dependency installation failed (${pnpmErrorCode ?? 'installer-error'})${diagnostic ? `: ${diagnostic}` : ''}; fix the reported pnpm input error and retry.`, { cause: error }),
     { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED', pnpmErrorCode, diagnostic });
@@ -817,27 +817,34 @@ export async function withDependencyRefresh({
         try { await runRefresh(); }
         catch (error) {
           signal?.throwIfAborted();
-          if (dependencyInstallationFailure(error).pnpmErrorCode !== 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH'
-            || String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1') throw error;
-          const marker = await readJsonIfExists(before.markerPath);
-          // Substitute only pnpm's previously locked patch digests into the
-          // existing identity. A match proves the same registrations, lockfile,
-          // manifests and runtime were admitted, without a second baseline.
-          const recovery = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
-          const drift = await inspectPatchHashDrift({ installDir, inputSnapshot: recovery.inputSnapshot }).catch(() => null);
-          if (!drift || marker?.version !== REFRESH_STATE_VERSION
-            || marker.identity !== dependencyInputsIdentity(recovery.dependencyIdentity, drift.lockedInputSnapshot)) throw error;
-          await validateRegisteredPatches({ installDir, env: installEnv, signal, changed: drift.changed });
-          // Bind pnpm's validation to the inputs at the lockfile write boundary;
-          // an edit arriving while its child ran belongs to the next refresh.
-          const validated = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
-          if (validated.installIdentity !== recovery.installIdentity) throw error;
-          const patchHashRelock = await relockPatchHashes({ installDir, env: installEnv, signal, changed: drift.changed });
-          const generationPath = `${context.lockPath}.generation`;
-          await writeJsonAtomic(generationPath, { ...await readJsonIfExists(generationPath), patchHashRelock });
-          console.log(`[local] Self-relocked patch hashes in pnpm-lock.yaml: ${patchHashRelock.patches.join(', ')}; retrying frozen install once.`);
-          before = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
-          await runRefresh();
+          const { pnpmErrorCode } = dependencyInstallationFailure(error);
+          const remote = String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1';
+          if (remote) {
+            if (pnpmErrorCode !== 'ERR_PNPM_FETCH_503' || (generations && published)) throw error;
+            console.warn(`[local] ${pnpmErrorCode} from the package registry; retrying the frozen install once.`);
+            await runRefresh();
+          } else {
+            if (pnpmErrorCode !== 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH') throw error;
+            const marker = await readJsonIfExists(before.markerPath);
+            // Substitute only pnpm's previously locked patch digests into the
+            // existing identity. A match proves the same registrations, lockfile,
+            // manifests and runtime were admitted, without a second baseline.
+            const recovery = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
+            const drift = await inspectPatchHashDrift({ installDir, inputSnapshot: recovery.inputSnapshot }).catch(() => null);
+            if (!drift || marker?.version !== REFRESH_STATE_VERSION
+              || marker.identity !== dependencyInputsIdentity(recovery.dependencyIdentity, drift.lockedInputSnapshot)) throw error;
+            await validateRegisteredPatches({ installDir, env: installEnv, signal, changed: drift.changed });
+            // Bind pnpm's validation to the inputs at the lockfile write boundary;
+            // an edit arriving while its child ran belongs to the next refresh.
+            const validated = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
+            if (validated.installIdentity !== recovery.installIdentity) throw error;
+            const patchHashRelock = await relockPatchHashes({ installDir, env: installEnv, signal, changed: drift.changed });
+            const generationPath = `${context.lockPath}.generation`;
+            await writeJsonAtomic(generationPath, { ...await readJsonIfExists(generationPath), patchHashRelock });
+            console.log(`[local] Self-relocked patch hashes in pnpm-lock.yaml: ${patchHashRelock.patches.join(', ')}; retrying frozen install once.`);
+            before = await inspectDependencyRefresh({ installDir, componentDir, runtimeIdentity, env });
+            await runRefresh();
+          }
         }
       }
       if (onDependenciesReady) {
