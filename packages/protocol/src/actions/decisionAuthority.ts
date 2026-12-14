@@ -3,7 +3,7 @@ import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
-import { DECISION_ACTION_IDS } from './actionIds.js';
+import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS } from './actionIds.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
@@ -151,8 +151,10 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
     || input.spec.id === 'execution.run.permission.respond'
     || input.spec.id === 'session.permission.remote.respond'
   )) return { ok: false, errorCode: 'present_user_required' };
-  // A question, plan or confirmation answer is an approval too. Spoken Realtime answers keep their own rule below.
-  if (input.agentAuthoredContent && input.spec.id === 'session.user_action.answer') return { ok: false, errorCode: 'present_user_required' };
+  // Answering a question, plan or setup prompt is an approval too. Spoken Realtime answers keep their own rule below.
+  if (input.agentAuthoredContent && (PERSON_PROMPT_ANSWER_ACTION_IDS as readonly string[]).includes(input.spec.id)) {
+    return { ok: false, errorCode: 'present_user_required' };
+  }
   if (input.spec.id === 'session.user_action.answer' && input.hasSessionQuestionAnswerOrigin
     && !input.hasExternalCredential && !input.grant) return { ok: true };
   // Host Agent/MCP decisions reach the shared, user-waivable approval

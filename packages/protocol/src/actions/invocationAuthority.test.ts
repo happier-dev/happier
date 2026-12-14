@@ -64,7 +64,8 @@ describe('verified invocation authority', () => {
   });
   it('lets agent-authored content only refuse: it answers no approval and admits nothing the same call would not', () => {
     const decisions = new Set<string>(['approval.request.decide', 'session.permission.respond',
-      'execution.run.permission.respond', 'session.permission.remote.respond', 'session.user_action.answer']);
+      'execution.run.permission.respond', 'session.permission.remote.respond', 'session.user_action.answer',
+      'action.operations.task.respond', 'machines.add.ssh.respond', 'machines.managed.bootstrap.respond']);
     const grants = [null, API_TOKEN_FULL_GRANT_V1, { ...API_TOKEN_FULL_GRANT_V1, approve: true }];
     for (const spec of listActionSpecs()) {
       for (const authority of ['present_user', 'account_automation'] as const) {

@@ -9976,8 +9976,10 @@ about the approval it would answer. The mounting host stamps
 controller and in the Board's host-Action binding. `resolveCredentialActionAdmissionV1`
 then refuses `approval.request.decide` (approve, reject and cancel),
 `session.permission.respond`, `execution.run.permission.respond`,
-`session.permission.remote.respond` and `session.user_action.answer` (question,
-plan and confirmation answers) with `present_user_required`, before any
+`session.permission.remote.respond`, `session.user_action.answer` (question,
+plan and confirmation answers) and the Machine setup answers
+(`action.operations.task.respond`, `machines.add.ssh.respond`,
+`machines.managed.bootstrap.respond`) with `present_user_required`, before any
 approval is created and whatever the Account's sign-in or saved Allowed choices
 are. A person's spoken answers keep their own rules. Child Actions inherit the stamp. It is never Action input, is not stored,
 and can only refuse; other Actions keep their ordinary policy. The person still
