@@ -1398,7 +1398,6 @@ it('correlates a mounted Session Resource refusal when its committed Account dec
     } finally { unpublish?.(); store.dispose(); await harness.dispose(); }
 });
 
-
 it('reads a global Account Resource on an app surface when its complete namespace also contains static assets', async () => {
     const harness = await createPortableAccountResourceHarness({
         read: options => JSON.stringify({ context: options.context.kind }),
@@ -2943,6 +2942,8 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect(selected.getSnapshot()).toBeUndefined();
             expect(store.getEntry(RESOURCE_ID).getSnapshot().error?.code).toBe('plugin_resource_not_found');
             expect(store.getEntry(RESOURCE_ID).select(projection, snapshot => snapshot.error?.code).getSnapshot()).toBe('plugin_resource_not_found');
+            expect(changes).not.toHaveBeenCalled();
+            store.reconcile();
             expect(changes).toHaveBeenCalledTimes(1);
             await selected.refresh();
             expect(selected.getSnapshot()).toBeUndefined();
@@ -2957,6 +2958,32 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect((await replacement.refresh()).value).toBeDefined();
             expect(retained.getSnapshot().value).toBeUndefined();
         } finally { releaseSelected(); release(); releaseOther(); store.dispose(); other.dispose(); }
+    });
+
+    it('retires the previous shared binding only when the replacement subscribes', async () => {
+        installLiveResourceRpc();
+        const account = await createAccountLifetime({ accountId: 'account-a' });
+        const declaration = { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config' as const,
+            scope: 'global' as const };
+        const base = { ...binding(account.lifetime), resourceDeclarationsComplete: true, resourcesById: { state: declaration } };
+        const first = createPluginDeclaredResourceStore(base)!;
+        const next = createPluginDeclaredResourceStore({ ...base, expectedCallerOccurrenceId: 'replacement' })!;
+        const original = first.getEntry(RESOURCE_ID);
+        const changes = vi.fn();
+        const release = original.subscribe(changes, false);
+        try {
+            await vi.waitFor(() => expect(original.getSnapshot().value).toBeDefined());
+            changes.mockClear();
+            const replacement = next.getEntry(RESOURCE_ID);
+            expect(replacement.getSnapshot().value).toBeUndefined();
+            expect(changes).not.toHaveBeenCalled();
+            const releaseReplacement = replacement.subscribe(() => {}, false);
+            try {
+                expect(changes).toHaveBeenCalledTimes(1);
+                expect(original.getSnapshot().value).toBeUndefined();
+                await vi.waitFor(() => expect(replacement.getSnapshot().value).toBeDefined());
+            } finally { releaseReplacement(); }
+        } finally { release(); first.dispose(); next.dispose(); }
     });
 
     it('shares declared global bytes across app and Session mounts while keeping Session A and B distinct', async () => {
@@ -3487,6 +3514,69 @@ describe('PluginContextualResourceStoreProvider', () => {
         } finally {
             await act(async () => { tree?.unmount(); });
             retirement.dispose(); adapter.dispose(); controller.dispose();
+        }
+    });
+
+    it('withdraws a declaration at committed reconciliation, never while a sibling Resource consumer renders', async () => {
+        installLiveResourceRpc();
+        const account = await createAccountLifetime({ accountId: 'account-a' });
+        const requestSurface = { pluginId: 'acme.composer', contributionId: 'widget', surfaceId: 'widget-native-render',
+            placement: 'appSurface' as const, platform: 'ios' as const, channel: 'internal' as const,
+            resourceScope: [], diagnostics: [] };
+        let projection = widgetProjectionOf([], { 'acme.composer': widgetInstalledPackage('acme.composer', 'Composer') }, {
+            state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config', contentType: 'application/json', scope: 'global' },
+        });
+        const controller = createBoundPluginSurfaceController({ facts: { ...requestSurface,
+            accountLifetime: account.lifetime, machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
+            sessionId: 'session-1', occurrenceId: 'occurrence-42',
+            resourceContext: { kind: 'session', sessionId: 'session-1' },
+            resourceCapability: { readable: true, dynamic: true }, pluginUiProjection: projection,
+            readActionInputFacts: () => ({ pluginUiProjection: projection }),
+            interactionEnabled: true, daemonInteractionEnabled: true } });
+        const surface = createPluginSurfaceContextFixture();
+        const hostApi = controller.hostApi;
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
+            handleRequest: hostApi.handleRequest, installedMethods: hostApi.installedMethods });
+        const lifetime = new AbortController();
+        const renderContext = { plugin: { id: 'acme.composer', version: '1.0.0' },
+            surface, hostApi: adapter.api, signal: lifetime.signal };
+        // Two real consumers of one declared Resource: while one renders, the other is subscribed.
+        const snapshots: Partial<Record<'first' | 'second', PluginUiResourceSnapshot>> = {};
+        function ResourceBody(props: Readonly<{ slot: 'first' | 'second' }>) {
+            const resource = useLivePluginResource(RESOURCE_ID);
+            snapshots[props.slot] = resource.resource;
+            return <Text>{resource.resource.digest}</Text>;
+        }
+        const renderSurface = defineUiSurface(() => <><ResourceBody slot="first" /><ResourceBody slot="second" /></>);
+        const module = { renderSurface: (context: Parameters<typeof renderSurface>[0]) => {
+            const result = renderSurface(context);
+            if (result === null || React.isValidElement(result)) return result;
+            throw new Error('Expected a React element from the native surface boundary');
+        } };
+        const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
+        const render = () => <PluginReactNativeSurface surfaceId={requestSurface.surfaceId}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }} module={module} interactionEnabled
+            privateHostBindings={{ resourceStore: controller.resourceStore, resourceStoreGeneration: 'occurrence-42',
+                accountLifetime: { isCurrent: account.lifetime.isCurrent, onRetire: account.lifetime.onRetire } }}
+            renderContext={renderContext} />;
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        let tree!: renderer.ReactTestRenderer;
+        try {
+            await act(async () => { tree = renderer.create(render()); });
+            await vi.waitFor(() => expect(snapshots.first?.digest).toBeDefined());
+            await vi.waitFor(() => expect(snapshots.second?.digest).toBeDefined());
+            projection = { ...projection, resourcesById: {} };
+            await act(async () => { tree.update(render()); });
+            expect(consoleError.mock.calls.filter(([message]) => String(message).includes('Cannot update a component'))).toEqual([]);
+            // The committed binding update is the point that withdraws demand and notifies both consumers.
+            await act(async () => { controller.updateMountedBindings?.({}); });
+            expect(snapshots.first).toMatchObject({ error: { code: 'plugin_resource_not_found' } });
+            expect(snapshots.second).toMatchObject({ error: { code: 'plugin_resource_not_found' } });
+            expect(consoleError.mock.calls.filter(([message]) => String(message).includes('Cannot update a component'))).toEqual([]);
+        } finally {
+            consoleError.mockRestore();
+            await act(async () => { tree?.unmount(); });
+            adapter.dispose(); controller.dispose();
         }
     });
 });

@@ -123,7 +123,11 @@ function resourceBindingFamilyKey(input: ResourceStoreBinding): string {
 /** Host chrome mounts these stores; there is no plugin-authored surface id to name. */
 const CONTEXTUAL_RESOURCE_SURFACE_ID = 'host:plugin-contextual-resource';
 
-function createPluginContextualResourceStoreOwner(): PluginContextualResourceStoreOwner {
+type ContextualResourceStoreOwner = PluginContextualResourceStoreOwner & Readonly<{
+    peek(key: string): PluginContextualResourceStore | undefined;
+}>;
+
+function createPluginContextualResourceStoreOwner(): ContextualResourceStoreOwner {
     // The captured exact Home/Account is the sharing boundary. An entry exists only
     // while one of its mounted consumers holds it; no Account-keyed outer map
     // and no zero-consumer retention survives navigation.
@@ -141,7 +145,10 @@ function createPluginContextualResourceStoreOwner(): PluginContextualResourceSto
         entry.store.dispose();
     };
 
-    const owner: PluginContextualResourceStoreOwner = Object.freeze({
+    const owner: ContextualResourceStoreOwner = Object.freeze({
+        peek(key) {
+            return entries.get(key)?.store;
+        },
         acquire(requestedBinding) {
             if (!requestedBinding.accountLifetime.isCurrent()) return null;
             if (requestedBinding.serverId !== null && !areServerProfileIdentifiersEquivalent(
@@ -526,6 +533,9 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
     const unavailableSnapshot = (code: string): PluginUiResourceProjectionSnapshot<never> => Object.freeze({
         freshness: 'unknown', pending: 'idle', subscription: 'ended', error: { code, message: code },
     });
+    const awaitingDemand: PluginUiResourceProjectionSnapshot<never> = Object.freeze({
+        freshness: 'unknown', pending: 'initial', subscription: 'unsupported',
+    });
     const surfaceRetired = unavailableSnapshot('plugin_surface_retired');
     const createDeclarationRefusal = (phase: 'lookup' | 'withdrawal') => {
         const code = 'plugin_resource_not_found';
@@ -625,42 +635,65 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
             return () => { namespaceListeners.delete(listener); };
         },
         getEntry(resource: PluginUiResourceReference, authoredInput?: PluginUiJsonValueV1) {
-            reconcile();
             if (disposed || !input.accountLifetime.isCurrent()) return fail('plugin_surface_retired');
             const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
             if (!reference || reference.pluginId !== input.pluginId) return fail('plugin_resource_not_found');
-            const declaration = hasDeclaredNamespace ? readDeclarations().find(row => row.id === reference.localId) : undefined;
-            if (hasDeclaredNamespace && !declaration) return fail('plugin_resource_not_found');
-            const key = stableJsonStringify([pluginUiResourceReferenceKey(reference, input.pluginId),
+            const declaredNamespace = hasDeclaredNamespace || namespaceIsComplete();
+            const declaration = declaredNamespace ? readDeclarations().find(row => row.id === reference.localId) : undefined;
+            if (declaredNamespace && !declaration) return fail('plugin_resource_not_found');
+            const contract = declaration ? contractKey(declaration) : null;
+            const key = stableJsonStringify([pluginUiResourceReferenceKey(reference, input.pluginId), contract,
                 authoredInput === undefined ? [] : [authoredInput]]);
             const mounted = entries.get(key);
             if (mounted) return mounted.entry;
             const accountPlaced = declaration?.execution?.target === 'account';
-            let lease: PluginContextualResourceStoreLease | null = null;
-            let shared: PluginUiResourceEntry;
+            let binding: ResourceStoreBinding | undefined;
             if (declaration) {
                 const context = bindPluginSurfaceResourceInput(resolveMountedPluginResourceContext(declaration, input), authoredInput);
                 if (!context) return fail('plugin_resource_context_unavailable');
                 if (accountPlaced && !declaration.occurrenceId) return fail('plugin_resource_not_found');
                 if (!accountPlaced && input.machineId === null) return fail('plugin_resource_transport_unavailable');
-                lease = acquirePluginContextualResourceStore({ ...input, context,
+                binding = { ...input, context,
                     ...(accountPlaced ? { machineId: null, expectedCallerOccurrenceId: declaration.occurrenceId ?? '', accountResource: declaration,
                         actionExecutionTarget: input.actionExecutionTarget ?? (input.machineId ? {
                             machineId: input.machineId, serverId: input.serverId ?? input.accountLifetime.scope.serverId,
-                        } : undefined) } : {}) });
-                if (!lease) return fail('plugin_surface_retired');
-                try { shared = lease.store.getEntry(reference); }
-                catch (error) { lease.dispose(); throw error; }
+                        } : undefined) } : {}) };
             } else {
                 fallbackStore ??= input.createFallbackStore?.() ?? null;
                 if (!fallbackStore) return fail('plugin_resource_not_found');
-                shared = fallbackStore.getEntry(reference);
             }
             // The underlying bytes/watch remain shared. Only this mount's
             // declaration authority is withdrawn; another consumer can retain
             // the shared entry without exposing it through this old facade.
             let retired: PluginUiResourceProjectionSnapshot<never> | null = null;
-            const contract = declaration ? contractKey(declaration) : null;
+            let lease: PluginContextualResourceStoreLease | null = null;
+            let sharedStore: PluginUiResourceStore | null = null;
+            let sharedEntry: PluginUiResourceEntry | null = null;
+            const bindingKey = binding ? resourceBindingKey(binding) : null;
+            const readSharedEntry = () => {
+                const store = bindingKey
+                    ? lease?.store ?? activeAccountResourceStoreOwner.peek(bindingKey) ?? null
+                    : fallbackStore;
+                if (sharedStore !== store) {
+                    sharedEntry = store?.getEntry(reference) ?? null;
+                    sharedStore = store;
+                }
+                return sharedEntry;
+            };
+            // Only committed demand can replace a shared binding, stop its
+            // watch, or notify a subscriber. Render may reuse retained bytes.
+            const acquireDemand = () => {
+                reconcile();
+                if (retired) return null;
+                if (binding && !lease) {
+                    lease = acquirePluginContextualResourceStore(binding);
+                    if (!lease) {
+                        retired = surfaceRetired;
+                        return null;
+                    }
+                }
+                return readSharedEntry();
+            };
             const subscriptions = new Set<Readonly<{ listener(): void; release(): void }>>();
             // Snapshot reads may precede committed reconciliation. Both see the same refusal.
             let withdrawal: ReturnType<typeof createDeclarationRefusal> | undefined;
@@ -676,29 +709,36 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
                     : current && contractKey(current) === contract;
                 return admitted ? null : getWithdrawal().snapshot;
             };
-            const snapshot = (): PluginUiResourceSnapshot => refusal() ?? shared.getSnapshot();
+            const snapshot = (): PluginUiResourceSnapshot => refusal() ?? readSharedEntry()?.getSnapshot() ?? awaitingDemand;
             const entry: PluginUiResourceEntry = Object.freeze<PluginUiResourceEntry>({
                 getSnapshot: snapshot,
                 subscribe(listener, live) {
-                    reconcile();
-                    if (retired) return () => {};
+                    const shared = acquireDemand();
+                    if (!shared) return () => {};
                     const subscription = { listener, release: shared.subscribe(listener, live) };
                     subscriptions.add(subscription);
                     return () => { subscriptions.delete(subscription); subscription.release(); };
                 },
                 async refresh(options) {
-                    reconcile();
-                    if (retired) return retired;
+                    const shared = acquireDemand();
+                    if (!shared) return snapshot();
                     await shared.refresh(options);
                     return snapshot();
                 },
                 select(projection, selector) {
                     // The shared owner decodes on demand, after this mount's
                     // independent declaration authority is checked.
-                    const projected = shared.select(projection, current => current);
+                    let previousShared: PluginUiResourceEntry | null = null;
+                    let readProjection = () => selector(awaitingDemand);
                     const getSnapshot = () => {
                         const unavailable = refusal();
-                        return unavailable ? selector(unavailable) : selector(projected.getSnapshot());
+                        if (unavailable) return selector(unavailable);
+                        const shared = readSharedEntry();
+                        if (shared !== previousShared) {
+                            readProjection = shared?.select(projection, selector).getSnapshot ?? (() => selector(awaitingDemand));
+                            previousShared = shared;
+                        }
+                        return readProjection();
                     };
                     return Object.freeze({
                         getSnapshot,
