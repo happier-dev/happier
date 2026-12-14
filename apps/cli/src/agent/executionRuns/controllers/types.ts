@@ -77,6 +77,8 @@ export type ExecutionRunBackendController = {
   delegatedTurn?: Readonly<{ admission: Promise<string | null>; settled: Promise<void> }>;
   /** Native evidence for the current and most recently settled input turn, never a history ledger. */
   currentInputTurn?: ExecutionRunInputTurnV1 & Readonly<{ committedResultLocalId?: string; committedPartialResultLocalId?: string }>;
+  /** The live standalone Run's store. Its turn binding owns response dispatch. */
+  standalonePermissionRequestStore?: ExecutionRunPermissionRequestStore;
   /** Host-private exact input binding, retained through initial provisioning before a turn exists. */
   currentInputPermissionRequestStore?: Readonly<{
     localInputId: string;

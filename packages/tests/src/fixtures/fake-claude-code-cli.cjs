@@ -783,6 +783,35 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    if (scenario === 'permission-prompt-write' && submittedPrompt.includes('Ask two independent native questions.')) {
+      const input = { questions: [{
+        question: 'Which path should the worker take?', header: 'Path', multiSelect: false,
+        options: [{ label: 'Direct', description: 'Use the direct path' }, { label: 'Scenic', description: 'Use the scenic path' }],
+      }] };
+      const requests = [1, 2].map(index => {
+        const toolUseId = `tool_parallel_question_${turn}_${index}`;
+        const request = createCanUseToolControlRequest('AskUserQuestion', input);
+        request.request.tool_use_id = toolUseId;
+        return { toolUseId, request };
+      });
+      const answers = requests.map(async ({ request }, index) => {
+        const response = await stdinReader.awaitControlResponse(request.request_id);
+        safeAppendJsonl(logPath, { type: 'parallel_run_question_answer', invocationId,
+          requestId: request.request_id, nativeQuestion: index + 1, behavior: response?.response?.behavior,
+          answer: response?.response?.updatedInput?.answers?.[input.questions[0].question] });
+      });
+      emitSdk(createAssistantMessage(requests.map(({ toolUseId }) => ({
+        type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input,
+      }))));
+      emitSdk(requests[0].request);
+      await waitForRuntimeContinuityReleaseFile();
+      emitSdk(requests[1].request);
+      await Promise.all(answers);
+      emitSdk(createAssistantMessage([{ type: 'text', text: 'Both native questions settled.' }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     const reportDelegateEvidence = scenario === 'delegate-evidence-json' && submittedPrompt.includes('Work Loop delegate:');
     if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || reportDelegateEvidence) {
       const toolUseId = `tool_question_${turn}`;

@@ -23,8 +23,11 @@ import type { FinishExecutionRun } from '../executionRunFinishRun';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
 import { isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
-import type { ExecutionRunPermissionRequestStoreProvider } from '../executionRunPermissionResponseTarget';
-import type { ExecutionRunPermissionRequestStore } from '../executionRunPermissionResponseTarget';
+import {
+  createStandaloneExecutionRunPermissionStore,
+  type ExecutionRunPermissionRequestStore,
+  type ExecutionRunPermissionRequestStoreProvider,
+} from '../executionRunPermissionResponseTarget';
 import type { AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
 import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromCatalog, type ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
@@ -298,7 +301,19 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const thisEpoch = ctrl2.turnEpoch + 1;
   const localInputId = args.params.localInputId?.trim() || null;
   const turnId = `${args.runId}-turn-${thisEpoch}`;
+  const permissionRequestStore = args.permissionRequestStore ?? (run.sessionId === null
+    && !ctrl2.workflowRunId && args.handlePermissionResponseTarget
+    ? ctrl2.standalonePermissionRequestStore ??= createStandaloneExecutionRunPermissionStore(args.runId)
+    : undefined);
+  // Correlate native evidence and permission custody even when the caller did not request a public receipt.
+  const nativeInputId = localInputId ?? (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
   const previousTurnId = ctrl2.lastInputTurn?.turnId;
+  const releaseTurnInteraction = (): void => {
+    const binding = ctrl2.currentInputPermissionRequestStore;
+    if (binding?.turnId !== turnId) return;
+    ctrl2.currentInputPermissionRequestStore = undefined;
+    binding.releaseResponseTarget();
+  };
   const clearWorkflowObservation = (): void => {
     if (localInputId && ctrl2.workflowObservation?.localInputId === localInputId) {
       ctrl2.workflowObservation = undefined;
@@ -325,23 +340,23 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         usage: createExactTurnUsageAccumulator(),
       };
     }
-    if (args.permissionRequestStore && args.handlePermissionResponseTarget) {
-      const pending = ctrl2.currentInputPermissionRequestStore;
-      const isProvisionedInput = pending?.turnId === undefined && pending?.localInputId === localInputId
-        && pending.store === args.permissionRequestStore;
-      if (pending && !isProvisionedInput) pending.releaseResponseTarget();
-      const releaseResponseTarget = isProvisionedInput ? pending.releaseResponseTarget
-        : args.permissionRequestStore.registerResponseTargetHandler('execution_run_host_bridge', args.handlePermissionResponseTarget,
-          { application: 'beforeCompletion' });
-      ctrl2.currentInputPermissionRequestStore = {
-        localInputId,
-        turnId,
-        store: args.permissionRequestStore,
-        releaseResponseTarget,
-      };
-    }
-    publishInputTurns();
   }
+  if (nativeInputId && permissionRequestStore && args.handlePermissionResponseTarget) {
+    const pending = ctrl2.currentInputPermissionRequestStore;
+    const isProvisionedInput = pending?.turnId === undefined && pending?.localInputId === nativeInputId
+      && pending.store === permissionRequestStore;
+    if (pending && !isProvisionedInput) pending.releaseResponseTarget();
+    const releaseResponseTarget = isProvisionedInput ? pending.releaseResponseTarget
+      : permissionRequestStore.registerResponseTargetHandler('execution_run_host_bridge', args.handlePermissionResponseTarget,
+        { application: 'beforeCompletion' });
+    ctrl2.currentInputPermissionRequestStore = {
+      localInputId: nativeInputId,
+      turnId,
+      store: permissionRequestStore,
+      releaseResponseTarget,
+    };
+  }
+  if (localInputId) publishInputTurns();
 
   ctrl2.turnCount += 1;
   // Persist the cumulative turn count so resuming cannot reset enforcement (for example maxTurns).
@@ -353,12 +368,12 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   // One effectful provider send only. A thrown error after invocation does not prove the
   // provider rejected the prompt, so replaying it here could execute the same input twice.
   const observedInputFailure: { current?: Readonly<{ kind: 'input-rejected' | 'input-custody-unknown'; cause: Error }> } = {};
-  const unsubscribeInputObservation = localInputId
+  const unsubscribeInputObservation = nativeInputId
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
       if (event.kind === 'input-accepted') {
-        if (event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+        if (localInputId && event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
       } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
-        && event.inputIds.includes(localInputId)) {
+        && event.inputIds.includes(nativeInputId)) {
         observedInputFailure.current = { kind: event.kind, cause: createExecutionRunDiagnosticError(
           event.kind === 'input-rejected' ? event.diagnostic : event.issue, event.emittedAtMs, run.backendId,
         ) };
@@ -392,9 +407,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           ? { structuredInput: normalizeStrictJsonValue(args.params.structuredInput) }
           : {}),
       },
-      localInputId || args.params.resultContract || args.params.causalPermissionAuthority || args.params.actionRequestAttributionV1 || args.params.effectiveCallerPermissionMode !== undefined
+      nativeInputId || args.params.resultContract || args.params.causalPermissionAuthority || args.params.actionRequestAttributionV1 || args.params.effectiveCallerPermissionMode !== undefined
         ? {
-            ...(localInputId ? { localId: localInputId } : {}),
+            ...(nativeInputId ? { localId: nativeInputId } : {}),
             ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}),
             ...(args.params.causalPermissionAuthority
               ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
@@ -468,6 +483,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         && (!localInputId || ctrl2.lastInputTurn?.inputIds.includes(localInputId))
         ? ctrl2.lastInputTurn : undefined;
       const completedTurnId = observedTurn?.turnId ?? turnId;
+      releaseTurnInteraction();
       if (localInputId) {
         const error = observedTurn?.error ?? (decoded.ok ? undefined
           : projectExecutionRunError(describeInvalidProfileResult(decoded)));
@@ -478,8 +494,6 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           state: error ? 'failed' : 'completed',
           ...(error ? { error } : result ? { result } : {}),
         };
-        ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-        ctrl2.currentInputPermissionRequestStore = undefined;
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();
         publishInputTurns();
@@ -500,10 +514,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const failedTurn = readRuntimeTurnFailureAlreadySurfacedEvent(e);
       if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
         ctrl2.turnInFlight = false;
+        releaseTurnInteraction();
         if (localInputId && ctrl2.currentInputTurn) {
           ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, failureContext) };
-          ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-          ctrl2.currentInputPermissionRequestStore = undefined;
           ctrl2.currentInputTurn = undefined;
           clearWorkflowObservation();
           publishInputTurns();
@@ -526,10 +539,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ctrl2.turnCancelEpoch = null;
         await ctrl2.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
         if (ctrl2.turnEpoch === thisEpoch) ctrl2.turnInFlight = false;
+        releaseTurnInteraction();
         if (localInputId && ctrl2.currentInputTurn) {
           ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled' };
-          ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-          ctrl2.currentInputPermissionRequestStore = undefined;
           ctrl2.currentInputTurn = undefined;
           clearWorkflowObservation();
           publishInputTurns();
@@ -553,10 +565,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         await ctrl2.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'abort' });
         if (ctrl2.turnEpoch === thisEpoch) {
           ctrl2.turnInFlight = false;
+          releaseTurnInteraction();
           if (localInputId && ctrl2.currentInputTurn?.turnId === turnId) {
             ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled' };
-            ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-            ctrl2.currentInputPermissionRequestStore = undefined;
             ctrl2.currentInputTurn = undefined;
             clearWorkflowObservation();
             publishInputTurns();
@@ -576,10 +587,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const error = custodyUnknown ? { ...projected, code: 'execution_run_send_outcome_unknown' } : projected;
       const message = error.message;
       if (ctrl2.turnEpoch === thisEpoch) ctrl2.turnInFlight = false;
+      releaseTurnInteraction();
       if (localInputId && ctrl2.currentInputTurn) {
         ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error };
-        ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-        ctrl2.currentInputPermissionRequestStore = undefined;
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();
         // Exact-input waiters settle on this publication, before finishRun's
@@ -642,9 +652,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (ctrl2.turnEpoch === thisEpoch) {
       ctrl2.turnInFlight = false;
       ctrl2.turnCount -= 1;
+      releaseTurnInteraction();
       if (localInputId) {
-        ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-        ctrl2.currentInputPermissionRequestStore = undefined;
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();
         publishInputTurns();

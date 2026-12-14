@@ -153,6 +153,7 @@ import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, Ex
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
+  createStandaloneExecutionRunPermissionStore,
   readExecutionRunPermissionResponseFromDispatch,
   observeExecutionRunPermissionStore,
   readExecutionRunPermissionResponseTargetFromDispatch,
@@ -160,8 +161,7 @@ import {
   type ExecutionRunPermissionRequestStore,
   type ExecutionRunPermissionRequestStoreProvider,
 } from './executionRunPermissionResponseTarget';
-import { AgentStateRequestStore, type AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
-import type { AgentState } from '@/api/types';
+import type { AgentStateResponseTargetDispatch } from '@/agent/permissions/agentStateRequestStore';
 import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1540,6 +1540,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controllerOccurrenceId: target.controllerOccurrenceId,
       providerRequestId: target.providerRequestId,
     });
+  }
+
+  private bindDetachedPermissionInput(
+    controller: ExecutionRunBackendController,
+    localInputId: string,
+    store: ExecutionRunPermissionRequestStore,
+  ): void {
+    controller.currentInputPermissionRequestStore = {
+      localInputId,
+      store,
+      releaseResponseTarget: store.registerResponseTargetHandler('execution_run_host_bridge',
+        dispatch => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch), { application: 'beforeCompletion' }),
+    };
   }
 
   private resolvePermissionRequestStore(): ExecutionRunPermissionRequestStore | null {
@@ -2984,17 +2997,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (startsDetachedInput && !preparedParams.workflowRunId) {
         const localInputId = preparedParams.localInputId ?? randomUUID();
         preparedParams = { ...preparedParams, localInputId };
-        // Standalone input has no Session or Workflow record. Hold its requests
-        // on the same input binding that owns response delivery and Stop.
-        let state: AgentState = {};
-        runInteractionStore ??= new AgentStateRequestStore({
-          logPrefix: '[DETACHED EXECUTION RUN]',
-          target: {
-            scopeId: localInputId,
-            readState: () => state,
-            updateState: update => { state = update(state); },
-          },
-        });
       }
       const preparedProfile = resolveExecutionRunIntentProfileFromCatalog(resolution.profileCatalog,
         preparedParams.intent, preparedParams.profileId, preparedParams.profileSourceCustody);
@@ -3213,16 +3215,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         attachRetainedRunSessionInput: (attachParams) => this.attachRetainedRunSessionInput(attachParams),
         registerRunOccurrence: (occurrenceParams) => {
           const { controller } = occurrenceParams;
+          if (startsDetachedInput && controller.kind === 'backend' && !preparedParams.workflowRunId) {
+            runInteractionStore ??= createStandaloneExecutionRunPermissionStore(occurrenceParams.runId);
+            controller.standalonePermissionRequestStore = runInteractionStore;
+          }
           // Detached input custody must be ready before provisioning can send
           // the first prompt. Attached Runs use the Session-owned dispatcher.
           if (startsDetachedInput && controller.kind === 'backend' && runInteractionStore && preparedParams.localInputId
             && (preparedParams.runClass === 'bounded' || controller.initialInputPending)) {
-            controller.currentInputPermissionRequestStore = {
-              localInputId: preparedParams.localInputId,
-              store: runInteractionStore,
-              releaseResponseTarget: runInteractionStore.registerResponseTargetHandler('execution_run_host_bridge',
-                dispatch => this.handleExecutionRunPermissionResponseTargetDispatch(dispatch), { application: 'beforeCompletion' }),
-            };
+            this.bindDetachedPermissionInput(controller, preparedParams.localInputId, runInteractionStore);
           }
           this.readRunTranscriptSecrets(occurrenceParams.runId, secrets);
           return this.registerRunOccurrence(occurrenceParams);
@@ -3388,7 +3389,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         error: 'A detached invocation binding requires an exact local input id',
       };
     }
-    const turnInteraction = run.sessionId === null && params.permissionRequestStore
+    const turnInteraction = run.sessionId === null
       ? {
           permissionRequestStore: params.permissionRequestStore,
           handlePermissionResponseTarget: (dispatch: AgentStateResponseTargetDispatch) => (
@@ -3425,8 +3426,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (!resumedRun || resumedRun.status !== 'running') {
           return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
         }
+        const controller = this.controllers.get(runId);
+        const resumedInputId = localInputId ?? (resumedRun.sessionId === null ? randomUUID() : undefined);
+        if (resumedRun.sessionId === null && controller?.kind === 'backend' && resumedInputId) {
+          this.bindDetachedPermissionInput(controller, resumedInputId,
+            params.permissionRequestStore ?? createStandaloneExecutionRunPermissionStore(runId));
+        }
         if (params.pendingInput) {
-          const controller = this.controllers.get(runId);
           if (controller?.kind !== 'backend') {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable' };
           }
@@ -3464,7 +3470,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(resumeOptions.start?.intentInput !== undefined
               ? { intentInput: resumeOptions.start.intentInput }
               : {}),
-            ...(params.localInputId ? { localInputId: params.localInputId } : {}),
+            ...(resumedInputId ? { localInputId: resumedInputId } : {}),
             ...(params.resultContract ? { resultContract: params.resultContract } : {}),
             ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
             ...(params.workflowObservationSink
@@ -4370,10 +4376,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || target.backendId !== run.backendId
       || target.controllerOccurrenceId !== controller.controllerOccurrenceId
       || !this.isExactExecutionRunPermissionRequestIdentity(params.requestId, target)
-      || !interaction
-      || !controller.currentInputTurn
-      || interaction.turnId !== controller.currentInputTurn.turnId
-      || !controller.currentInputTurn.inputIds.includes(interaction.localInputId)
+      || !controller.turnInFlight
+      || !interaction?.turnId
+      || (controller.currentInputTurn && (interaction.turnId !== controller.currentInputTurn.turnId
+        || !controller.currentInputTurn.inputIds.includes(interaction.localInputId)))
     ) {
       return { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
     }

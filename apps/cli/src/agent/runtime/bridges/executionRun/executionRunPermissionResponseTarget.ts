@@ -1,7 +1,8 @@
-import type {
+import {
   AgentStateRequestStore,
-  AgentStateResponseTargetDispatch,
+  type AgentStateResponseTargetDispatch,
 } from '@/agent/permissions/agentStateRequestStore';
+import type { AgentState } from '@/api/types';
 import {
   readExecutionRunParentSessionPermissionResponseTarget,
   type ExecutionRunParentSessionPermissionResponseTarget,
@@ -20,6 +21,19 @@ export type ExecutionRunPermissionRequestStore = Readonly<
     | 'publishRequestAndWait' | 'completeRequest' | 'retireCompletedRequestsForTurn' | 'cancelRunQuestions'
     | 'captureRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'>>
 >;
+
+/** Standalone detached requests belong to the live Run, with an exact response binding for each turn. */
+export function createStandaloneExecutionRunPermissionStore(runId: string): ExecutionRunPermissionRequestStore {
+  let state: AgentState = {};
+  return new AgentStateRequestStore({
+    logPrefix: '[DETACHED EXECUTION RUN]',
+    target: {
+      scopeId: runId,
+      readState: () => state,
+      updateState: update => { state = update(state); },
+    },
+  });
+}
 
 /** Transport projection over the request owner: never retains or decides permissions. */
 export function observeExecutionRunPermissionStore(
