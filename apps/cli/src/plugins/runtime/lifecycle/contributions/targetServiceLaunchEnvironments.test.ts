@@ -97,13 +97,13 @@ describe('service launch environment contribution activation', () => {
                 : { kind: 'bundled', moduleId: '@acme/capture/daemon', load: async () => plugin },
         });
         try {
-            // A role/background service activates the plugin before launch preparation.
-            // The contribution call itself must never acquire plugin readiness.
+            // Workbench's eager contributions already activate it. Capture remains dormant;
+            // launch preparation itself must never acquire plugin readiness.
             expect(await prepareServiceLaunchEnvironments({ targets: contributes.activationTargets, registry, input: hostInput })).toMatchObject([
                 { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
                 { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
                 { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
-                { result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } },
+                { result: { kind: 'unchanged' } },
             ]);
             expect(received).toHaveLength(0);
             expect(demandedNames).toEqual([]);
@@ -150,6 +150,15 @@ describe('service launch environment contribution activation', () => {
             if (discovery?.kind === 'unchanged') await discovery.release?.();
             expect(releases).toBe(1);
             expect(originalEnvironment.DATABASE_URL).toBe('postgres://localhost/original');
+            // Adoption restores database membership, without reopening capture listeners or rewriting the running process.
+            const restored = await prepareServiceLaunchEnvironments({ targets: contributes.activationTargets, registry,
+                input: { ...hostInput, restoreDatabaseMembersOnly: true } });
+            expect(restored).toMatchObject([
+                { contribution: { pluginId: workbench.manifest.id, localId: 'database-discovery' }, result: { kind: 'unchanged' } },
+            ]);
+            expect(received).toHaveLength(2);
+            expect(listenerDemands).toHaveLength(1);
+            for (const { result } of restored) if (result.kind === 'unchanged') await result.release?.();
         } finally { await registry.dispose(); await rm(rootPath, { recursive: true, force: true }); }
     });
 });

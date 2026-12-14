@@ -903,10 +903,17 @@ or assign Claude's next permission policy.
 Runtime integration and live validation remain in progress in 0.3. This section
 describes the development contract, not a released-channel guarantee.
 
+In 0.3 development, Happier planning runs can include structured tasks in their
+`plan_output.v1` transcript result. Each task uses a plan-local ID and can name
+earlier tasks as blockers. A task can also designate one blocker as its branch
+predecessor. The existing **Adopt plan** message carries these fields to the
+Session as model-authored plan content. The lead still receives the prose
+sections when a planner emits a result without structured tasks.
+
 ## Public-profile maintenance (0.3 development source)
 
 The native daemon bootstrap attaches `daemon/account/publicProfileRefresh.ts`
-through the existing server-work scheduler. It uses the captured Account's
+directly from its daemon bootstrap and lifecycle owner. It uses the captured Account's
 shared Action executor, not a second publication writer. Published, unrestricted
 profiles become due 24 hours after snapshot computation; startup and reconnect
 wake the participant, offline scheduling pauses it, and Account retirement or

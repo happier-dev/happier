@@ -134,6 +134,7 @@ import { workspaceCheckoutNativeBoundary } from '@/workspaces/activation/workspa
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { createWorktreeDatabaseTargets } from '../../../../../../../packages/plugins/database-workbench/src/worktreeTargets';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 
 // Separate-users cases replace only OS permissions and the sudo member launch. Outside
@@ -182,6 +183,41 @@ class ObservedSetupPty implements PtyProcess {
 }
 
 describe('accepted Project Service declaration starter', () => {
+    it('restores service-backed database reads when Start adopts a running occurrence after daemon restart', async () => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: false }] }));
+        await writeFile(join(h.root, '.env'), 'DATABASE_URL=postgresql://app@localhost/adopted_database\n');
+        let databases = createWorktreeDatabaseTargets();
+        h.setServiceLaunchEnvironmentContribution(async input => [{
+            contribution: { pluginId: 'happier.database-workbench', localId: 'worktree-databases' },
+            result: await databases.launch.prepare({ ...input, readEnvironment: () => input.readEnvironment(['DATABASE_URL']) }),
+        }]);
+        const target = { kind: 'worktree' as const, accountId: 'owner', installationId: 'installation', projectKey: 'project',
+            workspace: { serverId: 'home', machineId: 'machine', workspaceId: h.workspace.id, rootPath: h.root },
+            source: { kind: 'service' as const, serviceId: h.request.targetId, variable: 'DATABASE_URL' } };
+        const read = () => databases.readAccess({ identity: { requesterAccount: { accountId: 'owner' },
+            chosenMachine: { machineId: 'machine', installationId: 'installation' } }, requester: 'person',
+            storage: { async get() { return undefined; }, async set() {} },
+            input: { target, operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] } }, access: 'read' });
+        const review = await h.selectStart();
+        const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
+        expect(await h.routes.startTarget!(request, h.ingress, h.context)).toMatchObject({ status: 'succeeded' });
+        const original = h.owner.listProjectServices()[0]!;
+        target.source.serviceId = original.serviceId;
+        await expect(read()).resolves.toHaveProperty('access');
+        const restarted = await h.restartDaemon(h.owner);
+        databases = createWorktreeDatabaseTargets();
+        await expect(read()).rejects.toMatchObject({ code: 'database_service_stopped' });
+        expect(await restarted.routes.startTarget!(request, h.ingress, { ...h.context, actionRequestId: 'adopt-after-restart' })).toMatchObject({ status: 'succeeded' });
+        expect(restarted.owner.listProjectServices()[0]?.instanceId).toBe(original.instanceId);
+        await expect(read()).resolves.toHaveProperty('access');
+        // A second Start joins the same registration; Stop still withdraws its environment.
+        expect(await restarted.routes.startTarget!(request, h.ingress, { ...h.context, actionRequestId: 'join-adopted-service' })).toMatchObject({ status: 'succeeded' });
+        await expect(read()).resolves.toHaveProperty('access');
+        await restarted.owner.listProjectServices()[0]!.stop();
+        await expect(read()).rejects.toMatchObject({ code: 'database_service_stopped' });
+    });
     it('retains Move observation transport failure causes before any effect', async () => {
         const f = await fixture();
         const move = createProjectServiceRelocationRoute({ serverBaseUrl: 'https://home.example',

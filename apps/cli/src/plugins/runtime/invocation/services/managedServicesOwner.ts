@@ -272,7 +272,10 @@ export type ProjectManagedServiceSupervisionInput = ProjectManagedServiceWitness
         watchdog?: ManagedServiceProcessSpec['watchdog'];
         healthCheck?: Extract<NonNullable<ManagedServiceProcessSpec['healthCheck']>, { kind: 'http' }>;
     }>;
-}> & (Readonly<{ kind: 'workspace'; nativeEffects?: never; authorizeLaunch: ProjectManagedServiceLaunchAuthorizer }>
+}> & (Readonly<{ kind: 'workspace'; nativeEffects?: never; authorizeLaunch: ProjectManagedServiceLaunchAuthorizer;
+    /** Restore daemon-local environment readers for an adopted process, without launching it again. */
+    restoreEnvironment?(signal: AbortSignal): Promise<() => Promise<void>>;
+}>
     | Readonly<{ kind: 'environment'; authorizeLaunch?: never;
         /** Idempotent lease of the producer-bound observation IO; never native workload teardown. */
         releaseObservation(): Promise<void>;
@@ -1915,6 +1918,10 @@ function wrapHandle(
     };
     try {
         terminalObservation = handle.observe?.((snapshot) => {
+            if (snapshot.state === 'stopped' && retainNativeObservation) {
+                // Retaining the stopped row does not retain process-scoped environment readers.
+                void cleanup().catch(() => undefined);
+            }
             const processTerminal = snapshot.diagnostics.some(({ code }) => (
                 code === 'plugin_managed_server_process_exited'
                 || code === 'plugin_managed_server_process_failed'
@@ -1976,7 +1983,11 @@ function wrapHandle(
         },
         async stop(options) {
             explicitStop.abort('Managed-service stop requested');
-            if (retainNativeObservation) return await handle.stop(options);
+            if (retainNativeObservation) {
+                const result = await handle.stop(options);
+                if (result.status === 'stopped') await cleanup();
+                return result;
+            }
             await runWithFinalization(
                 async () => await handle.stop(options),
             );
@@ -2663,7 +2674,8 @@ export type ManagedServiceSemanticEntry = {
         occurrenceId?: never;
         pluginId?: never;
         scope: ProjectManagedServicesScope;
-        project: ProjectManagedServiceWitness & { handle: ProjectManagedServiceHandle | null; identity?: MachineDeploymentServiceIdentityV1 };
+        project: ProjectManagedServiceWitness & { handle: ProjectManagedServiceHandle | null; identity?: MachineDeploymentServiceIdentityV1;
+            restoreEnvironment?(prepare: NonNullable<WorkspaceProjectManagedServiceSupervisionInput['restoreEnvironment']>): Promise<void> };
     }>
     | Readonly<{
         authority: 'infrastructure';
@@ -4572,6 +4584,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             if (!existing.project.handle || !readsCurrent(request.isCurrent)) {
                 throw managedServiceUnavailable('project_admission_changed', 'Project service admission changed', serviceIdentity);
             }
+            if (request.kind === 'workspace' && request.restoreEnvironment) {
+                await existing.project.restoreEnvironment?.(request.restoreEnvironment);
+            }
             if (request.kind === 'environment' && existing.observationRelease !== request.releaseObservation) await releaseObservation();
             await retireAdoptedObservations(existing.nativeInstances);
             return existing.project.handle;
@@ -4700,9 +4715,20 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 lifetime.abort('Project service custody settled');
                 removeSemanticEntry(entry);
             };
+            let restoredEnvironment: Promise<() => Promise<void>> | undefined;
+            if (restoredProcess && witness.kind === 'workspace') {
+                entry.project.restoreEnvironment = async prepare => {
+                    // The process lifetime owns one preparation, shared by simultaneous Starts.
+                    restoredEnvironment ??= prepare(lifetime.signal).catch(error => {
+                        restoredEnvironment = undefined;
+                        throw error;
+                    });
+                    await restoredEnvironment;
+                };
+            }
             const wrapped = wrapHandle(
                 process,
-                async () => {},
+                async () => { const release = await restoredEnvironment; await release?.(); },
                 { status: 'stopped' },
                 request.processSpec.startupTimeoutMs,
                 async (rawRequest, requestLifetime, stopSignal) => {

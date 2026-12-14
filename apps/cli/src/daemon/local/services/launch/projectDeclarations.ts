@@ -976,6 +976,42 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const spawnManagedService = current.runtime.terminalSessions.spawnManagedService;
             if (interactive && !spawnManagedService) throw new ServiceStartRefusal('terminal_unavailable');
             context.operationProgress?.update({ phase: 'starting', label: 'Starting service' });
+            const prepareServiceEnvironment = async (signal: AbortSignal, restoring = false) => {
+                const selection = current.declaration.selection;
+                const runtimeInputs = await prepareProjectWorktreeRuntime({ workspace: current.plan.workspace,
+                    manifest: current.plan.manifest, signal,
+                    ...(selection.kind === 'manifest' ? { serviceName: selection.name } : {}) });
+                if (runtimeInputs.kind !== 'ready') throw Object.assign(new Error(runtimeInputs.code), {
+                    code: runtimeInputs.code, runtimeFailure: runtimeInputs });
+                const listenerRootPath = current.plan.workspace.rootPath;
+                const preparedEnvironment = await prepareProjectLaunchEnvironment({ workspace: current.plan.workspace,
+                    requirements: current.plan.manifest?.environmentVariables ?? [],
+                    originalEnvironment: current.plan.preparedLaunchInput.originalEnvironment,
+                    projectEnvironment: current.plan.configEnvironment, runtimeEnvironment: runtimeInputs.runtimeEnvironment,
+                    dotenvPreparation: current.plan.dotenvPreparation, platform: current.runtime.platform,
+                    ...(registry.prepareServiceLaunchEnvironments ? { service: {
+                        project: current.plan.project, serviceId: current.serviceId,
+                        serviceName: selection.kind === 'manifest' ? selection.name : selection.source.target,
+                        requester: { accountId: ingress.machineAdmission!.actorAccountId,
+                            installationId: ingress.machineAdmission!.installationId },
+                        executionPlacement: { mode: current.processMode.kind === 'native' ? 'native' as const : 'spawn' as const,
+                            machineId: current.plan.workspace.machineId,
+                            // The admitted Docker engine can run outside the daemon's network namespace.
+                            ...(builtinNative ? { hostLoopback: 'unverified' as const } : {}) },
+                        assignedPorts: runtimeInputs.assignment.listenerPorts,
+                        requestListenerPorts: listenerKeys => getHostWorktreePortsOwner().assign({
+                            rootPath: listenerRootPath, listenerKeys, signal }),
+                        prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
+                            ...environmentInput, workspace: current.plan.workspace, ...(restoring ? { restoreDatabaseMembersOnly: true as const } : {}) },
+                            { ...context, machineAdmission: reviewInputs.ingress.machineAdmission,
+                                verifyMachineAdmissionCurrent: reviewInputs.ingress.verifyMachineAdmissionCurrent,
+                                callerInputAuthorization: reviewInputs.ingress.callerInputAuthorization,
+                                signal }),
+                    } } : {}),
+                });
+                if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
+                return preparedEnvironment.launchInput;
+            };
             const handle = await registry.projectManagedServices.superviseProject({ kind: 'workspace', workspace: current.plan.workspace, declaration: current.declaration,
                 ...(current.command.kind === 'native' ? { nativeTool: current.command.source.tool } : {}),
                 cwd: current.command.kind === 'literal' ? current.command.cwd : current.command.resolution.cwd,
@@ -994,6 +1030,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         projectKey: projectWorkspaceRefV1(current.plan.workspace).projectKey,
                     },
                 } } : {}) },
+                restoreEnvironment: async signal => {
+                    const prepared = await prepareServiceEnvironment(signal, true);
+                    return async () => { await prepared.releaseServiceEnvironment?.(); };
+                },
                 authorizeLaunch: async ({ signal }) => {
                     const launchInvocations = new Set<ProjectNativeEffectCaptureForHost>();
                     const nativeCustody = createProjectNativeInvocationCustody({ signal }, launchInvocations);
@@ -1010,40 +1050,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     if (!isCurrent()) throw new ServiceStartRefusal('native_adapter_retired');
                     const launchMember = member;
                     const authorizeAdmittedLaunch = async (custody: Partial<Pick<ProjectSetupExecutionInput, 'agentIsolation' | 'requesterIdentity' | 'nativeExecutionIdentity'>> = {}) => {
-                    const selection = current.declaration.selection;
-                    const runtimeInputs = await prepareProjectWorktreeRuntime({ workspace: current.plan.workspace,
-                        manifest: current.plan.manifest, signal,
-                        ...(selection.kind === 'manifest' ? { serviceName: selection.name } : {}) });
-                    if (runtimeInputs.kind !== 'ready') throw Object.assign(new Error(runtimeInputs.code), {
-                        code: runtimeInputs.code, runtimeFailure: runtimeInputs });
-                    const listenerRootPath = current.plan.workspace.rootPath;
-                    const preparedEnvironment = await prepareProjectLaunchEnvironment({ workspace: current.plan.workspace,
-                        requirements: current.plan.manifest?.environmentVariables ?? [],
-                        originalEnvironment: current.plan.preparedLaunchInput.originalEnvironment,
-                        projectEnvironment: current.plan.configEnvironment, runtimeEnvironment: runtimeInputs.runtimeEnvironment,
-                        dotenvPreparation: current.plan.dotenvPreparation, platform: current.runtime.platform,
-                        ...(registry.prepareServiceLaunchEnvironments ? { service: {
-                            project: current.plan.project, serviceId: current.serviceId,
-                            serviceName: selection.kind === 'manifest' ? selection.name : selection.source.target,
-                            requester: { accountId: ingress.machineAdmission!.actorAccountId,
-                                installationId: ingress.machineAdmission!.installationId },
-                            executionPlacement: { mode: current.processMode.kind === 'native' ? 'native' as const : 'spawn' as const,
-                                machineId: current.plan.workspace.machineId,
-                                // The admitted Docker engine can run outside the daemon's network namespace.
-                                ...(builtinNative ? { hostLoopback: 'unverified' as const } : {}) },
-                            assignedPorts: runtimeInputs.assignment.listenerPorts,
-                            requestListenerPorts: listenerKeys => getHostWorktreePortsOwner().assign({
-                                rootPath: listenerRootPath, listenerKeys, signal }),
-                            prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
-                                ...environmentInput, workspace: current.plan.workspace },
-                                { ...context, machineAdmission: reviewInputs.ingress.machineAdmission,
-                                    verifyMachineAdmissionCurrent: reviewInputs.ingress.verifyMachineAdmissionCurrent,
-                                    callerInputAuthorization: reviewInputs.ingress.callerInputAuthorization,
-                                    signal }),
-                        } } : {}),
-                    });
-                    if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
-                    const admittedInput = preparedEnvironment.launchInput;
+                    const admittedInput = await prepareServiceEnvironment(signal);
                     preparedLaunchInput = admittedInput;
                     return { admittedInput, launch: await authorizePreparedProjectCommand({ ...setupInput!, preparation: current.preparation, ...custody },
                         { ...current.plan, preparedLaunchInput: admittedInput }, current.command, signal) };

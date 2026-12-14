@@ -5,6 +5,8 @@ import type { ActivatedPluginRuntimeRegistry } from '../manager';
 import type { PluginRuntimeOccurrenceId } from '../../runtimeSlots';
 
 export type ServiceLaunchEnvironmentHostInput = Omit<PluginServiceLaunchEnvironmentInputV1, 'readEnvironment' | 'readWorktreeDatabaseMembers' | 'readAccountKv'> & Readonly<{
+    /** Reattach database readers without rewriting an already-running process's environment or opening listeners. */
+    restoreDatabaseMembersOnly?: true;
     readEnvironment(names: readonly string[]): ReturnType<PluginServiceLaunchEnvironmentInputV1['readEnvironment']>;
 }>;
 export type PreparedServiceLaunchEnvironmentContribution = Readonly<{
@@ -18,6 +20,7 @@ export async function prepareServiceLaunchEnvironments(params: Readonly<{
     input: ServiceLaunchEnvironmentHostInput;
     bindAccountKv?(pluginId: string, occurrenceId: PluginRuntimeOccurrenceId): PluginServiceLaunchEnvironmentInputV1['readAccountKv'];
 }>): Promise<readonly PreparedServiceLaunchEnvironmentContribution[]> {
+    const { restoreDatabaseMembersOnly, ...launchInput } = params.input;
     const entries = params.targets.flatMap(target => target.manifest.contributes.serviceLaunchEnvironments.map(declaration => {
         const contribution = { pluginId: target.pluginId, localId: declaration.id };
         const entry = params.registry.targetRegistrations.find(candidate => candidate.pluginId === target.pluginId
@@ -25,7 +28,7 @@ export async function prepareServiceLaunchEnvironments(params: Readonly<{
         const active = entry?.registration.family === 'serviceLaunchEnvironments'
             && params.registry.isPluginOccurrenceCurrent(target.pluginId, entry.occurrenceId) ? { runtime: entry.registration.value, occurrenceId: entry.occurrenceId } : undefined;
         return { contribution, declaration, active };
-    }));
+    })).filter(entry => !restoreDatabaseMembersOnly || entry.active?.runtime.providesWorktreeDatabaseMembers);
     async function prepare({ contribution, declaration, active }: (typeof entries)[number],
         readWorktreeDatabaseMembers?: PluginServiceLaunchEnvironmentInputV1['readWorktreeDatabaseMembers'],
     ): Promise<PreparedServiceLaunchEnvironmentContribution> {
@@ -35,7 +38,7 @@ export async function prepareServiceLaunchEnvironments(params: Readonly<{
         try {
             const requestListenerPorts = params.input.requestListenerPorts;
             const listenerPrefix = `${contribution.pluginId}/${declaration.id}/`;
-            const result = await active.runtime.prepare({ ...params.input, readWorktreeDatabaseMembers,
+            const result = await active.runtime.prepare({ ...launchInput, readWorktreeDatabaseMembers,
                 readAccountKv: params.bindAccountKv?.(contribution.pluginId, active.occurrenceId),
                 assignedPorts: Object.fromEntries(Object.entries(params.input.assignedPorts)
                     .filter(([name]) => name.startsWith(listenerPrefix))
