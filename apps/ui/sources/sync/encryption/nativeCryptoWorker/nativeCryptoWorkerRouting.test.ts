@@ -279,6 +279,138 @@ describe('runNativeCryptoWorkerBatch', () => {
         });
     });
 
+    it.each(['probe', 'dispatch'] as const)('opens the next X-Wing box after a %s timeout', async (phase) => {
+        vi.useFakeTimers();
+        try {
+            const options = {
+                operation: 'openXWingBoxV1' as const,
+                opensXWing: true,
+                routing: { mode: 'require' as const },
+                itemCount: 1,
+                payloadBytes: 1200,
+                capabilityCacheKey: {},
+                probe: async () => availableCapability,
+                nativeRun: async () => ['opened'],
+                referenceRun: async () => { throw new Error('Unexpected portable open'); },
+            };
+            const timedOut = runNativeCryptoWorkerBatch({
+                ...options,
+                ...(phase === 'probe'
+                    ? { probe: () => createDeferred<NativeCryptoWorkerCapability>().promise }
+                    : { nativeRun: () => createDeferred<readonly string[]>().promise }),
+            });
+            const refusal = expect(timedOut).rejects.toBeInstanceOf(Error);
+            await vi.advanceTimersByTimeAsync(5000);
+            await refusal;
+
+            await expect(runNativeCryptoWorkerBatch(options)).resolves.toEqual({
+                status: 'ok', source: 'native', items: ['opened'],
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['required X-Wing', 'ordinary'] as const)(
+        'settles the next %s batch after a native dispatch never returns',
+        async (nextKind) => {
+            vi.useFakeTimers();
+            vi.stubGlobal('__DEV__', false);
+            try {
+                const worker = {};
+                const scope = { accountId: 'account', serverId: 'server', generation: 1 };
+                const probe = vi.fn(async () => availableCapability);
+                const dispatch = vi.fn(async (items: readonly string[]) => {
+                    if (items.includes('hung') || nextKind === 'ordinary') {
+                        return createDeferred<readonly string[]>().promise;
+                    }
+                    return items.map((item) => `native:${item}`);
+                });
+                const run = (item: string, opensXWing: boolean) => runNativeCryptoWorkerBatch({
+                    operation: 'decryptDataKeyEnvelopeV1',
+                    opensXWing,
+                    routing: { mode: 'auto' },
+                    itemCount: 1,
+                    payloadBytes: 1200,
+                    capabilityCacheKey: worker,
+                    probe,
+                    nativeRun: (signal) => runNativeCryptoWorkerQueuedBatch({
+                        owner: worker, operation: 'decryptDataKeyEnvelopeV1', scope,
+                        maxBatchSize: 1, items: [item], signal, dispatch,
+                    }),
+                    referenceRun: async () => {
+                        if (opensXWing) throw new Error('Unexpected portable open');
+                        return [`reference:${item}`];
+                    },
+                });
+
+                const first = expect(run('hung', true)).rejects.toBeInstanceOf(NativeCryptoWorkerUnavailableError);
+                await vi.advanceTimersByTimeAsync(5000);
+                await first;
+                expect(dispatch).toHaveBeenCalledTimes(1);
+
+                const required = nextKind === 'required X-Wing';
+                const next = run('next', required);
+                await vi.advanceTimersByTimeAsync(0);
+                expect(await getPromiseSettlement(next)).toEqual({
+                    status: 'fulfilled',
+                    value: required
+                        ? { status: 'ok', source: 'native', items: ['native:next'] }
+                        : { status: 'ok', source: 'reference', items: ['reference:next'] },
+                });
+                expect(probe).toHaveBeenCalledTimes(required ? 2 : 1);
+            } finally {
+                vi.unstubAllGlobals();
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it('keeps ordinary work on JS after a successful required X-Wing recovery probe', async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('__DEV__', false);
+        try {
+            const worker = {};
+            const scope = { accountId: 'account', serverId: 'server', generation: 1 };
+            const probe = vi.fn(async () => availableCapability);
+            const dispatch = vi.fn(async (items: readonly string[]) => {
+                if (!items.includes('xwing')) return createDeferred<readonly string[]>().promise;
+                return ['opened'];
+            });
+            const run = (item: string, opensXWing: boolean) => runNativeCryptoWorkerBatch({
+                operation: 'decryptDataKeyEnvelopeV1',
+                opensXWing,
+                routing: { mode: 'auto' },
+                itemCount: 1,
+                payloadBytes: 1200,
+                capabilityCacheKey: worker,
+                probe,
+                nativeRun: (signal) => runNativeCryptoWorkerQueuedBatch({
+                    owner: worker, operation: 'decryptDataKeyEnvelopeV1', scope,
+                    maxBatchSize: 1, items: [item], signal, dispatch,
+                }),
+                referenceRun: async () => {
+                    if (opensXWing) throw new Error('Unexpected portable open');
+                    return ['reference'];
+                },
+            });
+
+            const ordinaryResult = { status: 'ok', source: 'reference', items: ['reference'] };
+            const first = run('ordinary-first', false);
+            await vi.advanceTimersByTimeAsync(5000);
+            await expect(first).resolves.toEqual(ordinaryResult);
+            await expect(run('xwing', true)).resolves.toEqual({ status: 'ok', source: 'native', items: ['opened'] });
+
+            const next = run('ordinary-next', false);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await getPromiseSettlement(next)).toEqual({ status: 'fulfilled', value: ordinaryResult });
+            expect(dispatch.mock.calls.map(([items]) => items)).toEqual([['ordinary-first'], ['xwing']]);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
     it('routes a fixed-size iOS envelope even when both generic floors would decline it', async () => {
         const result = await runNativeCryptoWorkerBatch({
             operation: 'decryptDataKeyEnvelopeV1',

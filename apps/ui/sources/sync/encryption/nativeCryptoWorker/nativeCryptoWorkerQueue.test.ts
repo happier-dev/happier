@@ -262,6 +262,39 @@ describe('createNativeCryptoWorkerBatchQueue', () => {
         expect(dispatches).toEqual([[1]]);
     });
 
+    it('releases a hung shared batch only after all of its borrowers abort', async () => {
+        const first = new AbortController();
+        const second = new AbortController();
+        const started = createDeferred<AbortSignal | undefined>();
+        const queue = createNativeCryptoWorkerBatchQueue<number, string>({
+            maxBatchSize: 2,
+            dispatch: async (items, { signal }) => {
+                if (items.includes(1)) {
+                    started.resolve(signal);
+                    return createDeferred<readonly string[]>().promise;
+                }
+                return items.map((item) => `r${item}`);
+            },
+        });
+        const abandoned = Promise.allSettled([
+            queue.enqueue(1, { signal: first.signal }),
+            queue.enqueue(2, { signal: second.signal }),
+        ]);
+        const batchSignal = await started.promise;
+        const next = queue.enqueue(3);
+        first.abort();
+        expect(batchSignal?.aborted).toBe(false);
+        expect(await getPromiseSettlement(next)).toBeNull();
+
+        second.abort();
+        expect(batchSignal?.aborted).toBe(true);
+        await expect(abandoned).resolves.toEqual([
+            { status: 'rejected', reason: expect.objectContaining({ code: 'native_crypto_worker_queue_cancelled' }) },
+            { status: 'rejected', reason: expect.objectContaining({ code: 'native_crypto_worker_queue_cancelled' }) },
+        ]);
+        await expect(next).resolves.toBe('r3');
+    });
+
     it('rejects a pending entry aborted while dispatch is suspended, without waiting for resume', async () => {
         const lifecycle = getQueueLifecycleExports();
         lifecycle.resetNativeCryptoWorkerQueueLifecycleForTests();

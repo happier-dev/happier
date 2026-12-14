@@ -109,7 +109,7 @@ export async function decryptSecretboxJsonBatchWithNativeWorker(
         capabilityCacheKey: getWorker(),
         signal: options.signal,
         probe: () => getWorker().probe(),
-        nativeRun: async () => {
+        nativeRun: async (dispatchSignal) => {
             const shouldMeasureSerialization = routing.telemetryEnabled && syncPerformanceTelemetry.isEnabled();
             const serializeStartedAtMs = shouldMeasureSerialization ? nowMs() : 0;
             let serializeMs = 0;
@@ -132,7 +132,7 @@ export async function decryptSecretboxJsonBatchWithNativeWorker(
                     items: nativeItems,
                     telemetry: syncPerformanceTelemetry,
                     telemetryEnabled: routing.telemetryEnabled,
-                    signal: options.signal,
+                    signal: dispatchSignal,
                     dispatch: async (queuedItems, context) => {
                         const nativeResult = await worker.decryptSecretboxJson({
                             scope,
@@ -188,7 +188,7 @@ export async function decryptSecretboxJsonBase64BatchWithNativeWorker(
         capabilityCacheKey: getWorker(),
         signal: options.signal,
         probe: () => getWorker().probe(),
-        nativeRun: async () => {
+        nativeRun: async (dispatchSignal) => {
             const shouldMeasureSerialization = routing.telemetryEnabled && syncPerformanceTelemetry.isEnabled();
             const serializeStartedAtMs = shouldMeasureSerialization ? nowMs() : 0;
             let serializeMs = 0;
@@ -210,7 +210,7 @@ export async function decryptSecretboxJsonBase64BatchWithNativeWorker(
                     items: nativeItems,
                     telemetry: syncPerformanceTelemetry,
                     telemetryEnabled: routing.telemetryEnabled,
-                    signal: options.signal,
+                    signal: dispatchSignal,
                     dispatch: async (queuedItems, context) => {
                         const nativeResult = await worker.decryptSecretboxJson({
                             scope,
@@ -268,7 +268,7 @@ export async function decryptAesGcmJsonBatchWithNativeWorker(
         capabilityCacheKey: getWorker(),
         signal: options.signal,
         probe: () => getWorker().probe(),
-        nativeRun: async () => {
+        nativeRun: async (dispatchSignal) => {
             const shouldMeasureSerialization = routing.telemetryEnabled && syncPerformanceTelemetry.isEnabled();
             const serializeStartedAtMs = shouldMeasureSerialization ? nowMs() : 0;
             let serializeMs = 0;
@@ -291,7 +291,7 @@ export async function decryptAesGcmJsonBatchWithNativeWorker(
                     items: nativeItems,
                     telemetry: syncPerformanceTelemetry,
                     telemetryEnabled: routing.telemetryEnabled,
-                    signal: options.signal,
+                    signal: dispatchSignal,
                     dispatch: async (queuedItems, context) => {
                         const nativeResult = await worker.decryptAesGcmJson({
                             scope,
@@ -347,7 +347,7 @@ export async function decryptAesGcmJsonBase64BatchWithNativeWorker(
         capabilityCacheKey: getWorker(),
         signal: options.signal,
         probe: () => getWorker().probe(),
-        nativeRun: async () => {
+        nativeRun: async (dispatchSignal) => {
             const shouldMeasureSerialization = routing.telemetryEnabled && syncPerformanceTelemetry.isEnabled();
             const serializeStartedAtMs = shouldMeasureSerialization ? nowMs() : 0;
             let serializeMs = 0;
@@ -369,7 +369,7 @@ export async function decryptAesGcmJsonBase64BatchWithNativeWorker(
                     items: nativeItems,
                     telemetry: syncPerformanceTelemetry,
                     telemetryEnabled: routing.telemetryEnabled,
-                    signal: options.signal,
+                    signal: dispatchSignal,
                     dispatch: async (queuedItems, context) => {
                         const nativeResult = await worker.decryptAesGcmJson({
                             scope,

@@ -121,13 +121,14 @@ describe('encryptor telemetry', () => {
         const decrypted = await encryption.decrypt([new Uint8Array([1]), new Uint8Array([2])]);
 
         expect(decrypted).toEqual([{ value: 'native-secretbox' }, null]);
-        expect(decryptSecretboxJson).toHaveBeenCalledWith({
+        expect(decryptSecretboxJson).toHaveBeenCalledTimes(1);
+        expect(decryptSecretboxJson).toHaveBeenCalledWith(expect.objectContaining({
             scope,
             items: [
                 { ciphertextBase64: encodeBase64(new Uint8Array([1])), keyBase64: encodeBase64(key) },
                 { ciphertextBase64: encodeBase64(new Uint8Array([2])), keyBase64: encodeBase64(key) },
             ],
-        });
+        }));
         expect(findEvent('sync.crypto.worker.bridgeSerialize')).toMatchObject({
             fields: expect.objectContaining({
                 operation: 2,
@@ -189,15 +190,11 @@ describe('encryptor telemetry', () => {
         expect(findEvent('sync.crypto.worker.queueDepth')).toBeUndefined();
     });
 
-    it('passes secretbox decrypt signals and returns nulls when queued native work is aborted before dispatch', async () => {
+    it('cancels queued and in-flight secretbox decrypt work', async () => {
         const key = new Uint8Array(32).fill(21);
         const scope: CryptoWorkerScope = { accountId: 'account', serverId: 'server', generation: 1 };
         const firstDispatch = createDeferred<NativeCryptoWorkerBatchResult<unknown | null>>();
-        const secretboxRequests: Array<Parameters<NativeCryptoWorker['decryptSecretboxJson']>[0]> = [];
-        const decryptSecretboxJson = vi.fn(async (request: Parameters<NativeCryptoWorker['decryptSecretboxJson']>[0]) => {
-            secretboxRequests.push(request);
-            return await firstDispatch.promise;
-        });
+        const decryptSecretboxJson = vi.fn((_request: Parameters<NativeCryptoWorker['decryptSecretboxJson']>[0]) => firstDispatch.promise);
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -227,7 +224,6 @@ describe('encryptor telemetry', () => {
 
         const first = encryption.decrypt([new Uint8Array([1])], { signal: firstController.signal });
         await expect.poll(() => decryptSecretboxJson.mock.calls.length).toBe(1);
-        const firstRequestSignal = secretboxRequests[0]?.signal;
 
         const second = encryption.decrypt([new Uint8Array([2])], { signal: secondController.signal });
         await Promise.resolve();
@@ -240,8 +236,21 @@ describe('encryptor telemetry', () => {
 
         await expect(first).resolves.toEqual([{ value: 'first-secretbox' }]);
         await expect(second).resolves.toEqual([null]);
-        expect(firstRequestSignal).toBe(firstController.signal);
         expect(decryptSecretboxJson).toHaveBeenCalledTimes(1);
+
+        const nativeCancelled = vi.fn();
+        decryptSecretboxJson.mockImplementationOnce(async ({ signal }) => {
+            signal?.addEventListener('abort', nativeCancelled, { once: true });
+            return createDeferred<NativeCryptoWorkerBatchResult<unknown | null>>().promise;
+        });
+        const dispatchedController = new AbortController();
+        const dispatched = encryption.decrypt([new Uint8Array([3])], { signal: dispatchedController.signal });
+        await expect.poll(() => decryptSecretboxJson.mock.calls.length).toBe(2);
+
+        expect(nativeCancelled).not.toHaveBeenCalled();
+        dispatchedController.abort();
+        await expect(dispatched).resolves.toEqual([null]);
+        expect(nativeCancelled).toHaveBeenCalledTimes(1);
     });
 
     it('routes AES decrypt batches through the configured native worker', async () => {
@@ -287,13 +296,14 @@ describe('encryptor telemetry', () => {
         const decrypted = await encryption.decrypt(encryptedItems);
 
         expect(decrypted).toEqual([{ value: 'native-aes' }, null]);
-        expect(decryptAesGcmJson).toHaveBeenCalledWith({
+        expect(decryptAesGcmJson).toHaveBeenCalledTimes(1);
+        expect(decryptAesGcmJson).toHaveBeenCalledWith(expect.objectContaining({
             scope,
             items: [
                 { encryptedPayloadBase64: encodeBase64(encryptedItems[0]), keyBase64: encodeBase64(key) },
                 { encryptedPayloadBase64: encodeBase64(encryptedItems[1]), keyBase64: encodeBase64(key) },
             ],
-        });
+        }));
         expect(findEvent('sync.crypto.worker.bridgeSerialize')).toMatchObject({
             fields: expect.objectContaining({
                 operation: 3,
@@ -302,15 +312,11 @@ describe('encryptor telemetry', () => {
         });
     });
 
-    it('passes AES decrypt signals and returns nulls when queued native work is aborted before dispatch', async () => {
+    it('cancels queued and in-flight AES decrypt work', async () => {
         const key = new Uint8Array(32).fill(22);
         const scope: CryptoWorkerScope = { accountId: 'account', serverId: 'server', generation: 1 };
         const firstDispatch = createDeferred<NativeCryptoWorkerBatchResult<unknown | null>>();
-        const aesRequests: Array<Parameters<NativeCryptoWorker['decryptAesGcmJson']>[0]> = [];
-        const decryptAesGcmJson = vi.fn(async (request: Parameters<NativeCryptoWorker['decryptAesGcmJson']>[0]) => {
-            aesRequests.push(request);
-            return await firstDispatch.promise;
-        });
+        const decryptAesGcmJson = vi.fn((_request: Parameters<NativeCryptoWorker['decryptAesGcmJson']>[0]) => firstDispatch.promise);
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -346,7 +352,6 @@ describe('encryptor telemetry', () => {
 
         const first = encryption.decrypt([new Uint8Array([0, 1])], { signal: firstController.signal });
         await expect.poll(() => decryptAesGcmJson.mock.calls.length).toBe(1);
-        const firstRequestSignal = aesRequests[0]?.signal;
 
         const second = encryption.decrypt([new Uint8Array([0, 2])], { signal: secondController.signal });
         await Promise.resolve();
@@ -359,8 +364,21 @@ describe('encryptor telemetry', () => {
 
         await expect(first).resolves.toEqual([{ value: 'first-aes' }]);
         await expect(second).resolves.toEqual([null]);
-        expect(firstRequestSignal).toBe(firstController.signal);
         expect(decryptAesGcmJson).toHaveBeenCalledTimes(1);
+
+        const nativeCancelled = vi.fn();
+        decryptAesGcmJson.mockImplementationOnce(async ({ signal }) => {
+            signal?.addEventListener('abort', nativeCancelled, { once: true });
+            return createDeferred<NativeCryptoWorkerBatchResult<unknown | null>>().promise;
+        });
+        const dispatchedController = new AbortController();
+        const dispatched = encryption.decrypt([new Uint8Array([0, 3])], { signal: dispatchedController.signal });
+        await expect.poll(() => decryptAesGcmJson.mock.calls.length).toBe(2);
+
+        expect(nativeCancelled).not.toHaveBeenCalled();
+        dispatchedController.abort();
+        await expect(dispatched).resolves.toEqual([null]);
+        expect(nativeCancelled).toHaveBeenCalledTimes(1);
     });
 
     it('does not prepare native AES payloads below the minimum batch size', async () => {

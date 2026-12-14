@@ -319,11 +319,6 @@ function isEntryCancelled(entry: Readonly<{ signal?: AbortSignal; shouldContinue
     return isSignalAborted(entry.signal) || entry.shouldContinue?.() === false;
 }
 
-function getSharedSignal<T, R>(batch: readonly QueueEntry<T, R>[]): AbortSignal | undefined {
-    const signal = batch[0]?.signal;
-    return signal && batch.every((entry) => entry.signal === signal) ? signal : undefined;
-}
-
 export function createNativeCryptoWorkerBatchQueue<T, R>(
     options: NativeCryptoWorkerBatchQueueOptions<T, R>,
 ): NativeCryptoWorkerBatchQueue<T, R> {
@@ -352,6 +347,38 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
         entry.reject(new NativeCryptoWorkerQueueCancelledError({
             operation: options.operation,
         }));
+    }
+
+    async function dispatchBatch(batch: readonly QueueEntry<T, R>[]): Promise<readonly R[]> {
+        const items = batch.map((entry) => entry.item);
+        const signals = new Set(batch.map((entry) => entry.signal));
+        if (signals.has(undefined)) return options.dispatch(items, {});
+
+        const activeSignals = [...signals].filter((signal): signal is AbortSignal => signal?.aborted === false);
+        const cancellationError = () => new NativeCryptoWorkerQueueCancelledError({ operation: options.operation });
+        if (activeSignals.length === 0) throw cancellationError();
+
+        const controller = activeSignals.length > 1 ? new AbortController() : undefined;
+        const signal = controller?.signal ?? activeSignals[0];
+        let remaining = activeSignals.length;
+        let cancelDispatch!: () => void;
+        const abandoned = new Promise<never>((_, reject) => {
+            cancelDispatch = () => {
+                remaining -= 1;
+                if (remaining === 0) {
+                    reject(cancellationError());
+                    controller?.abort();
+                }
+            };
+        });
+        // The borrowers already own the deadline. Release the queue when none
+        // still needs this batch, even if the native bridge never settles.
+        activeSignals.forEach((borrower) => borrower.addEventListener('abort', cancelDispatch, { once: true }));
+        try {
+            return await Promise.race([options.dispatch(items, { signal }), abandoned]);
+        } finally {
+            activeSignals.forEach((borrower) => borrower.removeEventListener('abort', cancelDispatch));
+        }
     }
 
     async function drain(): Promise<void> {
@@ -396,17 +423,7 @@ export function createNativeCryptoWorkerBatchQueue<T, R>(
                     });
                 }
                 try {
-                    const dispatchSignal = getSharedSignal(activeBatch);
-                    if (isSignalAborted(dispatchSignal)) {
-                        for (const entry of activeBatch) {
-                            rejectForCancellation(entry);
-                        }
-                        continue;
-                    }
-                    const results = await options.dispatch(
-                        activeBatch.map((entry) => entry.item),
-                        { signal: dispatchSignal },
-                    );
+                    const results = await dispatchBatch(activeBatch);
                     if (results.length !== activeBatch.length) {
                         throw new Error('native crypto worker batch returned an unexpected result count');
                     }

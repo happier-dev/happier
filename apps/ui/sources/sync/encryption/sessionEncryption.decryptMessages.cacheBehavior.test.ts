@@ -308,13 +308,14 @@ describe('SessionEncryption.decryptMessages (cache behavior)', () => {
     } as any]);
 
     expect(result[0]?.content).toEqual({ role: 'user', content: { type: 'text', text: 'native' } });
-    expect(decryptAesGcmJson).toHaveBeenCalledWith({
+    expect(decryptAesGcmJson).toHaveBeenCalledTimes(1);
+    expect(decryptAesGcmJson).toHaveBeenCalledWith(expect.objectContaining({
       scope,
       items: [{
         encryptedPayloadBase64: apiCiphertextBase64,
         keyBase64: encodeBase64(key, 'base64'),
       }],
-    });
+    }));
   });
 
   it('re-decrypts when encrypted ciphertext changes for the same message id (streaming updates)', async () => {

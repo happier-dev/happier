@@ -71,7 +71,9 @@ type RunNativeCryptoWorkerBatchOptions<T> = Readonly<{
     isScopeCurrent?: () => boolean;
 }>;
 
-let nativeCryptoWorkerCapabilityCache = new WeakMap<object, NativeCryptoWorkerCapability>();
+type CachedNativeCryptoWorkerCapability = NativeCryptoWorkerCapability & Readonly<{ timedOut?: true }>;
+
+let nativeCryptoWorkerCapabilityCache = new WeakMap<object, CachedNativeCryptoWorkerCapability>();
 
 function normalizeIntegerRange(value: unknown, fallback: number, min: number, max: number): number {
     return typeof value === 'number' && Number.isFinite(value)
@@ -157,6 +159,8 @@ function whenAborted(signal: AbortSignal | undefined): Promise<void> {
 /** The standard long-task threshold: normal timer jitter stays below it, a blocked thread does not. */
 const JS_LONG_TASK_MS = 50;
 
+class NativeCryptoWorkerDispatchTimeoutError extends Error {}
+
 async function runWithDispatchLifetime<T>(fn: (signal?: AbortSignal) => Promise<T>, timeoutMs: number | null, signal?: AbortSignal): Promise<T> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
@@ -176,7 +180,7 @@ async function runWithDispatchLifetime<T>(fn: (signal?: AbortSignal) => Promise<
                         // worker's reply. Firing late proves that thread was blocked at the deadline, so
                         // the reply may be queued behind this callback: only an on-time firing convicts.
                         if (defaultNow() - deadline > JS_LONG_TASK_MS) arm();
-                        else reject(new Error('native crypto worker timed out'));
+                        else reject(new NativeCryptoWorkerDispatchTimeoutError('native crypto worker timed out'));
                     }, timeoutMs);
                 };
                 arm();
@@ -193,46 +197,46 @@ async function runWithDispatchLifetime<T>(fn: (signal?: AbortSignal) => Promise<
 async function runProbe<T>(
     options: RunNativeCryptoWorkerBatchOptions<T>,
     routing: NativeCryptoWorkerRouting,
+    retryAfterTimeout: boolean,
 ): Promise<NativeCryptoWorkerCapability> {
-    if (options.capabilityCacheKey) {
-        const cached = nativeCryptoWorkerCapabilityCache.get(options.capabilityCacheKey);
-        if (cached) {
-            return cached;
-        }
-    }
+    const cached = options.capabilityCacheKey
+        ? nativeCryptoWorkerCapabilityCache.get(options.capabilityCacheKey)
+        : undefined;
+    const recoveringFromTimeout = retryAfterTimeout && cached?.timedOut === true;
+    if (cached && !recoveringFromTimeout) return cached;
 
     const telemetry = options.telemetry ?? syncPerformanceTelemetry;
     const shouldRecordProbe = routing.telemetryEnabled && telemetry.isEnabled();
-    if (!shouldRecordProbe) {
-        const capability = await runWithDispatchLifetime(options.probe, routing.timeoutMs);
-        rememberNativeCryptoWorkerCapability(options.capabilityCacheKey, capability);
-        return capability;
-    }
-
     const now = options.now ?? defaultNow;
-    const startedAtMs = now();
+    const startedAtMs = shouldRecordProbe ? now() : 0;
     try {
         const capability = await runWithDispatchLifetime(options.probe, routing.timeoutMs);
-        rememberNativeCryptoWorkerCapability(options.capabilityCacheKey, capability);
-        recordNativeCryptoWorkerProbe(telemetry, Math.max(0, now() - startedAtMs), {
-            operation: options.operation,
-            items: options.itemCount,
-            payloadBytes: options.payloadBytes,
-            available: capability.available,
-            failureReason: capability.failureReason,
-            warmupMs: capability.warmupMs ?? 0,
-        });
+        // A recovery probe can admit this X-Wing call while unrelated native work still hangs.
+        if (!recoveringFromTimeout || !capability.available) {
+            rememberNativeCryptoWorkerCapability(options.capabilityCacheKey, capability);
+        }
+        if (shouldRecordProbe) {
+            recordNativeCryptoWorkerProbe(telemetry, Math.max(0, now() - startedAtMs), {
+                operation: options.operation,
+                items: options.itemCount,
+                payloadBytes: options.payloadBytes,
+                available: capability.available,
+                failureReason: capability.failureReason,
+                warmupMs: capability.warmupMs ?? 0,
+            });
+        }
         return capability;
     } catch (error) {
-        invalidateNativeCryptoWorkerCapability(options.capabilityCacheKey);
-        recordNativeCryptoWorkerProbe(telemetry, Math.max(0, now() - startedAtMs), {
-            operation: options.operation,
-            items: options.itemCount,
-            payloadBytes: options.payloadBytes,
-            available: false,
-            failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.unknown,
-            warmupMs: 0,
-        });
+        if (shouldRecordProbe) {
+            recordNativeCryptoWorkerProbe(telemetry, Math.max(0, now() - startedAtMs), {
+                operation: options.operation,
+                items: options.itemCount,
+                payloadBytes: options.payloadBytes,
+                available: false,
+                failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.unknown,
+                warmupMs: 0,
+            });
+        }
         throw error;
     }
 }
@@ -245,14 +249,12 @@ export function rememberNativeCryptoWorkerCapability(
     nativeCryptoWorkerCapabilityCache.set(cacheKey, capability);
 }
 
-export function degradeNativeCryptoWorkerCapability(
-    cacheKey: object | undefined,
-    failureReason: NativeCryptoWorkerCapability['failureReason'],
-): void {
+function rememberNativeCryptoWorkerFailure(cacheKey: object | undefined, error: unknown): void {
     if (!cacheKey) return;
-    rememberNativeCryptoWorkerCapability(cacheKey, {
+    nativeCryptoWorkerCapabilityCache.set(cacheKey, {
         available: false,
-        failureReason,
+        failureReason: getNativeWorkerFailureReason(error),
+        ...(error instanceof NativeCryptoWorkerDispatchTimeoutError ? { timedOut: true } : {}),
     });
 }
 
@@ -262,7 +264,7 @@ export function invalidateNativeCryptoWorkerCapability(cacheKey: object | undefi
 }
 
 export function resetNativeCryptoWorkerCapabilityCacheForTests(): void {
-    nativeCryptoWorkerCapabilityCache = new WeakMap<object, NativeCryptoWorkerCapability>();
+    nativeCryptoWorkerCapabilityCache = new WeakMap<object, CachedNativeCryptoWorkerCapability>();
 }
 
 export async function runNativeCryptoWorkerBatch<T>(
@@ -338,10 +340,13 @@ export async function runNativeCryptoWorkerBatch<T>(
 
     let capability: NativeCryptoWorkerCapability;
     try {
-        capability = await runProbe(options, routing);
+        capability = await runProbe(options, routing, options.opensXWing === true && mode === 'require');
     } catch (error) {
-        invalidateNativeCryptoWorkerCapability(options.capabilityCacheKey);
-        if (!webEnvelope) degradeNativeCryptoWorkerCapability(options.capabilityCacheKey, getNativeWorkerFailureReason(error));
+        if (webEnvelope) {
+            invalidateNativeCryptoWorkerCapability(options.capabilityCacheKey);
+        } else {
+            rememberNativeCryptoWorkerFailure(options.capabilityCacheKey, error);
+        }
         if (isAbortSignalAborted(options.signal)) {
             return { status: 'cancelled', source: 'cancelled', items: [] };
         }
@@ -403,7 +408,7 @@ export async function runNativeCryptoWorkerBatch<T>(
         if (webEnvelope || isNativeWorkerUnavailableError(error)) {
             invalidateNativeCryptoWorkerCapability(options.capabilityCacheKey);
         } else {
-            degradeNativeCryptoWorkerCapability(options.capabilityCacheKey, getNativeWorkerFailureReason(error));
+            rememberNativeCryptoWorkerFailure(options.capabilityCacheKey, error);
         }
         if (requiresNativeXWing) failNativeXWing(NATIVE_CRYPTO_WORKER_FALLBACK_REASON.nativeRunFailed, getNativeWorkerFailureReason(error));
         if (mode === 'require') throw error;
