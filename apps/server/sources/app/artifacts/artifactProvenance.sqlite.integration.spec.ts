@@ -1,4 +1,5 @@
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -84,9 +85,13 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const targetRecipient = target ? projectVerifiedOtherResourceRecipientV1(target.binding) : undefined;
         if (!targetRecipient) throw new Error('Missing admitted target Account');
         const peer = await createRotatedE2eeAccount({ seed: 33 });
-        const peerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [peer.accountId]))).get(peer.accountId)?.recipient;
-        if (!peerRecipient) throw new Error('Missing admitted recipient Account');
-        await makeShareEligibleForTest(owner.id, peer.accountId);
+        const other = await createRotatedE2eeAccount({ seed: 34 });
+        const recipientAccountIds = [peer.accountId, other.accountId];
+        const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, recipientAccountIds));
+        const peerRecipient = recipients.get(peer.accountId)?.recipient;
+        const otherRecipient = recipients.get(other.accountId)?.recipient;
+        if (!peerRecipient || !otherRecipient) throw new Error('Missing admitted recipient Account');
+        for (const accountId of recipientAccountIds) await makeShareEligibleForTest(owner.id, accountId);
         const id = crypto.randomUUID();
         const metadata = (bodyVersion: number) => ({ v: 1, artifactId: id, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } } });
         const plainHeader = encodePlainArtifactStoredContent({ title: 'Transition' });
@@ -102,9 +107,11 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers, payload: {
                 expectedBodyVersion: 1, body: plainBody2, provenance: plainPrivate2,
             } })).statusCode).toBe(200);
-            const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${id}/access/grants`, headers,
-                payload: { artifactId: id, principal: { kind: 'account', accountId: peer.accountId }, accessLevel: 'view' } });
-            expect(granted.statusCode, granted.body).toBe(200);
+            for (const accountId of recipientAccountIds) {
+                const granted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${id}/access/grants`, headers,
+                    payload: { artifactId: id, principal: { kind: 'account', accountId }, accessLevel: 'view' } });
+                expect(granted.statusCode, granted.body).toBe(200);
+            }
         });
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
@@ -114,16 +121,19 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             (await seal(targetRecipient, dataKey, purpose)).encryptedDataKey;
         const peerEnvelope = { ...await seal(peerRecipient, contentKey, 'artifact'),
             encryptedProvenanceDataKey: (await seal(peerRecipient, privateKey, 'artifact-provenance')).encryptedDataKey };
+        const otherEnvelope = { ...await seal(otherRecipient, contentKey, 'artifact'),
+            encryptedProvenanceDataKey: (await seal(otherRecipient, privateKey, 'artifact-provenance')).encryptedDataKey };
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
         const item = { artifactId: id, expectedHeaderVersion: 1, expectedBodyVersion: 2, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             expectedProvenance: plainPrivate2, expectedProvenanceDataEncryptionKey: null,
             header: await encode({ title: 'Transition' }, contentKey), body: await encode({ body: 'Second' }, contentKey),
             dataEncryptionKey: await wrap(contentKey, 'artifact'), provenance: await encode(metadata(3), privateKey), provenanceDataEncryptionKey: await wrap(privateKey, 'artifact-provenance'),
             revisions: [{ bodyVersion: 1, expectedBody: plainBody1, body: await encode({ body: 'First' }, contentKey),
-                expectedProvenance: plainPrivate1, provenance: await encode(metadata(1), privateKey) }], recipientKeyEnvelopes: [peerEnvelope], blobs: [] };
+                expectedProvenance: plainPrivate1, provenance: await encode(metadata(1), privateKey) }],
+            recipientKeyEnvelopes: [peerEnvelope, otherEnvelope], blobs: [] };
         const directive = { action: 'migrate', items: [item] } satisfies AccountEncryptionMigrateArtifactsDirective;
         const stale = { ...directive, items: [{ ...item, recipientKeyEnvelopes: [{ ...peerEnvelope,
-            recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }] }] };
+            recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, otherEnvelope] }] };
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
             fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: id } })).toBe(0);
@@ -146,9 +156,19 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'GET', url,
                 headers: { 'x-test-user-id': peer.accountId } }));
             expect(result.statusCode, result.body).toBe(200);
-            expect(result.json()).toMatchObject({ artifactId: id, access: 'view',
+            const census = ArtifactAccessRecipientCensusResponseV1Schema.parse(result.json());
+            expect(census).toMatchObject({ artifactId: id, ownerAccountId: owner.id, access: 'view',
                 callerDataEncryptionKey: peerEnvelope.encryptedDataKey,
                 callerProvenanceDataEncryptionKey: peerEnvelope.encryptedProvenanceDataKey });
+            expect(census.recipients).toHaveLength(3);
+            expect(census.recipients).toEqual(expect.arrayContaining([
+                expect.objectContaining({ recipientAccountId: owner.id, encryptedDataKey: item.dataEncryptionKey,
+                    encryptedProvenanceDataKey: item.provenanceDataEncryptionKey }),
+                ...[peerEnvelope, otherEnvelope].map(envelope => expect.objectContaining({
+                    recipientAccountId: envelope.recipientAccountId, encryptedDataKey: envelope.encryptedDataKey,
+                    encryptedProvenanceDataKey: envelope.encryptedProvenanceDataKey,
+                })),
+            ]));
             if (!summary?.sqlFingerprints) throw new Error('Expected request SQL telemetry');
             expect(summary.sqlFingerprints.filter(query => query.verb === 'SELECT' && query.table === 'ArtifactKeyEnvelope')
                 .reduce((count, query) => count + query.count, 0)).toBe(1);
