@@ -305,7 +305,7 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [],
   const achievableMemoryKiB = Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + releasableResidentMemoryKiB);
   const achievableHostAvailableMemoryKiB = memory.hostAvailableMemoryKiB === undefined ? undefined
     : Math.min(memory.hostTotalMemoryKiB ?? memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
-  return { ...memory, slotRssKiB, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
+  return { ...memory, slotRssKiB, residentByRoot, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
     unscopedCensusRoots: unscopedRoots.size,
     achievableMemoryKiB, ...(achievableHostAvailableMemoryKiB !== undefined ? { achievableHostAvailableMemoryKiB } : {}),
     unreservedMemoryKiB: Math.max(0, memory.availableMemoryKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
@@ -994,6 +994,7 @@ export function createAdmissionBroker({ root,
       send(item.socket, { kind: 'queued', queuePosition, countAhead: index, floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB }, snapshot);
     }
   }
+  let sampledResidentByRoot;
   async function observe() {
     const now = Date.now();
     const memorySlots = [...slots.values()].map(slot => {
@@ -1013,8 +1014,9 @@ export function createAdmissionBroker({ root,
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, reservedMemoryKiB: slotMemoryChargeKiB(slot) };
     });
-    const { slotRssKiB, ...resources } = await sampleResources({
+    const { slotRssKiB, residentByRoot, ...resources } = await sampleResources({
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
+    sampledResidentByRoot = residentByRoot;
     ramDisk = readLinuxRamDiskUsage();
     sample = { ...(sample.lastFailure ? { lastFailure: sample.lastFailure } : {}),
       ...resources };
@@ -1297,24 +1299,28 @@ export function createAdmissionBroker({ root,
     const running = [...slots.values()].map(slot => [
       Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
       Math.min(cpu.slotCharges.get(slot) ?? slot.cpuCores ?? 0, capacityCores),
+      sampledResidentByRoot?.get(slot.pid) ?? 0,
     ]);
     let at = 0;
+    let hostAvailableKiB = sample.hostAvailableMemoryKiB ?? 0;
     let usedKiB = running.reduce((sum, [, floorKiB]) => sum + floorKiB, 0);
     let usedCores = running.reduce((sum, [, , cores]) => sum + cores, 0);
     const releaseNext = () => {
       running.sort((left, right) => left[0] - right[0]);
-      const [end, floorKiB, cores] = running.shift();
+      const [end, floorKiB, cores, residentKiB] = running.shift();
       at = Math.max(at, end);
       usedKiB -= floorKiB;
       usedCores -= cores;
+      hostAvailableKiB += residentKiB;
     };
-    return (floorKiB, runMs, cores = 0) => {
+    return (floorKiB, runMs, cores = 0, hostFloorKiB = 0) => {
       const neededKiB = Math.min(floorKiB, capacityKiB);
       const neededCores = Math.min(cores, capacityCores);
       while (running.length && running.some(([end]) => end <= at)) releaseNext();
-      while ((capacityKiB - usedKiB < neededKiB || capacityCores - usedCores < neededCores) && running.length) releaseNext();
+      while (running.length && (capacityKiB - usedKiB < neededKiB || capacityCores - usedCores < neededCores
+        || hostAvailableKiB < hostFloorKiB)) releaseNext();
       if (runMs !== undefined) {
-        running.push([at + runMs, neededKiB, neededCores]);
+        running.push([at + runMs, neededKiB, neededCores, 0]);
         usedKiB += neededKiB;
         usedCores += neededCores;
       }
@@ -1353,7 +1359,10 @@ export function createAdmissionBroker({ root,
    * elapsed durations release immediately in the simulation. Either can
    * shorten the window available to later work. */
   function projectedHeadStartAt(head, now) {
-    return now + simulateServiceOrder(now, 0, totalCpuCores)(minimumFloor(head), undefined, minimumCpuCores(head));
+    const startAt = simulateServiceOrder(now, 0, totalCpuCores);
+    // The host floor needs pages actually resident in running slots. Releasing
+    // an unused slice reservation does not make more physical RAM available.
+    return now + startAt(minimumFloor(head), undefined, minimumCpuCores(head), head.autoHostMemoryFloorKiB);
   }
   // Only the actual service head may bypass outside CPU pressure. Keep
   // counting live CPU reservations, and carry ownership in the slot address.

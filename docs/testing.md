@@ -829,7 +829,7 @@ classes, after named queue-first submissions. When an overdue head waits for
 CPU or memory from running slots, a later job can backfill if it fits today's
 capacity and its recorded duration fits before the head's projected start.
 The broker projects that start using when running slots are expected to release
-their CPU and memory. A slot with an unknown or elapsed estimate contributes no
+their CPU, slice reservations, and any resident pages needed for the host memory floor. A slot with an unknown or elapsed estimate contributes no
 backfill time. Shared producer heads keep exclusive reservations.
 
 A waiter above achievable capacity keeps its queue age while capacity recovers.

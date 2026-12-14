@@ -5278,6 +5278,35 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host 
   while (active.length) await releaseOneActive();
 });
 
+test('an overdue compiler backfills until resident memory can meet its host floor', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const pid = 23000;
+  let residentKiB = 0;
+  const { root } = await fixture(t, {
+    cpuCores: 48, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 40 * gib - residentKiB, totalMemoryKiB: 64 * gib,
+      hostAvailableMemoryKiB: 44 * gib - residentKiB, hostTotalMemoryKiB: 128 * gib }),
+    readSlotWorkingSetKiB: candidate => candidate === pid ? residentKiB : null,
+  });
+  const duration = p99DurationMs => ({ durationClass: 'validation', p99DurationMs });
+  const holder = await (await acquire(root, 18 * gib, t, { ...duration(1_000), cpuCost: 2, pid })).admit();
+  residentKiB = 18 * gib;
+  await requestAdmissionSample(root);
+  const head = await acquire(root, 3 * gib, t, { className: 'compilation', cpuCost: 2,
+    autoHostMemoryFloorKiB: 42 * gib, queueFirst: true, arrivedAt: now - headReservationDelayMs });
+  const long = await acquire(root, gib, t, { ...duration(2_000), cpuCost: 1, noWait: true });
+  assert.equal((await long.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const short = await acquire(root, gib, t, { ...duration(500), cpuCost: 1, noWait: true });
+  const backfill = await short.admit();
+  assert.equal(backfill.reserved.backfill.headStartInMs, 1_000);
+  await backfill.release();
+  residentKiB = 0;
+  await holder.release();
+  await (await head.admit()).release();
+});
+
 test('a host memory floor above physical RAM is a capacity refusal', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 45, totalMemoryKiB: 50,
