@@ -48,12 +48,17 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     })).toThrow(expect.objectContaining({ message: 'Unable to read Claude launch settings', cause: expect.objectContaining({ code: 'ENOENT' }), failureCause: expect.objectContaining({ phase: 'client_start', actionCause: expect.objectContaining({ errorCode: 'ENOENT' }) }) }));
   });
 
-  it.each([{ rawDays: 1, sameHome: false, expected: 365 }, { rawDays: 1000, sameHome: false, expected: 1000 }, { rawDays: 1, sameHome: true, expected: 1 }])('respects the actual raw retention choice $rawDays (same home=$sameHome)', async ({ rawDays, sameHome, expected }) => {
+  it.each([
+    { rawDays: 1, nativeDays: 365, sameHome: false, expected: 365 },
+    { rawDays: 1, nativeDays: 7, sameHome: false, expected: 365 },
+    { rawDays: 1000, nativeDays: 365, sameHome: false, expected: 1000 },
+    { rawDays: 1, nativeDays: 365, sameHome: true, expected: 1 },
+  ])('resolves raw retention $rawDays with native retention $nativeDays (same home=$sameHome)', async ({ rawDays, nativeDays, sameHome, expected }) => {
     const root = await mkdtemp(join(tmpdir(), 'claude-raw-retention-'));
     const native = join(root, 'native'); const active = sameHome ? native : join(root, 'account');
     try {
       await mkdir(join(native, 'projects'), { recursive: true });
-      await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 365 }));
+      await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: nativeDays }));
       if (!sameHome) {
         await mkdir(active);
         await symlink(join(native, 'projects'), join(active, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');

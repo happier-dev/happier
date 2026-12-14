@@ -158,9 +158,9 @@ function resolveSharedNativeTranscriptRetention(
   const native = readHomeCleanupPeriodDays(nativeHome);
   const active = readHomeCleanupPeriodDays(activeHome);
   if (!native || !active) return undefined;
-  const nativeDays = native.days;
-  return nativeDays !== undefined && nativeDays > (proposedDays ?? active.days ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS)
-    ? nativeDays : undefined;
+  const sharedRetentionDays = Math.max(native.days ?? 0, active.days ?? 0);
+  const launchRetentionDays = proposedDays ?? active.days ?? CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS;
+  return sharedRetentionDays > launchRetentionDays ? sharedRetentionDays : undefined;
 }
 
 export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
