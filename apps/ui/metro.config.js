@@ -203,7 +203,7 @@ const testRouteBlockList = /[\\/]sources[\\/]app[\\/].*\.(test|spec)\.[jt]sx?$/;
 const projectArtifactsBlockList = /[\\/]\.project[\\/]/;
 const nextBuildArtifactsBlockList = /[\\/]\.next[\\/]/;
 // Generated directory swaps briefly expose these paths before they are removed. Metro must not crawl them.
-const transientGeneratedDirectoriesBlockList = /[\\/](?:\.tmp\.[^\\/]+|dist\.__finalize_backup__\.[^\\/]+)(?:[\\/]|$)/;
+const transientGeneratedDirectoriesBlockList = /[\\/](?:\.(?:tmp|backup)\.[^\\/]+|dist\.__finalize_backup__\.[^\\/]+)(?:[\\/]|$)/;
 // CLI runtime snapshots are generated deployment artifacts, not application inputs. In stack runs,
 // Expo watches the CLI workspace and otherwise crawls every retained snapshot on each platform.
 const cliRunnerSnapshotsBlockList = /[\\/]apps[\\/]cli[\\/]\.runner-snapshots(?:[\\/]|$)/;
