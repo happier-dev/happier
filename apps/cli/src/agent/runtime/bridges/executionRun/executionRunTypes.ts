@@ -276,6 +276,7 @@ export type ExecutionRunState = Readonly<{
     reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
     nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
+    modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
     cwd?: string;
     capabilitySelection?: SessionCapabilitySelectionV1;
     allowedTools?: ExecutionRunManagerStartParams['allowedTools'];

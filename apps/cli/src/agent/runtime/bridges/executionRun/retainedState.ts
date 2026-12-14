@@ -18,6 +18,7 @@ import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/per
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { AgentSessionModelSelectionSourceV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { ReviewOutputSelectionSchema } from '@happier-dev/protocol/reviews/reviewNarration';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
@@ -50,6 +51,7 @@ const RetainedRunStateSchema = z.strictObject({
     nativeSandbox: SessionOwnerCompatibilityViewV1Schema.shape.nativeSandbox,
     ...AgentSessionToolPolicyShapeV1,
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
+    modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),

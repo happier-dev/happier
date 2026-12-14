@@ -30,7 +30,8 @@ import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { TaskProfile } from '@/agent/executionRuns/profiles/task/TaskProfile';
-import { projectRetainedExecutionRunState, projectExecutionRunHostLoss } from './retainedState';
+import { projectRetainedExecutionRunState, projectExecutionRunHostLoss, RetainedExecutionRunRecordSchema } from './retainedState';
+import { resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
 import { projectExecutionRunPublicState } from './publicState';
 import { resumeBackendControllerForResumableRun } from './resumeBackendController';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -807,6 +808,46 @@ describe('startExecutionRun', () => {
       });
     } finally { await voiceAgentManager.dispose(); }
   });
+  it.each(['explicit', 'inherited'] as const)(
+    'reopens an attached Run with its %s model policy even when both Runs saved the same model', async modelSource => {
+      const runs = new Map<string, ExecutionRunState>();
+      const controllers = new Map<string, ExecutionRunController>();
+      const backendTarget = { kind: 'builtInAgent' as const, agentId: 'claude' };
+      const createRuntime = () => createProvisioningRuntime();
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+      try {
+        const started = await startExecutionRun({
+          params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget,
+            ...(modelSource === 'explicit' ? { modelId: 'parent-model' } : {}),
+            connectedServices: null, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+          childSelectionContext: { lifecycle: 'attached', readAppliedParentSelection: () => ({
+            status: 'applied', backendTarget, modelId: 'parent-model', connectedServices: null,
+          }) },
+          parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+          createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers,
+          enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+          executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+        });
+        const state = runs.get(started.runId);
+        if (!state) throw new Error('Start did not produce the retained Run');
+        const record = RetainedExecutionRunRecordSchema.parse(JSON.parse(JSON.stringify({
+          ownerPid: 123, state: projectRetainedExecutionRunState(state),
+        })));
+        expect(record.state.launch).toMatchObject({
+          modelId: 'parent-model', selectionSource: 'explicit', connectedServicesSelection: null,
+        });
+        expect(resolveExecutionRunResumeBackendOptions({ run: record.state })).toMatchObject({
+          modelId: 'parent-model', modelSelectionSource: modelSource,
+        });
+      } finally {
+        await Promise.all([...controllers.values()].flatMap(controller =>
+          controller.kind === 'backend' ? [controller.backend.dispose()] : []));
+        await voiceAgentManager.dispose();
+      }
+    },
+  );
+
   it('admits an attached child from applied parent route and retains it independently of later parent changes', async () => {
     const markerDirectory = await mkdtemp(join(tmpdir(), 'happier-child-summary-'));
     vi.stubEnv('HAPPIER_HOME_DIR', markerDirectory);

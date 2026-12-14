@@ -5322,7 +5322,8 @@ are 0.3 development-source contracts; the startup phase records in the runner
 and daemon support the next loaded-runtime latency probe.
 
 Resolved safe choices stay in the existing retained Run launch record. Resume
-does not consult a changed parent or Account default. The additive
+does not consult a changed parent or Account default. The backend reuses the
+admitted model-selection policy independently of the Run launch scope. The additive
 `resolvedSelection` summary is a projection of that record, not another persisted
 route or an authorization input. Start, activity, finish and host-loss markers
 retain this same projection, and Run rows consume it with the Run's exact Home.

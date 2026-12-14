@@ -767,6 +767,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? { reviewOutputSelection: args.params.reviewOutputSelection } : {}),
     ...(args.params.nativeSandbox !== undefined ? { nativeSandbox: args.params.nativeSandbox } : {}),
     selectionSource: childSelection.selectionSource,
+    ...(childSelection.modelSelectionSource ? { modelSelectionSource: childSelection.modelSelectionSource } : {}),
     ...(args.params.cwd ? { cwd: args.params.cwd } : {}),
     ...(args.params.capabilitySelection ? { capabilitySelection: args.params.capabilitySelection } : {}),
     ...(args.params.allowedTools !== undefined ? { allowedTools: args.params.allowedTools } : {}),

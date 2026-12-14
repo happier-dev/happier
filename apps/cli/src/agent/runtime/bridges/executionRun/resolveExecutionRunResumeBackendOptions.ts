@@ -45,8 +45,8 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
     ...(launch?.runnerAgentTarget ? { runnerAgentTarget: launch.runnerAgentTarget } : {}),
     ...(launch?.nativeSandbox !== undefined ? { nativeSandbox: launch.nativeSandbox } : {}),
     ...(run.workspaceWrites !== undefined ? { workspaceWrites: run.workspaceWrites === 'allow' ? 'allow' : 'deny' } : {}),
-    // Historical lifecycle labels do not prove an explicit model operand.
-    modelSelectionSource: launch?.selectionSource === 'explicit' ? 'explicit' : 'inherited',
+    modelSelectionSource: launch?.modelSelectionSource
+      ?? (launch?.selectionSource === 'explicit' ? 'explicit' : 'inherited'),
     ...(launch?.modelId ? { modelId: launch.modelId } : {}),
     ...(launch?.modelSelection ? { modelSelection: launch.modelSelection } : {}),
     ...(launch?.teamCredentialModel ? { teamCredentialModel: launch.teamCredentialModel } : {}),

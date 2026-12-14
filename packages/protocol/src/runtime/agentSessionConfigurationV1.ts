@@ -65,12 +65,14 @@ function refineContinuationExcludesEnvironment(configuration: AgentSessionCloudA
 export const AgentNativeSandboxChoiceV1Schema = lazyZodSchema(() => z.enum(['on', 'off']));
 
 
+export const AgentSessionModelSelectionSourceV1Schema = lazyZodSchema(() => z.enum(['explicit', 'inherited']));
+
 const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.strictObject({
   ...AgentSessionToolPolicyShapeV1,
   mode: TimestampedAgentValueV1Schema(z.nullable(exactString(LIMITS.modelIdMaxCodeUnits))),
   model: z.strictObject({
     ...TimestampedAgentValueV1Schema(z.nullable(exactString(LIMITS.modelIdMaxCodeUnits))).shape,
-    selectionSource: z.optional(z.enum(['explicit', 'inherited'])),
+    selectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
   }),
   permissionIntent: TimestampedAgentValueV1Schema(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),
   /** Host role restriction; independent of the permission intent used as delegation ceiling. */
