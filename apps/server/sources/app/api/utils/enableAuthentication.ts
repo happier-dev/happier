@@ -303,7 +303,7 @@ export function enableAuthentication(app: Fastify) {
                     return reply.code(statusCode).serializer(JSON.stringify).send(payload);
                 }
                 return requesterVerification?.status === 'verified' || authorizationFailure?.errorCode === 'credential_scope_denied'
-                    ? reply.code(403).send({ error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),
+                    ? reply.code(403).serializer(JSON.stringify).send({ error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),
                         ...(authorizationFailure?.details === undefined ? {} : { details: authorizationFailure.details }),
                         ...(authorizationFailure?.failureCause === undefined ? {} : { failureCause: authorizationFailure.failureCause }) })
                     : sendInvalidConnectionCredentialFailure(request, reply, authorizationRefusal, authorizationFailure);

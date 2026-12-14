@@ -108,13 +108,9 @@ it.each(['leave', 'revoke', 'archive', 'signOut'] as const)('M3 refuses saved si
                 .toMatchObject({ kind: loss === 'leave' ? 'left' : 'removed' });
         }
         const deniedDetail = await installed('GET', path);
-        if (loss === 'signOut') {
-            expect.soft(deniedDetail.statusCode, deniedDetail.body).toBeGreaterThanOrEqual(400);
-            expect.soft(deniedDetail.body).not.toContain(encodeBase64(machineEnvelope));
-        } else {
-            expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(403);
-            expect.soft(deniedDetail.json()).toEqual({ error: 'credential_scope_denied' });
-        }
+        expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(403);
+        expect.soft(deniedDetail.json()).toMatchObject({ error: 'credential_scope_denied' });
+        expect.soft(deniedDetail.body).not.toContain(encodeBase64(machineEnvelope));
         const deniedRejoin = await installed('POST', '/v1/sessions', birth);
         if (loss === 'leave' || loss === 'revoke') {
             expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(401);
