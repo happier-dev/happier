@@ -16,7 +16,6 @@ function binding(input: Readonly<{
     credentialRevision?: number;
     hostKey?: string;
     repairPublicKey?: string;
-    repairPrivateKey?: string;
 }>): PrivateRepairBrokerBinding {
     const credentialRevision = input.credentialRevision ?? 1;
     const target = {
@@ -34,7 +33,6 @@ function binding(input: Readonly<{
         credentialRevision,
         accountSigningPublicKey: 'pinned-account-key',
         installationPublicKey: 'pinned-installation-key',
-        repairPrivateKey: input.repairPrivateKey ?? 'private-key-only-for-broker',
         enrollment: {
             v: 1,
             brokerId,
@@ -121,12 +119,11 @@ describe('private repair broker occurrence store', () => {
     it('never overwrites a possibly installed repair key until owner withdrawal has a signed removal result', async () => {
         const store = await createStore();
         const bindingId = randomUUID();
-        const old = binding({ bindingId, repairPublicKey: 'ssh-ed25519 old-repair-key', repairPrivateKey: 'old-private-key' });
+        const old = binding({ bindingId, repairPublicKey: 'ssh-ed25519 old-repair-key' });
         const replacement = binding({
             bindingId,
             credentialRevision: 2,
             repairPublicKey: 'ssh-ed25519 replacement-repair-key',
-            repairPrivateKey: 'replacement-private-key',
         });
         await expect(store.pin(old)).resolves.toBe('pinned');
         await expect(store.activate({ bindingId, credentialRevision: 1 })).resolves.toBe(true);
@@ -134,7 +131,6 @@ describe('private repair broker occurrence store', () => {
         await expect(store.enroll(replacement)).resolves.toBe('conflict');
         await expect(store.read(bindingId)).resolves.toMatchObject({
             credentialRevision: 1,
-            repairPrivateKey: 'old-private-key',
             enrollment: { repairPublicKey: 'ssh-ed25519 old-repair-key' },
             activated: true,
             withdrawn: false,
@@ -154,7 +150,6 @@ describe('private repair broker occurrence store', () => {
         await expect(store.enroll(replacement)).resolves.toBe('rotated');
         await expect(store.read(bindingId)).resolves.toMatchObject({
             credentialRevision: 2,
-            repairPrivateKey: 'replacement-private-key',
             enrollment: { repairPublicKey: 'ssh-ed25519 replacement-repair-key' },
             activated: false,
             withdrawn: false,

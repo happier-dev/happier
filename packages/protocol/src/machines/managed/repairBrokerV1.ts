@@ -569,7 +569,7 @@ export async function verifyMachineRepairBrokerCredentialMutationV1(input: Reado
         );
 }
 
-/** The Home can relay these requests but never supplies their authority. */
+/** Enrollment and repair effects require their own proofs. An authenticated Home may only withdraw its Account's bindings. */
 export const MachineRepairBrokerCredentialRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({
         operation: z.literal('read_public_enrollment'),
@@ -583,5 +583,11 @@ export const MachineRepairBrokerCredentialRequestV1Schema = lazyZodSchema(() => 
         operation: z.literal('withdraw'),
         withdrawal: SignedMachineRepairBrokerCredentialMutationV1Schema,
     }),
+    z.strictObject({ operation: z.literal('withdraw_account'), homeId: identifier(), accountId: identifier() }),
 ]));
 export type MachineRepairBrokerCredentialRequestV1 = z.infer<typeof MachineRepairBrokerCredentialRequestV1Schema>;
+
+export const MachineRepairBrokerAccountWithdrawalResultV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('withdrawn'),
+    pending: z.number().check(z.int(), z.nonnegative()),
+}));

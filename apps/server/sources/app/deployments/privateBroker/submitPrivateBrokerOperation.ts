@@ -49,9 +49,10 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
 export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
     path: PrivateBrokerPath, input: unknown, resultSchema: T, signal: AbortSignal,
+    env: NodeJS.ProcessEnv = process.env,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    const origin = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim();
-    const token = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
+    const origin = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim();
+    const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
     if (!origin || !token || signal.aborted) return unavailable;
     let url: URL;
     try {

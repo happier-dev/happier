@@ -248,6 +248,17 @@ export function registerPrivateRepairBrokerRoutes(app: FastifyInstance, settings
         const parsed = MachineRepairBrokerCredentialRequestV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
 
+        if (parsed.data.operation === 'withdraw_account') {
+            const { homeId, accountId } = parsed.data;
+            if (homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
+            try {
+                const pending = await settings.store.withdrawAccount({ brokerId: settings.brokerId, homeId, accountId });
+                return reply.send({ kind: 'withdrawn', pending });
+            } catch {
+                return reply.code(503).send(brokerUncertain());
+            }
+        }
+
         if (parsed.data.operation === 'read_public_enrollment') {
             const input = parsed.data;
             if (input.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());

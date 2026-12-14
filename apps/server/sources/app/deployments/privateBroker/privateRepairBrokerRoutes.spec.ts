@@ -62,7 +62,7 @@ async function createFixture(input: Readonly<{ relay: (request: MachineRepairBro
     };
     await store.pin({
         ...scope, accountSigningPublicKey, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
-        repairPrivateKey: 'broker-only-fixture-key', enrollment, target,
+        enrollment, target,
     });
     registerPrivateRepairBrokerRoutes(app, {
         brokerId: scope.brokerId,

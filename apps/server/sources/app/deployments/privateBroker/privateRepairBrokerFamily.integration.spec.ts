@@ -11,7 +11,12 @@ import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/acco
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createMachineRepairBrokerPublicEnrollmentSigningInputV1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
+import {
+    createMachineRepairBrokerPublicEnrollmentSigningInputV1,
+    MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
+} from '@happier-dev/protocol/machines/managed/repairBrokerV1';
+import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
@@ -41,7 +46,7 @@ describe('private repair broker family', () => {
             const installation = deriveEd25519KeyPair(new Uint8Array(32).fill(4));
             const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(accountSeed), 'base64url');
             const scope = {
-                v: 1 as const, brokerId: 'private-broker', bindingId: randomUUID(), homeId: 'home-a', accountId: 'account-a',
+                v: 1 as const, brokerId: 'private-broker', bindingId: randomUUID(), homeId: `srv_${'a'.repeat(32)}`, accountId: 'account-a',
                 machineId: 'machine-a', installationId: 'installation-a', credentialRevision: 1,
             };
             const enrollmentPayload = {
@@ -91,12 +96,68 @@ describe('private repair broker family', () => {
 
             const store = await connectPrivateRepairBrokerStore(pool);
             await expect(store.read(scope.bindingId)).resolves.toMatchObject({
-                repairPrivateKey: expect.stringContaining('OPENSSH PRIVATE KEY'), activated: false, withdrawn: false,
+                enrollment, activated: false, withdrawn: false,
             });
+            // Exercise a retained Broker database from before the public-pin-only schema.
+            await storage.database.exec('ALTER TABLE broker_repair_binding ADD COLUMN IF NOT EXISTS repair_private_key text');
+            await storage.database.query('UPDATE broker_repair_binding SET repair_private_key = $1 WHERE binding_id = $2',
+                [repair.privateKey, scope.bindingId]);
+            const occurrence = await storage.database.query(`INSERT INTO broker_repair_operation
+                (binding_id, occurrence_start_date, operation_id, digest) VALUES ($1, $2, $3, $4) RETURNING operation_id`,
+            [scope.bindingId, '2026-12-13', randomUUID(), 'retained-occurrence']);
             await expect(installPrivateRepairBrokerFamily(app, {
                 pool, brokerId: scope.brokerId, env,
                 authenticatedHome: request => request.headers['x-private-home'] === scope.homeId ? scope.homeId : undefined,
             })).resolves.toBe(true);
+            await expect(store.read(scope.bindingId)).resolves.toMatchObject({ enrollment, activated: false, withdrawn: false });
+            const privateColumn = await storage.database.query(`SELECT column_name FROM information_schema.columns
+                WHERE table_name = 'broker_repair_binding' AND column_name = 'repair_private_key'`);
+            expect(privateColumn.rows).toEqual([]);
+            await expect(storage.database.query('SELECT operation_id FROM broker_repair_operation WHERE binding_id = $1',
+                [scope.bindingId])).resolves.toMatchObject({ rows: occurrence.rows });
+
+            const erase = (homeId: string, accountId: string, authenticatedHome?: string) => app.inject({
+                method: 'POST', url: MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
+                headers: authenticatedHome ? { 'x-private-home': authenticatedHome } : {},
+                payload: { operation: 'withdraw_account', homeId, accountId },
+            });
+            expect((await erase(scope.homeId, scope.accountId)).statusCode).toBe(403);
+            expect((await erase('another-home', scope.accountId, scope.homeId)).statusCode).toBe(403);
+            expect((await erase(scope.homeId, 'another-account', scope.homeId)).json()).toEqual({ kind: 'withdrawn', pending: 0 });
+            await expect(store.read(scope.bindingId)).resolves.toMatchObject({ withdrawn: false });
+            const home = await createLightSqliteHarness({ tempDirPrefix: 'repair-account-erasure-',
+                env: { HAPPIER_SERVER_IDENTITY_ID: scope.homeId } });
+            try {
+                const homeEnv = { ...process.env, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://test-broker.invalid',
+                    HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'synthetic-home-submission',
+                    HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN: env.HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN };
+                const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+                    expect(String(url)).toBe(`https://test-broker.invalid${MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1}`);
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-home-submission');
+                    const response = await app.inject({ method: 'POST', url: MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
+                        headers: { 'x-private-home': scope.homeId, 'content-type': 'application/json' }, payload: String(init?.body) });
+                    return new Response(response.body, { status: response.statusCode });
+                });
+                try {
+                    const inactiveRepairEnv = { ...homeEnv, HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN: 'malformed-relay-token' };
+                    await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: inactiveRepairEnv })).resolves.toBe(true);
+                    expect(upstream).not.toHaveBeenCalled();
+                    await expect(store.read(scope.bindingId)).resolves.toMatchObject({ withdrawn: false });
+
+                    for (let attempt = 0; attempt < 2; attempt++) {
+                        await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: homeEnv })).resolves.toBe(true);
+                    }
+                    expect(upstream).toHaveBeenCalledTimes(2);
+                } finally { upstream.mockRestore(); }
+            } finally {
+                await home.close();
+            }
+            expect((await erase(scope.homeId, scope.accountId, scope.homeId)).json()).toEqual({ kind: 'withdrawn', pending: 1 });
+            await expect(store.read(scope.bindingId)).resolves.toMatchObject({
+                withdrawn: true, cleanupResult: { kind: 'pending' }, cleanupCheckId: null, enrollment,
+            });
+            await expect(storage.database.query('SELECT operation_id FROM broker_repair_operation WHERE binding_id = $1',
+                [scope.bindingId])).resolves.toMatchObject({ rows: occurrence.rows });
         } finally {
             seed.fill(0);
             accountSecret.fill(0);

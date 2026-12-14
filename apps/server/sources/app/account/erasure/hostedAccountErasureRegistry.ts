@@ -2,6 +2,7 @@ import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
 import { cancelPolarAccountSubscriptionsForErasure } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, readPolarConfig } from '@/app/billing/polarClient';
 import { eraseHostedMachinesForAccount } from '@/app/machines/managed/hostedMachineCleanup';
+import { withdrawPrivateRepairBrokerAccount } from '@/app/machines/privateRepairBrokerHome';
 import { eraseHostedAnalyticsForAccount } from '@/app/deployments/hostedAnalyticsService';
 import { warn } from '@/utils/logging/log';
 
@@ -18,6 +19,7 @@ const hostedAccountErasureParticipants = {
         return true;
     },
     backupVault: ({ accountId, env }: HostedAccountErasure) => eraseBackupVaultForAccount(accountId, env),
+    privateRepair: ({ accountId, env }: HostedAccountErasure) => withdrawPrivateRepairBrokerAccount(accountId, env),
     managedMachines: ({ accountId, env }: HostedAccountErasure) => eraseHostedMachinesForAccount(accountId, env),
     hostedAnalytics: ({ accountId, env }: HostedAccountErasure) => eraseHostedAnalyticsForAccount(accountId, env),
 } satisfies Record<string, (erasure: HostedAccountErasure) => Promise<boolean>>;

@@ -163,7 +163,6 @@ export async function pinPrivateRepairBrokerFromOperator(pool: Pool, input: Read
             credentialRevision: enrollment.credentialRevision,
             accountSigningPublicKey: pin.accountSigningPublicKey,
             installationPublicKey: pin.installationPublicKey,
-            repairPrivateKey: pin.repairPrivateKey,
             enrollment,
             target: pin.repairTarget,
         });
