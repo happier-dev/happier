@@ -223,16 +223,25 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
   const publicationPaths = publicationGroups.flat();
   const readerDirectories = locks.filter(lock => lock.kind === 'dependency-input-writer').map(lock => `${resolve(lock.path)}.readers`);
   const directories = [...new Set([...lockPaths.map(dirname), ...readerDirectories])];
-  const isRelevant = (directory, filename) => filename == null
-      || lockPaths.some(path => dirname(path) === directory && basename(path) === String(filename))
+  const matches = (path, directory, filename) => dirname(path) === directory && basename(path) === String(filename);
+  const isRelevant = (directory, filename, publicationBlocked = false) => {
+    if (filename == null) return true;
+    if (publicationBlocked) return publicationPaths.some(path => matches(path, directory, filename));
+    return lockPaths.some(path => matches(path, directory, filename))
       || readerDirectories.includes(directory)
-      || readerDirectories.some(path => dirname(path) === directory && basename(path) === String(filename))
+      || readerDirectories.some(path => matches(path, directory, filename))
       || publicationPaths.some(path => dirname(path) === directory && isWorkspaceBundleLockPriorityChange(path, filename, priorityScope));
+  };
   // This snapshot is shared by standalone waits and the host broker. Heartbeat
   // writes do not change resource identity. Canonical liveness can change even
   // when a crashed holder leaves every byte untouched.
-  const readState = () => {
+  const readState = ({ skipPriorityWhileHeld = false } = {}) => {
     const publications = publicationGroups.map(paths => paths.map(path => observeWorkspaceBundleLock(path)));
+    const publicationBlocked = publications.some(group => group.every(publication => publication.active));
+    // Priority can only affect the next owner after a publication becomes available.
+    if (skipPriorityWhileHeld && publicationBlocked) {
+      return { publicationBlocked, snapshot: JSON.stringify(publications) };
+    }
     const snapshot = JSON.stringify([
       lockPaths.map(path => {
         let value;
@@ -250,7 +259,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
         catch (error) { if (error.code === 'ENOENT') return []; throw error; }
       }),
     ]);
-    return { publicationBlocked: publications.some(group => group.every(publication => publication.active)), snapshot };
+    return { publicationBlocked, snapshot };
   };
   const readSnapshot = () => readState().snapshot;
   return { directories, isRelevant, readSnapshot, readState };

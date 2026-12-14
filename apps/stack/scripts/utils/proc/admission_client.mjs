@@ -362,7 +362,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
-      ...(className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_WRITER_PRIORITY === '1' ? { commitWriterPriority: true } : {}),
       ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
       ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
       ...(diskScratch ? { diskScratch } : {}),
@@ -742,6 +741,7 @@ function applyWorkerLimit(env, workers, className, { explicitVitestArg = false }
   env.UV_THREADPOOL_SIZE = limit;
   env.npm_config_child_concurrency = limit;
   env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS = limit;
+  env.VITEST_FS_MODULE_CACHE = '0';
   for (const name of ['HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS',
     'VITEST_MAX_WORKERS', 'VITEST_MIN_FORKS', 'VITEST_MIN_THREADS']) {
     if (env[name] !== undefined) env[name] = String(boundedWorkerOption(env[name], workers));

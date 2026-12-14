@@ -101,22 +101,6 @@ test('retained legacy CPU requests take the class bound in original queue order'
   ]);
 });
 
-test('a promoted commit writer takes the next gate preparation grant despite older speculative waiters', { ...linux, timeout: 6000 }, async t => {
-  const { root } = await fixture(t, { cpuCores: 12 });
-  const gate = { resourceClass: 'gate-entry-loads', component: '.', entry: 'node scripts/workspaces/commitGate.mjs' };
-  const runningGate = await (await acquire(root, 45, t, gate)).admit();
-  const blocker = await (await acquire(root, 55, t)).admit();
-  const now = Date.now();
-  const speculative = await acquire(root, 52, t, { ...gate, arrivedAt: now - 60_000 });
-  const promoted = await acquire(root, 52, t, { ...gate, arrivedAt: now, commitWriterPriority: true });
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
-  await blocker.release();
-  const first = await Promise.race([speculative.next().then(() => 'speculative'), promoted.next().then(() => 'promoted')]);
-  assert.equal(first, 'promoted');
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
-  await runningGate.release();
-});
-
 test('a head past its class learned duration stops focused backfill until it can start', { ...linux, timeout: 6000 }, async t => {
   // P03 ORCH 2026-12-10 14:01 UTC: once a fitting head waits, smaller admissions
   // hold immediately (no timeout) until the head is granted.
@@ -3117,6 +3101,57 @@ test('queued filesystem notifications share one resource snapshot and still wake
   const held = await blocked.admit();
   assert.equal(broker.status().activeCount, 1, 'a real release must still admit the retained waiter');
   await held.release();
+});
+
+test('priority churn cannot reoffer a waiter while all of its workspaces are held', { ...linux, timeout: 5000 }, async t => {
+  captureRecoveryClock(t);
+  const cleanups = [];
+  t.after(() => Promise.all(cleanups.map(cleanup => cleanup())));
+  const { root, broker } = await fixture(t);
+  let notify;
+  const readdir = fs.readdirSync;
+  let priorityScans = 0;
+  t.mock.method(fs, 'watch', (_directory, callback) => {
+    notify = callback;
+    return Object.assign(new EventEmitter(), { close() {} });
+  });
+  t.mock.method(fs, 'readdirSync', (path, ...args) => {
+    if (path === root) priorityScans += 1;
+    return readdir(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const locks = [{ path: join(root, 'workspace-1.lock'), alternativePaths: [join(root, 'workspace-2.lock')] }];
+  const first = await tryWorkspaceBuildResources({ locks: [{ path: locks[0].path }] });
+  cleanups.push(() => first.release());
+  const second = await tryWorkspaceBuildResources({ locks: [{ path: locks[0].alternativePaths[0] }] });
+  cleanups.push(() => second.release());
+  assert.equal(first.acquired && second.acquired, true);
+  const waiter = await acquire(root, 10, t, { locks });
+  assert.equal((await waiter.next()).kind, 'reserved');
+  waiter.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+  await requestAdmissionSample(root);
+  assert.equal(broker.status().activeCount, 0);
+
+  const priority = createWorkspaceBundleLockPriorityScope({ resources: [{ path: locks[0].path }] });
+  priority.activate();
+  cleanups.push(() => priority.dispose());
+  const priorityIndex = readdir(root).find(name => name.startsWith('workspace-1.lock.priority-waiter-'));
+  assert.ok(priorityIndex);
+  priorityScans = 0;
+  notify('change', priorityIndex);
+  await new Promise(setImmediate);
+  const held = await requestAdmissionSample(root);
+  assert.equal(held.activeCount, 0, 'a preference change cannot make a held workspace usable');
+  assert.equal(held.waitingCount, 1);
+  assert.equal(priorityScans, 0, 'a preference notification needs no directory scan while every alternative is held');
+
+  priority.dispose();
+  await second.release();
+  notify('rename', 'workspace-2.lock');
+  const started = await waiter.admit();
+  await started.release();
 });
 
 test('the head floor survives a stream of small jobs, holding spare memory with no idle observations', linux, async t => {

@@ -87,8 +87,6 @@ function preparationStepKey(item) {
 }
 const COMMIT_ENTRY_CPU_SHARE = HEAVYWEIGHT_COMMAND_RESOURCES['gate-entry-loads'].cpuCores;
 const isCommitEntry = item => (item.resourceClass ?? item.className) === 'gate-entry-loads';
-const isPromotedCommitEntry = item => item.commitWriterPriority === true
-  && admissionScriptClass(item) === 'gate-entry-loads scripts/workspaces/commitGate.mjs';
 
 function headPriorityRank(request) {
   const classPriority = HEAVYWEIGHT_COMMAND_RESOURCES[request.resourceClass ?? request.className]?.headPriority;
@@ -1036,7 +1034,7 @@ export function createAdmissionBroker({ root,
     item.socket.end();
   }
   function readResources(item) {
-    try { return item.observation.readState(); }
+    try { return item.observation.readState({ skipPriorityWhileHeld: true }); }
     catch (error) {
       recordFailure(error);
       refuse(item, 'HSTACK_RESOURCE_OBSERVATION_UNAVAILABLE', error.code ?? error.name);
@@ -1102,7 +1100,7 @@ export function createAdmissionBroker({ root,
           const queued = pendingResourceChanges.size > 0;
           for (const item of waiting) {
             if (item.blocked && item.observation.directories.includes(directory)
-              && item.observation.isRelevant(directory, filename)) pendingResourceChanges.add(item);
+              && item.observation.isRelevant(directory, filename, item.publicationBlocked)) pendingResourceChanges.add(item);
           }
           if (queued || !pendingResourceChanges.size) return;
           // A publication scope can update many watched files in one burst.
@@ -1154,9 +1152,11 @@ export function createAdmissionBroker({ root,
   }
   function resourceChanged(item) {
     const resources = readResources(item);
-    if (!resources || resources.snapshot === item.resourceSnapshot) return false;
+    if (!resources) return false;
+    const changed = resources.snapshot !== item.resourceSnapshot;
+    item.publicationBlocked = resources.publicationBlocked;
     item.resourceSnapshot = resources.snapshot;
-    return true;
+    return changed && !resources.publicationBlocked;
   }
   function releaseReservation(slot) {
     if (!slots.delete(slot.address)) return false;
@@ -1361,11 +1361,9 @@ export function createAdmissionBroker({ root,
     // waits for enough CPU for the normal grant. Never revoke live grants.
     const waitingForGatePreparation = item => isCommitEntry(item) && !item.slot && !item.blocked
       && !item.socket.destroyed && !item.noWait && minimumCpuCores(item) <= totalCpuCores;
-    const promotedEntry = headWaitingForMemory ? undefined
-      : serviceOrder.find(item => waitingForGatePreparation(item) && isPromotedCommitEntry(item));
-    const commitEntry = headWaitingForMemory ? undefined : (promotedEntry ?? (hasCommitEntry() ? undefined : serviceOrder.find(item =>
+    const commitEntry = headWaitingForMemory || hasCommitEntry() ? undefined : serviceOrder.find(item =>
       waitingForGatePreparation(item) && hostMemoryFloorFits(item)
-      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB)));
+      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB);
     const commitEntryShare = item => !overdue(item, now) && commitEntry && item !== commitEntry && !commitEntry.slot
       && !commitEntry.blocked && !commitEntry.socket.destroyed
       ? Math.min(COMMIT_ENTRY_CPU_SHARE, minimumCpuCores(commitEntry)) : 0;
@@ -1424,6 +1422,7 @@ export function createAdmissionBroker({ root,
           if (!resources) continue;
           if (resources.publicationBlocked) {
             item.blocked = true;
+            item.publicationBlocked = true;
             item.resourceSnapshot = resources.snapshot;
           } else if (!head && canReserveHead(item, cpu.pressure, now)) {
             assignHead(item);
@@ -1456,7 +1455,7 @@ export function createAdmissionBroker({ root,
         && accountedCpuCores(item) <= ordinaryCpuCores ? item.floorKiB - availableMemoryKiB : 0;
       const fits = item.floorOptions ? fitting !== undefined
         : item.floorKiB <= availableMemoryKiB + borrowKiB && accountedCpuCores(item) <= offerCpuCores;
-      if (extraGate && (foundCapacityWaiter || !fits || promotedEntry && !promotedEntry.slot)) {
+      if (extraGate && (foundCapacityWaiter || !fits)) {
         item.waitingForMemory = minimumFloorKiB > availableMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory && !foundCapacityWaiter;
         if (item.noWait) refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
@@ -1477,6 +1476,7 @@ export function createAdmissionBroker({ root,
           if (!resources) continue;
           if (resources.publicationBlocked) {
             item.blocked = true;
+            item.publicationBlocked = true;
             item.resourceSnapshot = resources.snapshot;
           } else if (canReserveHead(item, cpu.pressure, now)) {
             if (!foundCapacityWaiter) {

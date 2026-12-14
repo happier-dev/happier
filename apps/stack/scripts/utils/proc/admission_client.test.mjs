@@ -1151,22 +1151,27 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
   esbuild: process.env.ESBUILD_WORKER_THREADS ?? null,
   go: process.env.GOMAXPROCS ?? null,
   gov: process.env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS ?? null,
+  fsModuleCache: process.env.VITEST_FS_MODULE_CACHE ?? null,
   forks: process.env.VITEST_MAX_FORKS ?? null,
   threads: process.env.VITEST_MAX_THREADS ?? null,
   admission: process.env.HAPPIER_ADMISSION_WORKERS ?? null,
 }))' -- "$@"
 ` });
 
+    const env = { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath };
+    delete env.ESBUILD_WORKER_THREADS;
+
     const statusCold = await runAdmissionCommand({
       root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
       component: '.', entry: 'vitest', projects: [],
       machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      env: { ...env, VITEST_FS_MODULE_CACHE: '1' },
       command: fakeVitest, args: ['run', 'sample.test.ts'],
     });
     assert.equal(statusCold, 0);
     const coldObs = JSON.parse(await readFile(probePath, 'utf8'));
+    assert.equal(coldObs.fsModuleCache, '0', 'routed Vitest disables the filesystem module cache');
     assert.equal(coldObs.admission, '3');
     assert.equal(coldObs.esbuild, '3', 'ESBUILD_WORKER_THREADS must equal broker slot budget');
     assert.equal(coldObs.forks, '3', 'VITEST_MAX_FORKS must equal broker slot budget when no explicit --maxWorkers is passed');
@@ -1188,7 +1193,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
       component: '.', entry: 'vitest', projects: [],
       machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      env,
       command: fakeVitest, args: ['run', 'sample.test.ts'],
     });
     assert.equal(statusLearned, 0);
@@ -1203,7 +1208,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
       component: '.', entry: 'vitest', projects: [],
       machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      env,
       command: fakeVitest, args: ['run', 'sample.test.ts', '--maxWorkers=2'],
     });
     assert.equal(statusExplicit, 0);
@@ -1218,7 +1223,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
       component: '.', entry: 'vitest', projects: [],
       machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath, ESBUILD_WORKER_THREADS: '2' },
+      env: { ...env, ESBUILD_WORKER_THREADS: '2' },
       command: fakeVitest, args: ['run', 'sample.test.ts'],
     });
     assert.equal(statusSmallEsbuild, 0);
@@ -1229,7 +1234,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
       component: '.', entry: 'vitest', projects: [],
       machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath, ESBUILD_WORKER_THREADS: '32' },
+      env: { ...env, ESBUILD_WORKER_THREADS: '32' },
       command: fakeVitest, args: ['run', 'sample.test.ts'],
     });
     assert.equal(statusLargeEsbuild, 0);
