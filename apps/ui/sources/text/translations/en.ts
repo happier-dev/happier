@@ -12081,6 +12081,8 @@ const enServer = {
 const enSessionTags = {
   searchOrAddPlaceholder: 'Add or search tag…',
   editTagsLabel: 'Edit tags',
+  title: 'Tags',
+  none: 'None',
   noTagsFound: 'No tags found',
   newTagItem: 'New tag…',
   newTagTitle: 'New tag',

@@ -22,6 +22,7 @@ import { useCollectionSpaceHeader } from './useCollectionSpaceHeader';
 import { useCollectionSpaceEditing } from './useCollectionSpaceEditing';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -253,9 +254,11 @@ describe('shared entity Space presentation through real settings Actions and HTT
             const local = account.persistedSettings.collectionSpacesV1.spaces[0]!;
             await vi.waitFor(() => expect(mounted.view().selectedSpaceId).toBe(local.id));
             const peer = { ...createDefaultCollectionSpaceV1('workflow'), id: 'peer-choice', name: 'Peer choice' };
+            const sessionSpace = { ...createDefaultCollectionSpaceV1('sessionWork'), id: 'launch', name: 'Launch' };
             await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
-                collectionSpacesV1: { v: 1, spaces: [peer, createDefaultCollectionSpaceV1('workflow'), local] },
+                collectionSpacesV1: { v: 1, spaces: [peer, createDefaultCollectionSpaceV1('workflow'), local, sessionSpace] },
             })));
+            await act(async () => { selectCollectionSpace(account.scope, 'sessionWork', sessionSpace.id); });
             expect(mounted.view().spaces.map(space => space.id)).toEqual(['peer-choice', 'all-workflows', local.id]);
             expect(mounted.view().selectedSpaceId).toBe(local.id);
             expect(mounted.ids()).toEqual(['scheduled']);
@@ -269,6 +272,27 @@ describe('shared entity Space presentation through real settings Actions and HTT
             expect(mounted.view().selectedSpaceId).toBe(local.id);
             expect(mounted.ids()).toEqual(['scheduled']);
             expect(await mounted.newEntrySpaceId()).not.toBeNull();
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+});
+
+describe('the Space an ordinary New Session entry starts in', () => {
+    it('starts in a saved Space but not in the default My work, which counts as no Space (r15 (2))', async () => {
+        const saved = { ...createDefaultCollectionSpaceV1('sessionWork'), id: 'launch', name: 'Launch' };
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ collectionSpacesV1: { v: 1, spaces: [saved] } }) });
+        const entrySpaceId = async () => {
+            const entry = await renderHook(() => useNewSessionOrganizationPlacement({
+                serverId: null, executionTarget: null, directory: '', startInActiveSpace: true,
+            }));
+            const spaceId = entry.getCurrent().spaceMembership?.spaceId ?? null;
+            await entry.unmount();
+            return spaceId;
+        };
+        try {
+            await act(async () => { selectCollectionSpace(account.scope, 'sessionWork', 'my-work'); });
+            expect(await entrySpaceId()).toBeNull();
+            await act(async () => { selectCollectionSpace(account.scope, 'sessionWork', saved.id); });
+            expect(await entrySpaceId()).toBe(saved.id);
         } finally { standardCleanup(); await account.dispose(); }
     });
 });

@@ -4,7 +4,7 @@ import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sess
 import type { SessionExecutionTargetV1} from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useUnistyles } from 'react-native-unistyles';
-import { createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
@@ -83,7 +83,10 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         defaultName: t('sessionsList.filtersMyWork'), defaultFilter: DEFAULT_SESSION_SPACE_FILTER,
     });
     const { activeSpace, spacesReady, spaceSettingsScope } = spaceBinding;
+    // The default Space (My work) is every list's starting view, not a place the person chose (r15 (2)): an entry
+    // opened from it starts in no Space, so its chip waits in + as "Space · No space".
     const entrySpace = React.useMemo((): SessionSpaceMembershipTargetV1 | null => activeSpace && spaceSettingsScope
+        && activeSpace.id !== getDefaultCollectionSpaceIdV1('sessionWork')
         ? { spaceId: activeSpace.id, spaceSettingsTarget: spaceSettingsScope } : null, [activeSpace, spaceSettingsScope]);
     const [spaceMembership, setSpaceMembershipState] = React.useState((): SessionSpaceMembershipTargetV1 | null => (
         params.initialSpaceMembership !== undefined ? params.initialSpaceMembership

@@ -83,7 +83,8 @@ export type AgentInputContentPopoverProps = Readonly<{
     content: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
     onRequestClose: () => void;
-    maxHeightCap?: number;
+    /** `null`: no cap, the shared Popover sizes it from the room beside its anchor (the + menu). */
+    maxHeightCap?: number | null;
     maxWidthCap?: number;
     testID?: string;
     scrollEnabled?: boolean;
@@ -133,7 +134,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             anchorRef={props.anchorRef}
             {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
             boundaryRef={props.boundaryRef}
-            maxHeightCap={props.maxHeightCap ?? 420}
+            maxHeightCap={props.maxHeightCap === null ? undefined : props.maxHeightCap ?? 420}
             maxWidthCap={maxWidthCap}
             portalTopBottomLayout={usesMobileWebBoundaryLayout || spansFloatingFormColumn ? 'boundary' : undefined}
             {...(props.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, sheetBackdrop: 'none' as const } : {})}

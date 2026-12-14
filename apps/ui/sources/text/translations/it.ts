@@ -11294,6 +11294,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
   sessionTags: {
     searchOrAddPlaceholder: "Cerca o aggiungi tag",
     editTagsLabel: "Modifica tag",
+    title: "Tag",
+    none: "Nessuno",
     noTagsFound: "Nessun tag trovato",
     newTagItem: "Nuovo tag…",
     newTagTitle: "Nuovo tag",

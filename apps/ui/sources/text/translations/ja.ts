@@ -11367,6 +11367,8 @@ localTailscale: {
   sessionTags: {
     searchOrAddPlaceholder: "タグを検索または追加",
     editTagsLabel: "タグを編集",
+    title: "タグ",
+    none: "なし",
     noTagsFound: "タグが見つかりません",
     newTagItem: "新しいタグ…",
     newTagTitle: "新しいタグ",

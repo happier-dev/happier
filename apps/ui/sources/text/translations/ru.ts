@@ -9239,6 +9239,8 @@ export const ru: TranslationStructure = {
   sessionTags: {
     searchOrAddPlaceholder: "Найти или добавить теги",
     editTagsLabel: "Редактировать теги",
+    title: "Теги",
+    none: "Нет",
     noTagsFound: "Теги не найдены",
     newTagItem: "Новый тег…",
     newTagTitle: "Новый тег",

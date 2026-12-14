@@ -10904,6 +10904,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   sessionTags: {
     searchOrAddPlaceholder: "Szukaj lub dodaj tagi",
     editTagsLabel: "Edytuj tagi",
+    title: "Tagi",
+    none: "Brak",
     noTagsFound: "Brak tagów",
     newTagItem: "Nowy tag…",
     newTagTitle: "Nowy tag",

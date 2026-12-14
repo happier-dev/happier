@@ -55,7 +55,7 @@ type AgentInputContentPopoverEntry = Readonly<{
     content: AgentInputContentPopoverConfig['renderContent'];
     header?: AgentInputContentPopoverConfig['header'];
     onRequestClose: () => void;
-    maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'];
+    maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'] | null;
     maxWidthCap?: AgentInputContentPopoverConfig['maxWidthCap'];
     scrollEnabled?: AgentInputContentPopoverConfig['scrollEnabled'];
     keyboardShouldPersistTaps?: AgentInputContentPopoverConfig['keyboardShouldPersistTaps'];
@@ -313,8 +313,9 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                 </AgentInputActionMenuPopoverContent>;
             },
             onRequestClose: props.onActionMenuRequestClose,
-            // Tall enough for the lab's whole menu (add actions, every control placed In +, Customize) without scrolling.
-            maxHeightCap: 560,
+            // No height cap: the shared Popover sizes the menu from the room beside its anchor, so the whole menu
+            // (Customize composer… included) shows wherever it fits and scrolls only where it doesn't.
+            maxHeightCap: null,
             // The + menu is a menu (lab C2plus), never as wide as the composer it opens from.
             maxWidthCap: Math.min(DROPDOWN_MENU_MAX_WIDTH_PX, props.maxWidthCap),
             scrollEnabled: true,

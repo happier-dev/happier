@@ -206,7 +206,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
             key: 'organization-tags',
             controlId: 'tags',
             title: t('sessionTags.editTagsLabel'),
-            label: params.tagIds.length === 0 ? t('sessionTags.editTagsLabel')
+            label: params.tagIds.length === 0 ? t('sessionTags.none')
                 : params.tagIds.map(id => params.tags.find(tag => tag.id === id)?.label ?? unavailableLabel).join(', '),
             chosen: params.tagIds.length > 0,
             // Tag names are short: the list stays compact under its chip instead of spanning the composer.

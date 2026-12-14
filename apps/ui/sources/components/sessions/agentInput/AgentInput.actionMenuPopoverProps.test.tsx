@@ -881,6 +881,21 @@ describe('AgentInput (action menu popover props)', () => {
         expect(menuExpanded()).toBe(false);
     });
 
+    it('sizes the + menu from the room above its anchor rather than a fixed height cap (fPlus at 1440x900 and 390)', async () => {
+        captured.last = null;
+        capturedActionMenuContent.last = null;
+        const { AgentInput } = await import('./AgentInput');
+        setComposerPlacements({ machine: 'overflow' });
+        const screen = await renderScreen(<AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+            machineName="Builder" onMachineClick={() => {}} />);
+        await screen.pressByTestIdAsync('agent-input-action-menu-button');
+        expect(capturedActionMenuContent.last).not.toBeNull();
+        const menuPopover = captured.last as CapturedPopoverProps | null;
+        expect(menuPopover?.open).toBe(true);
+        expect(menuPopover?.maxHeightCap).toBeUndefined();
+    });
+
     it('gives a + menu presented as a sheet no hover intent: its rows open by press only', async () => {
         popoverPresentation.current = 'sheet';
         try {

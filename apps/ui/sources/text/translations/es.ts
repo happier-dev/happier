@@ -11066,6 +11066,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   sessionTags: {
     searchOrAddPlaceholder: "Buscar o añadir etiquetas",
     editTagsLabel: "Editar etiquetas",
+    title: "Etiquetas",
+    none: "Ninguna",
     noTagsFound: "No se encontraron etiquetas",
     newTagItem: "Nueva etiqueta…",
     newTagTitle: "Nueva etiqueta",

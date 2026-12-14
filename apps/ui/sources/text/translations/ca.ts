@@ -10407,6 +10407,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     sessionTags: {
         searchOrAddPlaceholder: 'Cerca o afegeix etiquetes',
         editTagsLabel: 'Edita etiquetes',
+        title: 'Etiquetes',
+        none: 'Cap',
         noTagsFound: 'No s\'han trobat etiquetes',
         newTagItem: 'Nova etiqueta…',
         newTagTitle: 'Nova etiqueta',

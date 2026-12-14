@@ -9051,6 +9051,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     sessionTags: {
         searchOrAddPlaceholder: '搜尋或新增標籤',
         editTagsLabel: '編輯標籤',
+        title: '標籤',
+        none: '無',
         noTagsFound: '找不到標籤',
         newTagItem: '新增標籤…',
         newTagTitle: '新增標籤',

@@ -10906,6 +10906,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   sessionTags: {
     searchOrAddPlaceholder: "Ajouter ou rechercher un tag…",
     editTagsLabel: "Modifier les tags",
+    title: "Tags",
+    none: "Aucun",
     noTagsFound: "Aucun tag trouvé",
     newTagItem: "Nouveau tag…",
     newTagTitle: "Nouveau tag",

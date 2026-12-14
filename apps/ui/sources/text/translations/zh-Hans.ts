@@ -10731,6 +10731,8 @@ export const zhHans: TranslationStructure = {
   sessionTags: {
     searchOrAddPlaceholder: "搜索或添加标签",
     editTagsLabel: "编辑标签",
+    title: "标签",
+    none: "无",
     noTagsFound: "未找到标签",
     newTagItem: "新建标签…",
     newTagTitle: "新建标签",

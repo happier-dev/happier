@@ -11084,6 +11084,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     sessionTags: {
         searchOrAddPlaceholder: 'Tag hinzufügen oder suchen…',
         editTagsLabel: 'Tags bearbeiten',
+        title: 'Tags',
+        none: 'Keine',
         noTagsFound: 'Keine Tags gefunden',
         newTagItem: 'Neuer Tag…',
         newTagTitle: 'Neuer Tag',
