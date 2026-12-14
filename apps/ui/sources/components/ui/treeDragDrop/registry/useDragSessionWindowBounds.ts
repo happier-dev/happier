@@ -62,6 +62,13 @@ function retainClock(runtime: EntityDragDropRuntime): () => void {
             clock.epoch += 1;
             syncClockWindowListeners(clock);
         });
+    } else {
+        const nextActive = isActivePhase(canonicalRuntime.getSnapshot().phase);
+        if (nextActive !== clock.active) {
+            clock.active = nextActive;
+            clock.epoch += 1;
+            syncClockWindowListeners(clock);
+        }
     }
     let released = false;
     return () => {

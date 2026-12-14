@@ -34,6 +34,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import {
+  useEntityDragDropRuntime,
   useEntityDragDropSnapshot,
   useEntityDragSourceState,
 } from '@/components/ui/treeDragDrop/entityDragDropHooks';
@@ -42,6 +43,10 @@ import type {
   EntityDropDestination,
 } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import { readWindowBounds } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import {
+  useDragSessionBoundsEpoch,
+  useDragSessionWindowBounds,
+} from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type {
   TreeContainerDropZone,
   TreeRow,
@@ -391,24 +396,35 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     return result;
   }, [folders, listed, props.classifiedRows, props.filter, props.filteredRows]);
 
+  const dragRuntime = useEntityDragDropRuntime();
   const hostNode = React.useRef<unknown>(null);
+  const hostBounds = useDragSessionWindowBounds(dragRuntime, hostNode);
+  const readBoundsEpoch = useDragSessionBoundsEpoch(dragRuntime);
   const rootZoneNode = React.useRef<unknown>(null);
   const [rowNodes] = React.useState(() => ({ current: new Map<string, unknown>() }));
   const cachedGeometryRef = React.useRef<Readonly<{
     tree: typeof tree;
+    epoch: number | null;
     rows: TreeRow[];
     dropZones: TreeContainerDropZone[];
   }> | null>(null);
-  const invalidateGeometryCache = React.useCallback(() => {
+  const invalidateBounds = React.useCallback(() => {
+    hostBounds.invalidate();
     cachedGeometryRef.current = null;
-  }, []);
+  }, [hostBounds]);
   const registerRow = React.useCallback((key: string, node: unknown) => {
     if (node) rowNodes.current.set(key, node);
     else rowNodes.current.delete(key);
     cachedGeometryRef.current = null;
   }, []);
   const readCachedGeometry = () => {
-    if (cachedGeometryRef.current && cachedGeometryRef.current.tree === tree) {
+    const epoch = readBoundsEpoch();
+    if (
+      epoch !== null &&
+      cachedGeometryRef.current &&
+      cachedGeometryRef.current.tree === tree &&
+      cachedGeometryRef.current.epoch === epoch
+    ) {
       return cachedGeometryRef.current;
     }
     const rows: TreeRow[] = [];
@@ -437,8 +453,12 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           },
         ]
       : [];
-    cachedGeometryRef.current = { tree, rows, dropZones };
-    return cachedGeometryRef.current;
+    if (epoch !== null) {
+      cachedGeometryRef.current = { tree, epoch, rows, dropZones };
+      return cachedGeometryRef.current;
+    }
+    cachedGeometryRef.current = null;
+    return { tree, epoch, rows, dropZones };
   };
   const targetId = `artifact-folder-tree:${React.useId()}`;
   const { runtime } = useArtifactBrowserDropTarget({
@@ -446,9 +466,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     scope: scope ?? NO_SCOPE,
     isCurrent: () => scope !== null,
     getCatalog: () => ({ folders, revision: catalog.revision, canWrite }),
-    getBounds: () => readWindowBounds(hostNode.current),
+    getBounds: hostBounds.getBounds,
     measureBounds: async () => {
-      cachedGeometryRef.current = null;
+      invalidateBounds();
+      await hostBounds.measure();
     },
     getRows: () => readCachedGeometry().rows,
     getDropZones: () => readCachedGeometry().dropZones,
@@ -499,44 +520,18 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       { tag: 'ArtifactFolderTree.moveIntoNewFolder' },
     );
   }, [canWrite, folders, pendingMove, runtime, scopeKey, targetId]);
-  React.useEffect(() => {
-    let wasCarrying = runtime.getSnapshot().phase === 'carrying';
-    let detachWindow: (() => void) | null = null;
-    const syncWindowListeners = (carrying: boolean) => {
-      if (carrying && !detachWindow && typeof window !== 'undefined') {
-        window.addEventListener('scroll', invalidateGeometryCache, { capture: true, passive: true });
-        window.addEventListener('resize', invalidateGeometryCache, { passive: true });
-        detachWindow = () => {
-          window.removeEventListener('scroll', invalidateGeometryCache, { capture: true });
-          window.removeEventListener('resize', invalidateGeometryCache);
-          detachWindow = null;
-        };
-      } else if (!carrying && detachWindow) {
-        detachWindow();
-      }
-    };
-    syncWindowListeners(wasCarrying);
-    const unsub = runtime.subscribe(() => {
-      const carrying = runtime.getSnapshot().phase === 'carrying';
-      if (carrying !== wasCarrying) {
-        wasCarrying = carrying;
-        invalidateGeometryCache();
-        syncWindowListeners(carrying);
-      }
-    });
-    return () => {
-      unsub();
-      detachWindow?.();
-      invalidateGeometryCache();
-    };
-  }, [invalidateGeometryCache, runtime]);
-  const dropDom = useEntityDropDomBinding(scope ? runtime : undefined);
+  const dropDomOptions = React.useMemo(
+    () => ({ beforeRelease: invalidateBounds }),
+    [invalidateBounds],
+  );
+  const dropDom = useEntityDropDomBinding(scope ? runtime : undefined, dropDomOptions);
   const hostRef = React.useCallback(
     (node: unknown) => {
       hostNode.current = node;
+      hostBounds.invalidate();
       dropDom(node);
     },
-    [dropDom],
+    [dropDom, hostBounds],
   );
 
   const { onOpenArtifact, onArtifactDeleted } = props;
@@ -938,6 +933,7 @@ function RowHost(
   const { node } = props;
   const tree = useTreeContext();
   const own = React.useRef<unknown>(null);
+  const ownBounds = useDragSessionWindowBounds(tree.runtime, own);
   const [hovered, setHovered] = React.useState(false);
   const { runtime, sourceId } = useArtifactBrowserDragSource({
     scope: tree.scope,
@@ -946,7 +942,7 @@ function RowHost(
         ? { kind: 'artifact-folder', folderId: node.folder.id }
         : { kind: 'artifact', artifactId: node.row.key },
     isCurrent: () => tree.canWrite,
-    getBounds: () => readWindowBounds(own.current),
+    getBounds: ownBounds.getBounds,
     // The carried card names the item with its own mark (lab `c-art TD`); the drop's outcome is the card's second line.
     describe: () => ({ title: props.title, renderMark: (size) => <NodeMark node={node} wide size={size} /> }),
   });
@@ -970,10 +966,11 @@ function RowHost(
   const ref = React.useCallback(
     (value: unknown) => {
       own.current = value;
+      ownBounds.invalidate();
       registerRow(node.key, value);
       dragDom(value);
     },
-    [dragDom, node.key, registerRow],
+    [dragDom, node.key, ownBounds, registerRow],
   );
   const carried = useEntityDragSourceState(runtime, sourceId).active;
   const landing = useAdmittedDropFolder(runtime, tree.targetId);
