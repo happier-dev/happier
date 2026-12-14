@@ -841,6 +841,14 @@ requires a matching failure against that commit's exact parent. If a probe
 cannot complete, the report names the checked HEAD and leaves the culprit open.
 
 The rolling verifier supports exact compiler deltas and broad entry reports scoped to a landed commit.
+On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
+website Action catalog outputs in a follow-up commit. It renders from the
+newest committed tree, rerenders if the parent advances before publication,
+and leaves the branch alone when the catalog is current. The source commit
+gate drops edits to those generated files from ordinary packets. Generator
+and publication failures appear on the board and in `verdicts.log`. Count
+`ROLLING-GENERATED-GREEN` entries as clean renders. A follow-up publication
+is logged separately as `ROLLING-GENERATED-LANDED`.
 The rolling scheduler alternates one exact request with one pending HEAD scope.
 Green rolling verdicts supersede exact checks when their first-parent ranges
 cover the request and its checked workspaces or broad inputs. The scheduler

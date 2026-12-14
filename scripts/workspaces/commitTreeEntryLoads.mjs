@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
@@ -871,6 +871,7 @@ const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json'
   'packages/plugin-ui/package.json', `${SDK_ROOT}/package.json`, 'package.json', 'pnpm-lock.yaml'];
 
 const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
+export const isWebsiteActionCatalogOutput = path => WEBSITE_REPLAY_OUTPUTS.has(path);
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
 
 function generatedOutputProducer(path) {
@@ -1096,27 +1097,34 @@ function registeredGeneratedOutputChecks(git, tree, paths) {
   return selectGeneratedOutputChecks(paths, path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0);
 }
 
-function generatedChecksInPhase({ website, ...beforeManifests }, afterManifests) {
-  return afterManifests ? { website } : beforeManifests;
+function publicationGeneratedChecks({ website, ...checks }) {
+  return checks;
 }
 
-export function needsRegisteredGeneration({ repo, tree, paths, afterManifests }) {
+export function needsRegisteredGeneration({ repo, tree, paths }) {
   const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
-  return Object.values(afterManifests === undefined ? selected : generatedChecksInPhase(selected, afterManifests)).some(Boolean);
+  return Object.values(publicationGeneratedChecks(selected)).some(Boolean);
 }
 
 export function registeredReplayOutputs({ repo, tree, paths }) {
   const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
   return paths.filter(path => (selected.dto && isActionDtoOutput(path))
-    || (selected.website && WEBSITE_REPLAY_OUTPUTS.has(path))
     || (selected.workflowStarters && WORKFLOW_STARTERS_OUTPUTS.includes(path))
     || (selected.api && (path === SDK_API_CENSUS || path === `${SDK_ROOT}/src/index.browser.ts`))
     || (selected.toolchain && path === SDK_TOOLCHAIN_OUTPUT));
 }
 
 export async function renderRegisteredGeneratedOutputs(options) {
+  return await renderSelectedGeneratedOutputs(options) ?? [];
+}
+
+export async function renderWebsiteActionCatalog(options) {
+  return await renderSelectedGeneratedOutputs({ ...options, websiteOnly: true });
+}
+
+async function renderSelectedGeneratedOutputs(options) {
   const prepared = await prepareGeneratedOutputCheck({ ...options, render: true });
-  if (!prepared) return [];
+  if (!prepared) return null;
   return await withMountedCommitTree(prepared.context, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, options.env);
     return await prepared.run(dir);
@@ -1124,7 +1132,7 @@ export async function renderRegisteredGeneratedOutputs(options) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, render = false, afterManifests = false }) {
+  protocolParity, protocolOnly = false, render = false, websiteOnly = false, rollingBroad = false }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
     recordInputs?.([path]);
@@ -1132,7 +1140,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
   });
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports }
-    : render ? generatedChecksInPhase(selected, afterManifests) : selected;
+    : websiteOnly ? { website: selected.website }
+      : render || rollingBroad ? publicationGeneratedChecks(selected) : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
   const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
@@ -1295,7 +1304,7 @@ export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, 
   const manifestCheck = 'bundled plugin manifest freshness';
   const generatedCheck = 'generated output freshness';
   const manifest = await prepareBundledManifestCheck({ repo, git, tree, paths, env });
-  const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env });
+  const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env, rollingBroad: true });
   async function check({ dir, readerEnv } = {}) {
     const findings = [];
     let failedCheck;
@@ -1337,7 +1346,8 @@ async function withMountedCommitTree({ repo, tree, installDir, root, env, signal
     assertCommitGateDisk(env, root);
     const trees = join(commitGateScratchRoot(env), 'happier-commit-tree-scratch');
     await mkdir(trees, { recursive: true });
-    const dir = await mkdtemp(join(trees, 'tree-'));
+    // Some entry points compare argv[1] against Node's canonical module URL.
+    const dir = await realpath(await mkdtemp(join(trees, 'tree-')));
     let at = performance.now();
     const report = name => {
       timings[name] = Math.round(performance.now() - at);
@@ -1774,7 +1784,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       try {
         reportCommitPublicationSegment('worker-admitted', { tree });
         const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
-        const { paths = [], generatedPaths, afterManifests } = request;
+        const { paths = [], generatedPaths } = request;
         if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
           throw new Error('Expected the publication packet’s changed paths');
         }
@@ -1785,7 +1795,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
             throw new Error('Expected generated-output input paths');
           }
           packet = { ...packet, generated: await renderRegisteredGeneratedOutputs({
-            ...options, paths: generatedPaths, afterManifests: afterManifests === true,
+            ...options, paths: generatedPaths,
           }) };
         }
         await new Promise((resolve, reject) => {

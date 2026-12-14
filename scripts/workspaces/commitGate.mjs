@@ -207,8 +207,11 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
   }
 }
 
+export const supportsRollingWebsiteCatalog = true;
+
 export async function finalizeFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling, publication,
+  rollingWebsiteCatalog = false,
 }, beforePublish, withPublicationLock = withCommitLock, renderOnWorker) {
   const git = gitIn(repo);
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
@@ -239,8 +242,13 @@ export async function finalizeFrozenCommit({
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
-  const { needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
+  const { isWebsiteActionCatalogOutput, needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
     await import('./commitTreeEntryLoads.mjs');
+  if (rollingWebsiteCatalog && (mergeParents.length || !changedPaths.length
+    || !changedPaths.every(isWebsiteActionCatalogOutput))) {
+    return { gate: refusal('rolling website catalog', ['The rolling writer may publish only website Action catalog outputs.']) };
+  }
+  const websiteOutputs = rollingWebsiteCatalog ? [] : changedPaths.filter(isWebsiteActionCatalogOutput);
   const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
   const ownsPublication = !publication;
   publication ??= { arrivedAt: Date.now() };
@@ -268,13 +276,13 @@ export async function finalizeFrozenCommit({
       elapsedMs: Math.round(performance.now() - requested) });
     return rendered;
   };
-  const renderGenerated = async (head, tree, paths, afterManifests, retainedOnly) => {
+  const renderGenerated = async (head, tree, paths, retainedOnly) => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender(head, { tree, generatedPaths: paths, afterManifests }, retainedOnly);
+      const packet = await workerRender(head, { tree, generatedPaths: paths }, retainedOnly);
       if (!Array.isArray(packet?.generated)) throw new Error(`Worker did not render registered outputs for tree ${tree}`);
       return packet.generated;
     }
-    return await renderRegisteredGeneratedOutputs({ repo, tree, paths, afterManifests, env: process.env });
+    return await renderRegisteredGeneratedOutputs({ repo, tree, paths, env: process.env });
   };
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
@@ -285,7 +293,7 @@ export async function finalizeFrozenCommit({
     if (await planBundledManifestPublication(request)) return await workerRender(head, { tree, paths: changedPaths }, retainedOnly);
   };
   const mayGenerate = generated || renderManifests;
-  if (!mayGenerate) {
+  if (!mayGenerate && !websiteOutputs.length) {
     const gate = await runCommitGate({ repo, base, tree: originalTree, env: publicationEnv });
     if (gate.verdict !== 'pass') return currentTooling('initial-check') ?? { gate };
   }
@@ -325,12 +333,14 @@ export async function finalizeFrozenCommit({
   const replay = {};
   const prepare = async (head, retainedOnly = false) => {
     const prepareStarted = performance.now();
+    if (rollingWebsiteCatalog && head !== base) return stale('HEAD advanced since the website catalog was rendered.');
     const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
     const exclude = [
+      ...websiteOutputs,
       ...(generated ? registeredReplayOutputs({ repo, tree: originalTree, paths: changedPaths }) : []),
       ...manifestOutputs,
     ];
@@ -361,29 +371,24 @@ export async function finalizeFrozenCommit({
     }
     if (mayGenerate) reportCommitPublicationSegment('patch-replayed', { candidate, head, tree,
       elapsedMs: Math.round(performance.now() - prepareStarted) });
-    const renderIntoTree = async (paths, afterManifests) => {
-      if (!needsRegisteredGeneration({ repo, tree, paths, afterManifests })) return;
-      const outputs = await renderGenerated(head, tree, paths, afterManifests, retainedOnly);
+    if (generated) {
+      const outputs = await renderGenerated(head, tree, changedPaths, retainedOnly);
       tree = replaceOutputs(tree, outputs.map(([path, output]) => {
         if (typeof path !== 'string' || path.startsWith('/') || path.split('/').some(part => !part || part === '.' || part === '..')
           || /[\t\r\n\0]/u.test(path)) throw new Error(`Invalid generated path: ${path}`);
         return [path, output === null ? null : decodeOutput(output)];
       }), env);
-    };
-    if (generated) await renderIntoTree(changedPaths, false);
-    let outputPaths = [];
+    }
     if (renderManifests) {
       const packet = await renderManifestPacket(head, tree, retainedOnly);
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
       const files = packet?.files ?? [];
-      outputPaths = files.map(([path]) => path);
       tree = replaceOutputs(tree, files.map(([path, content]) => {
         if (!BUNDLED_MANIFEST_ASSET.test(path)) throw new Error(`Unexpected bundled manifest output: ${path}`);
         return [path, decodeOutput({ mode: '100644', content })];
       }), env);
     }
-    if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
-    if (mayGenerate || head !== base) {
+    if (mayGenerate || websiteOutputs.length || head !== base) {
       const checksStarted = performance.now();
       const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv, replay, retainedOnly,
         onCheck: mayGenerate ? (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {

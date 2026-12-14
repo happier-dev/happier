@@ -112,13 +112,14 @@ test('rolling freshness checks prepare the exact candidate once for both generat
     throw new BundledManifestDriftError('generated manifest is stale: ${asset}');
   `);
   write(website, "throw new Error('Stale generated website data: fixture.js. Run `pnpm run generate:actions`.');");
+  write(asset, 'stale');
   write(workflowMap, 'stale');
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', manifest, website, workflowMap, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
+  git('add', '--', manifest, asset, website, workflowMap, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
   const tree = git('write-tree');
   const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
   assert.equal(result.check, 'bundled plugin manifest freshness', JSON.stringify(result));
-  assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap, 'apps/website/fixture.js']);
+  assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap]);
   const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(preparations.length, 1, preparations.join('\n'));
 });
@@ -435,44 +436,28 @@ test('scoped bundled manifest freshness reports the writer package failure', asy
   assert.match(findings.join('\n'), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
 });
 
-test('post-commit verification requires current website Actions and bundled plugin projections', async t => {
+test('rolling website rendering reproduces the real Action and bundled plugin catalog bytes', async t => {
   const c = await sharedCheckout(t);
   const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
   const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+  const { renderWebsiteActionCatalog } = await import('./commitTreeEntryLoads.mjs');
   await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
-  const generate = () => execFileSync(process.execPath, ['--conditions=happier-source',
+  execFileSync(process.execPath, ['--conditions=happier-source',
     '--import', './packages/cli-common/registerSourceRuntime.mjs', generator], { cwd: c.dir });
-  const output = name => `apps/website/src/r11/generated/${name}`;
-  const outputPaths = [output('actions-catalog.js'), output('actions-catalog-entries.js'), output('bundled-plugins.ts')];
-  const generated = () => Object.fromEntries(outputPaths.map(file => [file, c.read(file)]));
-  generate();
-  const base = c.packet(generated());
-
-  const action = 'packages/protocol/src/actions/specs/session/reads.ts';
-  const originalAction = c.read(action);
-  const changedAction = originalAction.replace("title: 'List sessions'", "title: 'List sessions fixture'");
-  assert.notEqual(changedAction, originalAction);
-  const withStaleActions = c.packet({ [action]: changedAction }, base);
-  c.write(action, originalAction); // Shared bytes are irrelevant to the exact candidate.
-  const staleActions = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: withStaleActions });
-  assert.equal(staleActions.verdict, 'refused', JSON.stringify(staleActions));
-  assert.ok(staleActions.findings.includes(output('actions-catalog-entries.js')));
-
-  const locators = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
-  const originalLocators = c.read(locators);
-  const changedLocators = originalLocators.replace(/  Object\.freeze\(\{\n    pluginId: "happier\.agent\.antigravity",\n[\s\S]*?^  \}\),\n/mu, '');
-  assert.notEqual(changedLocators, originalLocators);
-  const withStalePlugins = c.packet({ [locators]: changedLocators }, base);
-  const stalePlugins = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: withStalePlugins });
-  assert.equal(stalePlugins.verdict, 'refused', JSON.stringify(stalePlugins));
-  assert.ok(stalePlugins.findings.includes(output('bundled-plugins.ts')));
-  assert.ok(!stalePlugins.findings.includes(output('actions-catalog-entries.js')));
-
-  c.write(action, changedAction);
-  generate();
-  const fresh = c.packet({ [action]: changedAction, [locators]: changedLocators, ...generated() }, base);
-  const accepted = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: fresh });
-  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+  const paths = ['actions-catalog.js', 'actions-catalog-entries.js', 'bundled-plugins.ts']
+    .map(file => `apps/website/src/r11/generated/${file}`);
+  const expected = Object.fromEntries(paths.map(file => [file, c.read(file)]));
+  const stale = c.packet(Object.fromEntries(paths.map(file => [file, '// intentionally stale\n'])));
+  // The writer must read the stale Git tree and leave dirty working bytes alone.
+  for (const file of paths) c.write(file, '// dirty shared copy\n');
+  const options = { repo: c.dir, paths: [generator], env: process.env };
+  const rendered = new Map(await renderWebsiteActionCatalog({ ...options, tree: stale }));
+  assert.deepEqual([...rendered.keys()].sort(), [...paths].sort());
+  for (const file of paths) {
+    assert.equal(Buffer.from(rendered.get(file).content, 'base64').toString('utf8'), expected[file]);
+    assert.equal(c.read(file), '// dirty shared copy\n');
+  }
+  assert.deepEqual(await renderWebsiteActionCatalog({ ...options, tree: c.packet(expected) }), []);
 });
 
 test('post-commit verification catches stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {

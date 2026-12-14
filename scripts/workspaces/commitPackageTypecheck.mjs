@@ -51,7 +51,7 @@ import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, BUNDLED_MANIFEST_PUBLICATION_RESULT,
-  reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
+  reportRollingEntryLoadDiskRefusal, renderWebsiteActionCatalog, isWebsiteActionCatalogOutput } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -2886,7 +2886,7 @@ function publicationWorkerFailureReason(outcome) {
   if (outcome?.status === 255) return 'ssh-disconnected';
 }
 
-export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests,
+export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths,
   publication, transport, retainedOnly }) {
   if (!publication) throw new Error('Publication rendering requires a publication lifetime');
   const renderer = publication.renderer;
@@ -2899,7 +2899,7 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
   if (retainedOnly && (!renderer?.signal || renderer.signal.aborted)) {
     throw Object.assign(new Error('Publication worker lost its admitted turn'), { exitCode: COMMIT_GATE_EXIT.unavailable });
   }
-  const request = { paths, generatedPaths, afterManifests };
+  const request = { paths, generatedPaths };
   const outcome = renderer
     ? await renderer.render({ tree, toolingTree, request, retainedOnly })
     : await dispatch([tree], {
@@ -3474,6 +3474,7 @@ function activeHeadFollower(state, mode) {
   const active = lane => isWorkspaceBundleLockActive(join(state, `${lane}.lock`));
   if (mode === '--rolling') return active('rolling') || activeRollingScope(state);
   if (mode === '--rolling-entry-loads') return active('runtime-entry-loads');
+  if (mode === '--rolling-generated') return active('rolling-generated');
   if (mode === '--rolling-changed-tests') return active(CHANGED_TESTS_LANE);
   if (mode === '--rolling-reports') return active('rolling-reports');
   if (mode === '--rolling-prune-reports') return active('rolling-prune-reports');
@@ -3515,6 +3516,13 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
     || rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
     || commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) {
     modes.push('--rolling', '--rolling-entry-loads', '--rolling-reports');
+  }
+  const git = gitAt(repo);
+  if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3'
+    && git(['ls-tree', '--name-only', 'HEAD', '--', 'apps/website/package.json']).trim()
+    && git(['ls-tree', '--name-only', 'HEAD', '--', 'scripts/workspaces/commitGate.mjs']).trim()
+    && git(['show', 'HEAD:scripts/workspaces/commitGate.mjs']).includes('export const supportsRollingWebsiteCatalog = true;')) {
+    modes.push('--rolling-generated');
   }
   if (modes.length || changedTestFiles(gitAt(repo), 'HEAD').length) modes.push('--rolling-changed-tests');
   if (!modes.length) return 'rolling HEAD typecheck: no packages/* or apps to check';
@@ -3645,6 +3653,121 @@ async function withRollingLane(state, lane, run) {
     if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
     console.error(`[rolling-head-typecheck] ${lane} did not start: ${error.message}`);
     return COMMIT_GATE_EXIT.unavailable;
+  }
+}
+
+const WEBSITE_CATALOG_COMMIT = 'chore(website): regenerate the Action catalog\n\nLane: P03-COMMIT-CHECKS';
+
+function websiteCatalogCommit(git, head, outputs) {
+  const dir = mkdtempSync(join(tmpdir(), 'happier-rolling-generated-'));
+  try {
+    const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
+    git(['read-tree', head], { env });
+    for (const [path, output] of outputs) {
+      if (!isWebsiteActionCatalogOutput(path)) throw new Error(`Unexpected website catalog output: ${path}`);
+      if (output === null) git(['update-index', '--force-remove', '--', path], { env });
+      else {
+        const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
+        git(['update-index', '--add', '--cacheinfo', output.mode, blob, path], { env });
+      }
+    }
+    const tree = git(['write-tree'], { env }).trim();
+    if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return null;
+    const identityEnv = gitEnv();
+    for (const name of Object.keys(identityEnv)) {
+      if (/^GIT_(?:AUTHOR|COMMITTER)_/u.test(name)) delete identityEnv[name];
+    }
+    return git(['commit-tree', tree, '-p', head, '-m', WEBSITE_CATALOG_COMMIT], { env: identityEnv }).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function rollingGenerated(repo, { env = process.env, post, log = console.error } = {}) {
+  const git = gitAt(repo);
+  const ref = 'refs/heads/v0.3';
+  if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() !== ref) return 0;
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const checkpoint = rollingHeadPath(state, 'generated');
+  const head = () => git(['rev-parse', ref]).trim();
+  const pathsBetween = (base, tip) => nulList(git(['diff', '--no-renames', '--name-only', '-z', base, tip]));
+  const ledger = join(state, 'verdicts.log');
+  const lastGeneratedVerdict = () => existsSync(ledger)
+    ? readFileSync(ledger, 'utf8').split('\n').findLast(line => line.includes(' ROLLING-GENERATED-'))
+    : undefined;
+  const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
+  const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
+  let attempted;
+  const run = async () => {
+    for (;;) {
+      const revision = attempted = head();
+      const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
+      if (recorded === revision) return 0;
+      try {
+        const hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
+          { cwd: repo, env: gitEnv() }).status === 0;
+        const paths = pathsBetween(hasBaseline ? recorded : EMPTY_TREE, revision);
+        let outputs;
+        try {
+          outputs = await renderWebsiteActionCatalog({ repo, tree: revision, paths, env });
+        } catch (error) {
+          if (head() !== revision) continue;
+          throw error;
+        }
+        if (head() !== revision) continue;
+        let landed;
+        const candidate = outputs?.length ? websiteCatalogCommit(git, revision, outputs) : null;
+        if (candidate) {
+          let gate;
+          const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling) => {
+            gate = loaded;
+            if (!loaded.supportsRollingWebsiteCatalog) return;
+            return loaded.finalizeFrozenCommit({
+              repo, candidate, ref, verifyTooling, rollingWebsiteCatalog: true, label: 'rolling-generated',
+            });
+          });
+          if (!result) return 0; // A pre-cutover gate does not recognize this writer.
+          if (!result.commit) {
+            if (head() !== revision && result.gate?.check === 'stale_base') continue;
+            throw new Error(result.gate?.verdict === 'incomplete'
+              ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
+          }
+          landed = result.commit;
+          try {
+            await reconcileExactTreeCheckout({ repo, commit: landed });
+          } catch (error) {
+            log(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${landed}: ${error.message}`);
+          }
+        }
+        writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
+        renameSync(`${checkpoint}.tmp`, checkpoint);
+        const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
+        if (outputs) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
+          appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
+        }
+      } catch (error) {
+        const detail = redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').slice(0, 1000);
+        const line = `ROLLING-GENERATED-RED head=${revision} ${detail}`;
+        log(`[rolling-generated] ${line}`);
+        const alreadyRed = lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ');
+        appendFileSync(ledger, `${new Date().toISOString()} ${line}\n`);
+        if (!alreadyRed) {
+          try {
+            postRollingVerdict({ repo, git, head: revision, kind: 'Website Action catalog', status: 'RED', rows: [detail],
+              subject: `Rolling website Action catalog RED at ${revision.slice(0, 11)}`,
+              body: `${detail}\n\nLane: P03-COMMIT-CHECKS`, post });
+          } catch (postError) {
+            log(`[rolling-generated] board post failed: ${postError.message}`);
+          }
+        }
+        return COMMIT_GATE_EXIT.unavailable;
+      }
+    }
+  };
+  for (;;) {
+    const status = await withRollingLane(state, 'rolling-generated', run);
+    if (status !== 0 || attempted === head()) return status;
   }
 }
 
@@ -4202,6 +4325,13 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         const refreshFreshness = () => {
           clearTimeout(freshnessTimer);
           let next = reportStalePackages();
+          const observedAt = now();
+          const generatedAgeRemaining = syncRollingFreshness({ repo, state, scope: 'generated',
+            checkpoint: rollingRevisions(repo, state).recorded('generated'), head: head(), now: observedAt });
+          if (generatedAgeRemaining !== undefined) {
+            const due = observedAt + generatedAgeRemaining;
+            next = Math.min(next ?? due, due);
+          }
           if (batchPending) {
             if (batchDeadline > now()) {
               next = Math.min(next ?? batchDeadline, batchDeadline);
@@ -4430,6 +4560,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     });
   }
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
+  if (argv.includes('--rolling-generated')) return await rollingGenerated(repo);
   if (argv.includes('--rolling-census')) {
     const state = commitPackageTypecheckStateDir(repo);
     const { rollingRequestCensus } = await import('./rollingRequestCensus.mjs');

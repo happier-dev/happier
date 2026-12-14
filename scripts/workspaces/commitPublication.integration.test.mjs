@@ -59,6 +59,107 @@ function fixture(t, files = {}) {
   return { repo, git, base, migration, commit, publish };
 }
 
+test('website Action catalog follows source publication without a publication worker', async t => {
+  allowFixtureCapture(t);
+  const keyboard = 'apps/ui/sources/keyboard/rollingFixture.txt';
+  const catalog = 'apps/website/src/r11/generated/actions-catalog.js';
+  const { repo, git, base, commit } = fixture(t, {
+    [keyboard]: 'export default "before";\n',
+    [catalog]: 'export default "before";\n',
+    'apps/website/package.json': '{"name":"@fixture/website"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'apps/website/scripts/generate-actions-catalog.mjs': `
+      import { execFileSync } from 'node:child_process';
+      import { appendFileSync, copyFileSync } from 'node:fs';
+      copyFileSync(${JSON.stringify(keyboard)}, ${JSON.stringify(catalog)});
+      if (process.env.ROLLING_FIXTURE_LOG) appendFileSync(process.env.ROLLING_FIXTURE_LOG, 'render\\n');
+      const { ROLLING_FIXTURE_REPO: repo, ROLLING_FIXTURE_PARENT: parent, ROLLING_FIXTURE_NEXT: next,
+        ROLLING_FIXTURE_FAIL: fail } = process.env;
+      if (fail) throw new Error('fixture catalog generator failed');
+      if (next) {
+        const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+        if (git('rev-parse', 'HEAD') === parent) git('update-ref', 'HEAD', next, parent);
+      }
+    `,
+  });
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'HEAD');
+  const candidate = commit(keyboard, 'export default "first";\n');
+  commit(catalog, 'export default "lane copy";\n');
+  const packet = git('commit-tree', git('write-tree'), '-p', base, '-m', 'fix: keyboard input\n\nLane: FIXTURE');
+  let workerCalls = 0;
+  const published = await finalizeFrozenCommit({ repo, candidate: packet }, undefined, undefined, async () => {
+    workerCalls++;
+    return { generated: [] };
+  });
+  assert.ok(published.commit, JSON.stringify(published));
+  assert.equal(workerCalls, 0);
+  assert.equal(git('show', `HEAD:${catalog}`), 'export default "before";');
+  assert.equal(git('rev-parse', 'HEAD^'), base);
+  assert.equal(git('show', `HEAD:${keyboard}`), git('show', `${candidate}:${keyboard}`));
+
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  git('read-tree', 'HEAD');
+  writeFileSync(join(repo, catalog), 'export default "before";\n');
+  const renderLog = join(repo, 'fixture-renders');
+  assert.equal(await rollingGenerated(repo, { env: { ...process.env, ROLLING_FIXTURE_LOG: renderLog } }), 0);
+  assert.equal(readFileSync(join(repo, catalog), 'utf8'), 'export default "first";\n');
+  assert.equal(readFileSync(renderLog, 'utf8'), 'render\n');
+  const followup = git('rev-parse', 'HEAD');
+  assert.equal(git('rev-parse', 'HEAD^'), published.commit);
+  assert.equal(git('diff', '--name-only', 'HEAD^', 'HEAD'), catalog);
+  assert.equal(git('show', `HEAD:${catalog}`), git('show', `HEAD:${keyboard}`));
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], followup);
+  assert.equal(await rollingGenerated(repo), 0);
+  assert.equal(git('rev-parse', 'HEAD'), followup);
+
+  const nextInput = value => {
+    const parent = git('rev-parse', 'HEAD');
+    git('read-tree', parent);
+    commit(keyboard, `export default "${value}";\n`);
+    return git('commit-tree', git('write-tree'), '-p', parent, '-m', 'fix: concurrent keyboard input\n\nLane: FIXTURE');
+  };
+  const beforeRace = nextInput('before race');
+  git('update-ref', 'HEAD', beforeRace, followup);
+  const winner = nextInput('after race');
+  assert.equal(await rollingGenerated(repo, { env: { ...process.env, ROLLING_FIXTURE_REPO: repo,
+    ROLLING_FIXTURE_PARENT: beforeRace, ROLLING_FIXTURE_NEXT: winner } }), 0);
+  assert.equal(git('rev-parse', 'HEAD^'), winner);
+  assert.equal(git('show', `HEAD:${catalog}`), 'export default "after race";');
+  const lastGood = git('rev-parse', 'HEAD');
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], lastGood);
+
+  const failedInput = nextInput('generator failure');
+  git('update-ref', 'HEAD', failedInput, lastGood);
+  const posts = [];
+  assert.equal(await rollingGenerated(repo, { env: { ...process.env, ROLLING_FIXTURE_FAIL: '1' },
+    post: entry => posts.push(entry) }), 75);
+  assert.equal(git('rev-parse', 'HEAD'), failedInput);
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], lastGood);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /P03 ORCH.*Rolling website Action catalog RED/u);
+  assert.match(posts[0], /fixture catalog generator failed/u);
+  const nextFailedInput = nextInput('still failing');
+  git('update-ref', 'HEAD', nextFailedInput, failedInput);
+  const failureEnv = { ...process.env, ROLLING_FIXTURE_FAIL: '1' };
+  const post = entry => posts.push(entry);
+  assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
+  assert.equal(posts.length, 1, 'a continuous failure should only post once');
+  assert.doesNotMatch(posts[0], /FIXTURE \(act\)/u);
+  assert.equal(await rollingGenerated(repo), 0);
+  const recovered = git('rev-parse', 'HEAD');
+  const failedAgain = nextInput('new failure after recovery');
+  git('update-ref', 'HEAD', failedAgain, recovered);
+  assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
+  assert.equal(posts.length, 2, 'a new failure after recovery should post again');
+});
+
 test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', t => {
   const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
   const manifest = 'apps/cli/assets/bundled-plugin-manifests/scm-github.json';
@@ -423,7 +524,7 @@ for (const writer of ['shell', 'private index']) {
 const publicationWriterCases = [
   ...['bootstrap CLI', 'private index', 'type coherence'].map(writer => ({ writer, scenario: 'tooling' })),
   { writer: 'private index', scenario: 'worker unavailable' },
-  ...['moved tip', 'typed prerequisite', 'worker unavailable', 'throw', 'bootstrap change', 'multiple generators'].map(scenario => ({ writer: 'bootstrap CLI', scenario })),
+  ...['moved tip', 'typed prerequisite', 'worker unavailable', 'throw', 'bootstrap change'].map(scenario => ({ writer: 'bootstrap CLI', scenario })),
 ];
 
 for (const { writer, scenario } of publicationWriterCases) {
@@ -457,10 +558,7 @@ for (const { writer, scenario } of publicationWriterCases) {
     const entry = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
     const source = 'packages/protocol/src/actions/specs/fixture.ts';
     const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
-    let withWriter = freeze(entry, 'export {};\n', fixtureBase);
-    if (scenario === 'multiple generators') {
-      withWriter = freeze('apps/website/package.json', '{"name":"@fixture/website"}\n', withWriter);
-    }
+    const withWriter = freeze(entry, 'export {};\n', fixtureBase);
     const start = freeze(source, 'export const action = "before";\n', withWriter);
     git('update-ref', ref, start, fixtureBase);
     git('read-tree', '--reset', '-u', start);
@@ -508,9 +606,8 @@ for (const { writer, scenario } of publicationWriterCases) {
       "  assert.equal(existsSync(env.FIXTURE_HOLDER), false);",
       "  assert.equal(git('--git-dir', env.FIXTURE_WORKER, 'rev-parse', 'refs/heads/' + turn + '^{tree}'), tree);",
       "  git('--git-dir', env.FIXTURE_WORKER, 'cat-file', '-e', tooling + '^{tree}');",
-      "  const phase = (render ? frame.request : frame).afterManifests;",
-      "  record('render', turn, tree, tooling, phase);",
-      "  if (++render === 1 && firstWorker && env.FIXTURE_SCENARIO !== 'multiple generators') {",
+      "  record('render', turn, tree, tooling);",
+      "  if (++render === 1 && firstWorker) {",
       "    git('push', '-q', 'origin', env.FIXTURE_SUCCESSOR + ':' + env.FIXTURE_REF);",
       "    git('update-ref', env.FIXTURE_REF, env.FIXTURE_SUCCESSOR, env.FIXTURE_START);",
       "  }",
@@ -581,11 +678,9 @@ for (const { writer, scenario } of publicationWriterCases) {
       return;
     }
     assert.notEqual(trace[1][2], trace[0][2], detail);
-    const multipleGenerators = scenario === 'multiple generators';
-    const expectedTooling = multipleGenerators ? firstTooling : secondTooling;
+    const expectedTooling = secondTooling;
     assert.equal(trace[1][3], expectedTooling, detail);
-    if (multipleGenerators) assert.deepEqual(trace.slice(0, 2).map(row => row[4]), [false, true], detail);
-    assert.equal(git('--git-dir', origin, 'rev-parse', published + '^'), multipleGenerators ? start : successor);
+    assert.equal(git('--git-dir', origin, 'rev-parse', published + '^'), successor);
     assert.equal(git('--git-dir', origin, 'show', published + ':' + output),
       'export const toolingTree = ' + JSON.stringify(expectedTooling) + ';');
   });
@@ -785,7 +880,7 @@ for (const scenario of ['retained worker', 'local generation', 'SSH disconnected
     const arrivals = [];
     let waitingPacket;
     let publishedWhileRenderPending;
-    const renderFrame = async (tree, { generatedPaths: paths, afterManifests }) => {
+    const renderFrame = async (tree, { generatedPaths: paths }) => {
       generationInputs.push(git('show', `${tree}:${second}`));
       if (!infrastructureLoss && generationInputs.length === 2) {
         waitingPacket = finalizeFrozenCommit({ repo, candidate: secondPacket, ref: secondRef });
@@ -799,7 +894,7 @@ for (const scenario of ['retained worker', 'local generation', 'SSH disconnected
           clearTimeout(timer);
         }
       }
-      const generated = await renderRegisteredGeneratedOutputs({ repo, tree, paths, afterManifests });
+      const generated = await renderRegisteredGeneratedOutputs({ repo, tree, paths });
       return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}` };
     };
     const transport = {
@@ -1113,7 +1208,7 @@ test('publication validates a bundled manifest against replayed transitive works
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
-test('publication leaves all registered outputs fresh after an Action edit on the published tip', async t => {
+test('publication leaves gate-owned projections fresh after an Action edit on the published tip', async t => {
   allowFixtureCapture(t);
   const actions = 'packages/protocol/src/actions/specs/fixture.ts';
   const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
@@ -1234,14 +1329,15 @@ test('publication leaves all registered outputs fresh after an Action edit on th
     assert.equal(git('rev-parse', 'HEAD^'), winner);
     assert.equal(git('show', `HEAD:${output}`), (updated + winnerInput).trim());
     assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
-    for (const path of [website, workflow, protocol, toolchain, census, browser]) {
+    for (const path of [workflow, protocol, toolchain, census, browser]) {
       assert.equal(git('show', `HEAD:${path}`), (updated + winnerInput).trim(), path);
     }
+    assert.equal(git('show', `HEAD:${website}`), original.trim());
     assert.match(git('ls-tree', 'HEAD', '--', website), /^100755 blob /u);
     const paths = git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n');
     assert.deepEqual(await checkCommitGeneratedOutputFreshness({
       repo, tree: result.tree, paths, env: process.env,
-    }), []);
+    }), [website]);
   }
 });
 
