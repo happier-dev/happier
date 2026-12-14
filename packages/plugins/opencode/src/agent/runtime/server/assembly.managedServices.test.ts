@@ -330,6 +330,51 @@ describe('OpenCode server managed-service assembly', () => {
     } finally { await assembly.dispose(); }
   });
 
+  it.each(['session', 'execution_run'] as const)('selects a cold V2 native mode with a bound model through %s', async scope => {
+    let locationActive = false;
+    let selectedAgent: string | null = null;
+    const ctx = createContextFixture({
+      managedServerBaseUrl: 'http://127.0.0.1:49212',
+      managedServerRequest: async input => {
+        const path = input.pathAndQuery.split('?')[0];
+        // A healthy V2 server can return an empty Agent list before the location activates.
+        if (path === '/api/plugin') locationActive = true;
+        if (path === '/api/session/oc-cold-mode/agent' && input.method === 'POST' && input.body) {
+          selectedAgent = JSON.parse(new TextDecoder().decode(input.body)).agent;
+        }
+        const data = path === '/api/plugin' ? [{ id: 'models-dev' }]
+          : path === '/api/agent' ? (locationActive ? [{ id: 'plan', name: 'plan' }] : [])
+            : path === '/api/session' ? { id: 'oc-cold-mode' }
+              : path === '/api/session/oc-cold-mode' ? { id: 'oc-cold-mode', agent: selectedAgent }
+                : [];
+        return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ data })).body };
+      },
+    });
+    const configuration = {
+      mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: null, updatedAtMs: 0 }, options: { opencodeCliGeneration: { value: 'v2', updatedAtMs: 1 } },
+    };
+    const providerBinding = {
+      connectionId: ProviderConnectionIdSchema.parse('pc_cold_mode'),
+      model: { id: 'fixture-model', name: 'Fixture model' },
+      materialization: { v: 1, kind: 'spawnEnv' } as const,
+    };
+    const common = {
+      ctx, directory: '/repo', endpoint: { mode: 'managed-spawn' as const },
+      env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'fixture/fixture-model' }) },
+    };
+    const assembly = scope === 'session'
+      ? await createOpenCodeServerRuntimeAssembly({ ...common, happierSessionId: 'session-cold-mode',
+        request: { kind: 'create', sessionId: 'session-cold-mode', cwd: '/repo', configuration, providerBinding } })
+      : await createOpenCodeServerRuntimeAssembly({ ...common, executionRunId: 'run-cold-mode',
+        request: { kind: 'create', runId: 'run-cold-mode', cwd: '/repo', input: { text: 'Produce a plan' },
+          profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, configuration, providerBinding } });
+    try {
+      expect(selectedAgent).toBe('plan');
+    } finally { await assembly.dispose(); }
+  });
+
   it('publishes the real V2 inventory on connection and catalog events, retaining failures but clearing a successful withdrawal', async () => {
     let modelRows: unknown[] = [{ id: 'gpt-5.6-luna', providerID: 'openai', name: 'Luna' }];
     let agentRows: unknown[] = ['build', 'plan', 'general', 'explore', 'compaction', 'title', 'summary'].map((id) => ({ id, name: id }));

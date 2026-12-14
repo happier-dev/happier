@@ -1565,9 +1565,10 @@ export function createOpenCodeServerClient(input: Readonly<{
       return asRecord(response) ?? {};
     },
     async agentsList() {
+      // V2 can return an empty Agent inventory before the workspace plugins activate.
       const response = await requestJson({
         fetch: params.fetch, method: 'GET', path: isV2 ? '/api/agent' : '/agent',
-        ...(isV2 ? { query: locationQuery() } : {}),
+        ...(isV2 ? { query: await prepareV2CatalogLocation() } : {}),
       });
       const rows = isV2 ? readOpenCodeV2Data(response) : response;
       if (!Array.isArray(rows)) throw new Error('Invalid OpenCode agent inventory');
