@@ -285,3 +285,29 @@ test('a shadowed or locally declared call does not search the producer barrel', 
   assert.deepEqual([...view.findings([source], { localOnly: true, changed: new Set([barrel]) })], []);
   assert.equal(files.has(leaf), false);
 });
+
+test('commit gate rejects only missing names introduced by the packet', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const existing = 'apps/ui/sources/existing.ts';
+  const added = 'apps/ui/sources/new viewer.tsx';
+  await write(existing, 'export const value = oldMissing();\n');
+  const base = commit('apps/ui');
+
+  await write(existing, 'export const extra = oldMissing();\nexport const value = oldMissing();\nexport const next = newMissing();\n');
+  await write(added, 'export const view = <div>{missingView()}</div>;\n');
+  const broken = commit(existing, added);
+  // A working copy with both missing names defined must not mask a broken packet.
+  await write(existing, 'export const value = 1;\nexport const next = 2;\n');
+  await write(added, 'export const view = <div />;\n');
+  const rejected = await runCommitGate({ repo, base, tree: broken });
+  assert.equal(rejected.check, 'missing names');
+  assert.deepEqual(rejected.findings, [
+    `${existing}:1: 'oldMissing' is not defined.`,
+    `${existing}:3: 'newMissing' is not defined.`,
+    `${added}:1: 'missingView' is not defined.`,
+  ]);
+
+  await write(existing, '\nexport const value = oldMissing();\nexport const next = process.cwd();\n');
+  const fixed = commit(existing, added);
+  assert.equal((await runCommitGate({ repo, base, tree: fixed })).verdict, 'pass');
+});

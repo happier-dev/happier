@@ -12,6 +12,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
   commitProducerClosure, createRevisionViewReader, gitIn, recordedCommitImportFindings,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
+import { commitMissingNames } from './commitMissingNames.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
@@ -142,6 +143,10 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
       const imports = commitLocalImportClosure({ repo, base, tree, observe });
       onCheck?.('local import closure', Math.round(performance.now() - importsStarted));
       if (imports.findings.length) return refusal('local import closure', imports.findings);
+      const missingNamesStarted = performance.now();
+      const missingNames = await commitMissingNames({ repo, base, tree, paths: sources });
+      onCheck?.('missing names', Math.round(performance.now() - missingNamesStarted));
+      if (missingNames.length) return refusal('missing names', missingNames);
       if (replay) replay.passed = { base, tree, sources, observe };
     }
   }

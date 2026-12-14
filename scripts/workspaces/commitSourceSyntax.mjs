@@ -40,7 +40,7 @@ function duplicateImportBindings(ts, path, source) {
  * Throws when the check cannot judge (esbuild missing, service crash, unreadable objects); callers
  * report that as unavailable, never as a refusal.
  */
-function readTreeSourcesBatch(repo, tree, paths) {
+export function readTreeSourcesBatch(repo, tree, paths) {
   if (paths.some((path) => path.includes('\n'))) {
     return paths.map((path) => execFileSync('git', ['show', `${tree}:${path}`], { cwd: repo, encoding: 'utf8', maxBuffer: Infinity }));
   }
