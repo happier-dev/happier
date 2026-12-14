@@ -1,11 +1,10 @@
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
-import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     getOrCreateServerIdentityId,
@@ -28,13 +27,6 @@ const DUAL_ROLE_ENV = {
     HAPPIER_PUBLIC_SERVER_URL: "https://cloud.example.test",
 };
 
-function createTestApp() {
-    const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
-    return app.withTypeProvider<ZodTypeProvider>() as any;
-}
-
 function contentKeyBinding(params: Readonly<{
     signingKeyPair: tweetnacl.SignKeyPair;
     contentKeyPair: tweetnacl.BoxKeyPair;
@@ -51,22 +43,25 @@ function contentKeyBinding(params: Readonly<{
 }
 
 async function authenticateWithKey(params: Readonly<{
-    app: any;
+    app: ReturnType<typeof createAuthenticatedTestApp>;
     signingKeyPair: tweetnacl.SignKeyPair;
     directoryPurpose: boolean;
     content?: ReturnType<typeof contentKeyBinding>;
+    /** Password sign-in names the Account its unlock proved. */
+    expectedAccountId?: string;
 }>): Promise<{ statusCode: number; json: any }> {
     const challengeResponse = await params.app.inject({
         method: "POST",
         url: params.directoryPurpose ? "/v1/auth/account-directory/challenge" : "/v1/auth/challenge",
-        payload: {},
+        payload: params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {},
     });
     expect(challengeResponse.statusCode).toBe(200);
     const challenge = KeyChallengeV2IssueResponseSchema.parse(challengeResponse.json());
     const kind = params.directoryPurpose ? "account_directory" : "account";
     const proofSuite = "ed25519";
     const signingInput = createKeyChallengeProofSigningInputV3({
-        proofSuite, purpose: kind, credentialKind: kind, locator: params.signingKeyPair.publicKey, challenge,
+        proofSuite, purpose: kind, credentialKind: kind, locator: params.signingKeyPair.publicKey,
+        challenge: { ...challenge, ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}) },
     });
     const signature = tweetnacl.sign.detached(signingInput, params.signingKeyPair.secretKey);
     const response = await params.app.inject({
@@ -78,6 +73,7 @@ async function authenticateWithKey(params: Readonly<{
             publicKey: privacyKit.encodeBase64(new Uint8Array(params.signingKeyPair.publicKey)),
             signature: privacyKit.encodeBase64(new Uint8Array(signature)),
             ...(params.content ?? {}),
+            ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
         },
     });
     return { statusCode: response.statusCode, json: response.json() };
@@ -85,7 +81,7 @@ async function authenticateWithKey(params: Readonly<{
 
 describe("key-challenge account_directory same-service bootstrap (integration)", () => {
     let harness: LightSqliteHarness;
-    let app: any;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -99,7 +95,7 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
     beforeEach(async () => {
         harness.resetEnv(DUAL_ROLE_ENV);
         resetHomeConnectionDescriptorRevisionOwnerForTests();
-        app = createTestApp();
+        app = createAuthenticatedTestApp({ authentication: "real" });
         registerKeyChallengeAuthRoute(app);
         await app.ready();
     });
@@ -109,6 +105,8 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
         await db.keyChallengeV2.deleteMany();
         await db.accountDirectoryLink.deleteMany();
         await db.accountHomeDirectoryEntry.deleteMany();
+        // A Home sign-in leaves its Inbox notice.
+        await db.artifact.deleteMany();
         await db.account.deleteMany();
     });
 
@@ -218,6 +216,39 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
             select: { preferredHomeServerIdentityId: true },
         });
         expect(persisted.preferredHomeServerIdentityId).toBe(serverIdentityId);
+    });
+
+    it("links an unlinked Home Account when a password sign-in names the expected Account", async () => {
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const signingKeyPair = tweetnacl.sign.keyPair();
+        const content = contentKeyBinding({ signingKeyPair, contentKeyPair: tweetnacl.box.keyPair() });
+        harness.resetEnv({
+            ...DUAL_ROLE_ENV,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "e2ee",
+        });
+        const home = await authenticateWithKey({ app, signingKeyPair, directoryPurpose: false, content });
+        expect(home.statusCode).toBe(200);
+        const accountId = (await auth.verifyToken(home.json.token))!.userId;
+        const otherAccount = await db.account.create({ data: { publicKey: "another-person" }, select: { id: true } });
+        expect(await db.accountHomeDirectoryEntry.count()).toBe(0);
+
+        const refused = await authenticateWithKey({
+            app, signingKeyPair, directoryPurpose: true, content, expectedAccountId: otherAccount.id,
+        });
+        expect(refused.statusCode).toBe(401);
+        expect(await db.accountHomeDirectoryEntry.count()).toBe(0);
+
+        const directory = await authenticateWithKey({
+            app, signingKeyPair, directoryPurpose: true, content, expectedAccountId: accountId,
+        });
+        expect(directory.statusCode).toBe(200);
+        expect(await auth.verifyToken(directory.json.token)).toMatchObject({
+            userId: accountId, authTokenKind: "account_directory",
+        });
+        expect(await db.accountHomeDirectoryEntry.findMany({ select: { accountId: true, homeServerIdentityId: true } }))
+            .toEqual([{ accountId, homeServerIdentityId: serverIdentityId }]);
+        expect(await db.accountDirectoryLink.count({ where: { accountId } })).toBe(1);
     });
 
     it("returns a typed conflict without replacing an existing different self link", async () => {

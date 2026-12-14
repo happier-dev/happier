@@ -67,8 +67,8 @@ function fullLengthEmail(firstCharacter: "a" | "z", runKey: string): string {
 
 function createApp(): FastifyInstance {
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
+    enableErrorHandlers(app);
     enableAuthentication(app);
     registerKeyChallengeAuthRoute(app);
     const delivery: AuthEmailDelivery = {
@@ -226,6 +226,64 @@ describe("native password public-owner provider contract", () => {
             await app.close();
         }
     });
+
+    providerIt.each(["recovery key", "password"] as const)("links a Home-only encrypted Account when a %s signs in to the Account Service on the same server", async form => {
+        const signing = tweetnacl.sign.keyPair();
+        const publicKey = new Uint8Array(signing.publicKey);
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
+        const combinedEnv = createEnvPatcher([
+            "HAPPIER_AUTH_SIGN_IN_SERVICE_MODE", "HAPPIER_CANONICAL_SERVER_URL", "HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE",
+        ]);
+        combinedEnv.setMany({
+            HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "self", HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "e2ee",
+        });
+        const app = createApp();
+        await app.ready();
+        let signIns = 0;
+        async function signIn(kind: "account" | "account_directory", expectedAccountId?: string) {
+            const named = expectedAccountId ? { expectedAccountId } : {};
+            const issued = await app.inject({ method: "POST", payload: named,
+                url: kind === "account" ? "/v1/auth/challenge" : "/v1/auth/account-directory/challenge" });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+            const signature = new Uint8Array(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                purpose: kind, credentialKind: kind, proofSuite: "ed25519", locator: publicKey, challenge: { ...challenge, ...named },
+            }), signing.secretKey));
+            const response = await app.inject({ method: "POST",
+                url: kind === "account" ? "/v1/auth" : "/v1/auth/account-directory", payload: {
+                    ...named, challengeId: challenge.challengeId, proofSuite: "ed25519",
+                    publicKey: privacyKit.encodeBase64(publicKey), signature: privacyKit.encodeBase64(signature),
+                    contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                } });
+            expect(response.statusCode, response.statusCode === 200 ? undefined : response.body).toBe(200);
+            const verified = await auth.verifyToken(response.json<{ token: string }>().token);
+            createdAccountIds.add(verified!.userId);
+            // The Inbox notice is written after the answer; the clean-up must not race it.
+            signIns += 1;
+            await expect.poll(() => db.artifact.count({ where: { accountId: verified!.userId } })).toBe(signIns);
+            return verified!;
+        }
+        try {
+            const { userId: accountId } = await signIn("account");
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ encryptionMode: "e2ee" });
+            expect(await db.accountHomeDirectoryEntry.count({ where: { accountId } })).toBe(0);
+
+            // A password sign-in names the Account its unlock proved; a recovery key names none.
+            expect(await signIn("account_directory", form === "password" ? accountId : undefined))
+                .toMatchObject({ userId: accountId, authTokenKind: "account_directory" });
+
+            expect(await db.accountHomeDirectoryEntry.findMany({ where: { accountId }, select: { homeServerIdentityId: true } }))
+                .toEqual([{ homeServerIdentityId: process.env.HAPPIER_SERVER_IDENTITY_ID }]);
+            expect(await db.accountDirectoryLink.count({ where: { accountId } })).toBe(1);
+        } finally {
+            await db.artifact.deleteMany({ where: { accountId: { in: [...createdAccountIds] } } });
+            combinedEnv.restore();
+            await app.close();
+        }
+    }, 120_000);
 
     providerIt("decides password reset and enrollment from one locked Account snapshot each", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

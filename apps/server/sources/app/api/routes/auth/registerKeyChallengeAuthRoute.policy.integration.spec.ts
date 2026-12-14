@@ -1,6 +1,5 @@
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { randomBytes } from "node:crypto";
-import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -24,10 +23,7 @@ import {
 } from "./registerKeyChallengeAuthRoute";
 
 function createTestApp() {
-    const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
-    return app.withTypeProvider<ZodTypeProvider>() as any;
+    return createAuthenticatedTestApp({ authentication: "real" });
 }
 
 describe("key-challenge v2 policy and stable audience (integration)", () => {

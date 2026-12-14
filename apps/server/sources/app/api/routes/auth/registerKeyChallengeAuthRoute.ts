@@ -370,6 +370,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
             }
         }
 
+        async function prepareDirectorySignInHome() {
+            if (purpose.tokenKind !== "account_directory") return null;
+            const preparation = await prepareSameServiceHomeEntry({});
+            if (preparation.status === "not_dual_role" && preparation.reason === "server_identity_mismatch") {
+                throw new Error("Same-service Home descriptor identity mismatch");
+            }
+            return preparation;
+        }
+
         if (request.body.expectedAccountId) {
             const expectedAccount = signingAccount;
             const expectedCurrentness =
@@ -426,10 +435,12 @@ function registerKeyChallengeAuthRoutesForPurpose(
             const signIn = incumbent
                 ? { replaces: { signInId: incumbent.signIn?.id, tokenEpoch: incumbent.tokenEpoch } }
                 : "new" as const;
+            const directoryHome = await prepareDirectorySignInHome();
             let token: string | null;
             try {
                 token = await inTx(async (tx) => {
-                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id, "content");
+                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id,
+                        directoryHome?.status === "ready" ? "exclusive" : "content");
                     const passwordIdentity = purpose.tokenKind === "account" && verifiedNativePasswordEvidence !== null
                         ? await tx.accountIdentity.findUnique({
                             where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
@@ -455,12 +466,19 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
                         if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();
                     }
+                    if (directoryHome) {
+                        await ensureSameServiceHomeEntryInTx(tx, { accountId: expectedAccount.id, preparation: directoryHome });
+                    }
                     return auth.createKeyChallengeTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                         authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
                     });
-                }, { isolationLevel: "Serializable" /* Credential proof and current Home login policy must describe one token-admission snapshot. */ });
+                }, {
+                    // Credential proof and current Home login policy must describe one token-admission snapshot.
+                    // A directory sign-in reads no login policy, and its entry writer rereads under exclusive Account admission.
+                    isolationLevel: directoryHome?.status === "ready" ? "ReadCommitted" : "Serializable",
+                });
             } catch (error) {
                 if (error instanceof InvalidAccountKeyChallengeProof) return reply.code(401).send({ error: "Invalid signature" });
                 if (error instanceof AccountSignInMissingError) return reply.code(401).send({ error: "Invalid token" });
@@ -538,16 +556,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             }
         }
 
-        const sameServiceBootstrapPreparation =
-            purpose.tokenKind === "account_directory"
-                ? await prepareSameServiceHomeEntry({})
-                : null;
-        if (
-            sameServiceBootstrapPreparation?.status === "not_dual_role"
-            && sameServiceBootstrapPreparation.reason === "server_identity_mismatch"
-        ) {
-            throw new Error("Same-service Home descriptor identity mismatch");
-        }
+        const sameServiceBootstrapPreparation = await prepareDirectorySignInHome();
 
         function mintSignInInTx(tx: Tx, accountId: string): Promise<string> {
             return auth.createKeyChallengeTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "key_challenge",
@@ -664,7 +673,8 @@ function registerKeyChallengeAuthRoutesForPurpose(
             try {
                 token = await inTx(async (tx) => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, existingAccount.id,
-                        canRepairMissingE2eeContentKeyBinding ? "exclusive" : "content");
+                        canRepairMissingE2eeContentKeyBinding || sameServiceBootstrapPreparation?.status === "ready"
+                            ? "exclusive" : "content");
                     if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                         env: requestHomeEnv,
                         methodId: "key_challenge",
