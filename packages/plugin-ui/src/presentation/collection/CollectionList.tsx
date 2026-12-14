@@ -533,8 +533,11 @@ export type HappierCollectionTableRowFacts = Readonly<{
   fillInsetPx?: number;
   /** The row ends its group and the next group's band follows: the band parts them, so the row draws no hairline. */
   beforeBand?: boolean;
-  /** A list row: its content draws the one list-row rule from its text column, so the frame draws no full-bleed line. */
-  listRule?: boolean;
+  /**
+   * A list row: never a full-bleed line. The row's frame draws the one list-row rule between these edges (measured from
+   * the row's own, so it runs on under a `⋯` cell), or none (`null`) when space alone parts it from the next row.
+   */
+  listRule?: Readonly<{ startPx: number; endPx: number }> | null;
   /**
    * A table row uses the table's focus and accessory geometry.
    */
@@ -546,12 +549,6 @@ export type HappierCollectionTableRowFacts = Readonly<{
   restingEndCell?: Readonly<{ slotPx: number; report: (width: number) => void }>;
 }>;
 export const HappierCollectionTableRowContext = createContext<HappierCollectionTableRowFacts | null>(null);
-
-/**
- * Set by a collection grid row whose trailing cell (its `⋯` or control) is laid out beside its content rather than overlaying
- * the row's end: a rule the content draws runs on under that cell, so it ends on the row's end edge.
- */
-export const HappierListRowTrailingCellContext = createContext(false);
 
 /**
  * How a Collection's resting list (no detail beside it) parts its rows. `air` (default): the page's own edges,

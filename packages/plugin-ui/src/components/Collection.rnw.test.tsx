@@ -433,6 +433,8 @@ type HarnessOptions = Readonly<{
   restingRows?: HappierCollectionRestingRows;
   scroll?: CollectionProps<Entry>['scroll'];
   narrowGrid?: CollectionProps<Entry>['narrowGrid'];
+  /** Below this width the stage folds to the list (240 unless the surface under test passes its own). */
+  minListWidth?: number;
   minCardWidth?: number;
   groupAction?: (
     groupKey: string,
@@ -530,7 +532,7 @@ function Harness(props: HarnessProps): ReactElement {
       {...(props.collapsedGroups === undefined
         ? {}
         : { collapsedGroups: props.collapsedGroups })}
-      minListWidth={240}
+      minListWidth={props.minListWidth ?? 240}
       minDetailWidth={400}
       preferredListRatio={0.3}
       listWidthPx={props.listWidthPx}
@@ -4742,37 +4744,75 @@ describe('row hairlines', () => {
     }
   });
 
-  // PRESETS-ACCEPT-1119 fix 6: a page list's rule stopped where its row's "…" cell began (x≈1318 of a 1360 row), while
-  // the header's rule ran on to the row's end. Where the "…" is a laid-out cell (its 28 trigger and its 12 end inset) the
-  // rule runs on under it; where it overlays the row's end (a touch resting list) the rule already ends there.
+  /** Every line at a row's foot, whichever part of the row draws it, with its ends measured from the row's edges. */
+  const footRules = (cell: HTMLElement) => {
+    const px = (value: string) => Number.parseFloat(value || '0') || 0;
+    return [...cell.querySelectorAll<HTMLElement>('*')].filter((node) => node.children.length === 0
+      && node.style.position === 'absolute' && node.style.bottom === '0px' && px(node.style.height || '9') <= 1).map((node) => {
+      let start = px(node.style.insetInlineStart || node.style.left) + px(node.style.marginInlineStart || node.style.marginLeft);
+      let end = px(node.style.insetInlineEnd || node.style.right) + px(node.style.marginInlineEnd || node.style.marginRight);
+      for (let box = node.parentElement!; box !== cell; box = box.parentElement!) {
+        start += px(box.style.marginLeft);
+        end += px(box.style.marginRight);
+      }
+      return { start, end };
+    });
+  };
+
+  // D6-2 (UISYS-MACH-D6-1214, All machines and Processes): each row drew two lines at its foot, its cells' from the name
+  // and its frame's from the mark. One line per row, from the name to where the row's values end, under the row's ⋯ cell
+  // too (PRESETS-ACCEPT-1119 fix 6), and also under a row that says nothing beneath its name this time.
   it.each([
-    { rows: 'ruled resting', pointer: 'precise', restingRows: 'ruled' as const },
-    { rows: 'ruled resting', pointer: 'touch', restingRows: 'ruled' as const },
-    { rows: 'page-sheet', pointer: 'precise', restingRows: undefined },
-    { rows: 'page-sheet', pointer: 'touch', restingRows: undefined },
-  ])("ends a $rows row's rule on the row's end edge under its row actions ($pointer)", ({ pointer, restingRows }) => {
+    { pointer: 'precise', widthPx: 1440, insetPx: () => HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx },
+    { pointer: 'precise', widthPx: 390, insetPx: () => HAPPIER_PAGE_METRICS.headingOpticalInsetPx },
+    { pointer: 'touch', widthPx: 390, insetPx: () => HAPPIER_PAGE_METRICS.headingOpticalInsetPx },
+  ])('draws one line between two page-list rows, on their text edges, at $widthPx ($pointer)', ({ pointer, widthPx, insetPx }) => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
       matches: pointer === 'precise' && (query === '(pointer: fine)' || query === '(hover: hover)'),
     });
     const view = mount({
       presentation: 'list', scroll: 'page', grouped: false, detail: 'none',
-      ...(restingRows === undefined ? {} : { restingRows }),
-      anatomy: { ...anatomy, peek: undefined },
-      useRowActions: () => ({ secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined }),
+      anatomy: { ...anatomy, peek: undefined,
+        where: (entry) => (entry.id === 'b' ? '' : entry.repo), reason: (entry) => (entry.id === 'b' ? null : entry.reason || null) },
+      useRowActions: (entry) => (entry.id === 'a'
+        ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => undefined } : {}),
     });
     try {
-      view.measure(1440);
-      const cell = view.query('row:a:cell')!;
-      const rule = cell.querySelector<HTMLElement>('[data-testid="happier-list-row-rule"]')!;
-      const trigger = view.query('row:a')!.closest('[role="row"]')!.querySelector<HTMLElement>('[aria-label="More actions"]')!;
-      expect(trigger).not.toBeNull();
-      const end = rule.style.right || rule.style.getPropertyValue('inset-inline-end') || '0px';
-      // How far the rule reaches past its content cell (`+ 0` reads a negated zero as 0).
-      expect(-Number.parseFloat(end) + 0).toBe(0);
+      view.measure(widthPx);
+      const start = insetPx() + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx;
+      expect(entries.map((entry) => footRules(view.query(`row:${entry.id}:cell`)!))).toEqual([
+        [{ start, end: insetPx() }],
+        [{ start, end: insetPx() }],
+        [],
+      ]);
     } finally {
       view.unmount();
       (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
+    }
+  });
+
+  // DBW-PAGES-1212 p86 (Workbench Overview → Tables at 390): the folded table's lines ran 56-381 on a page whose text and
+  // section rules span 20-370. A page table in a plugin page's 8 pt column, listed on a phone, as that surface mounts it.
+  it("ends a folded page table's lines on the page's text edge on a phone", () => {
+    const columnEdgePx = 8;
+    const view = mount({ presentation: 'table', scroll: 'page', detail: 'none', grouped: false, columnEdgePx,
+      minListWidth: 420, anatomy: { ...anatomy, glyph: () => <Text>•</Text> } });
+    try {
+      view.measure(390 - 2 * columnEdgePx);
+      const cell = view.query('row:a:cell')!;
+      let startPx = columnEdgePx;
+      let endPx = columnEdgePx;
+      for (let box = cell.parentElement; box !== null; box = box.parentElement) {
+        startPx += (Number.parseFloat(box.style.paddingLeft || '0') || 0) + (Number.parseFloat(box.style.marginLeft || '0') || 0);
+        endPx += (Number.parseFloat(box.style.paddingRight || '0') || 0) + (Number.parseFloat(box.style.marginRight || '0') || 0);
+      }
+      expect(footRules(cell).map((rule) => ({ start: startPx + rule.start, end: endPx + rule.end }))).toEqual([{
+        start: HAPPIER_PAGE_METRICS.pageTextInsetPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+        end: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+      }]);
+    } finally {
+      view.unmount();
     }
   });
 });
@@ -4806,6 +4846,30 @@ describe('the table sheet', () => {
         if (fill !== '' && fill !== 'transparent' && fill !== 'rgba(0, 0, 0, 0)') filled = true;
       }
       expect(filled).toBe(false);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // D6-3 (UISYS-MACH-D6-1214, All machines at 1440): on a card, "Your machines" stood 12 px left of the rows it names.
+  it("starts a sheet's group titles on its rows' content edge", () => {
+    const view = mount({ presentation: 'list', scroll: 'page', detail: 'none',
+      anatomy: { ...anatomy, glyph: (entry) => <Text testID={`mark:${entry.id}`}>•</Text> } });
+    try {
+      view.measure(1440);
+      const sheet = sheetAround(view, 'a')!;
+      const insetInSheet = (node: HTMLElement) => {
+        let insetPx = 0;
+        for (let box = node.parentElement!; box !== sheet; box = box.parentElement!) {
+          insetPx += (Number.parseFloat(box.style.paddingLeft || '0') || 0) + (Number.parseFloat(box.style.marginLeft || '0') || 0);
+        }
+        return insetPx;
+      };
+      const title = [...sheet.querySelectorAll<HTMLElement>('*')].find((node) => node.children.length === 0
+        && node.textContent === 'Everything else')!;
+      // The row's press target draws a 1 pt edge of its own before its content.
+      expect(insetInSheet(title)).toBe(insetInSheet(view.query('mark:a')!) + 1);
+      expect(insetInSheet(title)).toBe(HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx);
     } finally {
       view.unmount();
     }

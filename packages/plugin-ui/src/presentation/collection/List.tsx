@@ -59,7 +59,6 @@ import {
   HappierCollectionTreeRowContext,
   HappierListRowFollowedContext,
   HappierListRowRule,
-  HappierListRowTrailingCellContext,
   resolveHappierCollectionRowTextStartPx,
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
@@ -915,7 +914,8 @@ export function HappierListItem({
     hasSecondaryActions,
     hasAccessory: accessory !== undefined && accessory !== null,
     accessoryOutsidePressable,
-    showDivider: catalogRow ? false : showDivider,
+    // A Collection's list row takes its one line from `listRule`, below.
+    showDivider: catalogRow || collectionItem?.listRule !== undefined ? false : showDivider,
     // A page section's rows are all ruled; elsewhere a row is ruled only with two or more lines (the one list-row rule).
     multiline: described,
     sectionRow: pageSection !== null,
@@ -1277,10 +1277,6 @@ export function HappierListItem({
   ) : null;
   const rowAccessory = accessory;
   const outsideAccessory = behavior.accessoryPlacement === 'outside';
-  // A grid row's trailing cell laid out beside its content (not overlaid, wrapped, stacked or in a card corner): a page
-  // sheet's row as well as a resting list's.
-  const trailingCellBeside = isGridRow && Boolean(accessory) && outsideAccessory
-    && cardCornerAccessory === null && !stackPageAccessory && !accessoryWraps;
   // A page row's control moved beneath its label stands on the label's edge, whether the row is a list item or a grid row.
   const stackedPageAccessoryStyle = pageSection !== null && stackPageAccessory ? {
     alignSelf: 'stretch',
@@ -1424,14 +1420,14 @@ export function HappierListItem({
           ? { marginHorizontal: collectionItem.fillInsetPx } : null),
       } : undefined, rovingStop?.frameStyle]}
     >
-      <HappierListRowTrailingCellContext.Provider value={trailingCellBeside}>{rowContent}</HappierListRowTrailingCellContext.Provider>
+      {rowContent}
       {!replaceTrailingValue || (!isGridRow && pageSection !== null) ? overlaidRowActions : null}
       {collectionRow && resolvedTheme ? (
         <>
           {/* Overlays, never layout: the row keeps the exact height its Collection planned. A selected row's fill
               parts it from its neighbours and a group's band parts it from the next group: no line there. */}
           {collectionItem?.hairline === false || collectionItem?.insetFill === true || collectionItem?.beforeBand === true
-            || collectionItem?.listRule === true
+            || collectionItem?.listRule !== undefined
             || selected === true || openRow || precedesSelected ? null : (
             <View
               pointerEvents="none"
@@ -1445,9 +1441,19 @@ export function HappierListItem({
           )}
         </>
       ) : null}
+      {collectionItem?.listRule && resolvedTheme ? (
+        <ListRowRule
+          followed
+          startPx={collectionItem.listRule.startPx}
+          endPx={collectionItem.listRule.endPx}
+          color={collectionPalette(resolvedTheme, navigationPalette).listRowRule ?? collectionPalette(resolvedTheme, navigationPalette).rowDivider}
+          multiline
+          selected={selected === true || openRow}
+        />
+      ) : null}
       {navigationRow && resolvedTheme ? (
         // A column's rows are parted by the one list-row rule, from the row's text column (owner 2026-11-15).
-        <NavigationRowRule
+        <ListRowRule
           startPx={resolveHappierCollectionRowTextStartPx({ glyph: icon !== undefined && icon !== null })}
           color={collectionPalette(resolvedTheme, navigationPalette).listRowRule ?? collectionPalette(resolvedTheme, navigationPalette).rowDivider}
           multiline={described}
@@ -1475,13 +1481,14 @@ export function HappierListItem({
   );
 }
 
-/** A navigation row's rule: drawn while its list says another row follows and neither it nor the next row is filled. */
-function NavigationRowRule(props: Readonly<{ startPx: number; color: string; multiline: boolean; selected: boolean }>) {
-  const followed = useContext(HappierListRowFollowedContext);
+/** The list-row rule: drawn while another row follows (its Collection or its list says so) and neither row is filled. */
+function ListRowRule(props: Readonly<{ startPx: number; endPx?: number; color: string; followed?: boolean; multiline: boolean; selected: boolean }>) {
+  const listFollowed = useContext(HappierListRowFollowedContext);
+  const followed = props.followed ?? listFollowed;
   const precedesSelected = useContext(HappierListRowPrecedesSelectedContext);
   const hovered = useHappierListRowHovered();
   return resolveHappierListRowRuleShown({ followed, multiline: props.multiline, selected: props.selected, precedesSelected, hovered })
-    ? <HappierListRowRule startPx={props.startPx} color={props.color} /> : null;
+    ? <HappierListRowRule startPx={props.startPx} color={props.color} {...(props.endPx === undefined ? {} : { endPx: props.endPx })} /> : null;
 }
 
 /** The title block and its trailing value on one line, when the row's control stacks beneath them. */
