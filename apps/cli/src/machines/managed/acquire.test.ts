@@ -296,7 +296,7 @@ describe('creation environment stage', () => {
         const runtime = createDaemonManagedMachinePolicyRuntime({
             readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({ homeId: 'home', controller,
                 custodianAccountId: 'owner', privateKey, token, serverUrl: 'https://home.example', signal, managedIds }),
-            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { signal }),
+            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { requestId: row.id, signal }),
             executePolicy: async ({ machine: row, signal }) => {
                 if (!signal) throw new Error('Policy work requires a lifetime');
                 executions.set(row.id, signal);
@@ -438,7 +438,7 @@ describe('creation environment stage', () => {
                     { homeId: row.homeId, managedId: row.id },
                     { requestId: 'refresh', signal, policyMachine: row, policyPurpose: { kind: 'retention' },
                         recordRenewalEligibility })).machine,
-            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { signal }),
+            supportsNativeLifetimeRenewal: (row, signal) => driver.supportsNativeLifetimeRenewal(row, { requestId: row.id, signal }),
             executePolicy,
             onUnavailable: unavailable,
         });
