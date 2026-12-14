@@ -15,13 +15,10 @@ vi.mock('react-native', async () => {
     await import('@/dev/testkit/mocks/reactNative');
   return createReactNativeNativeMock({ platformOS: 'ios' });
 });
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-  initialWindowMetrics: {
-    insets: { top: 47, bottom: 34, left: 0, right: 0 },
-    frame: { x: 0, y: 0, width: 402, height: 874 },
-  },
-}));
+vi.mock('react-native-safe-area-context', async () =>
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({
+    top: 47, right: 0, bottom: 34, left: 0,
+  }));
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: (
     props: React.PropsWithChildren<Record<string, unknown>>,

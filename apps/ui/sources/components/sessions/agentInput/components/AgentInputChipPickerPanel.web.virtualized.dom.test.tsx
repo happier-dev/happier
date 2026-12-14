@@ -12,6 +12,8 @@ import { SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX } from '@/components
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+
 type Row = Readonly<{ id: string }>;
 type ResizeObserverRecord = Readonly<{
     callback: ResizeObserverCallback;

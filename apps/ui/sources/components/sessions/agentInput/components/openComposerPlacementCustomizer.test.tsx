@@ -19,7 +19,7 @@ import { openComposerPlacementCustomizer } from './openComposerPlacementCustomiz
 import type { ComposerPlacementPreview } from './ComposerPlacementPreview';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import type { AgentInputPlacementContext, AgentInputPlacementDescriptor } from '../controls/agentInputControlTypes';
-import { buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
+import { buildAgentInputPlacementCatalogGroups, buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
 
 const show = vi.hoisted(() => vi.fn<IModal['show']>(() => 'composer-customizer'));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { show } }).module);
@@ -87,24 +87,25 @@ describe('openComposerPlacementCustomizer installed metadata', () => {
         const pluginItems = (items: readonly NavigationPlacementItem[]) => items.filter(item => item.id.startsWith('plugin:'));
         const items = await openItems();
         expect(new Set(items.map(item => item.id)).size).toBe(items.length);
-        expect(items.find(item => item.id === 'shortcuts:workflow-step-options')?.group).toBeTruthy();
+        expect(items.find(item => item.id === 'machine:workflow-start-where')?.group).toBeTruthy();
         const groupOrder = [...new Set(items.map(item => item.group))];
-        expect(groupOrder).toHaveLength(4);
+        // Every composer context heads its own rows.
+        expect(groupOrder).toHaveLength(buildAgentInputPlacementCatalogGroups().length);
         const configuration = show.mock.calls.at(-1)?.[0];
         const previewProps = configuration?.props as Readonly<{
             renderPreview: (preferences: NavigationPlacementPreferences) => React.ReactElement<React.ComponentProps<typeof ComposerPlacementPreview>>;
         }>;
         expect(previewProps.renderPreview({ orderedIds: [], placements: {} }).props.descriptors.map(control => control.id))
-            .not.toContain('shortcuts:workflow-step-options');
+            .not.toContain('machine:workflow-start-where');
         expect(pluginItems(items)).toEqual([
             expect.objectContaining({ id: `plugin:action:${qualifiedId}`, title: 'Compose mode action', defaultPlacement: 'pinned' }),
             expect.objectContaining({ id: `plugin:control:${qualifiedId}`, title: 'Compose mode control', defaultPlacement: 'overflow' }),
         ]);
         expect(items.find(item => item.id === 'providerOption:auggie-allow-indexing')).toMatchObject({ defaultPlacement: 'overflow' });
         for (const [context, includedId, excludedId] of [
-            ['newSession', 'automation:new-session-triggers', 'shortcuts:workflow-step-options'],
-            ['workflow', 'shortcuts:workflow-step-options', 'shortcuts:mention'],
-            ['discussion', 'shortcuts:mention', 'shortcuts:workflow-step-options'],
+            ['newSession', 'automation:new-session-triggers', 'machine:workflow-start-where'],
+            ['workflow', 'machine:workflow-start-where', 'shortcuts:mention'],
+            ['discussion', 'shortcuts:mention', 'machine:workflow-start-where'],
         ] as const) {
             const contextItems = await openItems(context);
             expect(new Set(contextItems.map(item => item.id)).size).toBe(contextItems.length);

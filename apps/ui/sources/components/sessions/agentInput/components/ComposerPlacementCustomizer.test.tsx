@@ -52,10 +52,11 @@ afterEach(() => {
 
 async function publishUploads(enabled: unknown) {
     const payload = createRootLayoutFeaturesResponse();
-    homes.answer(serverId, '/v1/features', {
-        // Network boundary deliberately includes missing/malformed gate values.
-        body: { ...payload, features: { ...payload.features, attachments: { uploads: enabled === undefined ? {} : { enabled } } } },
-    });
+    // Network boundary deliberately includes missing/malformed gate values. A signed-in Home reads the authenticated
+    // route; the public one answers the same, as a real Home does.
+    const answer = { body: { ...payload, features: { ...payload.features, attachments: { uploads: enabled === undefined ? {} : { enabled } } } } };
+    homes.answer(serverId, '/v1/features', answer);
+    homes.answer(serverId, '/v1/features/authenticated', answer);
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     await getServerFeaturesSnapshot({ serverId, force: true });
 }

@@ -78,7 +78,7 @@ vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: lightTheme }),
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => React.createElement('span') }));
-vi.mock('@/components/ui/text/Text', () => ({ Text: (props: Record<string, unknown>) => React.createElement('span', props, props.children as React.ReactNode) }));
+vi.mock('@/components/ui/text/Text', () => ({ Text: ({ children, style, ...rest }: Record<string, unknown>) => React.createElement('span', { ...domProps(rest), style: flattenStyle(style) }, children as React.ReactNode) }));
 vi.mock('@/components/ui/rendering/normalizeNodeForView', () => ({ normalizeNodeForView: (node: React.ReactNode) => node }));
 vi.mock('./agentInputChipPickerOptionIcon', () => ({ normalizeAgentInputChipPickerOptionIcon: (node: React.ReactNode) => node }));
 vi.mock('./AgentInputChipPickerTopSelector', () => ({ AgentInputChipPickerTopSelector: () => null }));

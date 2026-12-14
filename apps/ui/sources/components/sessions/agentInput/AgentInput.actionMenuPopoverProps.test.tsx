@@ -270,11 +270,10 @@ describe('AgentInput (action menu popover props)', () => {
         const autocompletePopoverProps = screen.findByType(CommandMenu).props;
         expect(autocompletePopoverProps.open).toBe(true);
         expect(autocompletePopoverProps.anchor.kind).toBe('view');
-        let composerInputContainer = composerInput?.parent ?? null;
-        while (composerInputContainer && String(composerInputContainer.type) !== 'View') {
-            composerInputContainer = composerInputContainer.parent;
-        }
-        expect(composerInputContainer?.props.ref).toBe(autocompletePopoverProps.anchor.ref);
+        // The anchored container holds the field, whatever gesture surface stands between them.
+        const anchored = screen.tree.root.findAll((node) => String(node.type) === 'View' && node.props.ref === autocompletePopoverProps.anchor.ref);
+        expect(anchored).toHaveLength(1);
+        expect(anchored[0]!.findAllByType('MultiTextInput' as never)).toHaveLength(1);
     });
 
     it('renders incomplete slash suggestions using their text fallback without crashing', async () => {
@@ -425,7 +424,7 @@ describe('AgentInput (action menu popover props)', () => {
         expect(onRequestedActionChange).toHaveBeenCalledWith({ v: 1, kind: 'steer_if_active' });
     });
 
-    it("routes the migrated recipient factory through the SelectionList popover and per-option onSelect dispatches the mutation", async () => {
+    it("routes the migrated recipient factory through the SelectionList popover beside its + menu row and per-option onSelect dispatches the mutation", async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;
         capturedChipPickerPopover.last = null;
@@ -473,7 +472,11 @@ describe('AgentInput (action menu popover props)', () => {
             (action: { id?: string }) => action.id === recipientChip.key,
         );
         expect(recipientAction).toBeTruthy();
-        act(() => recipientAction?.onPress?.());
+        const recipientRow = { focus: vi.fn() };
+        act(() => {
+            (recipientAction as { rowRef?: (element: unknown) => void } | undefined)?.rowRef?.(recipientRow);
+            recipientAction?.onPress?.();
+        });
 
         const selectionListProps = findSelectionListPopoverByOpen(true) as (Record<string, unknown> & {
             open?: boolean;
@@ -483,7 +486,8 @@ describe('AgentInput (action menu popover props)', () => {
         }) | undefined;
         expect(capturedChipPickerPopover.last).toBeNull();
         expect(selectionListProps).toBeTruthy();
-        expect(selectionListProps?.anchorRef).toBe(settingsButton.props.ref);
+        // Its picker stands beside the + menu row that opened it.
+        expect((selectionListProps?.anchorRef as React.RefObject<unknown> | undefined)?.current).toBe(recipientRow);
         expect(selectionListProps?.selectedOptionId).toBe('lead');
 
         const section = selectionListProps?.rootStep?.sections?.[0];
@@ -498,7 +502,7 @@ describe('AgentInput (action menu popover props)', () => {
         });
     });
 
-    it('routes the migrated storage factory through the SelectionList popover and per-option onSelect dispatches the mutation', async () => {
+    it('routes the migrated storage factory through the SelectionList popover beside its + menu row and per-option onSelect dispatches the mutation', async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;
         capturedChipPickerPopover.last = null;
@@ -540,7 +544,9 @@ describe('AgentInput (action menu popover props)', () => {
         const storageAction = actionMenuActions.find((action: { id?: string }) => action.id === storageChip.key);
         expect(storageAction).toBeTruthy();
 
+        const storageRow = { focus: vi.fn() };
         act(() => {
+            (storageAction as { rowRef?: (element: unknown) => void } | undefined)?.rowRef?.(storageRow);
             storageAction?.onPress?.();
         });
 
@@ -557,7 +563,8 @@ describe('AgentInput (action menu popover props)', () => {
         expect(selectionListProps).toBeTruthy();
         expect(selectionListProps?.rootStep?.id).toBe('transcript-storage-root');
         expect(selectionListProps?.selectedOptionId).toBe('persisted');
-        expect(selectionListProps?.anchorRef).toBe(settingsButton.props.ref);
+        // Its picker stands beside the + menu row that opened it.
+        expect((selectionListProps?.anchorRef as React.RefObject<unknown> | undefined)?.current).toBe(storageRow);
         expect(capturedChipPickerPopover.last).toBeNull();
 
         const directOption = selectionListProps?.rootStep?.sections?.[0]?.options?.find(

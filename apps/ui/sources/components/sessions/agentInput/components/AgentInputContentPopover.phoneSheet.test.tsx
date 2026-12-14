@@ -13,6 +13,7 @@ import type { AgentInputContentPopoverRenderArgs } from './AgentInputContentPopo
 
 const viewport = vi.hoisted(() => ({ width: 390, height: 844 }));
 
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 installPopoverCommonModuleMocks({
   reactNative: async () => {
     const nativeWeb =
@@ -140,11 +141,13 @@ it('keeps every other composer popover on its phone panel', async () => {
 });
 
 // The pointer is the browser boundary; react-native-web's responder system and the sheet's drag run for real beneath it.
+// Each event is one frame after the last, as from a finger: a move at the previous one's time is a duplicate to the responder.
+let pointerTime = 1_000;
 function drag(target: Element, fromY: number, toY: number) {
   const at = (type: string, y: number, buttons: number) => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: 100, clientY: y });
     // jsdom has no page scroll, so the page point is the client point (a browser fills it in).
-    Object.defineProperties(event, { pageX: { value: 100 }, pageY: { value: y } });
+    Object.defineProperties(event, { pageX: { value: 100 }, pageY: { value: y }, timeStamp: { value: (pointerTime += 16) } });
     target.dispatchEvent(event);
   };
   act(() => {

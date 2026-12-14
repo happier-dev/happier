@@ -27,6 +27,8 @@ installModalComponentCommonModuleMocks({
                 select: <T,>(values: { web?: T; default?: T }) => values.web ?? values.default,
             },
             View,
+            // The scrim's Animated host is that same View; the stub's string host hands jsdom a style array.
+            Animated: { View },
             Text,
             TextInput,
             Pressable,

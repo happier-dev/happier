@@ -189,10 +189,6 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
     </SessionModelApplyTimingContext.Provider>
   ) : props.modelContentOverride;
 
-  if (!hasModelSection && !hasConfigSection) {
-    return null;
-  }
-
   const modelSection = hasModelSection
     ? wrapSection(
         surfaceVariant,
@@ -259,6 +255,11 @@ export function AgentInputEngineDetail(props: AgentInputEngineDetailProps) {
     leading: routingHint || block0 ? <View style={styles.container}>{routingHint}{block0}</View> : null,
     trailing: block1 || block2 ? <View style={styles.container}>{block1}{block2}</View> : null,
   }), [block0, block1, block2, routingHint]);
+
+  // Below every hook: a pane that was empty can fill in later.
+  if (!hasModelSection && !hasConfigSection) {
+    return null;
+  }
   if (props.fillAvailableSpace !== true) {
     return (
       <View style={styles.container}>

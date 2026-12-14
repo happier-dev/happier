@@ -20,6 +20,8 @@ installModalComponentCommonModuleMocks({
             },
             // Real RNW preserves dataSet card boundaries, including clicks inside nested sheets.
             View: nativeWeb.View,
+            // The scrim's Animated host is that same View; the stub's string host hands jsdom a style array.
+            Animated: { View: nativeWeb.View },
         });
     },
 });

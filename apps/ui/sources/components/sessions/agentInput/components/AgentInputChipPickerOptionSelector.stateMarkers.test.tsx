@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import { renderScreen } from "@/dev/testkit";
+import { flattenTestStyle, renderScreen } from "@/dev/testkit";
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 
@@ -46,10 +46,7 @@ describe("AgentInputChipPickerOptionSelector state semantics", () => {
         );
 
         const row = screen.findByTestId(`agent-input-chip-picker.option:${ARMED.id}`);
-        const style = row?.props.style({ pressed: false }) ?? [];
-        const flattened = Object.assign({}, ...(Array.isArray(style) ? style : [style]).filter(Boolean));
-
-        expect(flattened.minHeight).toBe(Math.max(HAPPIER_PAGE_METRICS.controlHeightPx, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE));
+        expect(flattenTestStyle(row?.props.style).minHeight).toBe(Math.max(HAPPIER_PAGE_METRICS.controlHeightPx, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE));
     });
 
     it('starts a labelled rail group after a divider of its own, never directly under the row above', async () => {
