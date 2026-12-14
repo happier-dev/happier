@@ -158,12 +158,14 @@ export type PackedPluginTestResult =
         restartedIncarnationId: string;
         staleIncarnationRejected: true;
       }>;
+      cleanupDiagnostics?: readonly PackedPluginTestDiagnostic[];
     }>
   | Readonly<{
       ok: false;
       mode: 'packed';
       projectRoot: string;
       diagnostics: readonly PackedPluginTestDiagnostic[];
+      cleanupDiagnostics?: readonly PackedPluginTestDiagnostic[];
     }>;
 
 function failure(
@@ -284,7 +286,7 @@ async function raceChildExitWithTimeout(exited: Promise<void>, timeoutMs: number
 }
 
 export async function stopDisposableDaemon(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
   const exited = waitForChildExit(child);
   child.kill('SIGTERM');
   const graceful = await raceChildExitWithTimeout(exited, 12_000);
@@ -387,12 +389,73 @@ export function recordDisposableDaemonLaunchEntrypoint(
   return launchedEntrypoint;
 }
 
+class DisposableDaemonStartupAbortedError extends Error {
+  constructor() {
+    super('Disposable plugin daemon startup was cancelled');
+    this.name = 'DisposableDaemonStartupAbortedError';
+  }
+}
+
+class DisposableDaemonStopError extends Error {
+  override readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'DisposableDaemonStopError';
+    this.cause = cause;
+  }
+}
+
+function waitForReadinessPollDelay(
+  delayMs: number,
+  signal: AbortSignal | undefined,
+  child: ChildProcess,
+): Promise<void> {
+  if (signal?.aborted || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolveDelay) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      child.off('error', finish);
+      child.off('close', finish);
+      resolveDelay();
+    };
+    const timer = setTimeout(finish, delayMs);
+    signal?.addEventListener('abort', finish, { once: true });
+    child.once('error', finish);
+    child.once('close', finish);
+  });
+}
+
+function settlePromise<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
+  return promise.then(
+    (value): PromiseFulfilledResult<T> => ({ status: 'fulfilled', value }),
+    (reason): PromiseRejectedResult => ({ status: 'rejected', reason }),
+  );
+}
+
+function reportPackedTestCleanupDiagnostic(
+  code: 'plugin_packed_cleanup_daemon_stop_failed' | 'plugin_packed_cleanup_temp_root_failed',
+  summary: string,
+  error: unknown,
+): PackedPluginTestDiagnostic {
+  const message = `${summary}: ${describePackedThrownFailure(error)}`;
+  console.warn(`[happier plugins test --packed] ${code}: ${message}`);
+  return Object.freeze({ code, message });
+}
+
 async function startDisposableDaemon(params: Readonly<{
   operationRoot: string;
   happyHomeDir: string;
   projectRoot: string;
   connectedAccountsFixturePluginId?: string;
+  signal?: AbortSignal;
 }>): Promise<DisposableDaemon> {
+  if (params.signal?.aborted) {
+    throw new DisposableDaemonStartupAbortedError();
+  }
   const readyFile = join(params.operationRoot, `daemon-ready-${randomUUID()}.json`);
   const daemonEnvironment = resolveDisposableDaemonEnvironment(process.env, import.meta.url);
   const launchSpec = buildHappyCliSubprocessLaunchSpec([
@@ -427,6 +490,10 @@ async function startDisposableDaemon(params: Readonly<{
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
   });
+  let spawnError: Error | null = null;
+  child.once('error', (error) => {
+    spawnError = error instanceof Error ? error : new Error(String(error));
+  });
   let stderr = '';
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
@@ -439,6 +506,17 @@ async function startDisposableDaemon(params: Readonly<{
   // much faster.
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
+    if (spawnError) {
+      throw spawnError;
+    }
+    if (params.signal?.aborted) {
+      try {
+        await stopDisposableDaemon(child);
+      } catch (stopError) {
+        throw new DisposableDaemonStopError(stopError);
+      }
+      throw new DisposableDaemonStartupAbortedError();
+    }
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`Disposable plugin daemon exited before readiness${stderr ? `: ${stderr.trim()}` : ''}`);
     }
@@ -447,6 +525,14 @@ async function startDisposableDaemon(params: Readonly<{
       if (ready.pid !== child.pid) {
         await stopDisposableDaemon(child);
         throw new Error('Disposable plugin daemon readiness PID did not match its child process');
+      }
+      if (params.signal?.aborted) {
+        try {
+          await stopDisposableDaemon(child);
+        } catch (stopError) {
+          throw new DisposableDaemonStopError(stopError);
+        }
+        throw new DisposableDaemonStartupAbortedError();
       }
       return Object.freeze({
         ready,
@@ -459,7 +545,7 @@ async function startDisposableDaemon(params: Readonly<{
         stop: async () => await stopDisposableDaemon(child),
       });
     }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    await waitForReadinessPollDelay(25, params.signal, child);
   }
   await stopDisposableDaemon(child);
   throw new Error(`Disposable plugin daemon readiness timed out${stderr ? `: ${stderr.trim()}` : ''}`);
@@ -814,6 +900,7 @@ export async function runPackedPluginTest(params: Readonly<{
   connectedAccountsFixturePluginId?: string;
   connectedAccountPurposeRemovalReaddActionLocalId?: string;
   expectedRedactedValues?: readonly string[];
+  signal?: AbortSignal;
 }>): Promise<PackedPluginTestResult> {
   const projectRoot = resolve(params.projectRoot);
   const operationRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-packed-test-'));
@@ -825,45 +912,155 @@ export async function runPackedPluginTest(params: Readonly<{
   });
   const prerequisiteCandidates: PackedPluginInstallCandidate[] = [];
   let daemon: DisposableDaemon | null = null;
+  const prepAbortController = new AbortController();
+  const abortPrep = (): void => {
+    if (!prepAbortController.signal.aborted) {
+      prepAbortController.abort();
+    }
+  };
+  const onCallerAbort = (): void => {
+    if (!prepAbortController.signal.aborted) {
+      prepAbortController.abort(params.signal?.reason);
+    }
+  };
+  if (params.signal) {
+    if (params.signal.aborted) {
+      onCallerAbort();
+    } else {
+      params.signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  let initialDaemonStartSettlement: Promise<PromiseSettledResult<DisposableDaemon>> | null = null;
+  let initialDaemonStartConsumed = false;
+  const takeUnconsumedInitialDaemonStart = (): Promise<PromiseSettledResult<DisposableDaemon>> | null => {
+    if (initialDaemonStartSettlement === null || initialDaemonStartConsumed) {
+      return null;
+    }
+    initialDaemonStartConsumed = true;
+    return initialDaemonStartSettlement;
+  };
+  let pendingPrepCount = 0;
+  const allPrepSettlements: Promise<unknown>[] = [];
+
+  let result: PackedPluginTestResult | undefined;
+  let hasCaughtRethrow = false;
+  let caughtRethrow: unknown;
+  const cleanupDiagnostics: PackedPluginTestDiagnostic[] = [];
 
   try {
+    result = await (async (): Promise<PackedPluginTestResult> => {
     await mkdir(happyHomeDir, { recursive: true });
-    for (const [index, rawPrerequisiteLocator] of (params.prerequisiteLocators ?? []).entries()) {
-      const locator = rawPrerequisiteLocator.trim();
-      if (isArchiveLocator(locator)) {
-        const archiveIntegrity = await resolveArchiveExpectedIntegrity({ locator });
-        prerequisiteCandidates.push(Object.freeze({
-          source: Object.freeze({ kind: 'archive', locator }),
-          archivePath: locator,
-          archiveDigest: null,
-          archiveIntegrity: archiveIntegrity ?? null,
-        }));
-        continue;
-      }
-      const prerequisite = await packLocalPlugin({
-        locator: resolve(locator),
-        outPath: join(operationRoot, `prerequisite-${index}.happier-plugin.tgz`),
+    type PrerequisitePrepOutcome =
+      | Readonly<{ ok: true; candidate: PackedPluginInstallCandidate }>
+      | Readonly<{ ok: false; result: Extract<PackedPluginTestResult, { ok: false }> }>;
+
+    const trackPrep = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> => {
+      pendingPrepCount += 1;
+      const settled = promise.then(
+        (value): PromiseFulfilledResult<T> => {
+          pendingPrepCount -= 1;
+          return { status: 'fulfilled', value };
+        },
+        (reason): PromiseRejectedResult => {
+          pendingPrepCount -= 1;
+          return { status: 'rejected', reason };
+        },
+      );
+      allPrepSettlements.push(settled);
+      return settled;
+    };
+
+    // Start the disposable daemon concurrently with independent prerequisite
+    // and target packing using one shared AbortSignal, then consume settlements
+    // in deterministic input order (prerequisites[0..n-1] -> target -> daemon).
+    // Aborting in order ensures an earlier failure cancels later pack subprocesses
+    // and daemon startup immediately without prematurely cancelling an earlier
+    // prerequisite whose diagnostic takes precedence.
+    initialDaemonStartSettlement = settlePromise(startDisposableDaemon({
+      operationRoot,
+      happyHomeDir,
+      projectRoot,
+      ...(params.connectedAccountsFixturePluginId ? {
+        connectedAccountsFixturePluginId: params.connectedAccountsFixturePluginId,
+      } : {}),
+      signal: prepAbortController.signal,
+    }));
+
+    const prerequisitePrepSettlements = (params.prerequisiteLocators ?? []).map(
+      (rawPrerequisiteLocator, index): Promise<PromiseSettledResult<PrerequisitePrepOutcome>> => (
+        trackPrep((async (): Promise<PrerequisitePrepOutcome> => {
+          const locator = rawPrerequisiteLocator.trim();
+          if (isArchiveLocator(locator)) {
+            const archiveIntegrity = await resolveArchiveExpectedIntegrity({ locator });
+            return {
+              ok: true,
+              candidate: Object.freeze({
+                source: Object.freeze({ kind: 'archive', locator }),
+                archivePath: locator,
+                archiveDigest: null,
+                archiveIntegrity: archiveIntegrity ?? null,
+              }),
+            };
+          }
+          const resolvedLocator = resolve(locator);
+          const prerequisite = await packLocalPlugin({
+            locator: resolvedLocator,
+            outPath: join(operationRoot, `prerequisite-${index}.happier-plugin.tgz`),
+            ...(params.sdkRegistryOrigin ? { sdkRegistryOrigin: params.sdkRegistryOrigin } : {}),
+            signal: prepAbortController.signal,
+          });
+          if (!prerequisite.ok) {
+            return {
+              ok: false,
+              result: Object.freeze({
+                ok: false,
+                mode: 'packed',
+                projectRoot,
+                diagnostics: projectPackDiagnostics(
+                  prerequisite.diagnostics,
+                  prerequisiteSubject(index, resolvedLocator),
+                ),
+              }),
+            };
+          }
+          return {
+            ok: true,
+            candidate: createPackedProjectInstallCandidate(prerequisite, resolvedLocator),
+          };
+        })())
+      ),
+    );
+
+    const targetPackSettlement = trackPrep((async (): Promise<PackLocalPluginResult> => (
+      await packLocalPlugin({
+        locator: projectRoot,
+        outPath: archivePath,
         ...(params.sdkRegistryOrigin ? { sdkRegistryOrigin: params.sdkRegistryOrigin } : {}),
-      });
-      if (!prerequisite.ok) {
-        return Object.freeze({
-          ok: false,
-          mode: 'packed',
-          projectRoot,
-          diagnostics: projectPackDiagnostics(
-            prerequisite.diagnostics,
-            prerequisiteSubject(index, resolve(locator)),
-          ),
-        });
+        signal: prepAbortController.signal,
+      })
+    ))());
+
+    for (const prerequisiteSettlementPromise of prerequisitePrepSettlements) {
+      const prerequisiteSettlement = await prerequisiteSettlementPromise;
+      if (prerequisiteSettlement.status === 'rejected') {
+        abortPrep();
+        throw prerequisiteSettlement.reason;
       }
-      prerequisiteCandidates.push(createPackedProjectInstallCandidate(prerequisite, resolve(locator)));
+      if (!prerequisiteSettlement.value.ok) {
+        abortPrep();
+        return prerequisiteSettlement.value.result;
+      }
+      prerequisiteCandidates.push(prerequisiteSettlement.value.candidate);
     }
-    const packed = await packLocalPlugin({
-      locator: projectRoot,
-      outPath: archivePath,
-      ...(params.sdkRegistryOrigin ? { sdkRegistryOrigin: params.sdkRegistryOrigin } : {}),
-    });
+
+    const targetSettlement = await targetPackSettlement;
+    if (targetSettlement.status === 'rejected') {
+      abortPrep();
+      throw targetSettlement.reason;
+    }
+    const packed = targetSettlement.value;
     if (!packed.ok) {
+      abortPrep();
       return Object.freeze({
         ok: false,
         mode: 'packed',
@@ -872,14 +1069,12 @@ export async function runPackedPluginTest(params: Readonly<{
       });
     }
 
-    daemon = await startDisposableDaemon({
-      operationRoot,
-      happyHomeDir,
-      projectRoot,
-      ...(params.connectedAccountsFixturePluginId ? {
-        connectedAccountsFixturePluginId: params.connectedAccountsFixturePluginId,
-      } : {}),
-    });
+    const daemonSettlement = await initialDaemonStartSettlement;
+    initialDaemonStartConsumed = true;
+    if (daemonSettlement.status === 'rejected') {
+      throw daemonSettlement.reason;
+    }
+    daemon = daemonSettlement.value;
     const authenticatedControl = await verifyAuthenticatedControlBoundary(daemon);
     if (!authenticatedControl) {
       return failure(projectRoot, 'plugin_packed_control_auth_missing', 'Disposable daemon accepted an unauthenticated control request');
@@ -949,6 +1144,7 @@ export async function runPackedPluginTest(params: Readonly<{
       ...(params.connectedAccountsFixturePluginId ? {
         connectedAccountsFixturePluginId: params.connectedAccountsFixturePluginId,
       } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
     });
     if (daemon.ready.incarnationId === initialDaemon.ready.incarnationId || daemon.ready.pid === initialDaemon.ready.pid) {
       return failure(projectRoot, 'plugin_packed_daemon_restart_failed', 'Disposable daemon did not start a fresh incarnation');
@@ -1152,15 +1348,79 @@ export async function runPackedPluginTest(params: Readonly<{
         staleIncarnationRejected: true,
       }),
     });
+    })();
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
-    return failure(
-      projectRoot,
-      'plugin_packed_test_failed',
-      describePackedThrownFailure(error),
-    );
+    if (error instanceof CredentialRequestRedirectError) {
+      hasCaughtRethrow = true;
+      caughtRethrow = error;
+    } else {
+      result = failure(
+        projectRoot,
+        'plugin_packed_test_failed',
+        describePackedThrownFailure(error),
+      );
+    }
   } finally {
-    await daemon?.stop();
-    await rm(operationRoot, { recursive: true, force: true });
+    params.signal?.removeEventListener('abort', onCallerAbort);
+    abortPrep();
+    const unconsumedInitialDaemonStart = takeUnconsumedInitialDaemonStart();
+    if (unconsumedInitialDaemonStart !== null) {
+      const daemonSettlement = await unconsumedInitialDaemonStart;
+      if (daemonSettlement.status === 'fulfilled') {
+        daemon = daemonSettlement.value;
+      } else if (daemonSettlement.reason instanceof DisposableDaemonStopError) {
+        cleanupDiagnostics.push(reportPackedTestCleanupDiagnostic(
+          'plugin_packed_cleanup_daemon_stop_failed',
+          'Failed to stop disposable plugin daemon during cleanup',
+          daemonSettlement.reason.cause,
+        ));
+      }
+    }
+    if (daemon !== null) {
+      try {
+        await daemon.stop();
+      } catch (cleanupError) {
+        cleanupDiagnostics.push(reportPackedTestCleanupDiagnostic(
+          'plugin_packed_cleanup_daemon_stop_failed',
+          'Failed to stop disposable plugin daemon during cleanup',
+          cleanupError,
+        ));
+      }
+    }
+    if (pendingPrepCount === 0) {
+      try {
+        await rm(operationRoot, { recursive: true, force: true });
+      } catch (cleanupError) {
+        cleanupDiagnostics.push(reportPackedTestCleanupDiagnostic(
+          'plugin_packed_cleanup_temp_root_failed',
+          'Failed to remove temporary packed-test directory',
+          cleanupError,
+        ));
+      }
+    } else {
+      void Promise.allSettled(allPrepSettlements).then(async () => {
+        try {
+          await rm(operationRoot, { recursive: true, force: true });
+        } catch (cleanupError) {
+          reportPackedTestCleanupDiagnostic(
+            'plugin_packed_cleanup_temp_root_failed',
+            'Failed to remove temporary packed-test directory',
+            cleanupError,
+          );
+        }
+      });
+    }
   }
+
+  if (hasCaughtRethrow) {
+    throw caughtRethrow;
+  }
+
+  if (cleanupDiagnostics.length > 0 && result) {
+    return Object.freeze({
+      ...result,
+      cleanupDiagnostics: Object.freeze(cleanupDiagnostics),
+    });
+  }
+  return result!;
 }

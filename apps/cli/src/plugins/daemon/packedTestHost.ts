@@ -123,6 +123,17 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
 
   const incarnationId = randomUUID();
   const controlToken = randomUUID();
+  const shutdownAbortController = new AbortController();
+  let resolveShutdown!: () => void;
+  const shutdownRequested = new Promise<void>((resolve) => {
+    resolveShutdown = resolve;
+  });
+  const requestShutdown = () => {
+    if (!shutdownAbortController.signal.aborted) {
+      shutdownAbortController.abort();
+    }
+    resolveShutdown();
+  };
   const connectedAccounts = createPackedTestConnectedAccountsRuntime({
     happyHomeDir,
     pluginId: connectedAccountsFixturePluginId ?? 'happier.packed.connected-accounts-unavailable',
@@ -139,6 +150,7 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
   const managedResourceController = { machineId: 'packed-test-machine', installationId: 'packed-test-installation' };
   const runtimeOwner = createDaemonPluginRuntimeOwner({
     happyHomeDir,
+    signal: shutdownAbortController.signal,
     staleCandidateCleanup: 'exclusiveHome',
     reloadController: pluginReloadController,
     connectedAccounts: connectedAccounts.owner,
@@ -216,17 +228,14 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
   );
 
   let parentWatch: NodeJS.Timeout | null = null;
-  let resolveShutdown!: () => void;
-  const shutdownRequested = new Promise<void>((resolve) => {
-    resolveShutdown = resolve;
-  });
-  const requestShutdown = () => resolveShutdown();
   process.once('SIGINT', requestShutdown);
   process.once('SIGTERM', requestShutdown);
   let daemonLockHandle: Awaited<ReturnType<typeof acquireDaemonLock>> = null;
 
   try {
+    if (shutdownAbortController.signal.aborted) return;
     await mkdir(happyHomeDir, { recursive: true });
+    if (shutdownAbortController.signal.aborted) return;
     if (resolve(happyHomeDir) !== resolve(configuration.happyHomeDir)) {
       throw new Error('Packed plugin daemon home must match the daemon lifecycle home');
     }
@@ -234,9 +243,28 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
     if (!daemonLockHandle) {
       throw new Error('Packed plugin daemon could not acquire exclusive home ownership');
     }
+    if (shutdownAbortController.signal.aborted) return;
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     capturedServerUrl = address;
-    await runtimeOwner.initialize();
+    if (shutdownAbortController.signal.aborted) return;
+    const initializeOutcome = runtimeOwner.initialize().then(
+      () => ({ status: 'fulfilled' as const }),
+      (reason: unknown) => ({ status: 'rejected' as const, reason }),
+    );
+    const startupResult = await Promise.race([
+      initializeOutcome.then((outcome) => ({ kind: 'initialized' as const, outcome })),
+      shutdownRequested.then(() => ({ kind: 'shutdown' as const })),
+    ]);
+    if (startupResult.kind === 'shutdown') {
+      return;
+    }
+    if (startupResult.outcome.status === 'rejected') {
+      if (shutdownAbortController.signal.aborted) {
+        return;
+      }
+      throw startupResult.outcome.reason;
+    }
+    if (shutdownAbortController.signal.aborted) return;
     const parsedAddress = new URL(address);
     const httpPort = Number.parseInt(parsedAddress.port, 10);
     const ready: PackedTestDaemonReady = Object.freeze({
@@ -247,6 +275,7 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
       incarnationId,
     });
     await mkdir(dirname(readyFile), { recursive: true });
+    if (shutdownAbortController.signal.aborted) return;
     await writeFile(readyFile, `${JSON.stringify(ready)}\n`, {
       encoding: 'utf8',
       flag: 'wx',
@@ -264,6 +293,7 @@ export async function runPackedTestDaemonHost(args: readonly string[]): Promise<
     process.off('SIGINT', requestShutdown);
     process.off('SIGTERM', requestShutdown);
     try {
+      app.server?.closeAllConnections?.();
       await app.close().catch(() => undefined);
       await runtimeOwner.changeService.shutdown();
       await pluginReloadController.shutdown({ timeoutMs: 5_000 });
