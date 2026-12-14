@@ -114,6 +114,8 @@ async function mountOtherHome() {
   return otherServerId;
 }
 
+let releaseSessionsDemand: (() => void) | undefined;
+
 beforeEach(async () => {
   process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
   vi.stubGlobal('fetch', home.request);
@@ -136,7 +138,11 @@ beforeEach(async () => {
   setRuntimeFetch(home.request);
   // Join the real bootstrap before a case publishes newer mounted membership.
   const { sync } = await import('@/sync/sync');
+  // Bootstrap reads the ordinary Session list only once a surface demands it (a6a82a0bf1b);
+  // demand it here so that read settles before a case seeds mounted membership.
+  releaseSessionsDemand = sync.acquireAccountInventories(['sessions']);
   await sync.resumeSync('manual');
+  await sync.refreshSessions();
   serverId = connection.home.id;
   storage.setState({ socketStatus: 'connected', sessions: {}, sessionMessages: {},
     sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
@@ -144,6 +150,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  releaseSessionsDemand?.();
+  releaseSessionsDemand = undefined;
   stopConcurrentSessionCacheSync();
   await connection?.dispose();
   connection = undefined;
