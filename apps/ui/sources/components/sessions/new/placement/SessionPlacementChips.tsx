@@ -40,6 +40,7 @@ import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/ma
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
 
 type MachineIsolationWorkKind = keyof MachineIsolationPolicyV1['workKinds'];
@@ -261,7 +262,11 @@ export function SessionPlacementChips(
   const chip = useSessionAuthoringChipRenderContext(machineAnchor);
   const { machinePopover, pathPopover } = useSessionPlacementPopovers(props);
   const qualifiedLabel = usePlacementMachineLabel(props.serverId, props.machine, props.machines);
-  const machineLabel = props.machine ? qualifiedLabel : (props.machineName ?? null);
+  // A held cloud preset runs the work on a new machine from it: the chip names that preset, as New Session does,
+  // never the Machine the preset is managed from.
+  const heldPreset = useMachinePreset(placementPreset ? props.serverId : '', placementPreset?.presetId ?? '');
+  const machineLabel = placementPreset ? heldPreset.state.value?.name ?? t('managedMachines.picker.newMachine')
+    : props.machine ? qualifiedLabel : (props.machineName ?? null);
   const machineKnown = props.machine !== null || Boolean(props.machineName);
   const canChooseCode = machineKnown || props.cloudCode !== undefined;
   const codeTitle = props.cloudCode ? t('projects.pages.code') : t('newSession.wizardSection.folder');
@@ -295,9 +300,10 @@ export function SessionPlacementChips(
   if (props.renderChip !== undefined) {
     return (
       <>
-        {props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
+        {/* The outcome line says where the work runs under the Machine it depends on, as on the fields path. */}
+        {withOutcome(outcomeLine, <>{props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
           placeholder: t('agentInput.runOn'), anchorRef: machineAnchor, open: open === 'machine', disabled: !machineChoosable,
-          onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}
+          onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}</>)}
         {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode ? folderLabel : machineKnown && path ? folderLabel : null,
           placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !canChooseCode,
           onPress: () => setOpen(open === 'folder' ? null : 'folder'), testID: 'agent-input-path-chip' })}

@@ -21,7 +21,7 @@ import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneRe
 const selectWorkflowEditorRightPaneOpen = (scope: PaneScopeState | null) => scope?.right.isOpen === true;
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import type { PaneHeaderLineSegment } from '@/components/appShell/panes/paneHeaderSlot';
-import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
+import { HEADER_BAND_HORIZONTAL_PADDING_PX, HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
@@ -213,6 +213,13 @@ const styles = StyleSheet.create((theme) => ({
     bandSeparator: {
         ...HEADER_BAND_SUBTITLE_TEXT,
         color: theme.colors.text.secondary,
+    },
+    // On the band's text edge, under it, at the facts line's size.
+    bandReason: {
+        ...HEADER_BAND_SUBTITLE_TEXT,
+        color: theme.colors.text.secondary,
+        paddingHorizontal: HEADER_BAND_HORIZONTAL_PADDING_PX,
+        paddingBottom: theme.space.s8,
     },
     bandActions: {
         flexDirection: 'row',
@@ -744,7 +751,7 @@ function WorkflowEditorIdentity(props: Readonly<{
      * mark, the name over its facts line (project · Machine · the save line), then the view switch and the
      * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
      */
-    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; views: React.ReactNode; actions: React.ReactNode }> | null;
+    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
 }>) {
     const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
@@ -776,7 +783,11 @@ function WorkflowEditorIdentity(props: Readonly<{
                 toolbar={band.views}
                 actions={band.actions}
             />
-        ) : (
+        ) : null}
+        {band?.reason ? (
+            <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert" style={styles.bandReason}>{band.reason}</Text>
+        ) : null}
+        {band ? null : (
             <PageHeader
                 {...props.header}
                 title={title}
@@ -1668,6 +1679,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         : issuesRevealed ? validityNodeFor() : null;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
+    // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
+    const toolBand = !compactLayout && hasPageCommands;
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
         <WorkflowEditorSaveStatus
             draftStore={draftStore}
@@ -1679,6 +1692,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.history === undefined ? {} : { onUndo: props.history.undo })}
             onSaveAsCopy={props.onSaveAsCopy ?? (() => {})}
             testIDPrefix={testIDPrefix}
+            hideReason={toolBand}
         />
     );
     function validityNodeFor(): React.ReactElement {
@@ -1702,8 +1716,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
     // place as its icon, so the title, the view switch, its actions and the one primary stay on one line.
     const headerCompact = !compactLayout && (settingsOpen || flowOpen || bandNarrow);
-    // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
-    const toolBand = !compactLayout && hasPageCommands;
     // Test run stands beside Run now while the band holds a page's one toolbar row; narrower, it waits in `⋯`
     // as on a phone, so the view switch keeps room for the open view's name.
     const testRunBeside = toolBand && !bandNarrow;
@@ -1783,6 +1795,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const band = !toolBand ? null : {
         facts: bandFacts,
         status: headerStatus,
+        // The band has one facts line: a failed save says why under the band, never as a second line inside it.
+        reason: saveStatusNode !== null && !props.saveConflict && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null,
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}

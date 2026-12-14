@@ -697,6 +697,17 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
+    it('names the connected accounts a preset-only page offers instead of failing the page', async () => {
+        const serverId = await setupHome();
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [provisioner] }));
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller} presetOnly />);
+        await waitForHomeGovernance(() => credentialField(screen, cloudPurpose.purpose));
+        await pressCredentialOption(screen, 'cloud-account', 'Cloud work');
+        await screen.unmount();
+    });
+
     it('gives a kind that draws on two accounts one connect card for each, never two the same (REREVIEW-H P2-1)', async () => {
         const serverId = await setupHome();
         await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,

@@ -212,6 +212,17 @@ describe('WorkflowSaveStatus', () => {
         expect(onSave).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a one-line band to its line when the host says the reason elsewhere', async () => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const reason = 'Workflow saved · Triggers not updated: the computer must be online.';
+        const screen = await renderScreen(React.createElement(WorkflowSaveStatus, { localDraft: draft, onSave: vi.fn(), onSaveAsCopy: vi.fn(),
+            testIDPrefix: 'workflow-editor', hideReason: true, state: { kind: 'failed', reason } }));
+        expect(screen.getTextContent()).toContain('workflows.page.saveStatus.failed');
+        expect(screen.getTextContent()).not.toContain(reason);
+        expect(screen.findByTestId('workflow-editor-save-retry')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('retains the local document in a conflict and offers comparison plus save-as-copy recovery', async () => {
         const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
         const saveAsCopy = vi.fn();

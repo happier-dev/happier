@@ -7,7 +7,7 @@ import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
@@ -111,11 +111,14 @@ function isWorkflowActionReferenceBinding(binding: unknown): boolean {
     return binding.kind !== 'literal' && binding.kind !== 'list' && binding.kind !== 'object' && binding.kind !== 'text';
 }
 
+function storageKeyFor(account: Readonly<{ scope: ServerAccountScope }>, sourceKey: string): string {
+    // MMKV Web reserves backslashes in keys, including JSON's source-key escapes.
+    return WORKFLOW_DEVICE_DRAFT_PREFIX + encodeURIComponent(JSON.stringify([serverAccountScopeKeySuffix(account.scope), sourceKey]));
+}
+
 export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | null, sourceKey: string) {
     const account = lifetime === null ? null : readServerAccountScopeOwnerLifetime(lifetime);
-    // MMKV Web reserves backslashes in keys, including JSON's source-key escapes.
-    const key = account === null ? null : WORKFLOW_DEVICE_DRAFT_PREFIX
-        + encodeURIComponent(JSON.stringify([serverAccountScopeKeySuffix(account.scope), sourceKey]));
+    const key = account === null ? null : storageKeyFor(account, sourceKey);
     const [writeFailedKey, setWriteFailedKey] = React.useState<string | null>(null);
     const [discardedRecovery, setDiscardedRecovery] = React.useState<StoredDraft | null>(null);
     const read = React.useMemo(() => {
@@ -148,8 +151,26 @@ export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | nu
             setWriteFailedKey(key);
         }
     }, [account, key, read.draft]);
+    /**
+     * A create gives the document its saved identity: its draft moves under that source key in one step, so a
+     * reopen continues the saved Workflow and a fresh New never offers the create again. Returns the new key.
+     */
+    const moveTo = React.useCallback((nextSourceKey: string, draft: WorkflowDeviceDraft | null): string | null => {
+        if (key === null || account === null || !account.isCurrent()) return null;
+        const next = storageKeyFor(account, nextSourceKey);
+        try {
+            const storage = getPersistenceStorage();
+            if (draft !== null) storage.set(next, encode(draft));
+            storage.delete(key);
+        } catch {
+            writeFailed.current = key;
+            setWriteFailedKey(key);
+        }
+        return next;
+    }, [account, key]);
     return {
         key,
+        moveTo,
         recovered: read.draft === discardedRecovery ? null : read.draft,
         failed: read.failed || (key !== null && writeFailedKey === key),
         write,

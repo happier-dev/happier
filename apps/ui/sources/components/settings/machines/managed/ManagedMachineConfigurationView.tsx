@@ -744,14 +744,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && pluginJsonValuesEqual(draft.selected.launch, captured.launch.choices) ? captured : null);
     // Agents sign in as the Account's per-agent defaults on any machine; one presenter names them beside the provider accounts.
     const agentSignInTargets = useAgentSignInTargets();
-    const credentialTargets = React.useMemo(() => props.presetOnly ? [] : [
+    const credentialTargets = React.useMemo(() => [
         ...(credentialPurposes ?? []).flatMap(({ options }) => options.flatMap(({ value }) => 'accountId' in value ? [{
             key: `credential-choice:${actionInputOptionValueKey(value)}`,
             target: { kind: 'account' as const, account: value },
             serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(connectedServices, value.service, t, localizeServiceText),
         }] : [])),
-        ...agentSignInTargets,
-        ...(receiptFacts ? managedCredentialReceiptTargets(receiptFacts.launch) : []),
+        ...(!props.presetOnly ? agentSignInTargets : []),
+        ...(!props.presetOnly && receiptFacts ? managedCredentialReceiptTargets(receiptFacts.launch) : []),
     ], [props.presetOnly, credentialPurposes, connectedServices, localizeServiceText, receiptFacts?.launch, agentSignInTargets]);
     const credentialAccounts = useQualifiedConnectedAccountTargetPresentations({ binding: catalog.binding, targets: credentialTargets });
     const credentialPresentations = React.useMemo(() => managedCredentialPresentations({ credentialPurposes,

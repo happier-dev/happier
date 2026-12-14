@@ -4783,6 +4783,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 definition, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Submitted' } });
             // Opening the saved row separately after choosing to discard the later
             // edits is not the clean first-Save continuation.
+            await act(async () => getActiveUnsavedChangesGuard()?.onDiscard?.());
             await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: savedDefinitionId }} />);
             expect(readBodyProps()?.draftStore.get().name).toBe('Submitted');
         }
@@ -6357,17 +6358,25 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(order).toEqual(['definition', 'trigger', 'trigger']);
             expect(definitionActions.create).toHaveBeenCalledTimes(1);
             expect(editorAutomations.creates.at(-1)).toMatchObject({ workflowDefinitionId: createdDefinitionId() });
-            // A partial write did not authorize Save's route continuation. Opening
-            // that saved definition separately must hydrate its persisted content.
-            definitionActions.get.mockResolvedValueOnce({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,
-                access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
-                definition: createWorkflowDefinitionFixture({ defaults: {
-                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                } }), metadata: { title: 'Reopened saved definition' } });
-            await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-            expect(readBodyProps()?.draftStore.get().name).toBe('Reopened saved definition');
-            expect((readBodyProps()?.triggersSection as React.ReactElement<{ draft: { adds: unknown[] } }>).props.draft.adds).toHaveLength(0);
+            // The created definition owns the unsaved draft from here. A fresh New never shows it, so a
+            // reopened editor cannot create the Workflow a second time.
             await screen.unmount();
+            const fresh = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            await act(async () => {});
+            expect(readBodyProps()?.draftStore.get().name).not.toBe('Nightly release');
+            await fresh.unmount();
+            // Opening that saved definition continues it, with its trigger still waiting to be saved.
+            const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: createdDefinitionId() }} />);
+            await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Nightly release'));
+            expect((readBodyProps()?.triggersSection as React.ReactElement<{ draft: { adds: unknown[] } }>).props.draft.adds).toHaveLength(1);
+            expect(readBodyProps()?.saveConflict).toBeNull();
+            await reopened.unmount();
+            // A different saved definition never shows it.
+            const other = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: '00000000-0000-4000-8000-0000000000aa' }} />);
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+            expect(readBodyProps()?.draftStore.get().name).toBe('Saved workflow');
+            await other.unmount();
+            expect(definitionActions.create).toHaveBeenCalledTimes(1);
         });
 
         it('Save as workflow: source replacement retargets the new trigger and retains its partial-save retry', async () => {

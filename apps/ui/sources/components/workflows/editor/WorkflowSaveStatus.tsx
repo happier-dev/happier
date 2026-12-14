@@ -381,6 +381,8 @@ export function WorkflowSaveStatus(props: Readonly<{
     /** A fixed clock, for a deterministic render. */
     nowMs?: number;
     testIDPrefix: string;
+    /** A one-line band says a failure's reason below itself, so the line keeps its one row. */
+    hideReason?: boolean;
 }>): React.ReactElement {
     const { state, testIDPrefix } = props;
     const [comparing, setComparing] = React.useState(false);
@@ -495,7 +497,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                 ) : null}
                 {props.readout ?? null}
             </StatusLine>
-            {state.kind === 'failed' && state.reason !== null ? (
+            {state.kind === 'failed' && state.reason !== null && props.hideReason !== true ? (
                 <Text style={styles.detail}>{state.reason}</Text>
             ) : null}
         </View>
