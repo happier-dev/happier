@@ -5,9 +5,15 @@ const mmkvSetSpy = vi.fn();
 const mmkvDeleteSpy = vi.fn();
 const mmkvBacking = new Map<string, string | number | boolean>();
 
-vi.mock("react-native", async (importOriginal) => {
-    const actual = await importOriginal<Record<string, unknown>>();
-    return { ...actual, Platform: { ...(actual.Platform as object), OS: "web" } };
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            Platform: {
+                OS: "web",
+            },
+        }
+    );
 });
 
 vi.mock("react-native-mmkv", () => ({

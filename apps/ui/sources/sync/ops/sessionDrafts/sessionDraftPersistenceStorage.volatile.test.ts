@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Browser records are the web build's draft store, so the runtime under test is web.
-vi.mock('react-native', async importOriginal => {
-    const actual = await importOriginal<typeof import('react-native')>();
-    return { ...actual, Platform: { ...actual.Platform, OS: 'web' as const } };
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            Platform: {
+                OS: 'web' as const,
+            },
+        }
+    );
 });
 
 async function load() {

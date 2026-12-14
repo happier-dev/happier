@@ -64,20 +64,19 @@ vi.mock("@/components/sessions/companion/glances/BuiltinWidgetBody", () => ({
     BuiltinWidgetBody: (props: any) => React.createElement("mock-builtin-widget-body", { testID: `${props.testID}.body`, widgetId: props.id }),
 }));
 
-vi.mock("@/sync/domains/state/storage", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/sync/domains/state/storage")>();
-    return {
-        ...actual,
-        useActiveServerAccountScope: () => ({ serverId: "srv-w61", accountId: "acct-w61" }),
-        useSession: () => {
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {
+    useActiveServerAccountScope: () => ({ serverId: "srv-w61", accountId: "acct-w61" }),
+    useSession: () => {
             widgetHookSpies.useSession += 1;
             return null;
         },
-        useProfile: () => {
+    useProfile: () => {
             widgetHookSpies.useProfile += 1;
             return { id: "acct-w61", connectedAccountsV4: [], connectedAccountGroupsV4: [] } as any;
         },
-    };
+});
 });
 
 import { WidgetSurface } from "@/components/widgets/surface/WidgetSurface";

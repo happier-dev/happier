@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const windowDimsSpy = vi.hoisted(() => vi.fn(() => ({ width: 1024, height: 800, scale: 1, fontScale: 1 })));
 
-vi.mock("react-native", async () => {
-    const actual = await vi.importActual<Record<string, unknown>>("react-native-web");
-    return {
-        ...actual,
-        useWindowDimensions: windowDimsSpy,
-    };
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            useWindowDimensions: windowDimsSpy,
+        }
+    );
 });
 vi.mock("react-native-unistyles", async () => (await import("@/dev/testkit/mocks/unistyles")).createUnistylesMock());
 vi.mock("@/text", async () => (await import("@/dev/testkit/mocks/text")).createTextModuleMock({ translate: (k: string) => k }));

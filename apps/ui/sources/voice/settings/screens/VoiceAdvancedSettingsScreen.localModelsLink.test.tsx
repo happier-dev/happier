@@ -13,11 +13,10 @@ vi.mock('expo-router', async () => {
 });
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/domains/state/storage')>();
-    return {
-        ...actual,
-        useLocalSettingMutable: () => ['auto', vi.fn()],
-    };
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {
+    useLocalSettingMutable: () => ['auto', vi.fn()],
+});
 });
 
 vi.mock('@/voice/settings/useVoiceSettingsMutable', () => ({

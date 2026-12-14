@@ -61,9 +61,12 @@ vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => {
     };
 });
 
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useActiveServerAccountScopeLifetime: () => null,
-}));
+});
+});
 
 vi.mock('@/agents/registry/registryUi', () => ({
     getAgentUiConfig: () => ({}),

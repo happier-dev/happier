@@ -53,11 +53,14 @@ vi.mock("@/components/ui/lists/collection/useCollectionListExtensions", () => ({
     readCollectionPluginDetails: () => [],
 }));
 
-vi.mock("@/sync/domains/state/storage", () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useProjectAccountRows: () => null,
     useSessionDisplayNameProjections: () => [],
     useMachineDisplayNamesById: () => ({}),
-}));
+});
+});
 
 vi.mock("./presentation/workflowReferenceOptions", () => ({
     useWorkflowReferenceTitles: () => () => "Saved Workflow",

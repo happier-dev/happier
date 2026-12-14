@@ -17,8 +17,8 @@ const mocks = vi.hoisted(() => ({
     currentBinding: null as any,
 }));
 
-vi.mock("react-native", async () => {
-    const { createReactNativeWebMock } = await import("@/dev/testkit/mocks/reactNative");
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
 
@@ -74,9 +74,12 @@ vi.mock("@/components/sessions/new/components/resolveMachinePickerPresence", () 
     resolveMachinePickerPresence: (...args: unknown[]) => mocks.resolveMachinePickerPresence(...args),
 }));
 
-vi.mock("@/sync/domains/state/storage", () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useMachineListForServer: () => [],
-}));
+});
+});
 
 vi.mock("@/sync/domains/machines/reachability/machineReachability", () => ({
     subscribeMachineRequestReachability: (listener: unknown) => mocks.subscribeMachineRequestReachability(listener),

@@ -8,9 +8,12 @@ import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRo
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-vi.mock('react-native', async () =>
-    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => await vi.importActual('expo-router/build/index'));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('expo-router', async () =>
+    (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router/build/index'));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     await vi.importActual('expo-router/build/react-navigation/native/index'));
 // Native screens are the platform boundary; route registration, navigation and Redirect remain real.

@@ -9,8 +9,8 @@ const uiMocks = vi.hoisted(() => ({
     captureDelayMs: 0,
 }));
 
-vi.mock("react-native", async () => {
-    const { createReactNativeWebMock } = await import("@/dev/testkit/mocks/reactNative");
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
 
@@ -39,12 +39,11 @@ vi.mock("@/sync/domains/transfers/runtime/transferRuntime/families/composerMedia
     uploadComposerMediaStageFromReader: async () => ({ success: false }),
 }));
 
-vi.mock("@/sync/domains/state/storage", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/sync/domains/state/storage")>();
-    return {
-        ...actual,
-        useSetting: () => ({}),
-    };
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {
+    useSetting: () => ({}),
+});
 });
 
 import { useNewSessionPermissionModeState } from "./useNewSessionPermissionModeState";

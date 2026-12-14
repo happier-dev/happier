@@ -11,7 +11,9 @@ import { AttachedLanguages, hasResolvedThemes, isHighlighterLoaded, ResolvedLang
 import { HAPPIER_PIERRE_THEME_IDS } from "./pierreThemeRegistry.web";
 import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed } from "./pierreWorkerPool.web";
 
-vi.mock("react-native", async () => vi.importActual("react-native-web"));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock("react-native-unistyles", async () => (await import("@/dev/testkit/mocks/unistyles")).createUnistylesMock());
 vi.mock("@/text", async () => (await import("@/dev/testkit/mocks/text")).createTextModuleMock());
 

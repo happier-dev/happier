@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { Text } from 'react-native';
 
 // The real RNW host, so `display: none` reaches the DOM.
-vi.mock('react-native', async () => await import('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 
 describe('the composer fold under reduced motion', () => {
     it('folds and unfolds the composer at once', async () => {

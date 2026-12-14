@@ -36,17 +36,22 @@ const harness = vi.hoisted(() => {
     };
 });
 
-vi.mock('react-native', () => ({
-    Platform: {
-        get OS() {
-            return harness.platformState.OS;
-        },
-    },
-    AppState: {
-        currentState: 'active',
-        addEventListener: harness.addEventListenerMock,
-    },
-}));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            Platform: {
+                get OS() {
+                            return harness.platformState.OS;
+                        },
+            },
+            AppState: {
+                currentState: 'active',
+                addEventListener: harness.addEventListenerMock,
+            },
+        }
+    );
+});
 
 vi.mock('expo-image', () => ({
     Image: {

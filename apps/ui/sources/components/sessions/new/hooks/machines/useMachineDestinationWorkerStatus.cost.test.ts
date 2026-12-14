@@ -22,9 +22,12 @@ vi.mock('@/components/sessions/new/components/resolveMachinePickerPresence', () 
     resolveMachinePickerPresence: (machine: MachineDisplayRenderable) => ({ selectable: Boolean(machine.active) }),
 }));
 
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useMachineListForServer: () => controllerState.current,
-}));
+});
+});
 
 vi.mock('@/sync/domains/machines/reachability/machineReachability', () => ({
     subscribeMachineRequestReachability: () => () => {},

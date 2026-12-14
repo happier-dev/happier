@@ -11,12 +11,14 @@ const probe = vi.hoisted(() => ({
     seenBeforeListProps: [] as Array<Readonly<{ keyExtractor: unknown; renderItem: unknown; style: unknown }>>,
 }));
 
-vi.mock("react-native", async () => {
-    const { createReactNativeWebMock } = await import("@/dev/testkit/mocks/reactNative");
-    return createReactNativeWebMock({
-        Platform: { OS: "ios", select: (opts: Record<string, unknown>) => opts.ios ?? opts.default },
-        useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
-    });
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+                Platform: { OS: "ios", select: (opts: Record<string, unknown>) => opts.ios ?? opts.default },
+                useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+            }
+    );
 });
 vi.mock("react-native-unistyles", async () => {
     const { createUnistylesMock } = await import("@/dev/testkit/mocks/unistyles");
@@ -30,9 +32,16 @@ vi.mock("@/text", async () => {
     const { createTextModuleMock } = await import("@/dev/testkit/mocks/text");
     return createTextModuleMock({ translate: (key) => key });
 });
-vi.mock("@/modal", () => ({
-    Modal: { alert: vi.fn(), confirm: vi.fn(async () => true), show: vi.fn() },
-}));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            alert: vi.fn(),
+            confirm: vi.fn(async () => true),
+            show: vi.fn(),
+        },
+    }).module;
+});
 vi.mock("@/components/ui/text/Text", () => ({
     Text: (props: Readonly<{ children?: React.ReactNode }>) => React.createElement("Text", null, props.children),
 }));
@@ -99,7 +108,12 @@ vi.mock("@/components/ui/surfaces/SurfaceStateCard", () => ({ SurfaceStateCard: 
 vi.mock("@/components/ui/surfaces/SurfaceFreshnessLine", () => ({ SurfaceFreshnessLine: () => null }));
 vi.mock("@/components/workspaces/scm/history/ScmTimelineGutter", () => ({ ScmTimelineGutter: () => null }));
 vi.mock("@/hooks/server/useFeatureEnabled", () => ({ useFeatureEnabled: () => true }));
-vi.mock("@/sync/domains/state/storage", () => ({ useSetting: () => true }));
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+    useSetting: () => true,
+});
+});
 vi.mock("@/sync/store/hooks", () => ({ useArtifact: () => null }));
 vi.mock("@/sync/ops/actions/resolveActionExecutionFailureMessage", () => ({
     resolveActionExecutionErrorMessage: () => "err",

@@ -39,9 +39,12 @@ vi.mock('@/sync/sync', () => ({
         }),
     },
 }));
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     getStorage: () => ({ getState: () => ({}) }),
-}));
+});
+});
 
 type EntryHostDeps = Parameters<typeof useTranscriptEntryHost>[0];
 

@@ -14,7 +14,9 @@ import { useDiffHunkNavigation } from '../hunks/useDiffHunkNavigation';
 import { renderDiffHunkRow } from '../hunks/DiffHunkRow';
 import { DiffReviewCommentsViewer } from '../reviewComments/DiffReviewCommentsViewer';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
     const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');

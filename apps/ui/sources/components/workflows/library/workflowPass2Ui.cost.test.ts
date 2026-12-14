@@ -14,9 +14,12 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@/sync/domains/state/storage', () => ({
-  getStorage: () => ({ getState: () => mocks.state }),
-}));
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+    getStorage: () => ({ getState: () => mocks.state }),
+});
+});
 
 vi.mock('@/sync/domains/workflows/workflowRunListActions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/sync/domains/workflows/workflowRunListActions')>();

@@ -53,7 +53,16 @@ vi.mock('@/components/ui/lists/ItemList', () => ({
 vi.mock('@/components/ui/panels/PaneLoadingFallback', () => ({
     PaneLoadingFallback: 'PaneLoadingFallback',
 }));
-vi.mock('@/modal', () => ({ Modal: { prompt: vi.fn(), confirm: vi.fn(), alert: vi.fn() } }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            prompt: vi.fn(),
+            confirm: vi.fn(),
+            alert: vi.fn(),
+        },
+    }).module;
+});
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key) => key });

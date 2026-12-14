@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
 vi.unmock('expo-router/build/react-navigation/native/index');
-vi.mock('expo-router', async () => await vi.importActual('expo-router'));
+vi.mock('expo-router', async () =>
+    (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router'));
 const { ExpoRoot } = await import('expo-router');
 const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
 

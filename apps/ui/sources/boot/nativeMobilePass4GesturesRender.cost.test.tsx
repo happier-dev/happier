@@ -87,9 +87,12 @@ vi.mock('@shopify/react-native-skia', async () => {
     };
 });
 
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useSetting: (key: string) => bridge.settings[key],
-}));
+});
+});
 
 vi.mock('@/components/navigation/mobile/chrome/lateralSwipe/useSessionSwitcher', () => {
     const row = {

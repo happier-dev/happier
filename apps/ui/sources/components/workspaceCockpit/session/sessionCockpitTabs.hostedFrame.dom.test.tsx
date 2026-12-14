@@ -10,7 +10,9 @@ import {
 
 // React Native is the platform boundary; ReactDOM must receive the real web
 // adapter so the retained scene's styles and Suspense layout cleanup are real.
-vi.mock('react-native', async () => await vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
 
 // The SDK's native-screens view is the boundary. Keep the actual tab router,

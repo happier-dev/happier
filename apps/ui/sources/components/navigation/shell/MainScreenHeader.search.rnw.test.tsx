@@ -5,7 +5,9 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
 // The field is a real RNW text input, so web key delivery to the disclosure is exercised.
-vi.mock('react-native', () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const { useMainScreenSearch } = await import('./MainScreenHeader');

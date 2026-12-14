@@ -4,24 +4,27 @@ import * as buildActionDraftInputModule from '@/sync/domains/actions/buildAction
 import { buildCommandPaletteCommands } from './buildCommandPaletteCommands';
 import { executeCommandPaletteAction, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 
-vi.mock('@/modal', () => ({
-    Modal: {
-        alert: vi.fn(),
-        alertAsync: vi.fn(),
-    },
-}));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            alert: vi.fn(),
+            alertAsync: vi.fn(),
+        },
+    }).module;
+});
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({
-        storage: {
+    storage: {
             getState: () => ({
                 profileScope: { serverId: 'server-a', accountId: 'account-a' },
                 settings: {},
                 sessions: {},
             }),
         },
-    });
+});
 });
 
 function createBaseParams() {

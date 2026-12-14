@@ -10,36 +10,36 @@ const dimProbes = vi.hoisted(() => ({
   useWindowDimensionsCalls: 0,
 }));
 
-vi.mock("react-native", async () => {
-  const actual = await vi.importActual<typeof import("react-native")>("react-native");
-  return {
-    ...actual,
-    Dimensions: {
-      ...actual.Dimensions,
-      get: (dim: "window" | "screen") => (dim === "window" ? { ...currentWindow } : { ...currentWindow }),
-      addEventListener: (_type: string, handler: (event: { window: typeof currentWindow }) => void) => {
-        dimProbes.addListenerCalls += 1;
-        dimListeners.add(handler);
-        return {
-          remove: () => {
-            dimListeners.delete(handler);
-          },
-        };
-      },
-    },
-    useWindowDimensions: () => {
-      dimProbes.useWindowDimensionsCalls += 1;
-      const [win, setWin] = React.useState(() => ({ ...currentWindow }));
-      React.useEffect(() => {
-        const listener = (event: { window: typeof currentWindow }) => setWin({ ...event.window });
-        dimListeners.add(listener);
-        return () => {
-          dimListeners.delete(listener);
-        };
-      }, []);
-      return win;
-    },
-  };
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            Dimensions: {
+                get: (dim: "window" | "screen") => (dim === "window" ? { ...currentWindow } : { ...currentWindow }),
+                addEventListener: (_type: string, handler: (event: { window: typeof currentWindow }) => void) => {
+                dimProbes.addListenerCalls += 1;
+                dimListeners.add(handler);
+                return {
+                  remove: () => {
+                    dimListeners.delete(handler);
+                  },
+                };
+              },
+            },
+            useWindowDimensions: () => {
+              dimProbes.useWindowDimensionsCalls += 1;
+              const [win, setWin] = React.useState(() => ({ ...currentWindow }));
+              React.useEffect(() => {
+                const listener = (event: { window: typeof currentWindow }) => setWin({ ...event.window });
+                dimListeners.add(listener);
+                return () => {
+                  dimListeners.delete(listener);
+                };
+              }, []);
+              return win;
+            },
+        }
+    );
 });
 
 function emitWindowChange(next: Partial<typeof currentWindow>) {

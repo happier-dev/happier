@@ -17,7 +17,7 @@ import {
 } from './SideChatWindowChrome';
 
 vi.mock('react-native', async () =>
-  vi.importActual<typeof import('react-native-web')>('react-native-web'),
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),

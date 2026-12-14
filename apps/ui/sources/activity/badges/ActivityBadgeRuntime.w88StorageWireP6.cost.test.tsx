@@ -17,7 +17,16 @@ const activeServerSnapshot = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock(
+        {
+            Platform: {
+                OS: 'ios',
+            },
+        }
+    );
+});
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
   useActiveServerSnapshot: () => activeServerSnapshot.value,
 }));
@@ -31,11 +40,14 @@ vi.mock('@/hooks/inbox/useChangelog', () => ({
 vi.mock('@/hooks/inbox/useUpdates', () => ({
   useUpdates: () => ({ updateAvailable: false }),
 }));
-vi.mock('@/sync/domains/state/storage', () => ({
-  useStorage: (selector: (s: unknown) => unknown) => selector({}),
-  useFriendRequestCount: () => 0,
-  useLocalSetting: (key: string) => (key === 'attentionDeviceOverridesV1' ? undefined : true),
-}));
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+    useStorage: (selector: (s: unknown) => unknown) => selector({}),
+    useFriendRequestCount: () => 0,
+    useLocalSetting: (key: string) => (key === 'attentionDeviceOverridesV1' ? undefined : true),
+});
+});
 vi.mock('@/sync/http/client', () => ({
   serverFetch,
 }));

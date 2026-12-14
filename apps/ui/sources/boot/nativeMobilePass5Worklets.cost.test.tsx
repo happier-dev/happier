@@ -66,9 +66,12 @@ vi.mock('react-native-reanimated', async () => {
     };
 });
 
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useSetting: (key: string) => stats.settings[key],
-}));
+});
+});
 
 const { ShimmerView } = await import('@/components/ui/feedback/ShimmerView');
 const { usePressFeedback } = await import('@/components/ui/interactions/usePressFeedback');

@@ -30,9 +30,7 @@ vi.hoisted(() => {
 });
 
 vi.mock('react-native', async () => ({
-  ...(await vi.importActual<typeof import('react-native-web')>(
-    'react-native-web',
-  )),
+  ...(await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock()),
   useWindowDimensions: () => ({
     width: 1440,
     height: WINDOW_HEIGHT,
@@ -51,9 +49,7 @@ vi.mock('react-native-reanimated', async () => {
   const { createReanimatedModuleMock } =
     await import('@/dev/testkit/mocks/reanimated');
   const { View, Text, ScrollView } =
-    await vi.importActual<typeof import('react-native-web')>(
-      'react-native-web',
-    );
+    await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
   const mock = createReanimatedModuleMock({ settleTimingCallbacks: true });
   const animated = { ...mock.default, View, Text, ScrollView };
   return { ...mock, ...animated, default: animated };

@@ -140,7 +140,9 @@ vi.mock('@/components/workflows/gating/workflowsDestinationAccess', () => ({
     useWorkflowsDestinationAccess: () => ({ discoverable: true }),
 }));
 
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
     useSetting: (key: string) => {
         if (key === 'tabBarSize') return 'default';
         if (key === 'tabBarShowLabels') return true;
@@ -150,7 +152,8 @@ vi.mock('@/sync/domains/state/storage', () => ({
     },
     useSessionUsage: () => null,
     useSessionProjectScmSummarySnapshot: () => null,
-}));
+});
+});
 
 vi.mock('@/components/voice/presence/VoiceMark', () => ({
     VoiceMark: () => React.createElement('VoiceMarkMock'),
