@@ -58,7 +58,6 @@ const profilePatchSchema = z.safeExtend(supporterProofSchema, {
 const publicEntrySchema = z.strictObject({
     number: z.int().check(z.positive()),
     name: z.string(),
-    link: z.optional(httpsLinkSchema),
     since: z.int(),
 });
 
@@ -106,7 +105,7 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
             db.supporterRecord.findMany({
                 where: { ...active, OR: [{ publicName: { not: null } }, { githubLogin: { not: null } }] },
                 orderBy: { number: "asc" },
-                select: { number: true, grantedAt: true, ...SUPPORTER_PROFILE_SELECT },
+                select: { number: true, grantedAt: true, publicName: true, githubLogin: true },
             }),
         ]);
         return reply.send({
@@ -114,7 +113,6 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
             entries: rows.flatMap((row) => row.number && row.publicName && row.grantedAt ? [{
                 number: row.number,
                 name: row.publicName,
-                ...(row.publicLink ? { link: row.publicLink } : {}),
                 since: row.grantedAt.getUTCFullYear(),
             }] : []),
             githubLabels: [...new Set(rows.flatMap(({ githubLogin }) => githubLogin ? [githubLogin] : []))].sort(),

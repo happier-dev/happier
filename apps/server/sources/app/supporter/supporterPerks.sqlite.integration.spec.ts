@@ -107,6 +107,9 @@ describe("Cloud supporter perks on SQLite", () => {
             const patch = await app.inject({ method: "PATCH", url: "/v1/supporter/profile", headers, payload: profile });
             expect(patch.statusCode).toBe(200);
             expect(patch.json()).toEqual({ ok: true });
+            const ownProfile = await app.inject({ url: "/v1/account/supporter", headers });
+            expect(ownProfile.statusCode).toBe(200);
+            expect(ownProfile.json().record).toMatchObject({ publicName: "Sponsor One", publicLink: profile.publicLink });
 
             const readWall = async () => {
                 const response = await app.inject({ url: "/v1/supporters/public" });
@@ -115,7 +118,7 @@ describe("Cloud supporter perks on SQLite", () => {
             };
             expect(await readWall()).toEqual({
                 total: 1,
-                entries: [{ number: record.number, name: "Sponsor One", link: "https://example.test", since: record.grantedAt?.getUTCFullYear() }],
+                entries: [{ number: record.number, name: "Sponsor One", since: record.grantedAt?.getUTCFullYear() }],
                 githubLabels: ["sponsorone"],
             });
             const withdraw = await app.inject({
