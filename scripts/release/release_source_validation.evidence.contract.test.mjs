@@ -147,7 +147,7 @@ test('one source validation and existing preparation calls consume the admitted 
   const needs = {
     release_preflight: { result: 'skipped', outputs: {} },
     prepare_release_candidate: { result: 'success', outputs: { source_sha: sha, ci_run_id: '123', release_needed: 'true' } },
-    plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '' }) } },
+    plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '', resume_cli_version: '', resume_stack_version: '', resume_server_version: '', resume_ui_web_version: '' }) } },
     plan_production: { result: 'skipped', outputs: {} },
   };
   const github = { event_name: 'schedule' };
