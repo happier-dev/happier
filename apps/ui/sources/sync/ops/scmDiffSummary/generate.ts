@@ -41,8 +41,8 @@ import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
 import { getPreferredLanguage } from '@/text';
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
+    readScmDiffSummaryRunnerChoice,
     resolveScmDiffSummarySettings,
-    SCM_DIFF_SUMMARY_SETTING_KEYS,
     type ScmDiffSummaryCatalogProfile,
 } from '@/settings/scmDiffSummary/settings';
 
@@ -206,9 +206,8 @@ function buildGenerateRequest(params: GenerateScmDiffSummaryParams): ScmDiffSumm
     const override = settings.modelOverride?.catalogId;
     const outputLanguage = params.input.outputLanguage ?? settings.outputLanguage;
     const { modelSelector: requestedSelector, ...input } = params.input;
-    const storedOverride = params.settings?.[SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride] ?? '';
-    const followsAccountDefault = !requestedSelector && !override
-        && typeof storedOverride === 'string' && storedOverride.trim() === '';
+    // Auto (no stored runner, no per-run choice) is decided on the executing machine by the task-runner owner.
+    const followsAccountDefault = !requestedSelector && !override && !readScmDiffSummaryRunnerChoice(params.settings ?? {});
     return {
         ...input,
         ...(outputLanguage ? { outputLanguage } : {}),

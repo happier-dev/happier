@@ -12,7 +12,8 @@ import { getScmDiffSummaryOperationState, type ScmDiffSummaryGenerateRpc } from 
 import { answerScmRunMachineCustodyForTests, createScmDiffSummaryOperationsWithTransport as createScmDiffSummaryOperations } from '@/dev/testkit/harness/scmActionTransport';
 import { getPreferredLanguage } from '@/text';
 import { createUiScmAction } from '@/sync/ops/actions/scmActionDeps';
-import { encodeScmDiffSummaryModelOverride } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { encodeScmDiffSummaryModelOverride, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -269,9 +270,12 @@ describe('SCM diff summary operations', () => {
     it('rejects an explicitly unsupported stored choice without silently admitting the caller default', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });
-        const result = await ops.generateFromUserAction({ ...params,
-            settings: { 'scm.diffSummary.modelProfileOverride': 'unsupported-profile' },
-            catalogProfiles: [{ catalogId: 'unsupported-profile', title: 'Unavailable model', structuredOutput: 'unsupported' }],
+        const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+            providerConnectionId: null, modelId: 'unsupported-model' };
+        const settings = settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, modelSelection } });
+        const catalogId = encodeScmDiffSummaryModelOverride({ modelSelection, modelId: modelSelection.modelId });
+        const result = await ops.generateFromUserAction({ ...params, settings,
+            catalogProfiles: [{ catalogId, title: 'Unavailable model', structuredOutput: 'unsupported' }],
         });
         expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });
         expect(generate).not.toHaveBeenCalled();
@@ -279,14 +283,20 @@ describe('SCM diff summary operations', () => {
     it('consumes the shared picker preference as a canonical model selector rather than a raw backend key', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });
-        await ops.generateFromUserAction({ ...params, settings: { 'scm.diffSummary.modelProfileOverride':
-            encodeScmDiffSummaryModelOverride({ backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'catalog-model' }) } });
-        expect(generate.mock.calls[0]?.[1]?.modelSelector).toMatchObject({ backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'catalog-model', connectedServices: null });
+        const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: null, modelId: 'catalog-model' };
+        const settings = settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: {
+            v: 1, modelSelection, connectedServices: null,
+        } });
+        await ops.generateFromUserAction({ ...params, settings });
+        expect(generate.mock.calls[0]?.[1]?.modelSelector).toMatchObject({ backendTargetKey: modelSelection.agentTargetKey,
+            modelId: 'catalog-model', modelSelection, connectedServices: null });
     });
     it('leaves an unset Account preference to executable host defaults without pinning the displayed catalog candidate', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });
-        await ops.generateFromUserAction({ ...params, settings: { 'scm.diffSummary.modelProfileOverride': '' } });
+        const settings = settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: { v: 1, mode: 'auto' } });
+        await ops.generateFromUserAction({ ...params, settings });
         expect(generate.mock.calls[0]?.[1]).not.toHaveProperty('modelSelector');
     });
     it.each([false, true])('deletes only the owning Account result, including a refused admission before saved hydration (%s)', async refusedAdmission => {
@@ -521,10 +531,12 @@ describe('SCM diff summary operations', () => {
     ])('preserves caller model selection and includes it in analysis identity (%j)', async secondSelector => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });
-        const settings = { 'scm.diffSummary.modelProfileOverride': encodeScmDiffSummaryModelOverride({
-                backendTargetKey: buildBackendTargetKeyV2(backendTarget), modelId: 'stored-model',
-                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'codex-pool' } } },
-            }) };
+        const settings = settingsParse({ [SCM_DIFF_SUMMARY_SETTING_KEYS.runner]: {
+            v: 1, modelSelection: { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: null, modelId: 'stored-model' },
+            connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                source: 'connected', selection: 'group', groupId: 'codex-pool',
+            } } },
+        } });
         const first = await ops.generateFromUserAction({ ...params, settings,
             input: { ...input, modelSelector: { profileId: 'chosen', modelId: 'model_a', connectedServices: null } } });
         const second = await ops.generateFromUserAction({ ...params, settings, input: { ...input, modelSelector: { profileId: 'chosen', ...secondSelector } } });
