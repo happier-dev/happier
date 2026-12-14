@@ -3283,6 +3283,9 @@ const actionConfirmationTranslations = { ru: {
         turnedOffUnnamedMessage: 'Это действие выключено. Включите его снова в Настройки → Действия, чтобы использовать здесь.',
         turnedOffReadMessage: 'Это действие выключено, поэтому ничего не загружено. Включить его снова можно в Настройки → Действия.',
         openActionSettings: 'Открыть настройку',
+        postAltMissing: 'Нет альтернативного текста',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${count} из ${max}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `С ${domain}`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "ru">;
 
 return { actionConfirmationTranslations };

@@ -3230,6 +3230,9 @@ const actionConfirmationTranslations = { ja: {
         turnedOffUnnamedMessage: 'このアクションはオフです。設定 → アクションでオンに戻すと、ここで使えます。',
         turnedOffReadMessage: 'このアクションはオフになっているため、何も読み込まれませんでした。設定 → アクションで再びオンにできます。',
         openActionSettings: '設定を開く',
+        postAltMissing: '代替テキストなし',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${max} 中 ${count}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `${domain} から`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "ja">;
 
 return { actionConfirmationTranslations };

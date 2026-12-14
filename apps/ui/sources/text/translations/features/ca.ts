@@ -3272,6 +3272,9 @@ const actionConfirmationTranslations = { ca: {
         turnedOffUnnamedMessage: 'Aquesta acció està desactivada. Torna-la a activar a Configuració → Accions per fer-la servir aquí.',
         turnedOffReadMessage: 'Aquesta acció està desactivada, així que no s’ha carregat res. Pots tornar-la a activar a Configuració → Accions.',
         openActionSettings: 'Obre la configuració',
+        postAltMissing: 'Sense text alternatiu',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${count} de ${max}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `De ${domain}`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "ca">;
 
 return { actionConfirmationTranslations };

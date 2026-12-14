@@ -3309,6 +3309,9 @@ const actionConfirmationTranslations = { fr: {
         turnedOffUnnamedMessage: 'Cette action est désactivée. Réactive-la dans Réglages → Actions pour l’utiliser ici.',
         turnedOffReadMessage: 'Cette action est désactivée, donc rien n’a été chargé. Tu peux la réactiver dans Réglages → Actions.',
         openActionSettings: 'Ouvrir le réglage',
+        postAltMissing: 'Pas de texte alternatif',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${count} sur ${max}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `Depuis ${domain}`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "fr">;
 
 return { actionConfirmationTranslations };

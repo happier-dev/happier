@@ -3196,6 +3196,9 @@ const actionConfirmationTranslations = { 'zh-Hant': {
         turnedOffUnnamedMessage: '此操作已關閉。在「設定 → 操作」中重新開啟，即可在這裡使用。',
         turnedOffReadMessage: '此操作已關閉，因此未載入任何內容。你可以在「設定 → 操作」中重新開啟。',
         openActionSettings: '開啟設定',
+        postAltMissing: '無替代文字',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${count}/${max}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `來自 ${domain}`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "zh-Hant">;
 
 return { actionConfirmationTranslations };
