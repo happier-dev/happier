@@ -5,6 +5,7 @@ import { createAccountEncryptionCurrentnessFixture, createMockSession, createSes
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { createSessionScopedSocket, createSessionScopedSocketConnection } from './sockets';
 import { ApiSessionClient } from './sessionClient';
@@ -110,6 +111,88 @@ describe('ApiSessionClient injected transport', () => {
             await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal }))
                 .resolves.toMatchObject({ message: 'retained pending input', mode: 'startup' });
         } finally { lifetime.abort(); }
+    });
+
+    it.each([
+        { providerAction: 'steer', canClaimNext: true },
+        { providerAction: 'send', canClaimNext: false },
+    ] as const)('carries real $providerAction claim custody to the next Pending gate', async ({ providerAction, canClaimNext }) => {
+        const sessionId = 'pending-custody-session';
+        const machineId = 'pending-custody-machine';
+        const localId = 'first-pending-input';
+        const metadata = createTestMetadata({ machineId });
+        const agentState = { capabilities: { inFlightSteerAvailable: true } };
+        const latestTurnStatus = providerAction === 'steer' ? 'in_progress' as const : null;
+        const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials: { token: 'custody-token', encryption: null },
+            accountEncryptionMode: 'plain', metadata, agentState, storedContentMode: 'plain',
+        });
+        const activity = createSessionRuntimeActivityHomeStub({ machineId });
+        const claimRequests: unknown[] = [];
+        const socket = createApiSessionSocketStub({
+            connected: true,
+            emitWithAck: (event, payload) => {
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+                    const admission = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+                    expect(admission).toMatchObject({ sessionId, localId, decision: { kind: 'admit' } });
+                    return { v: 1, result: { status: 'accepted', localId: admission.localId } };
+                }
+                if (event !== 'pending-materialize-next') return activity.answer(event, payload) ?? { ok: false };
+                claimRequests.push(payload);
+                if (claimRequests.length > 1) return {
+                    ok: true, didMaterialize: false, pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 2,
+                };
+                return { ok: true, didMaterialize: true, didWrite: false, localId,
+                    pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 2,
+                    message: { id: null, seq: null, localId, providerAction, messageRole: 'user',
+                        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'held input' } } },
+                        createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true },
+                    },
+                };
+            },
+        });
+        const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
+            capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 5 },
+                publisherAuthority: { protocolVersion: 1 } } } });
+        vi.stubGlobal('fetch', async () => Response.json(features));
+        vi.mocked(axios.get).mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 2,
+                pending: [{ localId, status: 'queued', deliveryStatus: { status: 'queued' } }] } };
+            if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+                id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null,
+                latestTurnStatus, pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 1,
+            }) } };
+            if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: [] } };
+            return { status: 404, data: {} };
+        });
+        client = new ApiSessionClient('custody-token', createMockSession({ id: sessionId, encryptionMode: 'plain',
+            metadata, agentState, latestTurnStatus, pendingCount: 2, pendingVersion: 1 }), {
+            metadataAuthority: { kind: 'shared_editor' }, localMachineId: machineId,
+            durableMutationDeliveryInitiallyActive: false,
+            initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId,
+                agentRuntimeApplicability: 'supported' })],
+            transport: { serverId: 'custody-home', serverUrl: 'https://custody.example.test',
+                createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+        await vi.waitFor(() => expect(socket.getHandler('session')).toBeTypeOf('function'));
+        await expect(client.claimCurrentSessionPublisherAuthorityForStartup()).resolves.toEqual({ status: 'claimed' });
+        await client.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        await client.activateDurableMutationDelivery();
+
+        await expect(client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+        expect(claimRequests[0]).toMatchObject({ foregroundState: providerAction === 'steer' ? 'active_steerable' : 'ready' });
+        expect(client.hasPendingProviderInput(localId)).toBe(true);
+        await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(canClaimNext);
+        if (canClaimNext) {
+            await client.materializeNextPendingMessageSafely();
+            expect(claimRequests[1]).toMatchObject({ custodyLocalIds: [localId] });
+        } else {
+            expect(claimRequests).toHaveLength(1);
+        }
     });
 
     it.each(['exact Session', 'another Session'] as const)('reads protected startup Pending only under exact Session custody (%s)', async scope => {

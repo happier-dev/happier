@@ -41,11 +41,13 @@ export type SessionClientMaterializationRuntime = Readonly<{
     hasMaterializedLocalId: (localId: string) => boolean;
     hasAgentQueueEchoSuppressedLocalId: (localId: string) => boolean;
     hasPendingQueueMaterializedLocalId: (localId: string) => boolean;
+    /** A claimed steer is queued natively by the provider; it does not hold back the next claim. */
+    isPendingQueueMaterializedSteer: (localId: string) => boolean;
     shouldKeepUserSocketConnected: (params: Readonly<{
         hasProviderInputConsumer: boolean;
         hasMetadataWaiters: boolean;
     }>) => boolean;
-    markPendingQueueMaterializedLocalId: (localId: string) => void;
+    markPendingQueueMaterializedLocalId: (localId: string, providerAction?: string | null) => void;
     markAgentQueueEchoSuppressedLocalId: (localId: string) => void;
     clearAgentQueueEchoSuppressedLocalId: (localId: string) => void;
     deleteMaterializedLocalId: (localId: string) => void;
@@ -63,6 +65,7 @@ export function createSessionClientMaterializationRuntime(
     }>,
 ): SessionClientMaterializationRuntime {
     const pendingQueueMaterializedLocalIds = new Set<string>();
+    const pendingQueueMaterializedSteerLocalIds = new Set<string>();
     const agentQueueEchoSuppressedLocalIds = new Set<string>();
     let pendingQueueState: PendingQueueState = deps.initialPendingQueueState ?? UNKNOWN_PENDING_QUEUE_STATE;
     let latestTurnStatus = deps.initialLatestTurnStatus;
@@ -221,9 +224,15 @@ export function createSessionClientMaterializationRuntime(
                 || pendingQueueMaterializedLocalIds.size > 0;
         },
 
-        markPendingQueueMaterializedLocalId(localId) {
+        isPendingQueueMaterializedSteer(localId) {
+            return pendingQueueMaterializedSteerLocalIds.has(localId);
+        },
+
+        markPendingQueueMaterializedLocalId(localId, providerAction) {
             if (!localId) return;
             pendingQueueMaterializedLocalIds.add(localId);
+            if (providerAction === 'steer') pendingQueueMaterializedSteerLocalIds.add(localId);
+            else pendingQueueMaterializedSteerLocalIds.delete(localId);
         },
 
         markAgentQueueEchoSuppressedLocalId(localId) {
@@ -238,11 +247,13 @@ export function createSessionClientMaterializationRuntime(
 
         deleteMaterializedLocalId(localId) {
             pendingQueueMaterializedLocalIds.delete(localId);
+            pendingQueueMaterializedSteerLocalIds.delete(localId);
             deps.onKeepAliveStateMayHaveChanged();
         },
 
         clearPendingMaterializedState() {
             pendingQueueMaterializedLocalIds.clear();
+            pendingQueueMaterializedSteerLocalIds.clear();
             agentQueueEchoSuppressedLocalIds.clear();
         },
 

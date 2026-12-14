@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { selectPendingProviderInvocation } from './selectPendingProviderInvocation';
+import { readPendingSteerCustody, selectPendingProviderInvocation } from './selectPendingProviderInvocation';
 
 const row = (localId: string, kind: 'enqueue' | 'steer_if_active' | 'steer_now' | 'send_now', position: number) => ({
     localId,
@@ -22,6 +22,32 @@ describe('selectPendingProviderInvocation', () => {
         }
         expect(selectPendingProviderInvocation({ rows: [{ ...blocked, deliveryState: 'delivering' }, recovery],
             foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity }))
+            .toEqual({ deferredReason: 'waiting_for_predecessor' });
+    });
+
+    it('pipelines a further steer behind unresolved steer claims only while the turn is steerable', () => {
+        const select = (rows: Parameters<typeof selectPendingProviderInvocation>[0]['rows'],
+            foregroundState: 'ready' | 'active_steerable' = 'active_steerable') => selectPendingProviderInvocation({
+            rows, foregroundState, deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
+            steerPipelineOpen: readPendingSteerCustody(rows, foregroundState, ['held-steer', 'held-send']).steerPipelineOpen,
+        });
+        const heldSteer = { ...row('held-steer', 'steer_if_active', 1), deliveryState: 'delivering', providerAction: 'steer' };
+        const heldSend = { ...row('held-send', 'enqueue', 1), deliveryState: 'delivering', providerAction: 'send' };
+
+        // The provider queues steers natively and injects them together at its next input boundary.
+        expect(select([heldSteer, row('next-steer', 'steer_if_active', 2)]))
+            .toEqual({ localId: 'next-steer', providerAction: 'steer' });
+        expect(select([heldSteer, row('steer-now', 'steer_now', 2)]))
+            .toEqual({ localId: 'steer-now', providerAction: 'steer' });
+        // Anything but a steer, an unresolved non-steer claim, or a ready turn keeps one invocation at a time.
+        for (const rows of [
+            [heldSteer, row('interrupt', 'send_now', 2)],
+            [heldSteer, row('queued', 'enqueue', 2)],
+            [heldSend, row('next-steer', 'steer_if_active', 2)],
+        ]) {
+            expect(select(rows)).toEqual({ deferredReason: 'waiting_for_predecessor' });
+        }
+        expect(select([heldSteer, row('next-steer', 'steer_if_active', 2)], 'ready'))
             .toEqual({ deferredReason: 'waiting_for_predecessor' });
     });
 

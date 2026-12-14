@@ -30,6 +30,7 @@ import { compareSessionMessageContentAndRole } from "@/app/session/sessionTransc
 import type { SessionReadyProjectionUpdate } from "@/app/session/sessionWriteService";
 import { logger } from "@/utils/logging/log";
 import {
+    readPendingSteerCustody,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
     type PendingClaimForegroundState,
@@ -405,6 +406,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
     retainedContext?: RetainedPendingContextV1;
+    custodyLocalIds?: readonly string[];
 }>;
 
 export async function materializeNextPendingMessage(
@@ -588,7 +590,18 @@ async function materializePendingTargetInTx(
         const result = await (async () => {
             const sessionBefore = sessionRow;
 
-            const rejoin = retainedFollowWakeSource === undefined ? await resolvePendingProviderRejoinInTx({
+            const pendingCandidates = await tx.sessionPendingMessage.findMany({
+                where: { sessionId, ...pendingMessageCandidateWhere },
+                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+                select: { localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true },
+            });
+
+            const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
+                pendingCandidates.filter(row => !retainedContextLocalIds.includes(row.localId)), foregroundState,
+                params.custodyLocalIds ?? []);
+            // Return a lost claim before offering more work. While steerable, the
+            // runner already owns any held steers and needs only the unheld claim.
+            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen ? await resolvePendingProviderRejoinInTx({
                 tx,
                 session: sessionRow,
                 authority: params.publisherAuthority,
@@ -598,15 +611,10 @@ async function materializePendingTargetInTx(
                 noopDeliveryState,
                 targetExecutionRunId: params.targetExecutionRunId,
                 expectedSidechainId: params.expectedSidechainId,
-                retainedContextLocalIds,
+                retainedContextLocalIds: [...retainedContextLocalIds, ...heldSteerLocalIds],
             }) : null;
             if (rejoin) return rejoin;
 
-            const pendingCandidates = await tx.sessionPendingMessage.findMany({
-                where: { sessionId, ...pendingMessageCandidateWhere },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                select: { localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true },
-            });
             if (retainedFollowWakeSource !== undefined && pendingCandidates.some(row =>
                 row.deliveryState === 'delivering' && !retainedContextLocalIds.includes(row.localId))) {
                 return { ok: true, didMaterialize: false, pendingCount: sessionBefore.pendingCount,
@@ -629,6 +637,7 @@ async function materializePendingTargetInTx(
                 }),
                 foregroundState,
                 deliveryTiming,
+                steerPipelineOpen,
                 readRuntimeActivity: () => {
                     if (params.targetExecutionRunId !== null) return foregroundState === "ready" ? "idle" : "active";
                     const projection = readSessionRuntimeActivityProjectionForPendingDrain(sessionBefore);

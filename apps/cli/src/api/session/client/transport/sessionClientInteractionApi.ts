@@ -602,7 +602,7 @@ export function createSessionClientInteractionApi(
         ) => boolean;
         clearPendingMaterializedState: () => void;
         getPendingQueueMaterializedLocalIdsSize: () => number;
-        markPendingQueueMaterializedLocalId: (localId: string) => void;
+        markPendingQueueMaterializedLocalId: (localId: string, providerAction?: PendingQueueMaterializedMessage['providerAction'] | null) => void;
         shouldAttemptPendingMaterialization: () => boolean;
         getPendingClaimForegroundState: () => PendingClaimForegroundState;
         resolvePendingClaimDeliveryTiming?: (
@@ -892,7 +892,7 @@ export function createSessionClientInteractionApi(
         if (materializedLocalId && target) {
             target.markCustody(materializedLocalId);
         } else if (materializedLocalId) {
-            deps.markPendingQueueMaterializedLocalId(materializedLocalId);
+            deps.markPendingQueueMaterializedLocalId(materializedLocalId, materializedMessage?.providerAction ?? null);
         }
         if (materializedUpdate && !target) {
             deps.handleSessionScopedUpdate(materializedUpdate);

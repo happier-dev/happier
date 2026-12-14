@@ -2169,8 +2169,8 @@ export class ApiSessionClient extends EventEmitter {
             },
             getPendingQueueMaterializedLocalIdsSize: () => [...this.materializationRuntime.pendingQueueMaterializedLocalIds]
                 .filter((localId) => !this.executionRunPendingCustody.has(localId)).length,
-            markPendingQueueMaterializedLocalId: (localId) =>
-                this.materializationRuntime.markPendingQueueMaterializedLocalId(localId),
+            markPendingQueueMaterializedLocalId: (localId, providerAction) =>
+                this.materializationRuntime.markPendingQueueMaterializedLocalId(localId, providerAction),
             shouldAttemptPendingMaterialization: () => this.materializationRuntime.shouldAttemptPendingMaterialization(),
             getPendingClaimForegroundState: () => this.materializationRuntime.getPendingClaimForegroundState(
                 this.agentState?.capabilities?.inFlightSteerAvailable === true,
@@ -5934,7 +5934,7 @@ export class ApiSessionClient extends EventEmitter {
             localIds = this.readPendingProviderInputCustodyLocalIds();
         }
         if (localIds.length === 0) return true;
-        if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds)) return true;
+        if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds, 'claim')) return true;
         // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
         let observedPendingVersion = opts?.pushedPendingVersion;
         if (opts?.beforeClaim && this.isSnapshotCurrentOnThisConnection()) {
@@ -5946,7 +5946,7 @@ export class ApiSessionClient extends EventEmitter {
         const currentAt = this.pendingCustodyStatusesCurrentAt;
         if (observedPendingVersion !== undefined && currentAt !== null && observedPendingVersion <= currentAt.pendingVersion
             && localIds.every(localId => currentAt.localIds.has(localId))) {
-            return !this.hasUnsettledPendingProviderInputCustody();
+            return !this.hasUnsettledPendingProviderInputCustody(undefined, 'claim');
         }
 
         try {
@@ -5967,7 +5967,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
 
-        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds);
+        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, 'claim');
     }
 
     /**
@@ -6038,7 +6038,14 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Session-owned provider input still awaiting acceptance or settlement (local facts only). */
-    private hasUnsettledPendingProviderInputCustody(retainedFollowWakeLocalIds?: readonly string[]): boolean {
+    /**
+     * Held provider input that is not yet settled. For a claim decision, a held steer does not count:
+     * the provider queues steers natively and the server claim rule decides whether another may follow.
+     */
+    private hasUnsettledPendingProviderInputCustody(
+        retainedFollowWakeLocalIds?: readonly string[],
+        purpose: 'claim' | 'live_work' = 'live_work',
+    ): boolean {
         const retainedContextLocalIds = new Set([
             ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedFollowWakeLocalIds ?? [],
         ]);
@@ -6047,6 +6054,7 @@ export class ApiSessionClient extends EventEmitter {
                 !this.executionRunPendingCustody.has(localId)
                 && !this.nonBlockingArchivedPendingDeliveryLocalIds.has(localId)
                 && !retainedContextLocalIds.has(localId)
+                && !(purpose === 'claim' && this.materializationRuntime.isPendingQueueMaterializedSteer(localId))
             ));
     }
 

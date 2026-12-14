@@ -766,6 +766,12 @@ the canonical Pending owner returns it to ordinary delivery admission, including
 `after_runtime_idle`. Explicit steering does not require the foreground or
 background activity summary to become idle first.
 
+A delivering Pending row is rejoined before another input is claimed. While the
+native turn remains steerable, a further steer can follow delivering steers
+whose claims the same runner already holds. If a claim reply is lost, the
+runner's next claim returns that unheld row before any younger steer. Ordinary
+inputs remain serialized, and unaccepted steers still count as live work.
+
 The reviewed Session input handoff used by the Database Workbench brief and
 deployment telemetry submits its Send with the existing `enqueue` intent.
 Pending holds that input until the Session is idle.

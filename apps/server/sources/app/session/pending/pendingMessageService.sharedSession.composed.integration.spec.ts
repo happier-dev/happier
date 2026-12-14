@@ -1,3 +1,9 @@
+import { materializeNextPendingQueueV2Message } from '../../../../../cli/src/api/session/pendingQueueV2Transport';
+import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
+import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
+import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { registerMachineOperationCapabilitiesHandler } from '@/app/api/socket/machineOperationCapabilities';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -9,6 +15,7 @@ import axios from "axios";
 import tweetnacl from 'tweetnacl';
 import type { Prisma } from "@prisma/client";
 import {
+    createActionExecutor,
     deriveWorkflowSessionInputLocalIdV2,
     buildTrustedHostSessionInputAdmissionV1,
     SESSION_MESSAGE_PROVENANCE_META_KEY,
@@ -4734,6 +4741,162 @@ describe("pendingMessageService (shared sessions)", () => {
             requestedAction: { v: 1, kind: "send_now" },
             deliveryState: null,
             deliveryBlockedReason: null,
+        });
+    });
+
+    it.each([
+        { lost: 'A', secondSteer: false },
+        { lost: 'A', secondSteer: true },
+        { lost: 'B', secondSteer: true },
+    ] as const)('rejoins a lost claim for steer $lost (second steer: $secondSteer)', async ({ lost, secondSteer }) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const socket = createAuthenticatedFakeSocket({ id: randomUUID(), data: { userId: owner.id, authTokenKind: 'account' } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+        const machineSocket = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+            userId: owner.id, clientType: 'machine-scoped', machineId, verifiedMachineInstallationId: installationId,
+            accountStoredContentCompatibility: { supportsCurrentProtocol: true },
+        } });
+        registerMachineOperationCapabilitiesHandler(owner.id,
+            machineSocket as unknown as Parameters<typeof registerMachineOperationCapabilitiesHandler>[1], {});
+        const publishCapabilities = getSocketHandler(machineSocket, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1);
+        const revision = await new Promise<unknown>(resolve => {
+            void publishCapabilities({ machineId, capabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 }, resolve);
+        });
+        expect(revision).toMatchObject({ v: 1, result: 'success', revision: 1 });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId, sessionId: session.id, data: 'fixture-access' } });
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: 'plain',
+            metadata: JSON.stringify(createTestMetadata({ machineId, permissionMode: 'default' })) } });
+        const binding = { accountId: owner.id, sessionId: session.id, machineId };
+        const presence = createSessionPublisherPresence();
+        const publisher = await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } });
+        if (publisher.status !== 'registered') throw new Error(JSON.stringify(publisher));
+        const connection = { connectionType: 'session-scoped' as const, socket, userId: owner.id,
+            sessionId: session.id, machineId } as unknown as Parameters<typeof sessionUpdateHandler>[2];
+        sessionUpdateHandler(owner.id, socket as unknown as Parameters<typeof sessionUpdateHandler>[1], connection,
+            { presence, binding });
+        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+            encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+            session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
+        } });
+        const httpRequests: string[] = [];
+        await withAuthenticatedTestApp(app => {
+            app.addHook('onSend', async (request, reply, payload) => {
+                const route = request.routeOptions.url ?? request.url;
+                const body = request.method === 'POST' && route.endsWith('/pending') && reply.statusCode === 400
+                    && typeof payload === 'string' ? JSON.parse(payload) : null;
+                httpRequests.push(`${request.method} ${route} ${reply.statusCode}${body ? ` ${JSON.stringify({
+                    code: body.code, error: body.error, message: body.message,
+                })}` : ''}`);
+            });
+            machinesRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const origin = 'https://steer-claim-reply.test';
+            const restore = installAxiosFastifyAdapter({ app, origin });
+            vi.stubGlobal('fetch', async () => Response.json(features));
+            try {
+                await runWithServerHttpBaseUrl(origin, async () => {
+                    const credentials = { token, encryption: null };
+                    const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+                        sessionId: session.id, serverId: homeId, serverHttpBaseUrl: origin }));
+                    const send = async (label: string) => {
+                        const localId = `lost-steer-${label}-${randomUUID()}`;
+                        const result = await executor.execute('session.message.send', { sessionId: session.id,
+                            localId, message: `Steer ${label}`, reply: 'none', requestedAction: { v: 1, kind: 'steer_if_active' } },
+                        { surface: 'cli', authority: 'present_user', defaultSessionId: session.id, actionCaller: { kind: 'host' } });
+                        if (!result.ok || !result.result || typeof result.result !== 'object' || !('status' in result.result) || result.result.status !== 'accepted') {
+                            throw new Error(JSON.stringify({ result, httpRequests }));
+                        }
+                        expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+                        return localId;
+                    };
+                    const a = await send('A');
+                    const b = secondSteer ? await send('B') : undefined;
+                    const lostLocalId = lost === 'A' ? a : b;
+                    if (!lostLocalId) throw new Error('Expected the lost steer to be queued');
+                    let repliesUntilLoss = lost === 'A' ? 1 : 2;
+                    const runner = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, input) => {
+                        let response: unknown;
+                        await getSocketHandler(socket, event)(input, (value: unknown) => { response = value; });
+                        if (--repliesUntilLoss === 0) {
+                            expect(response).toMatchObject({ ok: true, didMaterialize: true, message: { localId: lostLocalId } });
+                            throw Object.assign(new Error('Claim committed but the reply was lost'), { code: 'socket_ack_timeout' });
+                        }
+                        return response;
+                    } });
+                    const claim = (custodyLocalIds: readonly string[] = []) => materializeNextPendingQueueV2Message({
+                        token: credentials.token, sessionId: session.id, socket: runner, deliveryStateOptIn: true,
+                        deliveryTiming: 'after_foreground_ready', foregroundState: 'active_steerable',
+                        expectedRuntimeActivityRevision: publisher.activity.projection.runtimeActivityRevision, custodyLocalIds,
+                    });
+                    if (lost === 'A') await expect(claim()).rejects.toThrow('Claim committed but the reply was lost');
+                    const first = await claim();
+                    expect(first).toMatchObject({ didMaterialize: true, message: { localId: a, providerAction: 'steer' } });
+                    if (!first.message) throw new Error('Missing returned steer custody');
+                    // The successful claim is the runner's only source of held custody.
+                    const held = [first.message.localId];
+                    if (lost === 'B') await expect(claim(held)).rejects.toThrow('Claim committed but the reply was lost');
+                    await expect(db.sessionPendingMessage.findUniqueOrThrow({
+                        where: { sessionId_localId: { sessionId: session.id, localId: lostLocalId } },
+                    })).resolves.toMatchObject({ deliveryState: 'delivering', providerAction: 'steer' });
+                    const next = await claim(held);
+                    if (b) expect(next).toMatchObject({ didMaterialize: true, message: { localId: b, providerAction: 'steer' } });
+                    else expect(next).toMatchObject({ didMaterialize: false });
+                });
+            } finally {
+                vi.unstubAllGlobals();
+                restore();
+            }
+        }, { authentication: 'real' });
+    });
+
+    it("pipelines steer claims behind unresolved steer claims while the foreground turn is steerable", async () => {
+        const owner = await createAccount("steer-pipeline-owner");
+        const session = await createSession(owner.id);
+        const steerLocalIds = ["a", "b", "c"].map((suffix) => `steer-pipeline-${suffix}-${randomUUID()}`);
+        for (const localId of steerLocalIds) {
+            await enqueuePendingMessage({
+                actorUserId: owner.id,
+                sessionId: session.id,
+                localId,
+                ciphertext: `cipher-${localId}`,
+                requestedAction: { v: 1, kind: "steer_if_active" },
+            });
+        }
+        const held: string[] = [];
+        const claim = (foregroundState: "ready" | "active_steerable") => materializeNextPendingMessage({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            custodyLocalIds: held,
+            deliveryState: "provider",
+            foregroundState,
+        });
+
+        // Each steer reaches the provider's own steer queue without waiting for the previous one
+        // to be accepted at the provider's next input boundary.
+        for (const localId of steerLocalIds) {
+            const claimed = await claim("active_steerable");
+            expect(claimed).toMatchObject({ ok: true, didMaterialize: true, message: { localId, providerAction: "steer" } });
+            if (!claimed.ok || !claimed.didMaterialize) throw new Error('Pending claim did not return custody');
+            held.push(claimed.message.localId);
+        }
+        await expect(claim("active_steerable")).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        // Once steering is no longer possible, the unresolved claim is rejoined before any new work.
+        await expect(claim("ready")).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: true,
+            message: { localId: steerLocalIds[0], providerAction: "steer" },
         });
     });
 
