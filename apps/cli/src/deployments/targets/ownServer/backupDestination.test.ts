@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -91,9 +92,10 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         let materialReads = 0;
         // Home resource material is the external authorization boundary; binding
         // selection, mode parsing, seals and operation attachment stay real.
-        const settingsContent = credentials.encryption?.type === 'dataKey' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        const material = resolveCliAccountScopedCryptoMaterial(credentials);
+        const settingsContent = material?.type === 'dataKey' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-            kind: 'account_settings', material: credentials.encryption, payload: {}, randomBytes: getRandomBytes }) }
+            kind: 'account_settings', material, payload: {}, randomBytes: getRandomBytes }) }
             : { t: 'plain', v: {} };
         vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
             if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };

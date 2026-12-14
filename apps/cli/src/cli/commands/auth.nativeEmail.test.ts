@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import axios from 'axios';
@@ -266,8 +267,10 @@ describe('native email and recovery CLI commands', () => {
             pluginId: 'owner', collectionId: 'items', field: 'name', components: input.components }),
         ];
       };
-      expect(identifiers(stored!.encryption!)).toEqual(identifiers({ type: 'legacy', secret: predecessor }));
-      expect(identifiers(stored!.encryption!)).not.toEqual(identifiers({ type: 'legacy', secret }));
+      const material = stored && resolveCliAccountScopedPredecessorMaterial(stored);
+      if (!material) throw new Error('Expected retained Account content material from recovery login');
+      expect(identifiers(material)).toEqual(identifiers({ type: 'legacy', secret: predecessor }));
+      expect(identifiers(material)).not.toEqual(identifiers({ type: 'legacy', secret }));
     } finally {
       output.restore();
       restore();

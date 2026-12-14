@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   sealAccountScopedBlobCiphertext,
@@ -2103,7 +2104,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
             ciphertext: sealAccountScopedBlobCiphertext({
               writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
-              material: credentials.encryption,
+              material: resolveCliAccountScopedCryptoMaterial(credentials),
               payload: {
                 CODEX_HOME: '/tmp/codex-home',
                 OPENAI_API_KEY: 'sk-test',
@@ -2199,7 +2200,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
             sealAccountScopedBlobCiphertext({
               writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
-              material: credentials.encryption,
+              material: resolveCliAccountScopedCryptoMaterial(credentials),
               payload: {
                 HAPPIER_OPENCODE_BROKER_STATE_PATH:
                   predecessorStatePath,
@@ -2310,7 +2311,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
             sealAccountScopedBlobCiphertext({
               writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
               kind: 'session_respawn_environment',
-              material: credentials.encryption,
+              material: resolveCliAccountScopedCryptoMaterial(credentials),
               payload: {
                 OPENAI_API_KEY: 'must-remain-sealed',
               },
@@ -2380,7 +2381,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       sealAccountScopedBlobCiphertext({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'session_respawn_environment',
-        material: credentials.encryption,
+        material: resolveCliAccountScopedCryptoMaterial(credentials),
         payload: {
           OPENAI_API_KEY: 'must-remain-sealed',
         },
@@ -2503,7 +2504,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       sealAccountScopedBlobCiphertext({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'session_respawn_environment',
-        material: credentials.encryption,
+        material: resolveCliAccountScopedCryptoMaterial(credentials),
         payload: {
           OPENAI_API_KEY: 'must-remain-sealed',
         },

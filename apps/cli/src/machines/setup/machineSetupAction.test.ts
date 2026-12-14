@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -91,7 +92,8 @@ describe('admitted Machine setup snapshot lifetime', () => {
     // key after requester decryption fails would incorrectly accept it.
     const credentials = principal === 'owner' || principal === 'wrong-recipient' ? fixture.credentials : member;
     const accountId = principal === 'owner' || principal === 'wrong-recipient' ? 'alice' : 'bob';
-    const publicKey = credentials.encryption ? libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(credentials.encryption)) : undefined;
+    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+    const publicKey = material ? libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(material)) : undefined;
     const currentness = { mode, version: 1, settingsVersion: 1, signingKeyFingerprint: null,
       contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(memberSecret).publicKey), updatedAt: 1 };
     const boundaryGet = vi.mocked(axios.get).getMockImplementation()!;

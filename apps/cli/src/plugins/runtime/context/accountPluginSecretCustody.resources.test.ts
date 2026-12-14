@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from 'axios';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
         persistence.read.mockResolvedValue(credentials);
-        const material = credentials.encryption;
+        const material = resolveCliAccountScopedCryptoMaterial(credentials);
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;

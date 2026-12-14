@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
@@ -3735,6 +3736,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         secret: new Uint8Array(32).fill(9),
       },
     };
+    const material = resolveCliAccountScopedCryptoMaterial(credentials);
     const credentialInput = {
       kind: 'credential' as const,
       payload: { v: 1, values: { token: 'novel-token' } },
@@ -3744,10 +3746,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     if (accountMode === 'plain') {
       credentialContent = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...credentialInput, accountMode });
     } else {
-      if (!credentials.encryption) throw new Error('Expected E2EE quota fixture material');
+      if (!material) throw new Error('Expected E2EE quota fixture material');
       credentialContent = sealQualifiedConnectedAccountContentEnvelope({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-        ...credentialInput, accountMode, material: credentials.encryption,
+        ...credentialInput, accountMode, material,
       });
     }
     const readCredential = vi.fn(async () => ({
@@ -3845,8 +3847,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       previous.meters = [{ meterId: 'monthly', label: 'Monthly', used: 100, limit: 100, remaining: 0,
         utilizationPct: 100, unit: 'requests', resetsAt: now + 120_000, status: 'ok', details: {} }];
     }
-    const previousSealed = credentials.encryption ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
-      material: credentials.encryption,
+    const previousSealed = material ? sealProviderAccountUsageSnapshot({ writePolicy: predecessorUsageWritePolicy,
+      material,
       snapshot: previous,
       randomBytes: (length) => new Uint8Array(length).fill(3),
     }) : null;
@@ -3865,8 +3867,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         || recoveryMode.startsWith('quota_error_deferred_request') || coldNetwork ? committedSourceWrite : null;
       let snapshot = committed?.snapshot ?? previous;
       if (committed?.sealedPayload) {
-        if (!credentials.encryption) throw new Error('Expected fixture opening material');
-        const opened = openSealedProviderAccountUsageSnapshot({ material: credentials.encryption, sealed: committed.sealedPayload });
+        if (!material) throw new Error('Expected fixture opening material');
+        const opened = openSealedProviderAccountUsageSnapshot({ material, sealed: committed.sealedPayload });
         if (!opened) throw new Error('Expected readable fixture snapshot');
         snapshot = opened;
       }
@@ -4252,7 +4254,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             expectedCredentialRevision: profile.credentialRevision, expectedConfigurationRevision: profile.configurationRevision,
             status: 'ok', fetchedAt: now });
           const snapshot = write.snapshot ?? (write.sealedPayload
-            ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: write.sealedPayload }) : null);
+            ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload }) : null);
           expect(snapshot).toEqual(expectedCompletionSnapshot);
           expect(readQuota).not.toHaveBeenCalled();
           if (recoveryMode === 'completion_observation_publication_failed') {
@@ -4272,14 +4274,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           expect(writeProviderAccountUsage).not.toHaveBeenCalled();
         } else {
           expect(writeProviderAccountUsage).toHaveBeenCalledWith({ token: 'happy-token',
-            ...(accountMode === 'e2ee' ? { material: credentials.encryption } : {}), write: expect.objectContaining({
+            ...(accountMode === 'e2ee' ? { material } : {}), write: expect.objectContaining({
             source: { ref: profile.ref, bindingKind: 'account' },
             expectedCredentialRevision: profile.credentialRevision, expectedConfigurationRevision: profile.configurationRevision,
             status: 'unavailable', fetchedAt: 0,
           }) });
           const write = usageWrites()[0]!;
           const snapshot = write.snapshot ?? (write.sealedPayload
-            ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: write.sealedPayload }) : null);
+            ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload }) : null);
           expect(snapshot).toMatchObject({ state: 'not_loaded', fetchedAtMs: 0, meters: [], recordKey });
         }
         expect(listScheduledAccounts).not.toHaveBeenCalled();
@@ -4590,7 +4592,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           // so pool surfaces do not call it old while the next read is still on time.
           const write = usageWrites().at(-1);
           const written = write?.snapshot ?? (write?.sealedPayload
-            ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: write.sealedPayload }) : null);
+            ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload }) : null);
           expect(written).toBeTruthy();
           const nextProbeAt = now + schedule.nextAutomaticRunAfterMs!;
           expect(written!.fetchedAtMs + written!.staleAfterMs - nextProbeAt).toBeGreaterThanOrEqual(60_000);
@@ -4632,8 +4634,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       if (backgroundFreshnessCase) {
         const open = (write: QualifiedProviderAccountUsageWriteArgs['write']) => {
           if (write.snapshot) return write.snapshot;
-          if (!write.sealedPayload || !credentials.encryption) throw new Error('Missing Home quota payload');
-          return openSealedProviderAccountUsageSnapshot({ material: credentials.encryption, sealed: write.sealedPayload });
+          if (!write.sealedPayload || !material) throw new Error('Missing Home quota payload');
+          return openSealedProviderAccountUsageSnapshot({ material, sealed: write.sealedPayload });
         };
         const first = open(usageWrites()[0]!);
         if (!first) throw new Error('Expected an accepted initial quota observation');
@@ -4735,7 +4737,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         const write = usageWrites().at(-1);
         expect(write).toBeDefined();
         const snapshot = write?.snapshot ?? (write?.sealedPayload
-          ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: write.sealedPayload }) : null);
+          ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload }) : null);
         expect(snapshot).toMatchObject({ fetchedAtMs: now, providerId: serviceKey,
           accountLabel: 'Novel Work', meters: [{ meterId: 'monthly', used: 25, remaining: 75 }] });
         expect(write?.source).toEqual({ ref: profile.ref, bindingKind: 'account' });
@@ -4832,8 +4834,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(schedule).toEqual({ nextAutomaticRunAfterMs: 120_000 });
         const writes = usageWrites();
         const lastErrorWrite = writes.at(-1);
-        const errorSnapshot = lastErrorWrite?.snapshot ?? (lastErrorWrite?.sealedPayload && credentials.encryption
-          ? openSealedProviderAccountUsageSnapshot({ material: credentials.encryption, sealed: lastErrorWrite.sealedPayload }) : null);
+        const errorSnapshot = lastErrorWrite?.snapshot ?? (lastErrorWrite?.sealedPayload && material
+          ? openSealedProviderAccountUsageSnapshot({ material, sealed: lastErrorWrite.sealedPayload }) : null);
         expect(lastErrorWrite?.status).toBe('error');
         expect(errorSnapshot).toMatchObject({
           state: 'error_last_known_good',
@@ -4858,8 +4860,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           expect(await coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 119_000 });
           expect(writeProviderAccountUsage.mock.calls.length).toBeGreaterThan(writeCount);
           const deferred = usageWrites().at(-1);
-          const snapshot = deferred?.snapshot ?? (deferred?.sealedPayload && credentials.encryption
-            ? openSealedProviderAccountUsageSnapshot({ material: credentials.encryption, sealed: deferred.sealedPayload }) : null);
+          const snapshot = deferred?.snapshot ?? (deferred?.sealedPayload && material
+            ? openSealedProviderAccountUsageSnapshot({ material, sealed: deferred.sealedPayload }) : null);
           expect(snapshot).toMatchObject({ state: 'error_last_known_good',
             fetchedAtMs: previous.fetchedAtMs, observedAtMs: previous.observedAtMs,
             diagnostics: [{ code: 'provider_backoff', status: 429, observedAtMs: now, retryAtMs }] });
@@ -4896,7 +4898,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       ).toBe(true);
       expect(writeProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({
         token: 'happy-token',
-        ...(accountMode === 'e2ee' ? { material: credentials.encryption } : {}),
+        ...(accountMode === 'e2ee' ? { material } : {}),
         write: expect.objectContaining({
           source: {
             ref: profile.ref,
@@ -4911,7 +4913,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       const written = usageWrites()[0];
       if (accountMode === 'e2ee') expect(written?.sealedPayload?.subscription).toBeDefined();
       const writtenSnapshot = written?.snapshot ?? (written?.sealedPayload
-        ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: written.sealedPayload })
+        ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: written.sealedPayload })
         : null);
       expect(writtenSnapshot).toEqual(expect.objectContaining({
         providerId: serviceKey,
@@ -5390,7 +5392,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }
       for (const write of usageWrites()) {
         const snapshot = write.snapshot ?? (write.sealedPayload
-          ? openSealedProviderAccountUsageSnapshot({ material: requireAccountEncryptionCredentials(credentials).encryption, sealed: write.sealedPayload })
+          ? openSealedProviderAccountUsageSnapshot({ material: resolveCliAccountScopedCryptoMaterial(requireAccountEncryptionCredentials(credentials)), sealed: write.sealedPayload })
           : null);
         expect(snapshot?.subscription).toEqual(expectedSubscription);
         if (accountMode === 'e2ee') expect(write.sealedPayload?.subscription).toBeDefined();

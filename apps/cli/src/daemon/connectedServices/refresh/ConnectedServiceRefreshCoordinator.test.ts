@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -377,7 +378,7 @@ function createQualifiedServerBoundary(params: ConstructorParameters<typeof Conn
       const input = QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutation);
       const mode = await api.getAccountEncryptionMode();
       if (mode === 'unknown') throw new Error('Fixture account mode unavailable');
-      const material = params.credentials.encryption;
+      const material = resolveCliAccountScopedCryptoMaterial(params.credentials);
       const opened = mode === 'plain'
         ? openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: input.content })
         : openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material: material!, envelope: input.content });

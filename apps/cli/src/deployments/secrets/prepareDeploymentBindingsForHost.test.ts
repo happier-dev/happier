@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -259,13 +260,14 @@ it.each([
         ? sealSavedSecretResourceStoredContentV1({ resourceId: 'credential', mode: 'plain', content: secretContent })
         : sealSavedSecretResourceStoredContentV1({ resourceId: 'credential', mode: 'e2ee', content: secretContent,
             resourceDataKey: resource.dataKey, randomBytes: getRandomBytes });
+    const material = resolveCliAccountScopedCryptoMaterial(credentials);
     const writes: ReturnType<typeof DeploymentBindingsSetStorageInputV1Schema.parse>[] = [];
     const placementWrites: unknown[] = [];
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         if (url.endsWith('/v1/account/profile')) return { status: 200,
             data: { id: options?.headers?.Authorization === `Bearer ${requesterToken}` ? 'requester' : 'owner' } };
-        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: credentials.encryption?.type === 'dataKey'
-            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: credentials.encryption,
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: material?.type === 'dataKey'
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
                 payload: {}, randomBytes: getRandomBytes }) } : { t: 'plain', v: {} }, version: 1 } };
         if (url === 'https://vault.test/field') {
             nativeVaultReads++;

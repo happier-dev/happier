@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
@@ -385,7 +386,7 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
           ciphertext: sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'session_respawn_environment',
-            material: credentials.encryption,
+            material: resolveCliAccountScopedCryptoMaterial(credentials),
             payload: {
               CLAUDE_CONFIG_DIR: '/tmp/claude-config',
               CODEX_HOME: '/tmp/codex-home',

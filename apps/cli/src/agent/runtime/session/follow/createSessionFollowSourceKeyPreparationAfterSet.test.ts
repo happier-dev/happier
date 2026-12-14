@@ -1,3 +1,4 @@
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -98,7 +99,7 @@ function createPreparation(credentials: Parameters<typeof createSessionFollowSou
 
 let restoreRunnerHttp = () => {};
 async function useRealRunnerPreparation(credentials: Parameters<typeof createPreparation>[0]) {
-  const encryption = credentials.encryption;
+  const encryption = resolveCliAccountScopedPredecessorMaterial(credentials);
   if (!encryption) throw new Error('Encrypted Runner fixture needs Account material');
   const seed = encryption.type === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(encryption.secret) : encryption.machineKey;
   const runnerKey = new Uint8Array(32).fill(47);
