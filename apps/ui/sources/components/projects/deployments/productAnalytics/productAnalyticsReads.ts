@@ -507,11 +507,20 @@ export async function readProductImpact(
     { id: 'events', result: events },
     { id: 'conversionRate', result: funnel },
   ] as const;
+  const beforeConversion = funnel?.status === 'comparable' ? funnel.before?.measurements : undefined;
+  const afterConversion = funnel?.status === 'comparable' ? funnel.after?.measurements : undefined;
+  // The range reads measured one rate per window. The start of the first window only sets the chart's time axis.
+  const trend = beforeConversion?.value !== undefined && afterConversion?.value !== undefined ? [
+    { at: beforeConversion.window.since, value: null },
+    { at: beforeConversion.window.until, value: beforeConversion.value },
+    { at: afterConversion.window.until, value: afterConversion.value },
+  ] : [];
+  const repositoryComparison = productDetails?.repositoryComparison;
   const window = comparison.after?.measurements?.window;
   return {
     kind: 'compared',
-    before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: previous?.commit ?? null },
-    after: marker,
+    before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: repositoryComparison?.beforeSha ?? previous?.commit ?? null },
+    after: { ...marker, at: comparison.before?.measurements?.window.until ?? marker.at, commit: repositoryComparison?.afterSha ?? marker.commit },
     windowMs: window ? window.until - window.since : windowMs,
     metrics: metrics.flatMap<ProductImpactMetric>(({ id, result }) => {
       if (result?.status !== 'comparable') return [];
@@ -522,7 +531,8 @@ export async function readProductImpact(
     shifts: productDetails?.events?.flatMap(({ key, change }) =>
       change === null || change === 0 ? [] : [{ key, change }]) ?? [],
     commits: null,
-    trend: [],
+    ...(repositoryComparison ? { repositoryComparison } : {}),
+    trend,
     rows: productDetails ? {
       pages: productDetails.pages,
       sources: productDetails.sources,

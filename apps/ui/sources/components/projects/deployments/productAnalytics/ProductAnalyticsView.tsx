@@ -104,7 +104,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   readImpact:
     | ((marker: ProductDeployMarker) => Promise<ProductDeployImpact>)
     | null;
-  /** The commit diff for a compared pair (`DeploymentVersionComparison`), drawn in place under the chart. */
+  /** The checkout for an exact release pair, mounted under the chart on demand. */
   renderCommitDiff?: (
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>,
   ) => React.ReactNode;
@@ -455,6 +455,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     impactState.kind === 'open' && impactState.impact.kind === 'compared'
       ? impactState.impact
       : null;
+  const commitDiff = impact ? props.renderCommitDiff?.(impact) : null;
   const inconclusive =
     impactState.kind === 'open' && impactState.impact.kind === 'inconclusive'
       ? impactState.impact
@@ -638,9 +639,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             actorsAvailable={ready.actorsAvailable}
             impact={impact}
             diffOpen={diffOpen}
-            onToggleDiff={
-              props.renderCommitDiff ? () => setDiffOpen((open) => !open) : null
-            }
+            onToggleDiff={commitDiff ? () => setDiffOpen((open) => !open) : null}
             testID={`${testID}.kpi`}
           />
           {inconclusive ? (
@@ -721,9 +720,9 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               testID={`${testID}.trend`}
             />
           ) : null}
-          {impact && diffOpen && props.renderCommitDiff ? (
+          {commitDiff && diffOpen ? (
             <View testID={`${testID}.commit-diff`}>
-              {props.renderCommitDiff(impact)}
+              {commitDiff}
             </View>
           ) : null}
         </View>

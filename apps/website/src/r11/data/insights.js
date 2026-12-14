@@ -999,7 +999,7 @@ export default {
       id: 'deploy-impact',
       eyebrow: 'Deploy impact',
       title: 'Automatic before-and-after deploy comparison',
-      lede: 'You never have to enter manual chart annotations. Happier reads your real deployment receipts and draws release markers directly on your trend chart. Tap the latest release’s marker to compare equal windows before and after that deploy, leading with conversion rate shifts and linking straight to the commit diff.',
+      lede: 'Happier draws release markers from your deployment receipts. Tap the live release marker to compare equal windows and see the measured conversion rates. Open the commit diff when both releases came from the same repository and you have a checkout.',
       html: DEPLOY_HTML,
       mount: mountDeploy,
     },

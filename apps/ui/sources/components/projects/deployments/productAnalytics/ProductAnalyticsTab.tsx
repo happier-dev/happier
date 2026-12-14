@@ -20,9 +20,11 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import { ProductAnalyticsView } from './ProductAnalyticsView';
+import { ProductDeploymentDiff } from './ProductDeploymentDiff';
 import { readProductFilterRouteParam } from './productAnalyticsModel';
 import type {
   ProductAnalyticsData,
+  ProductDeployImpact,
   ProductDeployMarker,
   ProductFilter,
   ProductFunnelEdit,
@@ -293,6 +295,13 @@ export function ProductAnalyticsTab(
   const readImpact = React.useCallback((marker: ProductDeployMarker) =>
     readProductImpact(reads, marker, markers, windowMs, activeFunnelId),
   [reads, markers, windowMs, activeFunnelId]);
+  const renderCommitDiff = React.useCallback((impact: Extract<ProductDeployImpact, { kind: 'compared' }>) => {
+    const repository = impact.repositoryComparison;
+    if (!active || !lifetime || !repository) return null;
+    return <ProductDeploymentDiff key={`${repository.projectSourceId}:${repository.beforeSha}:${repository.afterSha}`}
+      projectSourceId={repository.projectSourceId} lifetime={lifetime}
+      range={{ kind: 'revisionRange', baseOid: repository.beforeSha, headOid: repository.afterSha }} />;
+  }, [active, lifetime]);
   const revision = funnel?.revision ?? 0;
   const funnels = funnel?.funnels;
   const onSaveFunnel = React.useCallback(
@@ -406,6 +415,7 @@ export function ProductAnalyticsTab(
       onFiltersChange={setFilters}
       onOpenRelease={onOpenRelease}
       readImpact={readImpact}
+      renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}

@@ -33,6 +33,7 @@ async function* successfulDeployments(readPage: ReadPage): AsyncGenerator<Settle
 type ResolvedDeploymentRegression = {
     basis: { liveDeploymentId: string; previousDeploymentId: string };
     projectSourceId?: string;
+    repositoryComparison?: { projectSourceId: string; beforeSha: string; afterSha: string };
     windows: readonly [Window, Window];
 };
 
@@ -55,6 +56,7 @@ export async function resolveDeploymentRegression(input: {
     let source: ReceiptSource | undefined;
     let boundary = live.settledAtMs;
     let previous: SettledReceipt | undefined;
+    let repositoryComparison: ResolvedDeploymentRegression['repositoryComparison'];
     // A repeat Receipt keeps the previous start of this release. Stop at the first different release.
     for await (const receipt of history) {
         if (receipt.settledAtMs >= live.settledAtMs) continue;
@@ -76,6 +78,10 @@ export async function resolveDeploymentRegression(input: {
         if (sameRelease === null) return inconclusiveRegression('deployment_source_unavailable');
         if (!sameRelease) {
             previous = receipt;
+            if (source.projectSourceId && older?.projectSourceId === source.projectSourceId
+                && source.label.kind === 'repository' && older.label.kind === 'repository') {
+                repositoryComparison = { projectSourceId: source.projectSourceId, beforeSha: older.label.sha, afterSha: source.label.sha };
+            }
             break;
         }
         boundary = receipt.settledAtMs;
@@ -89,7 +95,8 @@ export async function resolveDeploymentRegression(input: {
         { since: boundary - duration, until: boundary },
         { since: invokedAtMs - duration, until: invokedAtMs },
     ] as const;
-    return { basis, windows, ...(source?.projectSourceId === undefined ? {} : { projectSourceId: source.projectSourceId }) };
+    return { basis, windows, ...(source?.projectSourceId === undefined ? {} : { projectSourceId: source.projectSourceId }),
+        ...(repositoryComparison ? { repositoryComparison } : {}) };
 }
 
 export function compareWindows(
@@ -181,7 +188,7 @@ export async function compareProductRegression(input: {
     readProductWindow: (window: Window & { bucketMs: number }) => Promise<ProductWindow>;
     readFunnel?: (window: Window) => Promise<Funnel>;
 }) {
-    const { resolved: { basis, windows }, invokedAtMs, serviceName, readFunnel } = input;
+    const { resolved: { basis, windows, repositoryComparison }, invokedAtMs, serviceName, readFunnel } = input;
     const [before, after] = windows;
     const trendWindow = (window: Window) => ({ ...window, bucketMs: window.until - window.since });
     function readProduct(kind: Exclude<ProductMeasure, 'product'>, values: readonly (number | undefined)[]) {
@@ -223,5 +230,8 @@ export async function compareProductRegression(input: {
     ]);
     const events = readProduct('events', [total(beforeProduct.trend), total(afterProduct.trend)]);
     const funnelConversion = readProduct('funnelConversion', [conversion(beforeSteps), conversion(afterSteps)]);
-    return { ...events, funnelConversion, productDetails: projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]) };
+    return { ...events, funnelConversion, productDetails: {
+        ...projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]),
+        ...(repositoryComparison ? { repositoryComparison } : {}),
+    } };
 }

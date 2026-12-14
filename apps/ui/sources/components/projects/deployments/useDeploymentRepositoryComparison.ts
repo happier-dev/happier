@@ -5,13 +5,16 @@ import type { ScmLogListResponse, ScmRevisionRangeV1 } from '@happier-dev/protoc
 import { machineScmLogList } from '@/sync/ops/scm/machineScm';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
-export type DeploymentRepositoryComparisonInput = Readonly<{
-  source: Extract<DeploymentSourceIntentV1, { kind: 'repository' }>;
-  current: DeploymentEnvironmentDefinitionV1 | null;
+type DeploymentRepositoryComparisonScope = Readonly<{
   workspaceRef?: WorkspaceRefV1 | null;
   serverId: string;
   accountId: string;
   demand: DeploymentReadDemandV1;
+}>;
+
+export type DeploymentRepositoryComparisonInput = DeploymentRepositoryComparisonScope & Readonly<{
+  source: Extract<DeploymentSourceIntentV1, { kind: 'repository' }>;
+  current: DeploymentEnvironmentDefinitionV1 | null;
 }>;
 
 export type DeploymentRepositoryComparisonState = Readonly<{
@@ -27,8 +30,9 @@ export type DeploymentRepositoryComparisonState = Readonly<{
   refresh: () => void;
 }>;
 
-/** One demanded SCM read pins both endpoints for the Environment's count and Compare. */
-export function useDeploymentRepositoryComparison(props: DeploymentRepositoryComparisonInput): DeploymentRepositoryComparisonState {
+/** One demanded SCM read proves the revision range for the selected checkout. */
+export function useDeploymentRepositoryComparison(props: DeploymentRepositoryComparisonInput
+  | (DeploymentRepositoryComparisonScope & Readonly<{ range: ScmRevisionRangeV1 }>)): DeploymentRepositoryComparisonState {
   const [refresh, setRefresh] = React.useState(0);
   const [response, setResponse] = React.useState<Readonly<{ requestIdentity: string; value: NonNullable<DeploymentRepositoryComparisonState['comparison']> }> | null>(null);
   const [pending, setPending] = React.useState(false);
@@ -37,14 +41,19 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
   const workspace = props.workspaceRef;
   const machineId = workspace?.machineId;
   const rootPath = workspace?.rootPath;
-  const sourceRef = props.current?.kind === 'repository' ? props.current.ref : null;
-  const requestIdentity = machineId && rootPath && sourceRef
-    ? JSON.stringify([props.serverId, props.accountId, props.source.projectSourceId, props.source.sourceRevision,
-      workspace?.id, workspace?.source?.sourceId, workspace?.source?.revision, machineId, rootPath, props.source.sha, sourceRef]) : null;
+  const sourceRef = 'current' in props && props.current?.kind === 'repository' ? props.current.ref : null;
+  const baseOid = 'range' in props ? props.range.baseOid : props.source.sha;
+  const headOid = 'range' in props ? props.range.headOid : null;
+  const requestIdentity = machineId && rootPath && (sourceRef || headOid)
+    ? JSON.stringify([props.serverId, props.accountId, 'source' in props && props.source.projectSourceId,
+      'source' in props && props.source.sourceRevision, workspace?.id, workspace?.source?.sourceId,
+      workspace?.source?.revision, machineId, rootPath, baseOid, sourceRef, headOid]) : null;
   const settledRef = React.useRef<Readonly<{ requestIdentity: string; refresh: number }> | null>(null);
   const comparison = response?.requestIdentity === requestIdentity ? response.value : null;
   React.useEffect(() => {
-    if (!machineId || !rootPath || !sourceRef || requestIdentity === null) {
+    const selector = headOid ? { revisionRange: { kind: 'revisionRange' as const, baseOid, headOid } }
+      : sourceRef ? { revisionRangeFromRef: { baseOid, headRef: sourceRef } } : null;
+    if (!machineId || !rootPath || !selector || requestIdentity === null) {
       settledRef.current = null;
       setResponse(null);
       setPending(false);
@@ -61,13 +70,14 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
     setPending(true);
     void (async () => {
       try {
-        const history = await machineScmLogList(machineId, { cwd: rootPath,
-          revisionRangeFromRef: { baseOid: props.source.sha, headRef: sourceRef } }, options);
+        const history = await machineScmLogList(machineId, { cwd: rootPath, ...selector }, options);
         if (abort.signal.aborted) return;
         if (!history.success) { settledRef.current = null; setResponse(null); setUnavailable(true); setUnreadable(true); return; }
         setUnreadable(false);
         const echoed = history.revisionRange;
-        if (!echoed || echoed.baseOid !== props.source.sha || echoed.headRef !== sourceRef) { settledRef.current = null; setResponse(null); setUnavailable(true); return; }
+        if (!echoed || echoed.baseOid !== baseOid || (headOid ? echoed.headOid !== headOid : echoed.headRef !== sourceRef)) {
+          settledRef.current = null; setResponse(null); setUnavailable(true); return;
+        }
         const range: ScmRevisionRangeV1 = { kind: 'revisionRange', baseOid: echoed.baseOid, headOid: echoed.headOid };
         settledRef.current = { requestIdentity, refresh };
         setResponse({ requestIdentity, value: { range, history } });
@@ -79,7 +89,7 @@ export function useDeploymentRepositoryComparison(props: DeploymentRepositoryCom
       }
     })();
     return () => abort.abort();
-  }, [machineId, rootPath, sourceRef, props.source.sha, props.serverId, props.accountId, props.demand.mounted, props.demand.visible, requestIdentity, refresh]);
+  }, [machineId, rootPath, sourceRef, baseOid, headOid, props.serverId, props.accountId, props.demand.mounted, props.demand.visible, requestIdentity, refresh]);
   const history = comparison?.history.success ? comparison.history.revisionRange : null;
   const proven = history?.historyComplete === true;
   const newerCommitCount = proven && history.graphRelation === 'equal' ? 0

@@ -166,6 +166,7 @@ export type ProductDeployImpact =
       /** The compare result's biggest shifts (plan F5 "top event shifts"). */
       shifts: readonly Readonly<{ key: string; change: number }>[];
       commits: Readonly<{ count: number; files: number }> | null;
+      repositoryComparison?: Readonly<{ projectSourceId: string; beforeSha: string; afterSha: string }>;
       /** The conversion rate per bucket across both windows, from the compare result. */
       trend: readonly Readonly<{ at: number; value: number | null }>[];
       rows: Readonly<

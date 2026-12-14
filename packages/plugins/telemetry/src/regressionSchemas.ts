@@ -43,6 +43,7 @@ const productDetails = defineProtocolObject({
     }, { policy: 'closed' })),
     funnel: defineProtocolArray(beforeAfter).optional(),
     visitors: beforeAfter.optional(),
+    repositoryComparison: defineProtocolObject({ projectSourceId: text, beforeSha: text, afterSha: text }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' }).optional();
 export const regressionCompareResultSchema = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable, funnelConversion, productDetails,
