@@ -2,6 +2,7 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { readTestflightBuildRequest } from './testflight-build-request.mjs';
 import { resolveTestflightDistributionConfig } from './testflight-distribution-config.mjs';
@@ -32,11 +33,26 @@ const { values } = parseArgs({
     environment: { type: 'string' },
     profile: { type: 'string' },
     'build-json': { type: 'string' },
+    'out-request': { type: 'string' },
+    request: { type: 'string' },
     'release-id': { type: 'string', default: '' },
     'dry-run': { type: 'boolean', default: false },
   },
   allowPositionals: false,
 });
+
+const buildJsonPath = String(values['build-json'] ?? '').trim();
+const requestPath = String(values.request ?? '').trim();
+if (values['out-request']) {
+  if (!buildJsonPath || requestPath) fail('--out-request requires --build-json');
+  try {
+    const request = readTestflightBuildRequest({ buildJsonPath });
+    writeFileSync(values['out-request'], JSON.stringify(request));
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  process.exit(0);
+}
 
 const repository = String(values.repository ?? '').trim();
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) fail('--repository must be an owner/repository slug');
@@ -51,8 +67,7 @@ const requestedProfile = String(values.profile ?? '').trim();
 const normalizedProfile = normalizeMobileReleaseProfile(requestedProfile);
 if (!normalizedProfile) fail('--profile must be a supported mobile release profile');
 const profile = formatMobileReleaseProfile(normalizedProfile);
-const buildJsonPath = String(values['build-json'] ?? '').trim();
-if (!buildJsonPath) fail('--build-json is required');
+if (Boolean(buildJsonPath) === Boolean(requestPath)) fail('Supply exactly one of --build-json or --request');
 
 if (environment !== 'production' && !resolveTestflightDistributionConfig({ environment, env: process.env }).enabled) {
   process.stdout.write('[pipeline] TestFlight reconciliation not dispatched because no external groups are configured.\n');
@@ -61,7 +76,21 @@ if (environment !== 'production' && !resolveTestflightDistributionConfig({ envir
 
 let request;
 try {
-  request = readTestflightBuildRequest({ buildJsonPath });
+  if (requestPath) {
+    const data = JSON.parse(readFileSync(requestPath, 'utf8'));
+    if (data?.skipped === true) {
+      request = { skipped: true, easBuildId: '', buildNumber: '', appVersion: '' };
+    } else {
+      const { easBuildId, buildNumber, appVersion } = data ?? {};
+      if (typeof easBuildId !== 'string' || typeof buildNumber !== 'string' || typeof appVersion !== 'string'
+          || (!easBuildId && (!buildNumber || !appVersion))) {
+        fail('Invalid TestFlight reconciliation request identity.');
+      }
+      request = { easBuildId, buildNumber, appVersion };
+    }
+  } else {
+    request = readTestflightBuildRequest({ buildJsonPath });
+  }
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }

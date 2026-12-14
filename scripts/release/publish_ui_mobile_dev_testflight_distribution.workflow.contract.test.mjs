@@ -29,17 +29,19 @@ test('publish-ui-mobile-dev keeps TestFlight external distribution logic inside 
     assert.match(job, /dispatch-testflight-reconciliation\.mjs/);
   }
   const workflow = YAML.parse(src);
-  for (const job of [workflow.jobs.ios_cloud]) {
-    assert.equal(job.permissions.actions, 'write');
-    const dispatch = job.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
-    const submit = job.steps.find((step) => step.run?.includes('--testflight-distribution-mode deferred'));
-    assert.notEqual(submit['continue-on-error'], true);
-    assert.equal(dispatch.if, undefined, 'dispatch keeps the default success gate after submission');
-    assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
-    assert.equal(dispatch.env.GH_TOKEN, '${{ github.token }}');
-    assert.match(dispatch.run, /--source-sha "\$\(git rev-parse HEAD\)"/);
-    assert.match(dispatch.run, /--build-json "\/tmp\/eas_build\.ios\.json"/);
-  }
+  const build = workflow.jobs.ios_cloud;
+  assert.equal(build.permissions.actions, 'read');
+  const submit = build.steps.find((step) => step.run?.includes('--testflight-distribution-mode deferred'));
+  const prepare = build.steps.find((step) => step.run?.includes('--out-request'));
+  assert.notEqual(submit['continue-on-error'], true);
+  assert.ok(build.steps.indexOf(prepare) > build.steps.indexOf(submit));
+  assert.match(prepare.run, /--build-json "\/tmp\/eas_build\.ios\.json"/);
+  const reconciliation = workflow.jobs.dispatch_testflight_reconciliation;
+  assert.deepEqual(reconciliation.needs, ['ios_cloud']);
+  assert.match(reconciliation.if, /needs\.ios_cloud\.result == 'success'/);
+  const dispatch = reconciliation.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
+  assert.equal(dispatch.env.SOURCE_SHA, '${{ needs.ios_cloud.outputs.reconciliation_source_sha }}');
+  assert.match(dispatch.run, /--request "\$RUNNER_TEMP\/testflight-request\/testflight-request\.json"/);
 });
 
 test('dev local TestFlight consumes the canonical deferred recovery owner', () => {
@@ -48,11 +50,12 @@ test('dev local TestFlight consumes the canonical deferred recovery owner', () =
   const owner = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
   const job = owner.jobs.build_ios;
   const submit = job.steps.find(step => step.run?.includes('--testflight-distribution-mode deferred'));
-  const dispatch = job.steps.find(step => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
+  const prepare = job.steps.find(step => step.run?.includes('--out-request'));
   assert.ok(submit);
-  assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(submit));
-  assert.match(dispatch.if, /inputs.action == 'build_and_submit'/);
-  assert.equal(job.permissions.actions, 'write');
+  assert.ok(job.steps.indexOf(prepare) > job.steps.indexOf(submit));
+  assert.match(prepare.if, /inputs.action == 'build_and_submit'/);
+  assert.deepEqual(owner.jobs.dispatch_testflight_reconciliation.needs, ['build_ios']);
+  assert.equal(job.permissions.actions, 'read');
   assert.equal(job.permissions.contents, 'read', 'candidate code must never receive repository-write authority');
 });
 

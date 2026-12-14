@@ -543,7 +543,7 @@ jobs:
       - trusted_ref_guard
     runs-on: xcode-27
     permissions:
-      actions: write
+      actions: read
       contents: read
     timeout-minutes: 180
     environment: release-shared
@@ -565,6 +565,9 @@ jobs:
       APP_STORE_CONNECT_PRODUCTION_SUBMIT_BETA_REVIEW: ${{ vars.APP_STORE_CONNECT_PRODUCTION_SUBMIT_BETA_REVIEW }}
       APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING: ${{ vars.APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING }}
       APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
+    outputs:
+      reconciliation_artifact_id: ${{ steps.reconciliation_request.outputs.artifact-id }}
+      reconciliation_source_sha: ${{ steps.reconciliation_source.outputs.sha }}
     steps:
       - name: Validate APPLE_API_PRIVATE_KEY
         if: ${{ inputs.action == 'build_and_submit' && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production') }}
@@ -587,6 +590,10 @@ jobs:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Bind TestFlight reconciliation source
+        if: ${{ inputs.action == 'build_and_submit' }}
+        id: reconciliation_source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Checkout trusted deferred TestFlight control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -664,23 +671,20 @@ jobs:
         with:
           path: ~/Library/Caches/CocoaPods
           key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
-      - name: Dispatch exact TestFlight reconciliation
+      - name: Prepare TestFlight reconciliation request
         if: ${{ inputs.action == 'build_and_submit' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
         run: |
-          set -euo pipefail
           node .testflight-control/scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs \
-            --repository "$GITHUB_REPOSITORY" \
-            --workflow-ref "$GITHUB_REF_NAME" \
-            --source-sha "$(git rev-parse HEAD)" \
-            --environment "$RELEASE_ENVIRONMENT" \
-            --profile "$RELEASE_PROFILE" \
-            --release-id "$RELEASE_NOTES_ID" \
-            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json"
+            --build-json "dist/ui-mobile/native-build_ios.json" --out-request "$RUNNER_TEMP/testflight-request.json"
+      - name: Upload TestFlight reconciliation request
+        if: ${{ inputs.action == 'build_and_submit' }}
+        id: reconciliation_request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: testflight-reconciliation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/testflight-request.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload mobile build artifact
         if: ${{ always() && inputs.native_build_mode == 'local' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -688,6 +692,62 @@ jobs:
           name: ui-mobile-${{ inputs.environment }}-ios-${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
           path: dist/ui-mobile/**
           retention-days: 7
+
+  dispatch_testflight_reconciliation:
+    name: Dispatch exact TestFlight reconciliation
+    needs: [build_ios]
+    if: ${{ !cancelled() && needs.build_ios.result == 'success' && needs.build_ios.outputs.reconciliation_artifact_id != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-shared
+    continue-on-error: ${{ inputs.ios_best_effort }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Download TestFlight reconciliation request
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build_ios.outputs.reconciliation_artifact_id }}
+          path: ${{ runner.temp }}/testflight-request
+          merge-multiple: true
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+      - name: Dispatch exact TestFlight reconciliation
+        env:
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
+          SOURCE_SHA: ${{ needs.build_ios.outputs.reconciliation_source_sha }}
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
+          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
+          APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}
+          APP_STORE_CONNECT_PREVIEW_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PREVIEW_EXTERNAL_GROUPS }}
+          APP_STORE_CONNECT_PRODUCTION_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_EXTERNAL_GROUPS }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-ref "$GITHUB_REF_NAME" \
+            --source-sha "$SOURCE_SHA" \
+            --environment "$RELEASE_ENVIRONMENT" \
+            --profile "$RELEASE_PROFILE" \
+            --release-id "$RELEASE_NOTES_ID" \
+            --request "$RUNNER_TEMP/testflight-request/testflight-request.json"
 
   retry_android_store_submit:
     name: Resume Android store submission (preserved AAB)

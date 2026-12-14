@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import YAML from 'yaml';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,7 +15,7 @@ test('release-actor-guard action supports trusted actors and URL-encodes actor p
   const raw = fs.readFileSync(actionPath, 'utf8');
 
   assert.match(raw, /\n\s*trusted_actors:\n/, 'action.yml must define a trusted_actors input');
-  assert.match(raw, /INPUT_TRUSTED_ACTORS/, 'action should pass trusted_actors into the verify step env');
+  assert.match(raw, /INPUT_TRUSTED_ACTORS/, 'action should pass trusted_actors into the parameter step env');
   assert.match(raw, /\|@uri/, 'action should URL-encode actor when building GitHub API URLs');
 });
 
@@ -39,21 +42,72 @@ test('release-actor-guard fails over from exhausted collaborator REST failures t
   assert.match(raw, /"ADMIN"/);
 });
 
-test('deploy workflows trust the release bot actor for push-triggered deployments', async () => {
-  const deployOnPath = resolve(repoRoot, '.github', 'workflows', 'deploy-on-deploy-branch.yml');
-  const deployPath = resolve(repoRoot, '.github', 'workflows', 'deploy.yml');
 
-  const deployOnRaw = fs.readFileSync(deployOnPath, 'utf8');
-  const deployRaw = fs.readFileSync(deployPath, 'utf8');
+test('release actor admission restricts the Actions bot to schedule and admits the release App', (t) => {
+  const action = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/actions/release-actor-guard/action.yml'), 'utf8'));
+  const params = action.runs.steps.find(step => step.id === 'params');
+  const verify = action.runs.steps.find(step => step.name === 'Verify triggering actor is in release admin team');
+  const dir = fs.mkdtempSync(resolve(tmpdir(), 'release-actor-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = resolve(dir, 'output');
 
-  assert.match(
-    deployOnRaw,
-    /trusted_actors:\s*happier-release-bot\[bot\]/,
-    'deploy-on-deploy-branch should trust the release bot actor so deploy-branch pushes can deploy',
-  );
-  assert.match(
-    deployRaw,
-    /trusted_actors:\s*happier-release-bot\[bot\]/,
-    'deploy workflow should trust the release bot actor so workflow_call can deploy',
-  );
+  for (const [event, original, triggering, allowed] of [
+    ['schedule', 'github-actions[bot]', 'github-actions[bot]', true],
+    ['workflow_dispatch', 'github-actions[bot]', 'github-actions[bot]', false],
+    ['workflow_dispatch', 'github-actions', 'github-actions', false],
+    ['workflow_dispatch', 'happier-release-bot[bot]', 'happier-release-bot[bot]', true],
+    ['workflow_dispatch', 'happier-release-bot[bot]', 'untrusted-rerunner', false],
+    ['push', 'happier-release-bot[bot]', 'happier-release-bot[bot]', true],
+  ]) {
+    fs.writeFileSync(output, '');
+    const env = {
+      PATH: process.env.PATH,
+      GITHUB_OUTPUT: output,
+      GITHUB_EVENT_NAME: event,
+      GITHUB_ACTOR: original,
+      GITHUB_TRIGGERING_ACTOR: triggering,
+      GITHUB_REPOSITORY_OWNER: 'happier-dev',
+      INPUT_TRUSTED_ACTORS: action.inputs.trusted_actors.default,
+    };
+    const resolution = spawnSync('bash', ['-c', params.run], { env, encoding: 'utf8' });
+    assert.equal(resolution.status, 0, resolution.stderr);
+    const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+    const admission = spawnSync('bash', ['-c', verify.run], { encoding: 'utf8', env: {
+      ...env,
+      ACTOR: outputs.actor,
+      ORG: outputs.org,
+      TEAM_SLUG: outputs.team_slug,
+      TRUSTED_ACTOR: outputs.trusted_actor,
+      APP_TOKEN: '',
+      REPO_TOKEN: '',
+    } });
+    assert.equal(admission.status === 0, allowed, `${event}: ${triggering}: ${admission.stdout}${admission.stderr}`);
+  }
+});
+
+test('guarded release dispatches use an Actions-write release App installation token', async () => {
+  for (const [file, jobId, target] of [
+    ['release-channel.yml', 'ios_testflight', 'build-ui-mobile-local.yml'],
+    ['release-channel.yml', 'publish_ui_desktop', 'build-tauri.yml'],
+    ['build-ui-mobile-local.yml', 'dispatch_testflight_reconciliation', 'dispatch-testflight-reconciliation.mjs'],
+    ['publish-ui-mobile-dev.yml', 'dispatch_testflight_reconciliation', 'dispatch-testflight-reconciliation.mjs'],
+  ]) {
+    const workflow = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows', file), 'utf8'));
+    const job = workflow.jobs[jobId];
+    const dispatch = job?.steps.find(step => step.run?.includes(target));
+    assert.ok(dispatch, `${file}/${jobId} must dispatch ${target}`);
+    const match = /^\$\{\{ steps\.(\w+)\.outputs\.token \}\}$/.exec(dispatch.env.GH_TOKEN);
+    assert.ok(match, `${file}/${jobId} must pass an installation token`);
+    if (target === 'dispatch-testflight-reconciliation.mjs') {
+      assert.ok(job.steps.some(step => step.uses?.startsWith('actions/download-artifact@')));
+      assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@'))?.with.ref,
+        '${{ job.workflow_sha }}', 'dispatch must run control bytes on a clean runner');
+    }
+    const mint = job.steps.find(step => step.id === match[1]);
+    assert.ok(mint?.uses?.startsWith('actions/create-github-app-token@'));
+    assert.equal(mint.with['permission-actions'], 'write');
+    assert.equal(mint.with['app-id'], '${{ secrets.RELEASE_BOT_APP_ID }}');
+    assert.equal(job.environment, 'release-shared');
+    assert.ok(job.steps.indexOf(mint) < job.steps.indexOf(dispatch));
+  }
 });

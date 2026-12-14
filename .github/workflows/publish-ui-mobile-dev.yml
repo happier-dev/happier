@@ -394,10 +394,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
-      actions: write
+      actions: read
       contents: read
     environment: release-shared
     continue-on-error: true
+    outputs:
+      reconciliation_artifact_id: ${{ steps.reconciliation_request.outputs.artifact-id }}
+      reconciliation_source_sha: ${{ steps.reconciliation_source.outputs.sha }}
     steps:
       - name: Create GitHub App token
         id: app_token
@@ -417,6 +420,9 @@ jobs:
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
 
+      - name: Bind TestFlight reconciliation source
+        id: reconciliation_source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Checkout trusted TestFlight preflight control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -488,19 +494,68 @@ jobs:
             --release-message="$RELEASE_MESSAGE" \
             --secrets-source env
 
+      - name: Prepare TestFlight reconciliation request
+        run: |
+          node .testflight-preflight-control/scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs \
+            --build-json "/tmp/eas_build.ios.json" --out-request "$RUNNER_TEMP/testflight-request.json"
+      - name: Upload TestFlight reconciliation request
+        id: reconciliation_request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: testflight-reconciliation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/testflight-request.json
+          if-no-files-found: error
+          retention-days: 7
+
+  dispatch_testflight_reconciliation:
+    name: Dispatch exact TestFlight reconciliation
+    needs: [ios_cloud]
+    if: ${{ !cancelled() && needs.ios_cloud.result == 'success' && needs.ios_cloud.outputs.reconciliation_artifact_id != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-shared
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Download TestFlight reconciliation request
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.ios_cloud.outputs.reconciliation_artifact_id }}
+          path: ${{ runner.temp }}/testflight-request
+          merge-multiple: true
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
       - name: Dispatch exact TestFlight reconciliation
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
+          SOURCE_SHA: ${{ needs.ios_cloud.outputs.reconciliation_source_sha }}
           APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}
         run: |
           set -euo pipefail
-          node .testflight-preflight-control/scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs \
+          node scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs \
             --repository "$GITHUB_REPOSITORY" \
             --workflow-ref "$GITHUB_REF_NAME" \
-            --source-sha "$(git rev-parse HEAD)" \
+            --source-sha "$SOURCE_SHA" \
             --environment dev \
             --profile dev \
-            --build-json "/tmp/eas_build.ios.json"
+            --request "$RUNNER_TEMP/testflight-request/testflight-request.json"
 
   android_local:
     name: Android APK (shared host build)

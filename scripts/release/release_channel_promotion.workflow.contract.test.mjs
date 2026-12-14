@@ -88,7 +88,7 @@ test('dev iOS runs separately from the release and receives the exact verified c
   assert.equal(ios.uses, undefined, 'a nested build would hold the channel until iOS finishes');
   assert.equal(ios.if, jobs.publish_ui_mobile.if, 'same verified candidate and resume admission');
   assert.deepEqual(ios.needs, jobs.publish_ui_mobile.needs);
-  assert.deepEqual(ios.permissions, { actions: 'write' });
+  assert.deepEqual(ios.permissions, {});
   const step = ios.steps.find(item => item.run?.includes('gh workflow run'));
   assert.equal(step.env.SOURCE_SHA, jobs.publish_ui_mobile.with.source_ref);
 

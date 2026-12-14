@@ -22,12 +22,13 @@ process.exit(Number(process.env.TEST_GH_EXIT || 0));
   const buildJson = path.join(dir, 'build.json');
   return {
     dir, buildJson,
-    run(build, env = {}) {
-      fs.writeFileSync(buildJson, JSON.stringify(build));
+    run(build, env = {}, extra = []) {
+      if (build) fs.writeFileSync(buildJson, JSON.stringify(build));
       return spawnSync(process.execPath, [
         path.join(repoRoot, 'scripts/pipeline/expo/dispatch-testflight-reconciliation.mjs'),
         '--repository', 'happier-dev/happier', '--workflow-ref', 'dev', '--source-sha', 'a'.repeat(40),
-        '--environment', 'dev', '--profile', 'dev', '--build-json', buildJson,
+        '--environment', 'dev', '--profile', 'dev',
+        ...(build ? ['--build-json', buildJson] : []), ...extra,
       ], {
         cwd: repoRoot, encoding: 'utf8',
         env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
@@ -64,7 +65,13 @@ test('dispatches the actual local IPA identity without an EAS build id or a seco
 </dict></plist>`);
   const ipa = path.join(f.dir, 'candidate.ipa');
   execFileSync('zip', ['-qr', ipa, 'Payload'], { cwd: f.dir });
-  const result = f.run({ mode: 'local', platform: 'ios', profile: 'publicdev', artifactPath: ipa });
+  const request = path.join(f.dir, 'reconciliation.json');
+  const prepared = f.run({ mode: 'local', platform: 'ios', profile: 'publicdev', artifactPath: ipa }, {}, ['--out-request', request]);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.deepEqual(f.requests(), [], 'the build job must not dispatch');
+  assert.doesNotMatch(fs.readFileSync(request, 'utf8'), /artifactPath|candidate\.ipa/);
+  fs.rmSync(ipa);
+  const result = f.run(null, {}, ['--request', request]);
   assert.equal(result.status, 0, result.stderr);
   const [args] = f.requests();
   assert.ok(args.includes('retry_testflight_build_number=305'));

@@ -414,12 +414,21 @@ jobs:
     needs: [plan, verify_release_candidates]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      actions: write
+    environment: release-shared
+    permissions: {}
     steps:
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
       - name: Dispatch the exact-source iOS build
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
           SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
           RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
         run: |
@@ -436,12 +445,21 @@ jobs:
     needs: [plan, verify_candidates, publish_cli_binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      actions: write
+    environment: release-shared
+    permissions: {}
     steps:
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
       - name: Dispatch the exact-source desktop build
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
           SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
           CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version }}
           RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}

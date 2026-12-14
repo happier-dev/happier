@@ -19,10 +19,10 @@ inputs:
     required: false
     default: ""
   trusted_actors:
-    description: "Comma-separated list of explicitly trusted actors (e.g. a release bot) that can bypass team membership checks"
+    description: "Comma-separated list of actors allowed to bypass team membership checks on schedule events"
     required: false
     # Scheduled workflows run as `github-actions` / `github-actions[bot]`. We treat these as trusted
-    # so nightly release automation can run, while workflow_dispatch still requires team membership.
+    # so nightly release automation can run. The release App has its own explicit identity.
     default: "github-actions[bot],github-actions"
 
 runs:
@@ -56,14 +56,18 @@ runs:
         echo "team_slug=${team_slug}" >> "$GITHUB_OUTPUT"
 
         trusted_actor=false
-        IFS=',' read -r -a trusted <<< "${INPUT_TRUSTED_ACTORS:-}"
-        for raw in "${trusted[@]}"; do
-          candidate="$(echo "${raw}" | xargs)"
-          if [ -n "${candidate}" ] && [ "${candidate}" = "${actor}" ]; then
-            trusted_actor=true
-            break
-          fi
-        done
+        if [ "${actor}" = 'happier-release-bot[bot]' ]; then
+          trusted_actor=true
+        elif [ "${GITHUB_EVENT_NAME:-}" = 'schedule' ]; then
+          IFS=',' read -r -a trusted <<< "${INPUT_TRUSTED_ACTORS:-}"
+          for raw in "${trusted[@]}"; do
+            candidate="$(echo "${raw}" | xargs)"
+            if [ -n "${candidate}" ] && [ "${candidate}" = "${actor}" ]; then
+              trusted_actor=true
+              break
+            fi
+          done
+        fi
         echo "trusted_actor=${trusted_actor}" >> "$GITHUB_OUTPUT"
 
         echo "Authorizing actor '${actor}' against team '${org}/${team_slug}'."
@@ -85,23 +89,16 @@ runs:
         ACTOR: ${{ steps.params.outputs.actor }}
         ORG: ${{ steps.params.outputs.org }}
         TEAM_SLUG: ${{ steps.params.outputs.team_slug }}
-        INPUT_TRUSTED_ACTORS: ${{ inputs.trusted_actors }}
+        TRUSTED_ACTOR: ${{ steps.params.outputs.trusted_actor }}
         APP_TOKEN: ${{ steps.app_token.outputs.token }}
         REPO: ${{ github.repository }}
         REPO_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
 
-        trusted_csv="${INPUT_TRUSTED_ACTORS:-}"
-        if [ -n "${trusted_csv}" ]; then
-          IFS=',' read -r -a trusted <<< "${trusted_csv}"
-          for raw in "${trusted[@]}"; do
-            actor="$(echo "${raw}" | xargs)"
-            if [ -n "${actor}" ] && [ "${actor}" = "${ACTOR}" ]; then
-              echo "Actor '${ACTOR}' is explicitly trusted; allowing release workflow."
-              exit 0
-            fi
-          done
+        if [ "${TRUSTED_ACTOR:-}" = 'true' ]; then
+          echo "Actor '${ACTOR}' is explicitly trusted; allowing release workflow."
+          exit 0
         fi
 
         github_api_status() {

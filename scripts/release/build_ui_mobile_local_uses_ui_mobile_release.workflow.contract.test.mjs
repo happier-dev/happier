@@ -17,14 +17,20 @@ test('iOS submission uses trusted control while retaining candidate build bytes 
   assert.equal(build.env.HAPPIER_PIPELINE_REPO_ROOT, '${{ github.workspace }}');
   assert.match(build.run, /--testflight-distribution-mode deferred/);
   assert.notEqual(build['continue-on-error'], true);
-  const dispatch = job.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
-  assert.ok(dispatch);
-  assert.match(dispatch.if, /inputs\.action == 'build_and_submit'/);
-  assert.doesNotMatch(dispatch.if, /always\(|failure\(/);
-  assert.ok(job.steps.indexOf(dispatch) > job.steps.indexOf(build));
-  assert.equal(dispatch.env.GH_TOKEN, '${{ github.token }}');
-  assert.equal(job.permissions.actions, 'write');
-  assert.match(dispatch.run, /--source-sha "\$\(git rev-parse HEAD\)"/);
+  const prepare = job.steps.find((step) => step.run?.includes('--out-request'));
+  assert.ok(job.steps.indexOf(prepare) > job.steps.indexOf(build));
+  assert.match(prepare.if, /inputs\.action == 'build_and_submit'/);
+  assert.doesNotMatch(prepare.if, /always\(|failure\(/);
+  assert.notEqual(job.permissions.actions, 'write');
+  const reconciliation = workflow.jobs.dispatch_testflight_reconciliation;
+  assert.deepEqual(reconciliation.needs, ['build_ios']);
+  assert.match(reconciliation.if, /needs\.build_ios\.result == 'success'/);
+  const dispatch = reconciliation.steps.find((step) => step.run?.includes('dispatch-testflight-reconciliation.mjs'));
+  assert.equal(dispatch.env.SOURCE_SHA, '${{ needs.build_ios.outputs.reconciliation_source_sha }}');
+  assert.match(dispatch.run, /--source-sha "\$SOURCE_SHA"/);
+  assert.match(dispatch.run, /--request "\$RUNNER_TEMP\/testflight-request\/testflight-request\.json"/);
+  assert.equal(dispatch.env.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS,
+    '${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}');
 });
 
 test('build-ui-mobile-local workflow delegates selectable cloud or local builds to ui-mobile-release pipeline command', () => {
