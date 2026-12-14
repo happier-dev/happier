@@ -41,8 +41,9 @@ export function resolveClaudeExternalSessionTakeoverPlan(
     // transcript root, including when an inherited native override points elsewhere.
     const useImplicitDefault = resolveClaudeConfigDirOverride(env) === null
         && canonicalizeClaudeConfigDir(configDir, env) === canonicalizeClaudeConfigDir(resolveClaudeConfigDir(env), env);
+    const environmentVariables: Record<string, string> = useImplicitDefault ? {} : { CLAUDE_CONFIG_DIR: configDir };
     return Object.freeze({
-        environmentVariables: Object.freeze(useImplicitDefault ? {} : { CLAUDE_CONFIG_DIR: configDir }),
+        environmentVariables: Object.freeze(environmentVariables),
         applyConnectedAccountDefaults: true,
     });
 }
