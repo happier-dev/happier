@@ -261,7 +261,12 @@ no environment key of its own. `resolvePlansFeature` decides both bits from the 
 table and the existing `HAPPIER_FEATURE_PLANS__ENABLED` opt-out; the catalog dependency
 keeps `plans.paid` off whenever `plans` is off. A Home that only shows base limits (a
 Self-Hosted server with a pin or retention limit) publishes `plans` on and `plans.paid`
-off, and a Home that omits the child bit reads as not selling.
+off. Only an explicit true child bit enables paid Plans presentation.
+
+Native startup skips Plan discovery when the Home explicitly reports no paid Plans
+and Supporter is off. Older Homes with Plans enabled may omit the child bit and still
+offer a Store product. The signed Account Plan remains the source of the Store
+mapping used to attach the purchase observer.
 
 The account Plans page uses the same decision to show paid offers. The Home console
 offers Billing and Economics, and a person's Plan & usage on People,

@@ -17,6 +17,11 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { config } from '@/config';
+
+const nativePurchases = vi.hoisted(() => ({ configure: vi.fn(), logIn: vi.fn(), setLogHandler: vi.fn() }));
+vi.mock('react-native-purchases', () => ({ default: nativePurchases }));
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -2879,6 +2884,42 @@ describe('sync socket offline tracking', () => {
     await expect(sync.refreshMachines()).resolves.toBeUndefined();
     expect(storage.getState().machineListByServerId[activeServerId]).toEqual([]);
     expect(storage.getState().machineListStatusByServerId[activeServerId]).toBe('idle');
+  }, 60_000);
+
+  it.each(['base-only', 'paid', 'older'] as const)('loads Plan for the native Store observer only where a Store offer may exist (%s Home)', async (variant) => {
+    platformOS.current = 'ios';
+    const previousKey = config.revenueCatAppleKey;
+    Object.assign(config, { revenueCatAppleKey: 'test-store-key' });
+    onTestFinished(() => { Object.assign(config, { revenueCatAppleKey: previousKey }); });
+    nativePurchases.configure.mockClear();
+    const serverId = getActiveServerSnapshot().serverId;
+    const baseOnly = variant === 'base-only';
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { plans: { enabled: true, ...(variant !== 'older' && { paid: { enabled: !baseOnly } }) }, supporter: { enabled: false } },
+      capabilities: {},
+    }) } });
+    const limits = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+      pinnedSessions: 2, artifactStorageBytes: null };
+    const plan = AccountPlanResponseV1Schema.parse({
+      plan: null, limits, usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, number: null, since: null, recurringSince: null }, supporterRing: false,
+      offers: { baseLimits: limits, graceDays: 0, teams: null, supporter: null, portalUrl: null, billingReference: 'account',
+        plans: baseOnly ? [] : [{ id: 'plus', name: 'Plus', limits, prices: [
+          { interval: 'month', amountMinor: 699, currency: 'USD', storeProductId: 'test-plus-monthly' },
+        ] }] },
+    });
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
+      const { pathname } = new URL(path, 'http://localhost');
+      return pathname === '/v1/account/plan' ? Response.json(plan) : defaultHomeResponse(pathname, init);
+    });
+
+    const runtime = sync as unknown as { configureStoreObserver: () => Promise<void> };
+    await runtime.configureStoreObserver();
+
+    const observedReads = apiSocketRequestMock.mock.calls.map(([path]) => path).filter(path => path.startsWith('/v1/account/plan'));
+    expect(observedReads).toEqual(baseOnly ? [] : ['/v1/account/plan']);
+    if (variant === 'paid') expect(nativePurchases.configure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ apiKey: 'test-store-key' }));
+    if (baseOnly) expect(nativePurchases.configure).not.toHaveBeenCalled();
   }, 60_000);
 
   it.each(['transport', 'http'] as const)('reports a failed native update %s read to its retry owner and preserves the last known status', async (kind) => {

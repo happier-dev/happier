@@ -12257,6 +12257,9 @@ class Sync {
             && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, target.serverId);
         const features = await getServerFeaturesSnapshot({ serverId: target.serverId });
         if (!shouldContinue() || features.status !== 'ready' || readServerEnabledBit(features.features, 'plans') !== true) return;
+        // Older Homes report Plans without a sale bit. The signed Plan still decides whether they have a native Store offer.
+        if (readServerEnabledBit(features.features, 'plans.paid') === false
+            && readServerEnabledBit(features.features, 'supporter') !== true) return;
 
         await refreshAccountPlan();
         if (!shouldContinue()) return;

@@ -32,8 +32,12 @@ describe('FeatureGatesSchema', () => {
     const selling = parse({ plans: { enabled: true, paid: { enabled: true } } });
     expect(readServerEnabledBit(selling, 'plans')).toBe(true);
     expect(readServerEnabledBit(selling, 'plans.paid')).toBe(true);
-    // A Home with limits to show and nothing to sell, an older Home, and a malformed child bit.
-    for (const features of [{ plans: { enabled: true } }, { plans: { enabled: true, paid: { enabled: false } } },
+    // Older Homes may still offer Store plans without reporting whether they sell plans.
+    const olderHome = parse({ plans: { enabled: true } });
+    expect(readServerEnabledBit(olderHome, 'plans')).toBe(true);
+    expect(readServerEnabledBit(olderHome, 'plans.paid')).toBeNull();
+    // Base-only current Homes explicitly say no. A malformed bit stays disabled.
+    for (const features of [{ plans: { enabled: true, paid: { enabled: false } } },
       { plans: { enabled: true, paid: { enabled: 'yes' } } }]) {
       expect(readServerEnabledBit(parse(features), 'plans')).toBe(true);
       expect(readServerEnabledBit(parse(features), 'plans.paid')).toBe(false);
