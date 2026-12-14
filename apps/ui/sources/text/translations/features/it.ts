@@ -23358,8 +23358,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         encryptionBody: 'Questo contenuto è crittografato end-to-end. Configura la crittografia di questo account per aprirlo.',
         keysTitle: 'In attesa delle chiavi',
         keysBody: 'Questo dispositivo non ha ancora le chiavi di crittografia di questa esecuzione. Riprova quando saranno disponibili.',
-        storageTitle: 'Archivio delle esecuzioni non disponibile',
-        storageBody: 'Happier non ha potuto accedere all’archivio delle esecuzioni. Controlla la connessione e riprova.',
+        storageTitle: 'Archivio non disponibile',
+        storageBody: 'Happier non ha potuto accedere all’archivio.',
         openSettings: 'Apri le impostazioni',
     },
     contentReasons: {

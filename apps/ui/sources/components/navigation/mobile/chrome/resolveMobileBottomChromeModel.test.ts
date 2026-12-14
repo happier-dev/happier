@@ -11,6 +11,17 @@ function createChromeInput(overrides: Partial<ChromeInput> = {}): ChromeInput {
 const sessionDetail = (activeId: string) => ({ pageKind: 'session', identity: 'mounted-session', activeId });
 
 describe('resolveMobileBottomChromeModel', () => {
+    it('keeps Event details and Workflow settings Back-only without reserving chrome', () => {
+        for (const pathname of ['/workflows/events/event-1', '/workflows/events/event-1/?from=history',
+            '/workflows/settings', '/workflows/settings/#general']) {
+            for (const mobileWorkspaceExperience of ['classic', 'cockpit'] as const) {
+                expect(resolveMobileBottomChromeModel(createChromeInput({ pathname, mobileWorkspaceExperience, sectionPage: true })))
+                    .toEqual({ kind: 'hidden' });
+                expect(resolveMobileBottomChromeModel(createChromeInput({ pathname, mobileWorkspaceExperience,
+                    mountedDetail: sessionDetail('chat'), rootHostedDetail: true }))).toEqual({ kind: 'hidden' });
+            }
+        }
+    });
     it('reserves the entry bar on a cold PR route claimed by a main tab', () => {
         const root = '/plugins/happier.triage/triage';
         const pathname = `${root}/e%2Chappier.scm.forge.github%2Cgithub-forge%2Cpull-request%2Cgithub%253A1424792902%2C54`;
@@ -178,12 +189,14 @@ describe('resolveMobileBottomChromeModel', () => {
             for (const pathname of ['/inbox/approvals/approval-1', '/boards', '/boards/board-1', '/discussions',
                 '/artifacts', '/home', '/projects/open', '/machines', '/session/recent',
                 // The Machines destination's own fleet pages are pages, not a Machine's detail (lab rdMach-fUpdp/fActp; LABPARITY-ACCEPT-A G1).
-                '/machines/updates', '/machines/activity']) {
+                '/machines/updates', '/machines/activity', '/workflows/events', '/workflows/runs',
+                '/workflows/events/?filter=machine', '/workflows/runs/#recent']) {
                 expect(resolveMobileBottomChromeModel(createChromeInput({ pathname, mobileWorkspaceExperience, sectionPage: true })), pathname)
                     .toEqual({ kind: 'mainAppTabs' });
             }
         }
-        for (const pathname of ['/discussions/disc-1', '/session/s_123', '/projects/wr_1', '/machines/m-1', '/workflows/wf-1']) {
+        for (const pathname of ['/discussions/disc-1', '/session/s_123', '/projects/wr_1', '/machines/m-1', '/workflows/wf-1',
+            '/workflows/new', '/workflows/runs/run-1']) {
             expect(resolveMobileBottomChromeModel(createChromeInput({ pathname, mobileWorkspaceExperience: 'cockpit', sectionPage: true })), pathname)
                 .toEqual({ kind: 'detailPending' });
         }

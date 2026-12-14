@@ -563,8 +563,8 @@ export const en = {
         encryptionBody: 'This is end-to-end encrypted. Set up encryption on this account to open it.',
         keysTitle: 'Waiting for keys',
         keysBody: 'This device does not have the encryption keys for this run yet. Try again after your keys are available.',
-        storageTitle: 'Run storage is unavailable',
-        storageBody: 'Happier could not access run storage. Try again.',
+        storageTitle: 'Storage is unavailable',
+        storageBody: 'Happier could not access storage.',
         openSettings: 'Open Settings',
     },
     contentReasons: {

@@ -23305,8 +23305,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         encryptionBody: 'Este contenido está cifrado de extremo a extremo. Configura el cifrado de esta cuenta para abrirlo.',
         keysTitle: 'Esperando las claves',
         keysBody: 'Este dispositivo aún no tiene las claves de cifrado de esta ejecución. Inténtalo de nuevo cuando estén disponibles.',
-        storageTitle: 'El almacenamiento de ejecuciones no está disponible',
-        storageBody: 'Happier no pudo acceder al almacenamiento de ejecuciones. Comprueba tu conexión e inténtalo de nuevo.',
+        storageTitle: 'El almacenamiento no está disponible',
+        storageBody: 'Happier no pudo acceder al almacenamiento.',
         openSettings: 'Abrir ajustes',
     },
     contentReasons: {

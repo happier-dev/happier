@@ -296,11 +296,13 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['page', 'column', 'navigation'] as const)('recovers a failed first Runs read through its scoped Retry (%s)', async surface => {
+    it.each(['page', 'phone', 'column', 'navigation'] as const)('recovers a failed first Runs read through its scoped Retry (%s)', async surface => {
         const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
         const { WorkflowRunsColumnRows, WorkflowRunsColumnNavigation } = await import('../column/WorkflowRunsColumnRows');
         const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const page = surface === 'page' || surface === 'phone';
+        windowSize.width = surface === 'phone' ? 390 : 1440;
         let failed = true;
         let runStatus: string | undefined;
         execute.mockImplementation(async (actionId: string) => {
@@ -316,14 +318,16 @@ describe('workflow library page anatomy', () => {
             return surface === 'navigation' ? <WorkflowRunsColumnNavigation model={model} testIDPrefix="recovery-runs" />
                 : <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="recovery-runs" />;
         }
-        const prefix = surface === 'page' ? 'workflow-runs' : 'recovery-runs';
-        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        const prefix = page ? 'workflow-runs' : 'recovery-runs';
+        const screen = await renderScreen(page ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
         try {
-            if (surface !== 'page') await vi.waitFor(() => expect(runStatus).toBe('failed'));
+            if (!page) await vi.waitFor(() => expect(runStatus).toBe('failed'));
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:failed`)).not.toBeNull());
             const notice = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${prefix}:failed`)!;
             expect(notice.props.action).toMatchObject({ label: 'workflows.retry' });
             expect(notice.props.diagnosticCode).toBe('storage_unavailable');
+            const state = screen.findAll(node => node.props.testID === `${prefix}:failed` && node.props.bindings !== undefined)[0]!;
+            expect(state.props.size).toBe(page ? surface === 'phone' ? 'phone' : 'page' : 'line');
             failed = false;
             await screen.pressByTestIdAsync(`${prefix}:failed:retry`);
             await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:${surface === 'navigation' ? 'all' : 'empty'}`)).not.toBeNull());

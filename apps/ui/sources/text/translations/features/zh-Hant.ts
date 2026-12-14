@@ -23261,8 +23261,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         encryptionBody: '此內容採用端對端加密。請為此帳戶設定加密後再開啟。',
         keysTitle: '正在等待金鑰',
         keysBody: '這台裝置尚未取得此執行的加密金鑰。金鑰可用後請重試。',
-        storageTitle: '執行儲存空間無法使用',
-        storageBody: 'Happier 無法存取執行儲存空間。請檢查連線後重試。',
+        storageTitle: '儲存空間無法使用',
+        storageBody: 'Happier 無法存取儲存空間。',
         openSettings: '開啟設定',
     },
     contentReasons: {

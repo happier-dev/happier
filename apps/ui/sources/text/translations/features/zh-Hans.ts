@@ -23241,8 +23241,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         encryptionBody: '此内容采用端到端加密。请为此账户设置加密后再打开。',
         keysTitle: '正在等待密钥',
         keysBody: '此设备尚未获得此运行的加密密钥。密钥可用后请重试。',
-        storageTitle: '运行存储不可用',
-        storageBody: 'Happier 无法访问运行存储。请检查连接后重试。',
+        storageTitle: '存储不可用',
+        storageBody: 'Happier 无法访问存储。',
         openSettings: '打开设置',
     },
     contentReasons: {

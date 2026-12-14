@@ -118,6 +118,24 @@ async function connectEventAccount() {
 }
 afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
 
+it('provides a way back from a cold phone Event without destination history', async () => {
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const { WorkflowsEventDetail } = await import('./WorkflowsEventsDestination');
+  const replace = vi.fn();
+  const screen = await renderScreen(<DestinationInstanceHost tabId="cold-event"
+    ref={{ kind: 'workflows', params: { eventKey: 'cold-event', workspacePathname: '/workflows/events/cold-event' } }}
+    pathname="/workflows/events/cold-event" focused visible phone
+    navigation={{ push: routerPush, replace, back: vi.fn(), canGoBack: () => false }}>
+    <WorkflowsEventDetail />
+  </DestinationInstanceHost>);
+  await screen.pressByTestIdAsync('workflow-event-back');
+  expect(replace).toHaveBeenCalledWith('/workflows/events');
+  await screen.unmount();
+});
+
 const pluginCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent',
   triggerId: 'repository-event', triggerRevision: 1, occurrenceKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', occurredAt: 200,
   evidence: { eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp/customer-portal/build-ready' },

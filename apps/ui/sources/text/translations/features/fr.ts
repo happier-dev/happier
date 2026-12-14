@@ -23445,8 +23445,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         encryptionBody: 'Ce contenu est chiffré de bout en bout. Configure le chiffrement de ce compte pour l’ouvrir.',
         keysTitle: 'En attente des clés',
         keysBody: 'Cet appareil ne possède pas encore les clés de chiffrement de cette exécution. Réessaie lorsqu’elles seront disponibles.',
-        storageTitle: 'Stockage des exécutions indisponible',
-        storageBody: 'Happier n’a pas pu accéder au stockage des exécutions. Vérifie ta connexion, puis réessaie.',
+        storageTitle: 'Stockage indisponible',
+        storageBody: 'Happier n’a pas pu accéder au stockage.',
         openSettings: 'Ouvrir les réglages',
     },
     contentReasons: {

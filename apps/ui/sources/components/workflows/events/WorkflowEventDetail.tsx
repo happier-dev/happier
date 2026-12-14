@@ -409,6 +409,8 @@ export const WorkflowEventDetailPage = React.memo(
     // A picked row the feed hasn't settled is waiting or unreachable, not gone: say that, with the feed's Retry.
     if (presentation === null && props.eventKey !== null && (fact !== undefined || feed.status !== 'live' || feed.retained === null || feed.historyError !== null)) {
       return (
+        <View style={styles.page}>
+        <PageHeader title={t('automations.detail.runMeta.cause.pluginEvent')} alwaysShowBack />
         <View style={styles.pick} testID="workflow-events:pick">
           <SurfaceStateCard
             testID="workflow-events:pick:feed"
@@ -421,10 +423,13 @@ export const WorkflowEventDetailPage = React.memo(
                 : { kind: 'loading' as const, title: t('workflows.events.connecting') })}
           />
         </View>
+        </View>
       );
     }
     if (presentation === null) {
       return (
+        <View style={styles.page}>
+        {props.eventKey === null ? null : <PageHeader title={t('automations.detail.runMeta.cause.pluginEvent')} alwaysShowBack />}
         <View style={styles.pick} testID="workflow-events:pick">
           <EmptyState
             layout="centered"
@@ -436,6 +441,7 @@ export const WorkflowEventDetailPage = React.memo(
             }
             subtitle={t('workflows.events.pickBody')}
           />
+        </View>
         </View>
       );
     }

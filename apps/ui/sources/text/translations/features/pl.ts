@@ -23393,8 +23393,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         encryptionBody: 'Ta zawartość jest szyfrowana end-to-end. Skonfiguruj szyfrowanie na tym koncie, aby ją otworzyć.',
         keysTitle: 'Oczekiwanie na klucze',
         keysBody: 'To urządzenie nie ma jeszcze kluczy szyfrowania tego uruchomienia. Spróbuj ponownie, gdy będą dostępne.',
-        storageTitle: 'Magazyn uruchomień jest niedostępny',
-        storageBody: 'Happier nie mógł uzyskać dostępu do magazynu uruchomień. Sprawdź połączenie i spróbuj ponownie.',
+        storageTitle: 'Magazyn jest niedostępny',
+        storageBody: 'Happier nie mógł uzyskać dostępu do magazynu.',
         openSettings: 'Otwórz ustawienia',
     },
     contentReasons: {

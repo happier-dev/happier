@@ -17,12 +17,13 @@ export function resolveMobileBottomChromeModel(input: Readonly<{
     if (input.isAuthenticated !== true) {
         return { kind: 'hidden' };
     }
+    const pathname = typeof input.pathname === 'string' ? input.pathname.trim() : '';
+    if (/^\/workflows\/(?:events\/.+|settings)$/.test(normalizeRoutePath(pathname))) return { kind: 'hidden' };
     // A plugin detail can be hosted on the app's root route.
     if (input.mobileWorkspaceExperience === 'cockpit' && input.mountedDetail && input.rootHostedDetail) {
         return { kind: 'detail', ...input.mountedDetail };
     }
 
-    const pathname = typeof input.pathname === 'string' ? input.pathname.trim() : '';
     if (pathname === '/' || isWorkflowsTabRoutePathname(pathname)) {
         return { kind: 'mainAppTabs' };
     }
@@ -51,11 +52,10 @@ export function resolveMobileBottomChromeModel(input: Readonly<{
 }
 
 /**
- * Pages whose detail host draws its own bar once mounted: a Session (not its history lists), a Project (not
- * its open and sources pickers), a Discussion, a Machine (not the fleet Updates and Activity pages), a Workflow's
- * editor or runs, an Environment.
+ * Routes that reserve a detail-host bar before that host mounts. Event details and Workflow settings
+ * return above because they are Back-only; list pages and pickers are excluded by their route arm below.
  */
-const DETAIL_HOST_ROUTE = /^\/(?:session\/(?!recent$|archived$)[^/]+|projects\/(?!open$|sources$|deployments$)[^/]+|discussions\/(?!new$)[^/]+|machines\/(?!(?:managed|updates|activity)(?:\/|$))[^/]+|workflows\/.+|deployments\/[^/]+)/;
+const DETAIL_HOST_ROUTE = /^\/(?:session\/(?!recent$|archived$)[^/]+|projects\/(?!open$|sources$|deployments$)[^/]+|discussions\/(?!new$)[^/]+|machines\/(?!(?:managed|updates|activity)(?:\/|$))[^/]+|workflows\/(?!(?:events|runs)$).+|deployments\/[^/]+)/;
 
 function isDetailHostRoutePathname(pathname: string): boolean {
     if (pathname.startsWith(`${PLUGIN_APP_PAGE_ROUTE_PREFIX}/`)) {

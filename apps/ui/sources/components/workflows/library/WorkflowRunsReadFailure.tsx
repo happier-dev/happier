@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { SurfaceStateContainerSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { t } from '@/text';
 import type { WorkflowRunWindow } from './workflowLibraryReads';
 
@@ -8,10 +9,11 @@ import type { WorkflowRunWindow } from './workflowLibraryReads';
 export function WorkflowRunsReadFailure(props: Readonly<{
     runs: Pick<WorkflowRunWindow, 'failure' | 'retry'>;
     testID: string;
+    size: SurfaceStateContainerSize;
 }>) {
     return <SurfaceStateCard
         testID={props.testID}
-        size="line"
+        size={props.size}
         kind="error"
         title={props.runs.failure?.title ?? t('workflows.destination.history.loadFailedTitle')}
         reason={props.runs.failure?.message ?? t('workflows.destination.history.loadFailedBody')}

@@ -178,6 +178,39 @@ beforeEach(() => {
 });
 
 describe('MobileBottomChromeHost mounted chrome', () => {
+    it.each(['/workflows/events/event-1', '/workflows/settings'])('reserves no bottom bar on the Back-only %s page after narrowing and on a cold phone', async pathname => {
+        route.pathname = pathname; enableCockpit();
+        native.width = 1440;
+        const warm = await renderScreen(<Harness />);
+        await act(async () => {
+            native.width = 390;
+            for (const listener of native.dimensionsListeners) listener();
+        });
+        await finishAnimations();
+        expect(warm.findByTestId('chrome-height')?.props.children).toBe(0);
+        expect(warm.findAllByType(MainAppTabBar)).toHaveLength(0);
+        await warm.unmount();
+        const cold = await renderScreen(<Harness />);
+        expect(cold.findByTestId('chrome-height')?.props.children).toBe(0);
+        expect(cold.findAllByType(MainAppTabBar)).toHaveLength(0);
+        await cold.unmount();
+    });
+    it.each(['/workflows/events', '/workflows/runs'])('keeps navigation on %s after narrowing and on a cold phone', async pathname => {
+        route.pathname = pathname; enableCockpit();
+        native.width = 1440;
+        const warm = await renderScreen(<Harness />);
+        expect(warm.findAllByType(MainAppTabBar)).toHaveLength(0);
+        await act(async () => {
+            native.width = 390;
+            for (const listener of native.dimensionsListeners) listener();
+        });
+        await finishAnimations();
+        expect(warm.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await warm.unmount();
+        const cold = await renderScreen(<Harness />);
+        expect(cold.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await cold.unmount();
+    });
     it('yields the phone tab bar to a plugin selection and restores it when selection clears', async () => {
         const store = createListMultiSelectionStore({ scopeKey: 'plugin-phone', visibleOrderedKeys: ['one'] });
         const screen = await renderScreen(<Harness pluginSelection={store} />);

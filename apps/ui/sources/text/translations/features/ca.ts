@@ -23383,8 +23383,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         encryptionBody: 'Aquest contingut està xifrat d’extrem a extrem. Configura el xifratge d’aquest compte per obrir-lo.',
         keysTitle: 'Esperant les claus',
         keysBody: 'Aquest dispositiu encara no té les claus de xifratge d’aquesta execució. Torna-ho a provar quan estiguin disponibles.',
-        storageTitle: 'L’emmagatzematge d’execucions no està disponible',
-        storageBody: 'Happier no ha pogut accedir a l’emmagatzematge d’execucions. Comprova la connexió i torna-ho a provar.',
+        storageTitle: 'L’emmagatzematge no està disponible',
+        storageBody: 'Happier no ha pogut accedir a l’emmagatzematge.',
         openSettings: 'Obre la configuració',
     },
     contentReasons: {

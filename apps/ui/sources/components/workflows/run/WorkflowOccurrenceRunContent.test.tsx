@@ -8,6 +8,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -367,6 +368,8 @@ describe('canonical Run page occurrence target', () => {
         const screen = await respond(run({ state: 'succeeded', startedAt: 20, finishedAt: 30, errorCode: null, producedSessionId: 'session-produced-1' }));
         expect(screen.getTextContent()).toContain('Started');
         expect(screen.getTextContent()).toContain('Finished');
+        const finished = screen.findAll(node => node.props.title === 'Finished' && node.props.detail !== undefined)[0]!;
+        expect(finished.props.detail).toBe(formatAsOfTime(30));
         screen.pressByTestId('automation-run-detail-produced-session');
         expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining('/session/session-produced-1'));
     });

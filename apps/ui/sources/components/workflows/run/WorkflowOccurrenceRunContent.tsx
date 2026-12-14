@@ -46,7 +46,6 @@ import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRu
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 import { getHostedDataViewRenewalReason, HostedDataViewRunResult } from './HostedDataViewRunResult';
 import { useWorkflowPluginEventSourceLabel } from '../presentation/useWorkflowPluginEventSourceLabel';
-import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { formatPrivateDetailFailure, formatStructuredPrivateDetail, WorkflowEventPayload } from './WorkflowEventPayload';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -60,16 +59,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-function formatDate(ms: number, unknownLabel: string): string {
+function formatOccurrenceTime(ms: number, unknownLabel: string): string {
     try {
-        return formatCachedDateTime(ms);
+        return Number.isFinite(ms) ? formatAsOfTime(ms) : unknownLabel;
     } catch {
         return unknownLabel;
     }
-}
-
-function formatOccurrenceTime(ms: number, unknownLabel: string): string {
-    return Number.isFinite(ms) ? formatAsOfTime(ms) : unknownLabel;
 }
 
 /** When the cause happened, as a fact: its label and the time beside it. */
@@ -575,7 +570,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                 meta={run ? [
                     { key: 'state', text: formatAutomationRunStateLabel(run) },
                     { key: 'cause', text: formatAutomationRunCauseLabel(run.cause) },
-                    { key: 'admitted', text: formatDate(run.createdAt, unknownDate) },
+                    { key: 'admitted', text: formatOccurrenceTime(run.createdAt, unknownDate) },
                 ] : []}
             />
             <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
@@ -643,7 +638,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             ) : null}
                             <Item
                                 title={t('automations.detail.runMeta.admitted', {
-                                    time: formatDate(run.createdAt, unknownDate),
+                                    time: formatOccurrenceTime(run.createdAt, unknownDate),
                                 })}
                                 showChevron={false}
                                 mode="info"
@@ -651,7 +646,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             {run.startedAt !== null ? (
                                 <Item
                                     title={t('executionRuns.details.timestamps.started')}
-                                    detail={formatDate(run.startedAt, unknownDate)}
+                                    detail={formatOccurrenceTime(run.startedAt, unknownDate)}
                                     showChevron={false}
                                     mode="info"
                                 />
@@ -659,14 +654,14 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             {run.finishedAt !== null ? (
                                 <Item
                                     title={t('executionRuns.details.timestamps.finished')}
-                                    detail={formatDate(run.finishedAt, unknownDate)}
+                                    detail={formatOccurrenceTime(run.finishedAt, unknownDate)}
                                     showChevron={false}
                                     mode="info"
                                 />
                             ) : null}
                             <Item
                                 title={t('automations.detail.runMeta.updated', {
-                                    time: formatDate(run.updatedAt, unknownDate),
+                                    time: formatOccurrenceTime(run.updatedAt, unknownDate),
                                 })}
                                 showChevron={false}
                                 mode="info"
@@ -687,12 +682,12 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                         run.claimedAt === null
                                             ? null
                                             : t('automations.detail.runMeta.claimedAt', {
-                                                time: formatDate(run.claimedAt, unknownDate),
+                                                time: formatOccurrenceTime(run.claimedAt, unknownDate),
                                             }),
                                         run.leaseExpiresAt === null
                                             ? null
                                             : t('automations.detail.runMeta.leaseExpires', {
-                                                time: formatDate(run.leaseExpiresAt, unknownDate),
+                                                time: formatOccurrenceTime(run.leaseExpiresAt, unknownDate),
                                             }),
                                     ])}
                                     subtitleLines={0}
@@ -823,7 +818,7 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
                                         run.replyHandoffDueAt === null
                                             ? null
                                             : t('automations.detail.runMeta.replyHandoffDue', {
-                                                time: formatDate(run.replyHandoffDueAt, unknownDate),
+                                                time: formatOccurrenceTime(run.replyHandoffDueAt, unknownDate),
                                             }),
                                     ])}
                                     subtitleLines={0}
@@ -879,16 +874,16 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     const causeTime = formatRunCauseTime(run.cause, unknownDate);
     const technicalLines = [
         ...(includeAdmissionFacts ? [
-            { key: 'admitted', label: t('workflows.run.occurrenceTechnical.admitted'), value: formatDate(run.createdAt, unknownDate) },
-            { key: 'updated', label: t('workflows.run.occurrenceTechnical.updated'), value: formatDate(run.updatedAt, unknownDate) },
+            { key: 'admitted', label: t('workflows.run.occurrenceTechnical.admitted'), value: formatOccurrenceTime(run.createdAt, unknownDate) },
+            { key: 'updated', label: t('workflows.run.occurrenceTechnical.updated'), value: formatOccurrenceTime(run.updatedAt, unknownDate) },
             ...(run.claimedByMachineId === null ? [] : [{
                 key: 'claimedBy', label: t('automations.detail.runMeta.claimedByTitle'), value: run.claimedByMachineId,
             }]),
             ...(run.claimedAt === null ? [] : [{
-                key: 'claimed', label: t('workflows.run.occurrenceTechnical.claimed'), value: formatDate(run.claimedAt, unknownDate),
+                key: 'claimed', label: t('workflows.run.occurrenceTechnical.claimed'), value: formatOccurrenceTime(run.claimedAt, unknownDate),
             }]),
             ...(run.leaseExpiresAt === null ? [] : [{
-                key: 'lease', label: t('workflows.run.occurrenceTechnical.lease'), value: formatDate(run.leaseExpiresAt, unknownDate),
+                key: 'lease', label: t('workflows.run.occurrenceTechnical.lease'), value: formatOccurrenceTime(run.leaseExpiresAt, unknownDate),
             }]),
         ] : []),
         ...(triggerCause ? [{ key: 'trigger', label: t('automations.detail.runMeta.triggerIdentityTitle'),
@@ -945,7 +940,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                     <Item
                                         key={`${event.at}-${event.type}-${index}`}
                                         title={formatAutomationRunHistoryEventLabel(event.type)}
-                                        detail={formatDate(event.at, unknownDate)}
+                                        detail={formatOccurrenceTime(event.at, unknownDate)}
                                         subtitle={joinRunFactLines([
                                             formatAutomationRunHistoryReasonLabel(event.reason),
                                             event.errorCode === null

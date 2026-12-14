@@ -23301,8 +23301,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         encryptionBody: 'この内容はエンドツーエンドで暗号化されています。開くには、このアカウントで暗号化を設定してください。',
         keysTitle: '暗号鍵を待っています',
         keysBody: 'このデバイスには、まだこの実行の暗号鍵がありません。鍵が利用可能になったら、もう一度お試しください。',
-        storageTitle: '実行ストレージを利用できません',
-        storageBody: 'Happierは実行ストレージにアクセスできませんでした。接続を確認して、もう一度お試しください。',
+        storageTitle: 'ストレージを利用できません',
+        storageBody: 'Happierはストレージにアクセスできませんでした。',
         openSettings: '設定を開く',
     },
     contentReasons: {
