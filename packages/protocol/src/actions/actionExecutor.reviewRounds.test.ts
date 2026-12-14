@@ -18,6 +18,41 @@ import { AutomationActionRunEvidenceV1Schema } from '../automations/automationAc
 import type { ActionExecutorDeps } from './executor/types.js';
 
 describe('committed Review source admission', () => {
+  it('links each prepared round to the Workflow that admitted it', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const executor = createActionExecutor({ reviewRecords: () => records });
+    const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Find defects.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+    const context = (runId: string) => ({ surface: 'agent' as const, actionCaller: { kind: 'workflowRun' as const, runId,
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } } });
+    const { reviewRound } = await records.start({ reviewId: 'workflow-link', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'workflow', workflowRunId: 'first-run', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
+    await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: [
+      { key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } },
+    ] });
+    await expect(executor.execute('review.prepare_round', { reviewRound, reviewInput,
+      previousRoundContext: { runId: 'first-run', state: 'succeeded', outcomes: [] } }, context('replay-run')))
+      .resolves.toMatchObject({ ok: true, result: { reviewRound: { reviewId: 'workflow-link', roundOrdinal: 2 } } });
+    expect((await records.read('workflow-link'))?.rounds.map(round => round.runs)).toEqual([
+      [{ kind: 'workflow', runId: 'first-run' }], [{ kind: 'workflow', runId: 'replay-run' }],
+    ]);
+  });
+
+  it('links person-only rounds invoked by a Workflow and leaves later direct rounds unlinked', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const executor = createActionExecutor({ reviewRecords: () => records });
+    await records.start({ reviewId: 'person-round-link', title: 'Review', subjectKind: 'repository', sourceKind: 'direct',
+      reviewerIds: [], startedAt: 1, initialState: 'completed' });
+    await expect(executor.execute('review.new_round', { reviewId: 'person-round-link' }, {
+      surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'assigned-workflow',
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+    })).resolves.toMatchObject({ ok: true, result: { reviewRound: { reviewId: 'person-round-link', roundOrdinal: 2 } } });
+    expect((await records.read('person-round-link'))?.rounds[1]?.runs).toEqual([{ kind: 'workflow', runId: 'assigned-workflow' }]);
+    await expect(executor.execute('review.new_round', { reviewId: 'person-round-link' }, { surface: 'ui' }))
+      .resolves.toMatchObject({ ok: true, result: { reviewRound: { reviewId: 'person-round-link', roundOrdinal: 3 } } });
+    expect((await records.read('person-round-link'))?.rounds[2]?.runs).toEqual([]);
+  });
+
   it.each([false, true])('delivers captured PR identity and head privately to After observers (retained capture: %s)', async retained => {
     const records = createInMemoryReviewRecordPortV1();
     const observer = Promise.withResolvers<void>();

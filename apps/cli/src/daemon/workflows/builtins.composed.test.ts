@@ -1200,14 +1200,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           callerPermissionCeiling: 'read-only', workDepthLimit: 1,
         }) },
     });
-    // The real coordinator decides the leaf condition; this harness does not settle a later-round native launch.
-    await h.runAccepted(snapshot);
+    await h.runAccepted(snapshot, true, 'retry-selected-reviewer');
     const leaves = h.store.list().filter(row => row.blockId.startsWith('step-1-reviewer-'));
     expect(leaves.map(row => [row.blockId, row.lifecycle === 'skipped'])).toEqual(expect.arrayContaining([
       ['step-1-reviewer-1', true], ['step-1-reviewer-2', false]]));
     expect(leaves.find(row => row.blockId === 'step-1-reviewer-1')?.reason).toBe('condition_false');
     expect((await h.readReview('review'))?.rounds.map(round => [round.ordinal, round.reviewerIds])).toEqual([
       [1, ['step-1-reviewer-1', 'step-1-reviewer-2']], [2, ['step-1-reviewer-2']]]);
+    expect((await h.readReview('review'))?.rounds[1]?.runs).toContainEqual({ kind: 'workflow', runId: 'retry-selected-reviewer' });
   });
   it.each([
     { state: 'completed', fixtures: {} },

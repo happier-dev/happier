@@ -448,7 +448,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const newRound = useReviewNewRound({ scope, record, canEdit, people: newRoundPeople });
   // A running Review is stopped through the Workflow run that runs it, by the run's own Stop (U8 R6 RN1).
   const runningWorkflowRunId = round?.state === 'running'
-    ? round.runs.find(run => run.kind === 'workflow')?.runId ?? detail.data?.review.workflowRunId ?? null : null;
+    ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId) : null;
   const [stopAction, setStopAction] = React.useState<PageHeaderPrimaryAction | null>(null);
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
@@ -928,6 +928,10 @@ const REVIEWERS_READ_KEYS = {
  * reviewer its Machine answered for is the shared Run row. The Workflow that ran them is the section's own link, so the
  * tab's count is the rows it draws.
  */
+function reviewRoundWorkflowRunId(round: ReviewArtifactV1['rounds'][number], originalWorkflowRunId?: string | null): string | null {
+  return round.runs.find(run => run.kind === 'workflow')?.runId ?? (round.ordinal === 1 ? originalWorkflowRunId ?? null : null);
+}
+
 export function ReviewRoundRuns(props: Readonly<{
   round: ReviewRecordRound;
   scope: ServerAccountScope | null;
@@ -938,7 +942,7 @@ export function ReviewRoundRuns(props: Readonly<{
   reviewers?: readonly ReviewRoundReviewer[];
   /** Precomputed unfinished reviewers for this round when the host already projected them. */
   unfinishedReviewers?: readonly ReviewRetriedReviewer[];
-  /** The Workflow run the Review records, for a round that doesn't reference one yet. */
+  /** The original Workflow run, for older first rounds without a reference. */
   workflowRunId?: string | null;
   /** What the round read, for the section's line ("Each read the whole repository."). */
   subjectKind?: ReviewSubjectKindV1 | null;
@@ -958,9 +962,7 @@ export function ReviewRoundRuns(props: Readonly<{
     [props.round, props.unfinishedReviewers, reviewers],
   );
   const runsById = new Map(props.round.runs.map(run => [run.runId, run]));
-  // The Workflow run that runs the round: its own reference, else the run the Review records (a running round may not
-  // reference it yet).
-  const workflowRunId = props.round.runs.find(run => run.kind === 'workflow')?.runId ?? props.workflowRunId ?? null;
+  const workflowRunId = reviewRoundWorkflowRunId(props.round, props.workflowRunId);
   const workflowHref = scope && workflowRunId ? createWorkflowRunRoute(workflowRunId, scope.serverId) : null;
   const rowCount = reviewRoundReviewerRowCount(props.round);
   if (rowCount === 0) {

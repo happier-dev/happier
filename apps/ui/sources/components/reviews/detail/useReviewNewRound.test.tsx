@@ -15,6 +15,7 @@ import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtu
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { ModalProvider } from '@/modal';
+import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -45,8 +46,10 @@ const review: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId
   runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run' }],
 }] };
 const people: readonly never[] = [];
-function Harness({ scope }: Readonly<{ scope: ServerAccountScope }>) {
-  const round = useReviewNewRound({ scope, record: review, canEdit: true, people });
+function Harness({ scope, record = review, reviewers = people }: Readonly<{
+  scope: ServerAccountScope; record?: ReviewArtifactV1; reviewers?: readonly ReviewNewRoundReviewer[];
+}>) {
+  const round = useReviewNewRound({ scope, record, canEdit: true, people: reviewers });
   return <ModalProvider><Pressable testID="open-new-round" accessibilityRole="button"
     accessibilityState={{ disabled: !round.available }} disabled={!round.available} onPress={round.open}>
     <Text>New round</Text></Pressable></ModalProvider>;
@@ -64,6 +67,25 @@ it('does not inspect retained rounds or demand run details for a read-only recip
     expect(rpcRequests).toHaveLength(0);
   } finally { await hook.unmount(); }
 });
+
+it('opens the person-only New round for a Review with a source Workflow', async () => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round' });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  const personRound: ReviewArtifactV1 = { ...review, rounds: [{
+    ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: [],
+    runs: [{ kind: 'workflow', runId: 'source-workflow' }],
+  }] };
+  const screen = await renderScreen(<Harness scope={scope} record={personRound}
+    reviewers={[{ id: 'human-reviewer', label: 'Human reviewer', continuity: 'asked_again', mark: null }]} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    expect(screen.findByTestId('review-new-round:reviewer:human-reviewer')).not.toBeNull();
+    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
 
 it.each([false, true])('opens the actual native New round with exact inventory and fresh consent (paid=%s)', async paid => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',

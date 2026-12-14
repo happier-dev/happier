@@ -26,6 +26,20 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it.each(['completed', 'cancelled'] as const)('retains the admitted workflow when a replay immediately settles as %s', async outcome => {
+    const f = fixture();
+    const input = { reviewId: 'replay-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    const initial = await f.records.start({ ...input, workflowRunId: 'first-workflow' });
+    await f.records.settle({ ...initial.reviewRound, outcome: 'completed', finishedAt: 2, runs: [] });
+    const replay = await f.records.start({ ...input, startedAt: 3, newRound: true, workflowRunId: 'replay-workflow' });
+    await f.records.settle({ ...replay.reviewRound, outcome, finishedAt: 4, runs: [] });
+    expect((await f.records.read(input.reviewId))?.rounds).toMatchObject([
+      { ordinal: 1, state: 'completed', runs: [{ kind: 'workflow', runId: 'first-workflow' }] },
+      { ordinal: 2, state: outcome, runs: [{ kind: 'workflow', runId: 'replay-workflow' }] },
+    ]);
+  });
+
   it('links the committed Workflow using the start revision without reading the Review again', async () => {
     const f = fixture();
     const input = { reviewId: 'linked-review', title: 'Review', subjectKind: 'repository' as const,
@@ -34,6 +48,27 @@ describe('durable Review rounds', () => {
     f.transport.read = async () => { throw new Error('Linkage must reuse the start result'); };
     await f.records.linkWorkflowRun({ ...input, ...reviewRound, workflowRunId: 'workflow', updateHandle });
     expect(f.writes()).toBe(2);
+  });
+  it('links the original Workflow when the first round has already settled', async () => {
+    const f = fixture();
+    const updates: Array<Parameters<ReviewArtifactTransportV1['update']>[0]> = [];
+    const update = f.transport.update;
+    f.transport.update = async input => {
+      const result = await update(input);
+      if (result.ok) updates.push(input);
+      return result;
+    };
+    const input = { reviewId: 'quick-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, roundWorkflowRunId: 'workflow' };
+    const { reviewRound, updateHandle } = await f.records.start(input);
+    await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [] });
+    const settled = await f.transport.read(input.reviewId);
+    await f.records.linkWorkflowRun({ ...input, ...reviewRound, workflowRunId: 'workflow', updateHandle });
+    expect(updates.at(-1)).toMatchObject({ expectedRevision: settled?.revision, body: settled?.body,
+      reviewMetadata: { workflowRunId: 'workflow', currentRoundOrdinal: reviewRound.roundOrdinal } });
+    expect((await f.records.read(input.reviewId))?.rounds[0]).toMatchObject({
+      state: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: 'workflow' }],
+    });
   });
   it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
     const f = fixture();
@@ -51,10 +86,10 @@ describe('durable Review rounds', () => {
     ]);
     expect(f.writes()).toBe(1);
   });
-  it('corrects failed initial admission only with its original revision and keeps ordinary completed rounds terminal', async () => {
+  it.each([undefined, 'owning-workflow'])('corrects failed initial admission only with its original revision (Workflow: %s)', async workflowRunId => {
     const f = fixture();
     const input = { reviewId: 'initial-admission', title: 'Review', subjectKind: 'repository' as const,
-      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, initialState: 'completed' as const };
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, initialState: 'completed' as const, workflowRunId };
     const { reviewRound, updateHandle } = await f.records.start(input);
     expect(await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 2, runs: [] }))
       .toMatchObject({ state: 'completed' });
@@ -62,7 +97,9 @@ describe('durable Review rounds', () => {
       .toMatchObject({ state: 'failed' });
     await expect(f.records.settle({ ...reviewRound, updateHandle, outcome: 'cancelled', finishedAt: 3, runs: [] }))
       .rejects.toMatchObject({ code: 'version_mismatch' });
-    expect((await f.records.read(reviewRound.reviewId))?.rounds[0]?.state).toBe('failed');
+    expect((await f.records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({ state: 'failed',
+      runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
+    });
   });
   it('creates a fresh Review without a preliminary read and reads only a create conflict for replay', async () => {
     const f = fixture();

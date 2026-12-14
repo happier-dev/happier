@@ -109,6 +109,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
     if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
     return { ok: true, result: await prepareReviewRoundV1(input, {
       reviewRecords: records, cwd: inv.ctx.agentStartContext?.baseline.directory,
+      workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
       comparisonTarget: input.previousRoundContext && input.reviewInput.scope !== 'repository'
         ? await resolveReviewComparisonTargetV1(inv.deps, inv.ctx,
           resolveSessionIdFromInput(input.reviewInput, inv.ctx), inv.actionId, inv.executeHostChild)
@@ -126,6 +127,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       if (!review) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
         reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal,
+        workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
         captureComparison: (request, target) => captureReviewComparisonV1(inv, request,
           { ...inv.ctx, externalActionTarget: target }),
       }) };

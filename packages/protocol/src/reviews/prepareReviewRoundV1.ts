@@ -1,7 +1,7 @@
 import { ScmComparisonSourceSchema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmComparisonCaptureInput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
-import type { ReviewArtifactV1, ReviewRecordPortV1, ReviewRecordStartResultV1, ReviewRoundComparisonCaptureV1, ReviewRoundStartV1, ReviewSourceKindV1 } from './reviewArtifactV1.js';
+import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
 import type { ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
 import { reviewReviewerDisplayNamesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -44,12 +44,13 @@ function readReviewedHead(comparison: ScmComparison | undefined): string | undef
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
+  workflowRunId?: string;
   captureComparison: (input: ScmComparisonCaptureInput, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmComparison>;
   startedAt: number;
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1> {
   const previous = review.rounds.at(-1);
-  if (!previous || previous.reviewerIds.length > 0 || previous.runs.length > 0
+  if (!previous || !isPersonOnlyReviewRoundV1(previous)
     || previous.comparisonId && !previous.comparisonCapture) throw new RpcError('invalid_parameters', 'invalid_parameters');
   const retained = previous.comparisonCapture;
   let comparison: ScmComparison | undefined;
@@ -58,6 +59,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
     comparison = await deps.captureComparison(input, retained.target);
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
+    ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
     sourceKind: 'direct', reviewerIds: [], reviewedHead: readReviewedHead(comparison),
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
@@ -131,6 +133,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   comparisonTarget?: ReviewRoundComparisonCaptureV1['target'];
   sourceKind?: ReviewSourceKindV1;
   startedAt: number;
+  workflowRunId?: string;
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1 & Readonly<{ updateHandle?: ReviewRecordStartResultV1['updateHandle'] }>> {
   let comparison = input.comparison;
@@ -168,6 +171,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     reviewId: input.reviewRound.reviewId, title,
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
+    ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster,
     ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
     reviewerDisplayNames: reviewReviewerDisplayNamesForStartV1(input.reviewInput),

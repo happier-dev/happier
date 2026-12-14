@@ -662,7 +662,10 @@ describe('createActionExecutor (review.start)', () => {
     expect(records.readTransportCounts()).toEqual({ reads: 0, creates: 1, updates: linkFails ? 0 : 1 });
     expect((await records.read(admission.reviewId))?.rounds).toHaveLength(1);
   });
-  it('admits an ordered mixed engine roster once through the canonical Workflow start', async () => {
+  it.each([
+    { errorCode: 'content_unavailable', state: 'failed' },
+    { errorCode: 'workflow_outcome_unresolved', state: 'running' },
+  ] as const)('keeps the launched Workflow reference for an ordered roster when start returns $errorCode', async ({ errorCode, state }) => {
     const records = createInMemoryReviewRecordPortV1();
     const workflowStarts: unknown[] = [];
     const reviewers = [{ kind: 'engine', engineId: 'codex', modelId: 'first-model', options: { focus: 'security' } },
@@ -671,12 +674,12 @@ describe('createActionExecutor (review.start)', () => {
       workflowAction: async invocation => {
         if (invocation.actionId !== 'workflow.run.start') throw new Error('Unexpected Workflow operation');
         workflowStarts.push(invocation.input);
-        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+        return { ok: false, errorCode, error: errorCode };
       },
     } as ActionExecutorDeps);
     expect(await executor.execute('review.start', { sessionId: 's1', scope: 'repository', reviewers,
       instructions: 'Review independently.' }, { surface: 'ui' })).toMatchObject({
-      ok: false, errorCode: 'content_unavailable',
+      ok: false, errorCode,
     });
     expect(workflowStarts).toEqual([expect.objectContaining({
       source: { kind: 'inline', definition: expect.objectContaining({ blocks: expect.arrayContaining([
@@ -690,7 +693,10 @@ describe('createActionExecutor (review.start)', () => {
     })]);
     const request = WorkflowRunStartRequestV1Schema.parse(workflowStarts[0]);
     const round = ReviewRoundBindingV1Schema.parse(request.inputs?.reviewRound);
-    expect((await records.read(round.reviewId))?.rounds[0]?.state).toBe('failed');
+    expect(request.runId).toEqual(expect.any(String));
+    expect((await records.read(round.reviewId))?.rounds[0]).toMatchObject({
+      state, runs: [{ kind: 'workflow', runId: request.runId }],
+    });
   });
   it('asks the person and starts the Workflow on the same round of a mixed roster', async () => {
     const records = createInMemoryReviewRecordPortV1();

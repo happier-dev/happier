@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -22,9 +22,9 @@ export function useReviewNewRound(input: Readonly<{
 }>) {
     const execution = useMountedActionExecution(input.canEdit ? input.scope : null);
     const previous = input.canEdit ? input.record?.rounds.at(-1) : undefined;
-    const personOnly = previous?.runs.length === 0 && previous.reviewerIds.length === 0;
+    const personOnly = previous !== undefined && isPersonOnlyReviewRoundV1(previous);
     const native = previous?.runs.find((run): run is NativeRef => run.kind === 'execution');
-    const workflow = previous?.runs.find(run => run.kind === 'workflow');
+    const workflow = personOnly ? undefined : previous?.runs.find(run => run.kind === 'workflow');
     const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(native || workflow));
     const open = React.useCallback(async () => {
         if (!available || !input.record || !previous) return;

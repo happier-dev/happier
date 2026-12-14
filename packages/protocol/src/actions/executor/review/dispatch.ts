@@ -488,6 +488,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
               // A calling Workflow already exists; the composed run is linked after start commits.
               ...(creatingWorkflowRunId ? { workflowRunId: creatingWorkflowRunId } : {}),
+              ...(executableReviewerIds.length > 0 ? { roundWorkflowRunId: composedRunId } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(comparisonCapture ? { comparisonCapture } : {}),
               ...(sourceSessionId ? { sourceSessionId } : {}),
@@ -510,7 +511,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             if (!requested.ok) {
               try {
                 await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], updateHandle, ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle,
+                  ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
               } catch { /* Failure cleanup must preserve the human-request refusal. */ }
               return requested;
             }
@@ -529,6 +531,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               machineId: comparisonTarget.machineId, directory: comparisonCwd,
             } } : {}),
           };
+          let workflowLaunchAttempted = false;
           const started = await invokeHostReviewedChildV1({
             // Core admission already parsed these JSON operands.
             parent: { actionId, input: parsed.data as JsonObject }, context: workflowContext,
@@ -536,13 +539,18 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               runId: composedRunId, source: { kind: 'inline', definition: built.definition }, inputs: built.inputs,
               metadata: { title: preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd) },
             } as JsonObject },
-            execute: (input, context, childId) => executeHostChild(childId, input, context),
+            execute: (input, context, childId) => {
+              workflowLaunchAttempted = true;
+              return executeHostChild(childId, input, context);
+            },
           });
           if (!started.ok) {
             if (!isActionOutcomeUnknownErrorCodeV1(started.errorCode)) {
               try {
                 await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  finishedAt: Date.now(), runs: [],
+                  ...(workflowLaunchAttempted ? {} : { unlaunchedWorkflowRunId: composedRunId }),
+                  ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
               } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             }
             return started;

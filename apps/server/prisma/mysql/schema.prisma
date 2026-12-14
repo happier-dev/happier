@@ -4501,7 +4501,7 @@ model ReviewMetadata {
     currentRoundOrdinal Int
     startedAt DateTime
     finishedAt DateTime?
-    /// The Workflow run that produced the current round; null for direct rounds.
+    /// The original source or composed Workflow run. Each round keeps its own Run reference in the Artifact.
     workflowRunId String?
     /// The Session whose changes the current round reviews, and that Session's
     /// message seq when the round started: later turns are not covered by it.
