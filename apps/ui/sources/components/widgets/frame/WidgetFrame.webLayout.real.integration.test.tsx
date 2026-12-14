@@ -69,7 +69,9 @@ it.each([390, 1440])('right-aligns the Machine action in the title row at %i px'
     }
 });
 
-it.each(['light', 'dark'] as const)('keeps the held height when short phone captions settle inline in %s', async appearance => {
+// Owner ruling 12-14 (A, USAGE-DESIGN-ACCEPT-335-1213): a phone frame holds no caption line. A caption arrives when its
+// body mounts; one that fits sits on the title line and moves nothing, one that wraps grows the frame once, then.
+it.each(['light', 'dark'] as const)('holds no phone caption line: a fitting caption adds no room, a wrapping one grows its frame once in %s', async appearance => {
     const width = 390;
     const height = 844;
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
@@ -79,9 +81,9 @@ it.each(['light', 'dark'] as const)('keeps the held height when short phone capt
     container.style.width = `${width}px`;
     const root = createRoot(container);
     const cards = [
-        { id: 'plan-fit', title: 'Plan fit', caption: 'Plans', held: 18, settled: 32 },
-        { id: 'human-loop', title: 'Human loop', caption: 'Steering by Agent', held: 18, settled: 34 },
-        { id: 'planet', title: 'Your planet', caption: 'Last 30 days', held: 324, settled: 324 },
+        { id: 'plan-fit', title: 'Plan fit', caption: 'Plans', held: 18, settled: 32, wraps: false },
+        { id: 'human-loop', title: 'Human loop', caption: 'Steering by Agent across every connected Machine this week', held: 18, settled: 34, wraps: true },
+        { id: 'planet', title: 'Your planet', caption: 'Last 30 days', held: 324, settled: 324, wraps: false },
     ];
     const render = (settled: boolean) => root.render(<View>
         {cards.map(card => <WidgetFrame key={card.id} testID={card.id} placement="companion" frameStyle="plain"
@@ -93,21 +95,28 @@ it.each(['light', 'dark'] as const)('keeps the held height when short phone capt
     const viewport = { width, height };
     try {
         await act(async () => render(false));
-        const held = await measureWebLayout(container, { viewport, settle: replay => act(replay) });
+        const before = await measureWebLayout(container, { viewport, settle: replay => act(replay) });
         await act(async () => render(true));
-        // The fit callback reads a parent-relative offset. The bridge only supplies page coordinates.
-        const settled = await measureWebLayout(container, { viewport });
+        const after = await measureWebLayout(container, { viewport, settle: replay => act(replay) });
+        let moved = 0;
         for (const card of cards) {
-            const title = settled.rect(`${card.id}.title`);
-            const caption = settled.rect(`${card.id}.source`);
-            expect(caption.top).toBeLessThan(title.bottom);
-            expect(caption.left).toBeGreaterThan(title.left);
-            expect(settled.rect(`${card.id}.data`).height).toBe(card.settled);
-            // jsdom 31 serializes an inline length to 3 decimals and Chromium floors it to 1/64 px, so a held height read
-            // from the browser comes back up to 1/64 px short through the bridge; a visible shift is a whole line.
-            expect.soft(settled.rect(card.id).height, card.title).toBeCloseTo(held.rect(card.id).height, 1);
+            expect(container.querySelector(`[data-testid="${card.id}.source.held"]`), card.title).toBeNull();
+            const chrome = (layout: typeof before) => layout.rect(card.id).height - layout.rect(`${card.id}.data`).height;
+            const title = after.rect(`${card.id}.title`);
+            const caption = after.rect(`${card.id}.source`);
+            expect(after.rect(`${card.id}.data`).height).toBe(card.settled);
+            if (card.wraps) {
+                expect(caption.top, card.title).toBeGreaterThanOrEqual(title.bottom);
+                expect(chrome(after) - chrome(before), card.title).toBeGreaterThan(0);
+            } else {
+                expect(caption.top, card.title).toBeLessThan(title.bottom);
+                expect(caption.left, card.title).toBeGreaterThan(title.left);
+                expect(chrome(after), card.title).toBeCloseTo(chrome(before), 1);
+            }
+            moved += after.rect(card.id).height - before.rect(card.id).height;
         }
-        expect(settled.rect('below-cards').top).toBeCloseTo(held.rect('below-cards').top, 1);
+        // The page below moves by what the bodies grew plus the one wrapped caption, and by nothing else.
+        expect(after.rect('below-cards').top - before.rect('below-cards').top).toBeCloseTo(moved, 1);
     } finally {
         await act(async () => root.unmount());
         container.remove();

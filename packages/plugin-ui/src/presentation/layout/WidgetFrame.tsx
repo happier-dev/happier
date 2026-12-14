@@ -284,9 +284,9 @@ export type HappierWidgetFrameProps = Readonly<{
    */
   sourcePlacement?: 'inline' | 'below' | 'fit';
   /**
-   * The widget declares that its body names its source once it reads ("Last 7 days"). A caption under the title
-   * holds its line from the first paint. With `fit`, a short caption may settle inline while the frame keeps the
-   * height it held at that width.
+   * The widget declares that its body names its source once it reads ("Last 7 days"). A caption placed `below` holds
+   * its line from the first paint. With `fit` (a phone) nothing is held (owner 2026-12-14): the caption arrives when
+   * the body mounts, sits on the title line when it fits and moves nothing, and grows the frame once when it wraps.
    */
   sourceHeld?: boolean;
   /** Freshness ("as of 10:42") or a count, only when the source knows it. */
@@ -407,8 +407,11 @@ function renderSlot(
  * `WidgetFrame`.
  */
 export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
-  const [frameLayout, setFrameLayout] = useState<Readonly<{ widthPx: number; heldHeightPx: number | null }> | null>(null);
-  const widthPx = frameLayout?.widthPx ?? null;
+  const [widthPx, setWidthPx] = useState<number | null>(null);
+  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    setWidthPx((current) => (current === next ? current : next));
+  }, []);
   const [controlsWidthPx, setControlsWidthPx] = useState<number | null>(null);
   const onControlsLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const next = event.nativeEvent.layout.width;
@@ -483,15 +486,13 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
       : below || fit ? props.source : resolveHappierWidgetFrameSource({ widthPx, source: props.source });
     source = renderSlot(plain, 'source', `${testID}.source`, renderText, sourceWrappedBelow || fit ? 2 : undefined);
   }
-  // Fitting, the held line stands where a wrapped caption lands: under the whole header.
-  const heldBelow = (below || fit) && props.sourceHeld === true && isEmptySlot(source);
+  const heldBelow = below && props.sourceHeld === true && isEmptySlot(source);
   if (heldBelow)
     source = (
       <View testID={`${testID}.source.held`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden>
         {renderText({ role: 'source', text: '\u00a0', testID: `${testID}.source.heldText` })}
       </View>
     );
-  const sourceBelowHeader = sourceWrappedBelow || (fit && heldBelow);
   const meta = below ? props.meta
     : resolveHappierWidgetFrameMeta({ widthPx, meta: props.meta, ...(props.compactMeta === undefined ? {} : { compactMeta: props.compactMeta }) });
   const hairline =
@@ -510,19 +511,6 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     !props.meta &&
     !props.accessory &&
     !props.disclosure;
-  const reservesFitHeight = fit && props.sourceHeld === true && !headerless && disclosureExpanded;
-  const heldHeight = reservesFitHeight && !heldBelow ? frameLayout?.heldHeightPx : null;
-  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    setFrameLayout(current => {
-      const previousHeight = reservesFitHeight && current?.widthPx === width ? current.heldHeightPx : null;
-      // The height before the body read: a body that reads while the line is still held (its caption lands a render
-      // later) has already moved the page, so keeping its height would leave the held line as blank room.
-      const heldHeightPx = previousHeight ?? (reservesFitHeight && heldBelow && height > 0 ? height : null);
-      if (current?.widthPx === width && current.heldHeightPx === heldHeightPx) return current;
-      return { widthPx: width, heldHeightPx };
-    });
-  }, [heldBelow, reservesFitHeight]);
   const compact = !plain && isEmptySlot(source) && isEmptySlot(props.children)
     && isEmptySlot(props.facts) && isEmptySlot(props.footer) && isEmptySlot(props.accessory) && isEmptySlot(meta);
   // An item card stacks its title under an identity row (mark top-left, right slot top-right). A widget card, or
@@ -534,9 +522,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const onTitleLine = !plain && !stacked && !previewItem && !row;
   const titleLineSlack = Math.max(0, (identityRowPx - Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight)) / 2);
   const plainStackedPadding = plain && below ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : 0;
-  // A phone caption wrapped (or held) under the whole header keeps the room a caption placed below has under it,
+  // A phone caption wrapped under the whole header keeps the room a caption placed below has under it,
   // so it never sits on the body's first row; its title stays on the line it holds unwrapped (USAGE-DESIGN-R4-1208).
-  const plainBottomPadding = plain && sourceBelowHeader ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : plainStackedPadding;
+  const plainBottomPadding = plain && sourceWrappedBelow ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : plainStackedPadding;
   // With no disclosure, leading slot or mark there is no identity to draw: its empty slot must not add the
   // header gap, so the title keeps the frame's own inset (plain: the page column's edge).
   // A plain header is a section label: it draws no mark (the label names the widget), only its controls.
@@ -558,7 +546,6 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               overflow: 'hidden',
             },
         props.fill ? { flexGrow: 1 } : null,
-        heldHeight == null ? null : { minHeight: heldHeight },
       ]}
     >
       {props.openTarget || props.onOpen ? <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
@@ -584,8 +571,8 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
             testID={`${testID}.header`}
             style={{
               flexDirection: stacked ? 'column-reverse' : 'row',
-              ...(controlsBelow || sourceBelowHeader ? { flexWrap: 'wrap' } as const : {}),
-              ...(sourceBelowHeader ? { rowGap: 1 } : {}),
+              ...(controlsBelow || sourceWrappedBelow ? { flexWrap: 'wrap' } as const : {}),
+              ...(sourceWrappedBelow ? { rowGap: 1 } : {}),
               alignItems: stacked ? 'stretch' : previewItem || controlsBelow || onTitleLine ? 'flex-start' : 'center',
               gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardTitleGapPx : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
               minHeight: plain ? HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx : HAPPIER_WIDGET_FRAME_METRICS.headerMinHeightPx,
@@ -691,7 +678,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                   props.frameStyle,
                 )}
               </View>
-              {source && !sourceBelowHeader ? (
+              {source && !sourceWrappedBelow ? (
                 <View pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
                   {...(fit ? { testID: `${testID}.sourceSlot`, onLayout: onFitSourceLayout } : {})}
                   style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
@@ -714,7 +701,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                     ...(meta && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}
               </View>
             </View> : null}
-            {sourceBelowHeader && source ? <View pointerEvents="box-none" style={{ width: '100%', minWidth: 0 }}>{source}</View> : null}
+            {sourceWrappedBelow && source ? <View pointerEvents="box-none" style={{ width: '100%', minWidth: 0 }}>{source}</View> : null}
           </View>
         }
       >

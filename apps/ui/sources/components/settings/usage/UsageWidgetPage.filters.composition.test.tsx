@@ -2803,8 +2803,8 @@ describe('mounted Usage page scope commands', () => {
             });
             expect.soft(frame(sessionValue)?.props.sourceHeld).toBe(false);
             expect.soft(frameSlot(sessionValue, 'source.held')).toBeNull();
-            // The phone reserves a line for the wrapping caption. On desktop it fits beside the title.
-            expect(frameSlot(models, 'source.held') !== null).toBe(width === 390);
+            // No width reserves a caption line before the body names it: a phone caption arrives with its body (owner 2026-12-14).
+            expect(frameSlot(models, 'source.held')).toBeNull();
         } finally {
             read.resolve();
         }

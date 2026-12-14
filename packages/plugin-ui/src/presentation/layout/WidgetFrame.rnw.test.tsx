@@ -275,22 +275,6 @@ describe('HappierWidgetFrame', () => {
     expect(byId(fit.container, 'frame.titleBlock')!.textContent).toContain('what it bought');
   });
 
-  it('holds the height a fitting frame had before its body read, not the read body plus the held line (cold 390, USAGE-DESIGN-ACCEPT-335-1213)', async () => {
-    // Usage cold at 390: the body read while the caption line was still held (a body lends its caption one effect
-    // later), then "what it bought" settled inline and every frame kept the held line's 22 px under the read body.
-    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
-    const frame = (source?: string) => <HappierWidgetFrame testID="frame" frameStyle="plain" placement="board"
-      title="Project ledger" sourcePlacement="fit" sourceHeld source={source}><Text>body</Text></HappierWidgetFrame>;
-    const view = mountThroughReactNativeWeb(frame());
-    const laidOut = (height: number) => act(() => (byId(view.container, 'frame') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height } } }));
-    try {
-      laidOut(120);
-      laidOut(322);
-      await view.render(frame('what it bought'));
-      expect(byId(view.container, 'frame')!.style.minHeight).toBe('120px');
-    } finally { view.unmount(); }
-  });
-
   it('moves a fitting source that would wrap beside the controls under the whole header, on its full width (cut 81 P3)', () => {
     // Recap at 390: "private · Days with usage" wrapped into a narrow column beside Play recap and Share card.
     const fit = mount({ sourcePlacement: 'fit', source: 'private · Days with usage' });
@@ -315,8 +299,8 @@ describe('HappierWidgetFrame', () => {
     act(() => (byId(fit.container, 'frame.sourceSlot') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 28, width: 120, height: 18 } } }));
     expect(byId(fit.container, 'frame.header')!.contains(byId(fit.container, 'frame.source'))).toBe(true);
     expect(gap(fit.container)).toBe(below);
-    // The held line stands where the caption lands, so it keeps the same room before the caption arrives.
-    expect(gap(mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: undefined, sourceHeld: true }).container)).toBe(below);
+    // A phone holds no caption line (owner 2026-12-14), so a header whose caption has not arrived adds no room under it.
+    expect(gap(mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: undefined, sourceHeld: true }).container)).toBe('0px');
     // On the title's line the caption shares the header's height: no room is added under it.
     expect(gap(mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: 'what it bought' }).container)).toBe('0px');
   });
@@ -338,16 +322,13 @@ describe('HappierWidgetFrame', () => {
     expect(byId(mount({ sourcePlacement: 'below', source: undefined }).container, 'frame.source.held')).toBeNull();
   });
 
-  it('holds a phone caption’s line under the whole header, where a wrapped caption lands', () => {
-    // Usage at 390 (fit): the Rhythm card's caption wraps under its header once the body names it; held, the header
-    // already has that line, so the card below does not move. An undeclared card keeps a one-line header.
-    const held = mount({ sourcePlacement: 'fit', source: undefined, sourceHeld: true });
-    const line = byId(held.container, 'frame.source.held');
-    expect(line).not.toBeNull();
-    expect(byId(held.container, 'frame.titleBlock')!.contains(line)).toBe(false);
-    expect(byId(held.container, 'frame.header')!.contains(line)).toBe(true);
+  it('holds no line for a phone caption its body names later (owner 2026-12-14): a fitting caption needs none', () => {
+    // Usage cold at 390: a held line under the title stayed as 22 px of blank room once a short caption settled on the
+    // title line, which a page resized from desktop never had. The caption arrives with its body; only one that wraps
+    // grows the header, once.
+    expect(byId(mount({ sourcePlacement: 'fit', source: undefined, sourceHeld: true }).container, 'frame.source.held')).toBeNull();
     expect(byId(mount({ sourcePlacement: 'fit', source: undefined }).container, 'frame.source.held')).toBeNull();
-    expect(byId(mount({ sourcePlacement: 'fit', source: 'Last 7 days', sourceHeld: true }).container, 'frame.source.held')).toBeNull();
+    expect(byId(mount({ sourcePlacement: 'fit', source: 'Last 7 days', sourceHeld: true }).container, 'frame.source')!.textContent).toBe('Last 7 days');
   });
 
   it('draws a widget card on one identity line (mark · title · source · meta · controls) and stacks only an item card', () => {
