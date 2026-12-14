@@ -767,13 +767,16 @@ live in the page-presentation owners in code.
   column and runs to its trailing edge. One-line rows (Sessions at their narrow density, a sidebar's
   one-line rows, Scheduled, Drafts) part by spacing alone: a line under each only adds weight. A page section's
   rows (Settings and other preference pages, flat or on cards) are the exception: every row but the last is ruled,
-  so a section never shows lines under some rows and not others (owner report 2026-12-13, PC-FLAT-AUDIT-1213). None
+  so a section never shows lines under some rows and not others (owner report 2026-12-13, PC-FLAT-AUDIT-1213). A page
+  list that mixes both follows the same thought: one row of two or more lines rules its one-line rows too. None
   stands above a section title or after a section's last row, and none touches a filled row: a selected
   row draws neither its own line nor the one above it, a hovered row hides its own. The list that knows
   the order decides where it falls and the row's anatomy whether it draws; rows never draw their own
   copy. Menus (anchored popovers, pickers opened from a chip, the palettes) part their rows by space
   alone: their one fill is the active row, and a menu opened with the keyboard in its search shows its
-  first row active when nothing in it is chosen (lab workflow-canvas-v2-1205, FINAL-1211). On a phone,
+  first row active when nothing in it is chosen (lab workflow-canvas-v2-1205, FINAL-1211). When the row it
+  would open on can't be used, no row is active and Enter does nothing until an arrow key or typing picks one.
+  On a phone,
   browse lists lie flat on the page, never one card per list or per item.
 - **One row, one decision, one control.**
   - A switch for on/off.
