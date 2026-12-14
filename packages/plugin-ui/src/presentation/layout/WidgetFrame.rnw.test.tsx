@@ -275,6 +275,22 @@ describe('HappierWidgetFrame', () => {
     expect(byId(fit.container, 'frame.titleBlock')!.textContent).toContain('what it bought');
   });
 
+  it('holds the height a fitting frame had before its body read, not the read body plus the held line (cold 390, USAGE-DESIGN-ACCEPT-335-1213)', async () => {
+    // Usage cold at 390: the body read while the caption line was still held (a body lends its caption one effect
+    // later), then "what it bought" settled inline and every frame kept the held line's 22 px under the read body.
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const frame = (source?: string) => <HappierWidgetFrame testID="frame" frameStyle="plain" placement="board"
+      title="Project ledger" sourcePlacement="fit" sourceHeld source={source}><Text>body</Text></HappierWidgetFrame>;
+    const view = mountThroughReactNativeWeb(frame());
+    const laidOut = (height: number) => act(() => (byId(view.container, 'frame') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height } } }));
+    try {
+      laidOut(120);
+      laidOut(322);
+      await view.render(frame('what it bought'));
+      expect(byId(view.container, 'frame')!.style.minHeight).toBe('120px');
+    } finally { view.unmount(); }
+  });
+
   it('moves a fitting source that would wrap beside the controls under the whole header, on its full width (cut 81 P3)', () => {
     // Recap at 390: "private · Days with usage" wrapped into a narrow column beside Play recap and Share card.
     const fit = mount({ sourcePlacement: 'fit', source: 'private · Days with usage' });

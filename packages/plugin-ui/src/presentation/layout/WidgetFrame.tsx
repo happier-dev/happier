@@ -516,7 +516,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const { width, height } = event.nativeEvent.layout;
     setFrameLayout(current => {
       const previousHeight = reservesFitHeight && current?.widthPx === width ? current.heldHeightPx : null;
-      const heldHeightPx = reservesFitHeight && heldBelow && height > 0 ? height : previousHeight;
+      // The height before the body read: a body that reads while the line is still held (its caption is lent one
+      // effect later) has already moved the page, so keeping its height would leave the held line as blank room.
+      const heldHeightPx = previousHeight ?? (reservesFitHeight && heldBelow && height > 0 ? height : null);
       if (current?.widthPx === width && current.heldHeightPx === heldHeightPx) return current;
       return { widthPx: width, heldHeightPx };
     });
