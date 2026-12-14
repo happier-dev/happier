@@ -341,9 +341,12 @@ export function copyDesignLayerParameters(parameters: readonly DesignParameterV1
     return parameters.flatMap(parameter => {
         if (!Object.hasOwn(copies, parameter.key)) return [];
         const key = copies[parameter.key]!;
-        return ['token' in parameter && parameter.token !== undefined
-            ? { ...parameter, key, token: `${designParameterTokenPrefix}${key}` }
-            : { ...parameter, key }];
+        return [{ ...parameter, key,
+            ...(parameter.showWhen !== undefined && Object.hasOwn(copies, parameter.showWhen)
+                ? { showWhen: copies[parameter.showWhen]! } : {}),
+            ...('token' in parameter && parameter.token !== undefined
+                ? { token: `${designParameterTokenPrefix}${key}` } : {}),
+        }];
     });
 }
 

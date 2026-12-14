@@ -1806,6 +1806,7 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Viewports…').click());
         const add = async (name: string, width: string, height: string) => {
             const form = studio.host.querySelector('form[aria-label="Add a size"]')!;
+            form.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true });
             await act(async () => {
                 type(form.querySelector('[aria-label="Viewport name"]'), name);
                 type(form.querySelector('[aria-label=Width]'), width);
@@ -1818,8 +1819,9 @@ describe('Studio tools on a brand-new Work', () => {
         await add('Poster', '1000', '1500');
         await act(async () => studio.button('Edit Launch banner').click());
         const edit = studio.host.querySelector('form[aria-label="Edit Launch banner"]')!;
+        edit.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
         await act(async () => type(edit.querySelector('[aria-label=Width]'), '1600'));
-        await act(async () => edit.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        await act(async () => edit.querySelector<HTMLInputElement>('[aria-label=Width]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
         await studio.settle();
         await act(async () => studio.button('Delete Poster').click());
         await studio.settle();

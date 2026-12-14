@@ -62,11 +62,10 @@ function SizeForm({
     Number.isSafeInteger(size.height) &&
     size.height > 0;
   return (
-    <form
+    <DesignForm
       className="dce-vpform"
       aria-label={label}
-      onSubmit={(event) => {
-        event.preventDefault();
+      onSubmit={() => {
         if (!valid) return;
         onSubmit(size);
         if (!initial) {
@@ -109,7 +108,7 @@ function SizeForm({
       <button type="submit" className="dce-btn secondary" disabled={!valid}>
         {submit}
       </button>
-    </form>
+    </DesignForm>
   );
 }
 

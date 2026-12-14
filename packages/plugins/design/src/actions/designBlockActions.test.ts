@@ -220,6 +220,67 @@ it('saves bound parameter definitions and gives each placement an independent fi
     expect(html).toMatch(/First placement<\/h2><h2[^>]*>Second placement/u);
 });
 
+it('keeps conditional fields independent from the parent and other placements through insert, refresh and Fill', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { designParameterIsShown } = await import('../artifacts/designParameters.js');
+    const { copyDesignLayerParameters } = await import('../artifacts/designWorkV1.js');
+    expect(copyDesignLayerParameters([{ kind: 'text', label: 'External', key: 'headline', showWhen: 'externalShow' }],
+        { headline: 'copyHeadline' })[0]!.showWhen).toBe('externalShow');
+    const source = makeWork('<article><div data-design-param="show"></div><h2 data-design-param="headline">Default</h2></article>');
+    source.parameters = [
+        { kind: 'boolean', label: 'Show', key: 'show', defaultValue: true },
+        { kind: 'text', label: 'Headline', key: 'headline', showWhen: 'show', required: true },
+    ];
+    seed('source', source);
+    const target = makeWork('<p>Before</p>');
+    target.parameters = [{ kind: 'boolean', label: 'Parent show', key: 'show', defaultValue: false }];
+    seed('target', target);
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'conditional', title: 'Conditional',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: 'conditional' });
+    }
+    async function check() {
+        const work = readWork('target');
+        const switches = work.parameters!.filter(field => field.key !== 'show' && field.kind === 'boolean');
+        const headlines = work.parameters!.filter(field => field.kind === 'text');
+        expect(switches).toHaveLength(2);
+        expect(headlines.map(field => field.showWhen)).toEqual(switches.map(field => field.key));
+        const values = { [switches[0]!.key]: false, [switches[1]!.key]: true, [headlines[1]!.key]: 'Visible second copy' };
+        const parameters = new Map(work.parameters!.map(field => [field.key, field]));
+        for (const show of [false, true]) {
+            expect(headlines.map(field => designParameterIsShown(field, parameters, { ...values, show }))).toEqual([false, true]);
+        }
+        // The real template/apply path must accept omission of the hidden required field.
+        const applied = await designActions[DESIGN_ACTION_IDS.templateApply].run({ ref: ref('target'), revision: rows.get('target')!.revision,
+            title: 'Filled conditional copies', rows: [{ values }] }, context);
+        expect(applied).toMatchObject({ works: [{ ref: { serverId: 'home' } }] });
+    }
+    await check();
+    const roots = readWork('target').frames.frame!.layerTree.roots.slice(1);
+    for (const nodeId of roots) {
+        await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', nodeId, systemRef: ref('system') });
+    }
+    await check();
+    const beforeCopy = readWork('target');
+    const duplicated = editDesignWorkLayers(beforeCopy, 'frame', [
+        { op: 'duplicate', nodeId: roots[0]!, parentId: null },
+    ], 100).work;
+    const originalKeys = new Set(beforeCopy.parameters!.map(field => field.key));
+    const copied = duplicated.parameters!.filter(field => !originalKeys.has(field.key));
+    const copiedSwitch = copied.find(field => field.kind === 'boolean')!;
+    const copiedHeadline = copied.find(field => field.kind === 'text')!;
+    expect(copied).toHaveLength(2);
+    expect(copiedHeadline.showWhen).toBe(copiedSwitch.key);
+    const allParameters = new Map(duplicated.parameters!.map(field => [field.key, field]));
+    for (const show of [false, true]) {
+        expect([false, true].map(value => designParameterIsShown(copiedHeadline, allParameters,
+            { show, [copiedSwitch.key]: value }))).toEqual([false, true]);
+    }
+});
+
 it.each([
     ['div', '<div data-name="Graded"></div>'],
     ['circle', '<svg width="80" height="60" viewBox="0 0 160 120"><circle data-name="Graded" cx="80" cy="60" r="40" /></svg>'],

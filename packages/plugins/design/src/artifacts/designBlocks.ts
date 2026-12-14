@@ -4,7 +4,7 @@ import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, Design
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
 import type { DesignBlockV1 } from './designSystemV1.js';
-import { collectDesignLayerCopy, collectDesignLayerSubtree, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
+import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -178,14 +178,15 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
     const layerTree = stampDesignBlockProvenance(tree, { systemId, blockId: block.id, revision: block.revision });
     const root = layerTree.nodes[rootId]!;
     if (root.kind === 'element') root.attributes[baseAttribute] = base;
-    return { layerTree, sourceIds, parameters: (block.parameters ?? []).map(field => {
-        const key = keys.get(field.key)!;
+    const parameters = new Map(copyDesignLayerParameters(block.parameters, Object.fromEntries(keys)).map(field => [field.key, field]));
+    return { layerTree, sourceIds, parameters: (block.parameters ?? []).map(source => {
+        const field = parameters.get(keys.get(source.key)!)!;
         if (field.kind === 'color' || field.kind === 'enum' || field.kind === 'range') {
-            const token = field.token ?? `--param-${field.key}`;
-            const hasBoundStyle = field.kind === 'color' || field.token !== undefined || boundTokens.has(token);
-            return { ...field, key, ...(hasBoundStyle ? { token: `--param-${key}` } : {}) };
+            const token = 'token' in source && source.token !== undefined ? source.token : `--param-${source.key}`;
+            const hasBoundStyle = field.kind === 'color' || 'token' in source && source.token !== undefined || boundTokens.has(token);
+            return { ...field, ...(hasBoundStyle ? { token: `--param-${field.key}` } : {}) };
         }
-        return { ...field, key };
+        return field;
     }) };
 }
 
