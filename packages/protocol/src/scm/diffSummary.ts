@@ -364,7 +364,23 @@ export function normalizeScmDiffSummaryModelOutput(value: unknown, params: Reado
     uniqueIds(output.walkthrough.stops.map((stop) => stop.id));
     const resolved = resolveGroup([...output.walkthrough.stops.map((stop) => stop.changeRefs), output.walkthrough.otherChangeRefs],
       params.referenceMode !== 'canonical');
-    output.walkthrough = { ...output.walkthrough, stops: output.walkthrough.stops.map((stop, index) => ({ ...stop, changeRefs: resolved[index] })), otherChangeRefs: resolved[resolved.length - 1] };
+    const stops = output.walkthrough.stops.map((stop, index) => {
+      const changeRefs = resolved[index];
+      // Older saved results can contain caption aliases even though their stop refs are canonical.
+      if (!stop.captions || params.referenceMode === 'canonical') return { ...stop, changeRefs };
+      const stopRefs = new Set(changeRefs);
+      const captions = stop.captions.map(caption => {
+        const occurrence = refs.get(caption.changeRef);
+        if (!occurrence || !stopRefs.has(occurrence.id)) throw new Error('Caption must refer to a change in its stop');
+        const range = occurrence[caption.side];
+        if (caption.startLine < range.startLine || caption.endLine >= range.startLine + range.lineCount) {
+          throw new Error('Caption line range must stay within the captured change');
+        }
+        return { ...caption, changeRef: occurrence.id };
+      });
+      return { ...stop, changeRefs, captions };
+    });
+    output.walkthrough = { ...output.walkthrough, stops, otherChangeRefs: resolved[resolved.length - 1] };
   }
   if (output.commitPlan) {
     if (!scmComparisonSourceSupportsCommitPlan(comparison.source)) throw new Error('Commit proposals require a whole working-tree comparison');

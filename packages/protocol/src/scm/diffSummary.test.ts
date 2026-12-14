@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod/mini';
 import * as diffSummary from './diffSummary.js';
+import { ScmDiffSummaryResultSchema } from './diffSummaryResult.js';
 
 describe('personal reviewed marks', () => {
   it('stores explicit exact occurrences and rejects aliases or another comparison', () => {
@@ -211,11 +212,22 @@ describe('comparison evidence and analysis contracts', () => {
     expect(() => diffSummary.normalizeScmDiffSummaryModelOutput(stored, options)).toThrow();
     expect(() => diffSummary.normalizeScmDiffSummaryModelOutput({ walkthrough: { ...stored.walkthrough, otherChangeRefs: [] } },
       { ...options, referenceMode: 'canonical' })).toThrow();
-    expect(diffSummary.ScmDiffSummaryGenerateOutputSchema.safeParse({ success: true, sourceKey: comparison.id,
+    const published = { success: true, sourceKey: comparison.id,
       metadata: { source: comparison.source, sourceKey: comparison.id }, comparison, requestedOutputs: ['walkthrough'],
-      outputs: { walkthrough: { state: 'complete', value: stored.walkthrough } },
       analysis: { suppliedChangeRefs: ['pair-1:a:0', 'pair-1:a:1'], analysedChangeRefs: ['pair-1:a:0', 'pair-1:a:1'], remainingChangeRefs: [] },
-    }).success).toBe(true);
+    };
+    const legacyWalkthrough = {
+      ...stored.walkthrough,
+      stops: [{ ...stored.walkthrough.stops[0], captions: [caption] }],
+    };
+    for (const [resultId, revision, walkthrough] of [
+      ['older-walkthrough', 1, legacyWalkthrough],
+      ['new-walkthrough', 2, captioned.walkthrough],
+    ] as const) {
+      const output = { ...published, resultId, revision, outputs: { walkthrough: { state: 'complete', value: walkthrough } } };
+      const saved = { resultId, revision, canUndo: false, output };
+      expect(ScmDiffSummaryResultSchema.parse(JSON.parse(JSON.stringify(saved)))).toEqual(saved);
+    }
     for (const refs of [['c1'], ['c3']]) {
       expect(() => diffSummary.normalizeScmDiffSummaryModelOutput({ walkthrough: { ...value.walkthrough, otherChangeRefs: refs } }, options)).toThrow();
     }
