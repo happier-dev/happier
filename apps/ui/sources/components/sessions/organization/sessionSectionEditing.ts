@@ -24,7 +24,7 @@ export async function requestSessionSectionName(
     undefined,
     {
       ...(renaming ? { defaultValue: currentName } : {}),
-      placeholder: t('sessionsList.sectionNamePlaceholder'),
+      placeholder: kind === 'folder' ? t('sessionsList.folderNamePlaceholder') : t('sessionsList.sectionNamePlaceholder'),
       confirmText: renaming ? t('common.rename') : t('common.create'),
       ...(beforeConfirm ? { beforeConfirm: async (value: string) => {
         const trimmed = value.trim();
