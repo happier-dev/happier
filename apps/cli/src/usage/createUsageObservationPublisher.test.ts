@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
-import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from './createUsageObservationPublisher';
+import { createUsageObservationPublisher } from './createUsageObservationPublisher';
 import { logger } from '@/ui/logger';
 import { buildAcpUsageUpdateObservation } from '@/agent/acp/usage/buildAcpUsageObservation';
 
@@ -44,7 +44,7 @@ describe('createUsageObservationPublisher', () => {
         expect(resolveToken).not.toHaveBeenCalled();
     });
 
-    it.each([504, 524, null])('stops native publication when a proxy cuts the batch (%s)', async status => {
+    it.each([504, null])('replays native rows as singletons when a proxy cuts the batch (%s)', async status => {
         const acceptedKeys = new Set<string | null | undefined>();
         const singletonKeys: Array<string | null | undefined> = [];
         const publisher = createUsageObservationPublisher({
@@ -65,96 +65,9 @@ describe('createUsageObservationPublisher', () => {
         });
         const events = ['first', 'second'].map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
 
-        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: 0, failure: { status: 'failed' } });
-        expect(singletonKeys).toEqual([]);
-        expect([...acceptedKeys]).toEqual(['first']);
-        if (status === 504 || status === 524) {
-            expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: 2 });
-            expect(singletonKeys).toEqual(['first', 'second']);
-            expect([...acceptedKeys]).toEqual(['first', 'second']);
-        }
-    });
-
-    it('splits the unconfirmed suffix of a Home transaction refusal', async () => {
-        const accepted: string[] = [];
-        const attempts: string[][] = [];
-        const publisher = createUsageObservationPublisher({
-            token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
-            postJson: async ({ path, body }) => {
-                if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH || !body || typeof body !== 'object'
-                    || !('events' in body) || !Array.isArray(body.events)) throw new Error('Expected native batch');
-                const keys = body.events.map(row => UsageEventIngestRequestSchema.parse(row).externalKey!);
-                attempts.push(keys);
-                if (keys.length > 2) {
-                    accepted.push(keys[0]);
-                    return { ok: true, data: { acknowledgedCount: 1, failure: { status: 500, error: 'Failed to save usage event' } } };
-                }
-                accepted.push(...keys);
-                return { ok: true, data: { acknowledgedCount: keys.length } };
-            },
-        });
-        const events = ['first', 'second', 'third', 'fourth', 'fifth']
-            .map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
-
-        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: events.length });
-        expect(attempts).toEqual([['first', 'second', 'third', 'fourth', 'fifth'], ['second', 'third'], ['fourth', 'fifth']]);
-        expect(accepted).toEqual(['first', 'second', 'third', 'fourth', 'fifth']);
-    });
-
-    it('recovers the full upload size on a clean source after one row defeats a Home transaction', async () => {
-        const cleanUploadSizes: number[] = [];
-        const accepted = new Set<string>();
-        const publisher = createUsageObservationPublisher({
-            token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
-            postJson: async ({ path, body }) => {
-                const batch = path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH;
-                const rows = batch && body && typeof body === 'object' && 'events' in body && Array.isArray(body.events)
-                    ? body.events : [body];
-                const keys = rows.map(row => UsageEventIngestRequestSchema.parse(row).externalKey!);
-                if (keys.includes('bad')) {
-                    return { ok: true, data: { acknowledgedCount: 0, failure: { status: 500, error: 'Failed to save usage event' } } };
-                }
-                cleanUploadSizes.push(keys.length);
-                keys.forEach(key => accepted.add(key));
-                return { ok: true, data: { acknowledgedCount: keys.length } };
-            },
-        });
-        const initial = ['bad', 'behind-bad'].map(externalKey => ({ subject: nativeSubject, externalKey, observation: nativeObservation }));
-        expect(await publisher.publishNativeBatch(initial)).toEqual({ acknowledgedCount: 0, failure: { status: 'failed', cause: 'batch-refused' } });
-        const clean = Array.from({ length: 2 * NATIVE_USAGE_UPLOAD_WINDOW_ROWS - 1 }, (_, index) => ({
-            subject: { ...nativeSubject, sourceRootKey: 'other-root' }, externalKey: `clean-${index}`, observation: nativeObservation,
-        }));
-        expect(await publisher.publishNativeBatch(clean)).toEqual({ acknowledgedCount: clean.length });
-        expect(accepted.size).toBe(clean.length);
-        expect(cleanUploadSizes.at(-1)).toBe(NATIVE_USAGE_UPLOAD_WINDOW_ROWS);
-    });
-
-    it.each([404, 413])('checkpoints singleton confirmations before continuing a %s fallback drain', async status => {
-        const events = Array.from({ length: 12_000 }, (_, index) => ({
-            subject: nativeSubject, externalKey: `usage-${index}`, observation: nativeObservation,
-        }));
-        const acknowledgedKeys: Array<string | null | undefined> = [];
-        const publisher = createUsageObservationPublisher({
-            token: 'token', apiServerUrl: 'https://api.example.test', emitUsageEvent: () => null,
-            postJson: async ({ path, body }) => {
-                if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
-                    throw Object.assign(new Error('Batch refused before ingest'), { response: { status } });
-                }
-                acknowledgedKeys.push(UsageEventIngestRequestSchema.parse(body).externalKey);
-                return { ok: true };
-            },
-        });
-        const checkpointError = new Error('Checkpoint could not be saved');
-        let checkpoints = 0;
-        await expect(publisher.publishNativeBatch(events, undefined, async acknowledgedCount => {
-            checkpoints++;
-            expect(acknowledgedCount).toBe(acknowledgedKeys.length);
-            expect(acknowledgedCount).toBeGreaterThan(0);
-            expect(acknowledgedCount).toBeLessThan(events.length);
-            throw checkpointError;
-        })).rejects.toBe(checkpointError);
-        expect(checkpoints).toBe(1);
-        expect(acknowledgedKeys).toEqual(events.slice(0, acknowledgedKeys.length).map(row => row.externalKey));
+        expect(await publisher.publishNativeBatch(events)).toEqual({ acknowledgedCount: 2 });
+        expect(singletonKeys).toEqual(['first', 'second']);
+        expect([...acceptedKeys]).toEqual(['first', 'second']);
     });
 
     it('recovers an expired bearer before committing either row of a native batch', async () => {

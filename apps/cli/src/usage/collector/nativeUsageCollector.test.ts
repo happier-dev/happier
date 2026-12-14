@@ -1,8 +1,8 @@
 import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import axios, { AxiosError, AxiosHeaders } from 'axios';
+import { describe, expect, it } from 'vitest';
+import { AxiosError, AxiosHeaders } from 'axios';
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -14,34 +14,15 @@ import { createBoundedAgentExternalSessionsContribution } from '@/session/extern
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from '../createUsageObservationPublisher';
+import { createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { createNativeUsageCaptureStore, type NativeUsageCaptureSource } from './nativeUsageCaptureState';
 import { createNativeUsageCollector } from './nativeUsageCollector';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
 import { createExternalSessionObservationReconciler } from '@/api/session/external/leases/createExternalSessionObservationReconciler';
-import { lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
-import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 
 describe('consented native accounting collector', () => {
-    it('keeps already indexed Session answers when the next Home lookup fails', async () => {
-        const limit = SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2;
-        const tags = Array.from({ length: limit + 1 }, (_, index) => `fixture-tag-${index}`);
-        let calls = 0;
-        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
-            calls++;
-            if (calls > 1) throw new AxiosError('Lost lookup', 'ECONNRESET');
-            expect(body).toEqual({ tags: tags.slice(0, limit), matchExternalIdentity: true });
-            return { status: 200, data: { sessions: [], externalIdentities: [] } };
-        });
-        try {
-            const result = await lookupClaimedExternalSessionIdentities({ token: 'fixture', tags, signal: new AbortController().signal });
-            expect(result).toMatchObject({ failed: true, claims: new Map(tags.slice(0, limit).map(tag => [tag, null])) });
-            expect(result.claims.has(tags[limit]!)).toBe(false);
-        } finally { post.mockRestore(); }
-    });
-
     it.each(['caller cancellation', 'collector disposal'] as const)('ends a cold source read on %s while custody is loading', async reason => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-cancelled-start-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
@@ -239,15 +220,14 @@ describe('consented native accounting collector', () => {
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
-    it.each(['replay', 'unavailable', 'published', 'different refusal', 'reverse refusal', 'typed linked refusal', 'all generic', 'lookup failed', 'partial lookup'] as const)('settles ready Codex threads and other Agents across backfill: %s', async sibling => {
+    it.each(['replay', 'unavailable', 'published', 'different refusal', 'reverse refusal', 'typed linked refusal', 'all generic'] as const)('settles ready Codex threads and other Agents across backfill: %s', async sibling => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-link-admission-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
         const codex = { pluginId: 'happier.agent.codex', localId: 'codex' };
         const pi = { pluginId: 'happier.agent.pi', localId: 'pi' };
-        const invalidSession = sibling === 'replay' || sibling === 'lookup failed' || sibling === 'partial lookup'
-            || sibling === 'typed linked refusal' || sibling === 'all generic' ? null : sibling === 'reverse refusal' ? 'unresolved' : 'linked';
+        const invalidSession = sibling === 'replay' || sibling === 'typed linked refusal' || sibling === 'all generic' ? null : sibling === 'reverse refusal' ? 'unresolved' : 'linked';
         const unsupportedTotal = sibling === 'reverse refusal' || sibling === 'typed linked refusal' || sibling === 'all generic' ? 11 : sibling === 'different refusal' ? 5 : null;
         const pending = (nativeSessionId: string, total: number): NativeUsageCaptureSource['pending'][number] => ({
             nativeSessionId, inferenceId: 'paid', observedAt: 10, observation: {
@@ -268,8 +248,7 @@ describe('consented native accounting collector', () => {
         await store.save({ v: 1, authority, sources: [
             { sourceId: 'codex', sourceKey: 'codex-root', agent: codex,
                 source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory,
-                supported: true, consented: true, pending: [pending('unresolved', 5), pending('linked', 11), pending('absent', 13),
-                    ...(sibling === 'partial lookup' ? [pending('unavailable', 17)] : [])],
+                supported: true, consented: true, pending: [pending('unresolved', 5), pending('linked', 11), pending('absent', 13)],
                 threadLinks: { [keyFor('linked')]: linked, [keyFor('absent')]: null,
                     ...(sibling === 'replay' ? { [keyFor('legacy')]: linked } : {}) } },
             { sourceId: 'pi', sourceKey: 'pi-root', agent: pi, source: { kind: 'piAgentDir', agentDir: directory },
@@ -300,14 +279,7 @@ describe('consented native accounting collector', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, threads) {
-                lookups++;
-                if (sibling === 'lookup failed') throw new Error('Fixture identity lookup failed');
-                if (sibling === 'partial lookup') {
-                    return { claims: new Map([[keyFor('unresolved'), null]]), failed: true };
-                }
-                return { claims: new Map([...threads.keys()].map(key => [key, null])), failed: false };
-            } },
+            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, threads) { lookups++; return new Map([...threads.keys()].map(key => [key, null])); } },
             onSourceChanged: () => { settledSources++; },
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
@@ -338,36 +310,29 @@ describe('consented native accounting collector', () => {
         });
         try {
             await collector.initialize();
-            const stoppedAtReady = ['reverse refusal', 'typed linked refusal', 'all generic'].includes(sibling);
             await expect.poll(() => [...published].sort((a, b) => a - b))
-                .toEqual(stoppedAtReady ? [7, 11] : [7, 11, 13]);
+                .toEqual(sibling === 'replay' ? [7, 11, 13] : [7, 11]);
             settle(sibling !== 'replay' && sibling !== 'unavailable');
             await expect.poll(() => settledSources).toBe(2);
             expect((await collector.get('pi'))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
 
-            if (stoppedAtReady) {
-                expect(lookups).toBe(0);
-                expect(published).not.toContain(5);
+            if (sibling === 'typed linked refusal' || sibling === 'all generic') {
+                expect(published).toContain(5);
                 expect((await collector.get('codex'))[0]).toMatchObject({
-                    errorCode: sibling === 'reverse refusal' ? 'machine-not-found' : 'native_ingest_unsupported',
+                    status: sibling === 'all generic' ? 'unsupported' : 'error',
+                    errorCode: sibling === 'all generic' ? 'native_ingest_unsupported' : 'machine-not-found',
                     pendingCount: 3,
                 });
                 return;
             }
             if (sibling !== 'replay') {
-                const expected = {
-                    unavailable: ['invalid-params', 2, false],
-                    published: ['invalid-params', 1, true],
-                    'different refusal': ['machine-not-found', 2, true],
-                    'lookup failed': ['native_session_link_lookup_failed', 1, false],
-                    'partial lookup': ['native_session_link_lookup_failed', 1, true],
-                } as const;
-                const [errorCode, pendingCount, attemptedUnresolved] = expected[sibling as keyof typeof expected];
-                expect(published.includes(5)).toBe(attemptedUnresolved);
-                expect((await collector.get('codex'))[0]).toMatchObject({ status: 'error', errorCode, pendingCount });
+                expect(published.includes(5)).toBe(sibling !== 'unavailable');
+                expect((await collector.get('codex'))[0]).toMatchObject({
+                    status: 'error', errorCode: 'invalid-params', pendingCount: sibling === 'published' ? 2 : 3,
+                });
                 return;
             }
-            expect((await collector.get('codex'))[0]).toMatchObject({ errorCode: 'native_session_link_backfill_unavailable', pendingCount: 1 });
+            expect((await collector.get('codex'))[0]).toMatchObject({ errorCode: 'native_ingest_unavailable', pendingCount: 1 });
             expect(lookups).toBe(0);
             const writesBeforeRetry = custodyWrites;
             await collector.retryPendingPublication();
@@ -412,9 +377,7 @@ describe('consented native accounting collector', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
             beginProjectResolution: () => async () => ({ projectKey: 'project' }),
-            nativeSessionLinks: { waitForBackfill: async () => true,
-                resolve: async (_source, threads) => ({ claims: new Map([...threads.keys()].map(key => [key, linked])), failed: false }),
-            },
+            nativeSessionLinks: { waitForBackfill: async () => true, resolve: async (_source, threads) => new Map([...threads.keys()].map(key => [key, linked])) },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid', emitUsageEvent: () => null,
                 async postJson({ body }) {
@@ -438,6 +401,7 @@ describe('consented native accounting collector', () => {
 
     it.each([
         [400, 'Invalid parameters', 'invalid-params'],
+        [400, 'Native Session link not found', 'native-link-not-found'],
         [403, 'credential_scope_denied', 'credential_scope_denied'],
         [404, 'Machine not found', 'machine-not-found'],
     ] as const)('keeps a typed native publish refusal and its pending observation in source status: %s %s', async (status, refused, code) => {
@@ -478,89 +442,8 @@ describe('consented native accounting collector', () => {
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
-    it('keeps an unresolved Project in custody while publishing the independent row', async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'happier-usage-project-outcome-'));
-        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
-        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
-        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
-        const pending = [10, 20].map(observedAt => ({ nativeSessionId: 'native', observedAt, inferenceId: `row-${observedAt}`,
-            ...(observedAt === 10 ? { project: { rootPath: directory } } : {}),
-            observation: { provider: 'codex', source: 'native', scope: 'turn_delta' as const,
-                key: `row-${observedAt}`, modelId: 'model', tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
-                cost: null, contextUsedTokens: null, contextWindowTokens: null } }));
-        await store.save({ v: 1, authority, sources: [{ sourceId: 'codex', sourceKey: directory, agent,
-            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true,
-            consented: true, cursor: 'saved', pending }] });
-        const readAccounting = vi.fn(async () => ({ ok: true, value: { outcome: 'unchanged' } } as const));
-        const publishNativeBatch = vi.fn(async (rows: readonly { observedAt?: number }[]) => ({ acknowledgedCount: rows.length }));
-        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
-            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
-            beginProjectResolution: () => async () => { throw new AxiosError('Lost Project acknowledgement', 'ECONNRESET'); },
-            readAccounting, publishNativeBatch, subscribeSource: async () => ({ dispose() {} }),
-            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-        });
-        try {
-            await collector.initialize();
-            await collector.flushPending();
-            expect(publishNativeBatch.mock.calls.map(([rows]) => rows.map(row => row.observedAt))).toEqual([[20]]);
-            expect((await store.load()).sources[0]).toMatchObject({ cursor: 'saved', pending: [pending[0]], error: 'native_project_identity_unavailable' });
-        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
-    });
-
-    it('excludes confirmed rows from the Sources count while their local checkpoint cannot be saved', async () => {
-        const directory = await mkdtemp(join(tmpdir(), 'happier-usage-unwritten-checkpoint-'));
-        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
-        const custody = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
-        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
-        const pending = [10, 20].map(observedAt => ({ nativeSessionId: 'thread', observedAt, inferenceId: `row-${observedAt}`,
-            observation: { provider: 'codex', source: 'native', scope: 'turn_delta' as const,
-                key: `row-${observedAt}`, modelId: 'model', tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
-                cost: null, contextUsedTokens: null, contextWindowTokens: null } }));
-        await custody.save({ v: 1, authority, sources: [{ sourceId: 'codex', sourceKey: directory, agent,
-            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true,
-            consented: true, cursor: 'saved', coverage: { complete: true }, pending }] });
-        let canCheckpoint = false;
-        const attempts: number[][] = [];
-        const onSourceChanged = vi.fn();
-        const collector = createNativeUsageCollector({ authority, storage, budgetRegistry: new ExecutionBudgetRegistry(), onSourceChanged,
-            store: { load: custody.load, async save(state) {
-                if (!canCheckpoint) throw Object.assign(new Error('Disk is full'), { code: 'ENOSPC' });
-                await custody.save(state);
-            } },
-            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
-            readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
-            subscribeSource: async () => ({ dispose() {} }),
-            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid', emitUsageEvent: () => null,
-                async postJson({ path, body }) {
-                    if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
-                        const rows = UsageNativeEventIngestBatchRequestSchema.parse(body).events;
-                        attempts.push(rows.map(row => UsageEventIngestRequestSchema.parse(row).observedAt));
-                        return { ok: true, data: { acknowledgedCount: 1, failure: { status: 400, error: 'Invalid parameters' } } };
-                    }
-                    attempts.push([UsageEventIngestRequestSchema.parse(body).observedAt]);
-                    return { ok: true };
-                },
-            }).publishNativeBatch,
-            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-        });
-        try {
-            await collector.initialize();
-            await collector.flushPending();
-            expect((await collector.get('codex'))[0]).toMatchObject({ errorCode: 'native_ingest_checkpoint_failed', pendingCount: 1 });
-            expect(onSourceChanged).toHaveBeenCalled();
-            expect((await custody.load()).sources[0]).toMatchObject({ cursor: 'saved', pending });
-            canCheckpoint = true;
-            await collector.retryPendingPublication();
-            expect((await collector.get('codex'))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
-            expect((await custody.load()).sources[0]).toMatchObject({ cursor: 'saved', pending: [] });
-            expect(attempts).toEqual([[10, 20], [20]]);
-        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
-    });
-
-    it.each(['advancing read', 'quiet recovery', 'Codex recovery', 'independent subjects', 'many refusals', 'source_replaced', 'gap_or_cursor_expired'] as const)(
-        'drains eligible rows while keeping a refused row through %s', async scenario => {
+    it.each(['advancing read', 'quiet recovery', 'Codex recovery'] as const)(
+        'keeps ordered pending custody through an ingest refusal and %s', async scenario => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-head-retry-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
@@ -581,11 +464,9 @@ describe('consented native accounting collector', () => {
                     cacheRead: null, cacheWrite: null, reasoning: null },
                 cost: null, contextUsedTokens: null, contextWindowTokens: null },
         });
-        const refusals = scenario === 'many refusals' ? Array.from({ length: NATIVE_USAGE_UPLOAD_WINDOW_ROWS - 1 }, (_, index) => row(100 + index)) : [];
         await store.save({ v: 1, authority, sources: [{
-            ...descriptor, sourceId, consented: true, error: 'invalid-params',
-            cursor: 'saved-frontier',
-            pending: [row(10), row(20), row(30, scenario === 'independent subjects' ? 'independent' : 'ready'), ...refusals],
+            ...descriptor, sourceId, consented: true, error: 'native-link-not-found',
+            pending: [row(10), row(20), row(30)],
             ...(codex ? { threadLinks: { [identity('ready').nativeSessionKey!]: null } } : {}),
         }] });
         const budgetRegistry = new ExecutionBudgetRegistry();
@@ -597,53 +478,36 @@ describe('consented native accounting collector', () => {
             await Promise.all(inventory.items.map(item => item.ownerRef));
         };
         let refusing = true;
-        let requests = 0;
-        const replacement = scenario === 'source_replaced' || scenario === 'gap_or_cursor_expired' ? scenario : undefined;
-        let changedFile = false;
-        const replayed: number[] = [];
-        const accepted = new Map<number, string | null | undefined>();
+        const requests: number[][] = [];
         const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry,
             discoverSources: async () => [descriptor], resolveRoot: async () => descriptor,
-            readAccounting: async source => ({ ok: true, value: replacement && changedFile && source.cursor === 'saved-frontier'
-                ? { outcome: replacement }
-                : observations.length ? { outcome: 'advanced', nextCursor: 'next', observations, coverage: { complete: true } }
-                    : { outcome: 'unchanged' } }),
+            readAccounting: async () => ({ ok: true, value: observations.length
+                ? { outcome: 'advanced', nextCursor: 'next', observations, coverage: { complete: true } }
+                : { outcome: 'unchanged' } }),
             subscribeSource: async (_source, onChange) => {
                 wake = onChange;
                 return { dispose() {} };
             },
             ...(codex ? { nativeSessionLinks: {
                 waitForBackfill: async () => true,
-                resolve: async (_source, threads) => ({ claims: new Map([...threads.keys()].map(key => [key, null])), failed: false }),
+                resolve: async (_source, threads) => new Map([...threads.keys()].map(key => [key, null])),
             } } : {}),
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
                 async postJson({ body, path }) {
-                    requests++;
-                    const events = path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH
-                        ? UsageNativeEventIngestBatchRequestSchema.parse(body).events
-                        : [body];
-                    let acknowledgedCount = 0;
-                    for (const raw of events) {
-                        const event = UsageEventIngestRequestSchema.parse(raw);
-                        if (refusing && (event.observedAt === 10 || event.observedAt >= 100)) {
-                            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) return { ok: true, data: {
-                                acknowledgedCount, failure: { status: 400, error: 'Invalid parameters' },
-                            } };
-                            throw new AxiosError('Refused', undefined, undefined, undefined, {
-                                status: 400, statusText: 'Refused', data: { error: 'Invalid parameters' },
-                                headers: {}, config: { headers: new AxiosHeaders() },
-                            });
-                        }
-                        if (accepted.has(event.observedAt)) {
-                            expect(replacement).toBeDefined();
-                            expect(event.externalKey).toBe(accepted.get(event.observedAt));
-                            replayed.push(event.observedAt);
-                        }
-                        accepted.set(event.observedAt, event.externalKey);
-                        acknowledgedCount++;
+                    if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                        const { events } = UsageNativeEventIngestBatchRequestSchema.parse(body);
+                        requests.push(events.map(row => UsageEventIngestRequestSchema.parse(row).observedAt));
+                        return { ok: true, data: refusing
+                            ? { acknowledgedCount: 0, failure: { status: 400, error: 'Native Session link not found' } }
+                            : { acknowledgedCount: events.length } };
                     }
-                    return { ok: true, data: { acknowledgedCount } };
+                    requests.push([UsageEventIngestRequestSchema.parse(body).observedAt]);
+                    if (!refusing) return { ok: true };
+                    throw new AxiosError('Refused', undefined, undefined, undefined, {
+                        status: 400, statusText: 'Refused', data: { error: 'Native Session link not found' },
+                        headers: {}, config: { headers: new AxiosHeaders() },
+                    });
                 },
             }).publishNativeBatch,
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
@@ -651,60 +515,25 @@ describe('consented native accounting collector', () => {
         try {
             await collector.initialize();
             await settle();
-            expect([...accepted.keys()]).toEqual([20, 30]);
-            if (scenario === 'many refusals') {
-                const firstWake = requests;
-                observations = [row(40)];
-                wake();
-                await settle();
-                observations = [];
-                wake();
-                await settle();
-                expect(requests - firstWake).toBe(1);
-                expect([...accepted.keys()]).toEqual([20, 30, 40]);
-                expect((await store.load()).sources[0].pending).toHaveLength(NATIVE_USAGE_UPLOAD_WINDOW_ROWS);
-                refusing = false;
-                await collector.retryPendingPublication();
-                expect([...accepted.keys()]).toEqual([20, 30, 40, 10, ...refusals.map(value => value.observedAt)]);
-                expect((await store.load()).sources[0].pending).toEqual([]);
-                return;
-            }
-            expect((await store.load()).sources[0]).toMatchObject({
-                cursor: 'saved-frontier', error: 'invalid-params', pending: [expect.objectContaining({ observedAt: 10 })],
-            });
-            if (replacement) {
-                changedFile = true;
-                observations = [row(20), row(30), row(40)];
-                wake();
-                await settle();
-                expect(replayed).toEqual([20, 30]);
-                expect([...accepted.keys()]).toEqual([20, 30, 40]);
-                expect((await store.load()).sources[0]).toMatchObject({ cursor: 'next', pending: [expect.objectContaining({ observedAt: 10 })] });
-                return;
-            }
-            if (scenario === 'independent subjects') {
-                wake();
-                await settle();
-                expect([...accepted.keys()]).toEqual([20, 30]);
-                return;
-            }
+            expect(requests).toEqual([[10]]);
+            requests.length = 0;
             if (scenario === 'advancing read') {
                 observations = [row(40)];
                 wake();
                 await settle();
-                expect([...accepted.keys()]).toEqual([20, 30, 40]);
+                expect(requests).toEqual([[10]]);
                 expect((await store.load()).sources[0]).toMatchObject({
-                    cursor: 'next', error: 'invalid-params', pending: [expect.objectContaining({ observedAt: 10 })],
+                    cursor: 'next', error: 'native-link-not-found',
+                    pending: [10, 20, 30, 40].map(observedAt => expect.objectContaining({ observedAt })),
                 });
                 return;
             }
 
             refusing = false;
-            await collector.retryPendingPublication();
             if (codex) observations = [row(40, 'new-link'), row(50, 'new-link')];
             wake();
             await settle();
-            expect([...accepted.keys()]).toEqual(codex ? [20, 30, 10, 40, 50] : [20, 30, 10]);
+            expect(requests).toEqual(codex ? [[10], [20, 30], [40], [50]] : [[10], [20, 30]]);
             expect((await collector.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
             expect((await store.load()).sources[0].pending).toEqual([]);
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
@@ -978,15 +807,7 @@ describe('consented native accounting collector', () => {
                 },
                 publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
                     emitUsageEvent: () => null, postJson: async ({ body, path }) => {
-                        if (!mode.startsWith('invalidate_')) {
-                            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) return { ok: true, data: {
-                                acknowledgedCount: 0, failure: { status: 400, error: 'Invalid parameters' },
-                            } };
-                            throw new AxiosError('Refused', undefined, undefined, undefined, {
-                                status: 400, statusText: 'Refused', data: { error: 'Invalid parameters' },
-                                headers: {}, config: { headers: new AxiosHeaders() },
-                            });
-                        }
+                        if (!mode.startsWith('invalidate_')) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
                         return { ok: true, data: path === '/v2/usage-events/batch'
                             ? { acknowledgedCount: (body as { events: unknown[] }).events.length } : undefined };
                     },
@@ -1219,11 +1040,11 @@ describe('consented native accounting collector', () => {
             onChange();
             await collector.flushPending();
             expect((await store.load()).sources[0].pending.map(row => row.inferenceId)).toEqual(['inference-one', 'appended-inference']);
-            await rm(file);
             const readsAtIdle = readCount;
             await collector.flushPending();
             expect(readCount).toBe(readsAtIdle);
             await collector.dispose();
+            await rm(file);
             supported = true;
             const restarted = createNativeUsageCollector(deps);
             await restarted.initialize();
@@ -1423,18 +1244,22 @@ describe('consented native accounting collector', () => {
             await collector.setConsent(source.sourceId, true);
             await collector.flushPending();
             expect(publishedCount).toBe((pages - 1) * perPage);
-            // Consent, one capture per page, one acknowledgement per nonempty page, and import settlement.
-            expect(stateWrites).toBe(1 + pages + (pages - 1) + 1);
+            // Consent, one capture per page, and one acknowledgement per nonempty page.
+            expect(stateWrites).toBe(1 + pages + (pages - 1));
             expect(firstPublishAtPage).toBe(1);
             expect(peakPending).toBeLessThanOrEqual(perPage);
             expect(totalPendingSaved).toBeLessThanOrEqual(pages * perPage);
             expect(seenChangedFiles[0]).toEqual([join(directory, 'initial.jsonl')]);
             expect(seenChangedFiles.slice(1)).toEqual(Array(pages - 1).fill(undefined));
-            const progress = await Promise.all(notices);
-            expect(progress[0]).toMatchObject({ status: 'reading', sessionCount: 0 });
-            expect(progress.at(-1)).toMatchObject({ status: 'complete', sessionCount: pages - 1 });
-            const observedSessions = progress.map(value => value?.sessionCount ?? -1);
-            expect(observedSessions).toEqual([...observedSessions].sort((a, b) => a - b));
+            expect((await Promise.all(notices)).map(progress => [progress?.status, progress?.sessionCount])).toEqual([
+                ['reading', 0],
+                ['reading', 1],
+                ['reading', 2],
+                ['reading', 3],
+                ['reading', 4],
+                ['reading', 5],
+                ['complete', 6],
+            ]);
             expect((await collector.get(source.sourceId))[0]).toMatchObject({
                 status: 'ready', coverage: 'complete', pendingCount: 0,
             });

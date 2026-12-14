@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
 import { externalSessionIdentityBackfillKvKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
@@ -134,26 +134,23 @@ export async function lookupClaimedExternalSessionIdentities(params: Readonly<{
   token: string;
   tags: readonly string[];
   signal: AbortSignal;
-}>): Promise<{
-  claims: ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>;
-  failed: boolean;
-}> {
+}>): Promise<ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>> {
   const tags = [...new Set(params.tags)];
   const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
-  for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {
+  for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
     if (params.signal.aborted) break;
-    const batch = tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2);
+    const batch = tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2);
     const lookup = await lookupSessionsByTags({ token: params.token, tags: batch, matchExternalIdentity: true, signal: params.signal })
       .catch(() => null);
     // A missing claim proves absence only when the server returned the indexed claims field.
-    if (lookup?.state !== 'available' || !lookup.externalIdentities) return { claims, failed: !params.signal.aborted };
+    if (lookup?.state !== 'available' || !lookup.externalIdentities) break;
     const byTag = new Map(lookup.externalIdentities.map(identity => [identity.externalIdentityTag, identity]));
     for (const tag of batch) {
       const identity = byTag.get(tag);
       claims.set(tag, identity ? { sessionId: identity.sessionId, externalIdentityTag: tag } : null);
     }
   }
-  return { claims, failed: false };
+  return claims;
 }
 
 export type ExternalSessionIdentityClaimResult =

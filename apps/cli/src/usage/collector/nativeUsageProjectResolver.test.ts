@@ -22,8 +22,6 @@ import { createNativeUsageCollector } from './nativeUsageCollector';
 import type { StoredCredentials } from '@/persistence';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
-import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
-import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
 const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
@@ -224,12 +222,7 @@ describe('native accounting Account Project resolution', () => {
         const rows: ProjectAccountRowV1[] = [];
         const transport = accountBoundary(rows);
         const secret = new Uint8Array(32).fill(8);
-        const encryption = { type: 'legacy' as const, secret };
-        const readCurrentness = createAccountEncryptionCurrentnessRequestFixture({ token, encryption });
-        vi.mocked(axios.get).mockImplementation(async url => {
-            if (url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return await readCurrentness();
-            return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
-        });
+        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
         await fixture(async resolve => {
             const result = await resolve({ rootPath: '/private/native', label: 'Private repository' }, new AbortController().signal);
             expect(rows).toHaveLength(1);
@@ -247,7 +240,7 @@ describe('native accounting Account Project resolution', () => {
             expect(plainCipher.seal(opened)).toEqual({ t: 'plain', v: {
                 key: opened.key, value: { label: 'Private repository' },
             } });
-        }, encryption);
+        }, { type: 'legacy', secret });
     });
     it('keeps real Pi cwd facts sealed until canonical Account Project acceptance, then publishes opaque IDs only', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-capture-'));
