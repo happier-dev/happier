@@ -30,7 +30,7 @@ import { errorText } from './designNativeActions.js';
 type Read =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'ready' }>
-  | Readonly<{ kind: 'failed'; message: string }>;
+  | Readonly<{ kind: 'failed'; reason?: string }>;
 
 /** A comma list of distinct positive whole widths; empty clears the preference. `undefined` means not a list. */
 export function parseDesignBreakpointList(
@@ -80,11 +80,10 @@ export function DesignSettingsPage({
         setRedesignSessionId(preferences.redesignSessionId ?? null);
         setRead({ kind: 'ready' });
       } catch (error) {
-        if (!signal?.aborted)
-          setRead({
-            kind: 'failed',
-            message: errorText(error, 'Design preferences are unavailable.'),
-          });
+        if (signal?.aborted) return;
+        // The title already says the read failed; the description adds only a reason a person can read.
+        const reason = errorText(error, '');
+        setRead(reason ? { kind: 'failed', reason } : { kind: 'failed' });
       }
     },
     [hostApi],
@@ -148,7 +147,7 @@ export function DesignSettingsPage({
     return (
       <ErrorState
         title="Design preferences are unavailable"
-        description={read.message}
+        {...(read.reason ? { description: read.reason } : {})}
         onRetry={() => load()}
       />
     );

@@ -289,6 +289,15 @@ describe('Design Settings (native)', () => {
     expect(reads).toBe(2);
     expect(view.text()).toContain('Default breakpoint widths');
   });
+
+  it('says a read failure once when the refusal carries only its code', async () => {
+    const view = await mount(renderSettings, (id) => {
+      if (id !== DESIGN_ACTION_IDS.settings) throw new Error(id);
+      throw new PluginError({ code: 'plugin_action_machine_required' });
+    });
+    expect(view.text().split('Design preferences are unavailable').length - 1).toBe(1);
+    expect(view.text()).not.toContain('plugin_action_machine_required');
+  });
 });
 
 describe('Design Home (native)', () => {
