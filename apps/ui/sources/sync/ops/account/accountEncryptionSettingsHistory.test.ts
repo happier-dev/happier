@@ -1,9 +1,10 @@
+import { createE2eeAccountScopedStorageFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it, vi } from 'vitest';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountEncryptionMigrateProofSigningInputV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { deriveSettingsSecretsKeySetV1, encryptSecretStringForAccount, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { buildAccountEncryptionMigrateToE2eeRequest } from './buildAccountEncryptionMigrateToE2eeRequest';
 import { buildAccountEncryptionMigrateToPlainRequest } from './buildAccountEncryptionMigrateToPlainRequest';
 
@@ -55,7 +56,7 @@ describe('Account encryption Settings history', () => {
     expect(sign).toHaveBeenCalledWith(createAccountEncryptionMigrateProofSigningInputV1({
       accountId: 'account-1', sourceMode: 'plain', request: encrypted,
     }));
-    const plain = await buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials,
+    const plain = await buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       settingsHistory: encryptedItems.map(row => ({ version: row.version, createdAt,
         encryptionMode: 'e2ee' as const, content: row.content })),
       fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead });
@@ -82,7 +83,7 @@ describe('Account encryption Settings history', () => {
         : { t: 'plain' as const, v: {} };
       const settingsHistory = [{ version: 8, createdAt,
         encryptionMode: failure === 'record-mode' ? 'plain' as const : 'e2ee' as const, content }];
-      await expect(buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, settingsHistory,
+      await expect(buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), settingsHistory,
         fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead,
       })).rejects.toMatchObject({ code: 'migration_inventory_changed' });
     },
@@ -100,6 +101,28 @@ describe('Account encryption Settings history', () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
+  it('converts an authenticated predecessor Settings snapshot and its nested secret using selected recovery history', async () => {
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 });
+    const randomBytes = (length: number) => new Uint8Array(length).fill(17);
+    const oldRoot = new Uint8Array(32).fill(21);
+    const oldMaterial = { type: 'contentRoot' as const, contentRoot: oldRoot };
+    const encryptedValue = encryptSecretStringForAccount('historical-test-value', { material: oldMaterial, writePolicy, randomBytes });
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ material: oldMaterial,
+      kind: 'account_settings', payload: { retained: { _isSecretValue: true, encryptedValue } }, writePolicy, randomBytes }) };
+    const history = { legacyContentKey: new Uint8Array(32).fill(22), predecessorContentRoots: [oldRoot.slice()] };
+    const sourceStorage = { mode: 'e2ee' as const,
+      material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(23) }, writePolicy };
+    const input = { ...common, settingsHistory: [{ version: 8, createdAt, encryptionMode: 'e2ee' as const, content }],
+      fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead };
+    await expect(buildAccountEncryptionMigrateToPlainRequest({ ...input, sourceStorage }))
+      .rejects.toMatchObject({ code: 'migration_inventory_changed' });
+    const converted = await buildAccountEncryptionMigrateToPlainRequest({ ...input,
+      sourceStorage: { ...sourceStorage, readPredecessorHistory: async () => history } });
+    expect(converted.settingsHistory?.items[0]?.content).toEqual({ t: 'plain',
+      v: { retained: { _isSecretValue: true, value: 'historical-test-value' } } });
+    expect(history.predecessorContentRoots[0]?.every(byte => byte === 0)).toBe(true);
+  });
+
   it.each([false, true])('opens historical nested secrets with the existing source keys and refuses unavailable keys (%s)', async wrongKey => {
     const writeKey = wrongKey ? new Uint8Array(32).fill(99) : deriveSettingsSecretsKeySetV1(material).writeKey;
     const encryptedValue = encryptSecretStringV1('historical-test-value', writeKey, length => new Uint8Array(length).fill(12));
@@ -107,7 +130,7 @@ describe('Account encryption Settings history', () => {
     const settingsHistory = [{ version: 8, createdAt, encryptionMode: 'e2ee' as const,
       content: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
         payload: raw, randomBytes: length => new Uint8Array(length).fill(13) }) } }];
-    const pending = buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, settingsHistory,
+    const pending = buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), settingsHistory,
       fetchConnectedServiceCredentialSealed: unavailableRead, decryptAutomationTemplateRaw: unavailableRead });
     if (wrongKey) await expect(pending).rejects.toMatchObject({ code: 'migration_inventory_changed' });
     else {

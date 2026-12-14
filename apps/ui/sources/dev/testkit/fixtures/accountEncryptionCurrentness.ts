@@ -7,9 +7,20 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } 
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { isDataKeyAuthCredentials, isLegacyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 
 /** Restore fixtures for rows written before Account-scoped V2 activation. */
 export const PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
+export const PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE = {
+    mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+} as const satisfies AccountScopedStorageContext;
+
+export function createE2eeAccountScopedStorageFixture(credentials: AuthCredentials): Extract<AccountScopedStorageContext, { mode: 'e2ee' }> {
+    return { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true),
+        writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE };
+}
 
 /** A supported legacy Account whose advertised identity matches its actual recovery material. */
 export function createLegacyAccountEncryptionCurrentnessFixture(input: Readonly<{ secret: Uint8Array }>): AccountEncryptionCurrentnessResponse {

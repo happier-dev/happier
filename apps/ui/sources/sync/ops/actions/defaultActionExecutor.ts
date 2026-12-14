@@ -92,6 +92,8 @@ import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavorit
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode } from '@/sync/ops/account/convertAccountEncryptionMode';
+import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
@@ -99,6 +101,7 @@ import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/cl
 import { AccountSettingsHistoryRestoreInvalidError, restoreAccountSettingsFromHistorySnapshot } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
 import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -1988,6 +1991,16 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      if (actionId === 'settings.invoke' && accountContext && isAccountEncryptionDowngradeSettingsInvocationV1(input)) {
+        accountContext.assertCurrent();
+        const currentness = await fetchAccountEncryptionCurrentness(accountContext.credentials, {
+          request: accountContext.request, signal: context.signal,
+        });
+        accountContext.assertCurrent();
+        if (currentness.rotatedContentKeyFingerprint) {
+          return { ...defaultPreview, accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE };
+        }
+      }
       if (actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
         const projectSourceTeamMove = readProjectSourceTeamMove();
         if (projectSourceTeamMove) return projectSourceTeamMove.buildApprovalPreview(input, context, defaultPreview);
@@ -2456,17 +2469,17 @@ function deferActionPort<T>(create: () => T): () => T {
             if (accountContext.readLiveSettings() === null) return { status: 'unavailable', reason: 'account_scope_unavailable' };
             try {
               return await accountContext.runPrepared(async (): Promise<SettingOperationResult> => {
-                const settings = await accountContext.readSettings();
-                assertUiAccountEncryptionModeAllowed({ mode: toMode, syncedSettings: settings, localSettings: settings });
                 const accountMode = await accountContext.resolveAccountMode();
-                const sourceEncryption = accountMode === 'e2ee' && !isTokenOnlyAuthCredentials(accountContext.credentials)
-                  ? await createEncryptionFromAuthCredentials(accountContext.credentials) : null;
-                const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
                 accountContext.assertCurrent();
                 const result = await convertAccountEncryptionMode({ credentials: accountContext.credentials,
-                  sourceEncryption, profile: storage.getState().profile, settingsScope: accountContext.accountLifetime.scope,
+                  profile: storage.getState().profile, settingsScope: accountContext.accountLifetime.scope,
                   accountEncryptionMode: accountMode, toMode, signal,
-                  sessionDraftSyncEnabled: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'sessions.drafts', settings, snapshot })?.state === 'enabled',
+                  admitSettings: async () => {
+                    const settings = await accountContext.readSettings();
+                    assertUiAccountEncryptionModeAllowed({ mode: toMode, syncedSettings: settings, localSettings: settings });
+                    const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
+                    return { sessionDraftSyncEnabled: resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'sessions.drafts', settings, snapshot })?.state === 'enabled' };
+                  },
                   persistCredentials: (...args) => {
                     const auth = getCurrentAuth();
                     if (!auth || auth.credentials?.token !== accountContext.credentials.token) throw new Error('Account credential owner changed');

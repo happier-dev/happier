@@ -242,7 +242,7 @@ import { assertMemoryHomeV1, readMemoryWriteAdmissionV1, bindMemoryWriteApproval
 
 import { InputOptionsConsumerV1Schema, inputOptionsConsumerActionId } from '../inputs/inputOptionsConsumer.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../inputs/inputRecords.js';
-import { resolveSettingsDeclarationOperationApprovalPolicyV1 } from './settings/settingsDeclarations.js';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from './settings/settingsDeclarations.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { ModelFavoriteMutationV1Schema } from '../providers/modelFavoritesV1.js';
 import {
@@ -8890,7 +8890,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if ((!withdrawal && readLiveCliApprovalOriginScope(existing) !== null
           && resolveHostStampedAuthority(ctx) !== 'present_user')
           || (decision === 'approve' && ctx.externalActionCredential && requestedSpec
-            && requiresPresentUserExecutionAuthorityForActionInputV1(requestedSpec, existing.actionArgs))) {
+            && requiresPresentUserExecutionAuthorityForActionInputV1(requestedSpec, existing.actionArgs))
+          // Only a press in the app shows this review's disclosure. Voice may open the request, not approve it.
+          || (decision === 'approve' && ctx.surface !== 'ui'
+            && isAccountEncryptionDowngradeSettingsInvocationV1(existing.actionArgs))) {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
         const callerGrant = ctx.externalActionCredential?.grant;

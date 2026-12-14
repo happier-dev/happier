@@ -1,20 +1,22 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { fetchMcpServerCatalogRowV1 } from '@/sync/api/account/apiMcpServerCatalog';
-import { openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import type { AccountEncryptionMcpServerCatalogMigrationCandidate } from './buildAccountEncryptionMcpServerCatalogDirective';
 
 /** Conversion opens the actual complete row, never a cached partial display projection. */
 export async function fetchAccountEncryptionMcpServerCatalogMigrationCandidate(input: Readonly<{
-  credentials: AuthCredentials; mode: 'plain' | 'e2ee';
+  storage: AccountScopedStorageContext;
   request(path: string, init?: RequestInit): Promise<Response>; assertCurrent?: () => void;
 }>): Promise<AccountEncryptionMcpServerCatalogMigrationCandidate | undefined> {
   const row = await fetchMcpServerCatalogRowV1(input);
   if (row.status === 'absent') return undefined;
   if (row.status === 'deleted') return { revision: row.revision, catalog: null };
   if (row.status !== 'present') throw new Error('MCP catalog migration inventory is unavailable');
-  const opened = openMcpServerCatalogContentV1({ mode: input.mode, content: row.content, admission: 'migration',
-    material: input.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(input.credentials) });
+  const { mode, material, readPredecessorHistory } = input.storage;
+  const opened = await openAccountScopedStoredContentWithHistory({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1,
+    mode, content: row.content, readPredecessorHistory }, predecessorHistory =>
+    openMcpServerCatalogContentV1({ mode, material, content: row.content, predecessorHistory, admission: 'migration' }));
   if (opened.status !== 'opened') throw new Error('MCP catalog migration inventory is incomplete or unavailable');
   return { revision: row.revision, catalog: opened.catalog, migrationSource: opened.migrationSource };
 }

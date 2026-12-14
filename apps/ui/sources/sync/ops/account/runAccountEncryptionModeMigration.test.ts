@@ -1,3 +1,4 @@
+import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -85,7 +86,7 @@ describe('runAccountEncryptionModeMigration', () => {
     const rows = [{ ruleId: 'personal', receiver: { kind: 'account' as const }, version: 3, content: { t: 'plain' as const, v: definition } },
       { ruleId: 'coordinator', receiver: { kind: 'session' as const, sessionId: 'coordinator' }, version: 8, content: { t: 'plain' as const, v: definition } }];
     const credentials = { token: 'account-token', secret: Buffer.from(new Uint8Array(32).fill(17)).toString('base64url') };
-    const census = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({ credentials: { token: credentials.token }, mode: 'plain',
+    const census = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
       request: async () => Response.json({ rules: rows }), assertCurrent() {} });
     const common = { expectedAccountVersion: 1, expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
       expectedSettingsVersion: 1, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
@@ -102,10 +103,10 @@ describe('runAccountEncryptionModeMigration', () => {
     await runAccountEncryptionModeMigration({ request: encryptedRequest,
       migrate: async () => success({ mode: 'e2ee', sessionFollowRules: { rules: encryptedRows } }),
       activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
-    const opened = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({ credentials, mode: 'e2ee',
+    const opened = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({ storage: createE2eeAccountScopedStorageFixture(credentials),
       request: async () => Response.json({ rules: encryptedRows }), assertCurrent() {} });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common,
-      expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key', credentials: { token: credentials.token }, sessionFollowRules: opened,
+      expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key', sourceStorage: createE2eeAccountScopedStorageFixture(credentials), sessionFollowRules: opened,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); } });
     expect(plainRequest.sessionFollowRules).toEqual({ items: rows.map(row => ({ ruleId: row.ruleId,
@@ -145,8 +146,7 @@ describe('runAccountEncryptionModeMigration', () => {
       entries: [{ service: { pluginId: 'happier.connected-account.example', localId: 'cloud' }, modeId: 'native-api',
         revision: 'config-1', values: { region: 'west' }, secretRefs: {} }], retainedCatalog: { color: 'green' } } };
     const content = { t: 'plain', v: payload, retainedEnvelope: { color: 'orange' } };
-    const captured = await fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates({ credentials: { token: 'plain-only' },
-      mode: 'plain', request: async path => {
+    const captured = await fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, request: async path => {
         if (path === '/v1/account/entity-rows/connected-accounts/configurations') return Response.json({ status: 'present', revision: 7, content });
         if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json({ status: 'deleted', revision: 9 });
         throw new Error('Unexpected captured Home route');
@@ -161,7 +161,7 @@ describe('runAccountEncryptionModeMigration', () => {
       const payload = { key: 'configurations', value: { v: failure === 'future' ? 2 : 1, entries: [] } };
       const content = failure === 'mode-mismatch' ? { t: 'encrypted', c: 'wrong-account-mode' }
         : { t: 'plain', v: payload, ...(failure === 'partial' ? { futureSecretId: formatSharedSavedSecretRefV1('future-resource') } : {}) };
-      await expect(fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates({ credentials: { token: 'plain-only' }, mode: 'plain',
+      await expect(fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
         assertCurrent: () => { if (!current) throw new Error('scope-retired'); },
         request: async path => {
           if (path.endsWith('/purposes')) return Response.json({ status: 'absent' });
@@ -314,7 +314,7 @@ describe('runAccountEncryptionModeMigration', () => {
     });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common,
       expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key',
-      credentials: { token: credentials.token }, workspaceExecutionConfig: opened,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials), workspaceExecutionConfig: opened,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
     });
@@ -395,7 +395,7 @@ describe('runAccountEncryptionModeMigration', () => {
     })).resolves.toMatchObject({ mode: 'plain' });
   });
   it('captures exact ACP inventory without keys for Plain and refuses partial or unavailable census', async () => {
-    const params = { credentials: { token: 'account-token' }, mode: 'plain' as const, assertCurrent: () => {} };
+    const params = { storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, assertCurrent: () => {} };
     const record = { v: 1, definitions: [] };
     const payload = { ...record, catalogMetadata: { label: 'Retained catalog' } };
     const content = { t: 'plain', v: payload, envelopeMetadata: { note: 'Retained envelope' } };

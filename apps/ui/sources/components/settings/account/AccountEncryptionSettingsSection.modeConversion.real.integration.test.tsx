@@ -1,0 +1,796 @@
+import 'fake-indexeddb/auto';
+import React from 'react';
+import { act } from 'react-test-renderer';
+import { afterAll, beforeAll, expect, it, vi, type MockInstance } from 'vitest';
+import nacl from 'tweetnacl';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { decryptSecretValueForAccount, SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema, NOTIFICATION_CHANNELS_CIPHER_KIND_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { ListSessionFollowRulesResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { sealAutomationStoredActionDefinitionTemplateV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { randomUUID } from 'node:crypto';
+import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
+import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
+import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
+import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
+import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
+import { automationRoutes } from '../../../../../server/sources/app/api/routes/automations/automationRoutes';
+import { connectRoutes } from '../../../../../server/sources/app/api/routes/connect/connectRoutes';
+import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
+import { changesRoutes } from '../../../../../server/sources/app/api/routes/changes/changesRoutes';
+import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
+import { kvRoutes } from '../../../../../server/sources/app/api/routes/kv/kvRoutes';
+import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
+import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
+import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
+import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
+import { inTx } from '../../../../../server/sources/storage/inTx';
+
+installTokenStorageWebPlatformMocks();
+installAccountSettingsRouteModuleMocks();
+const browser = await (await import('@/dev/testkit/harness/browserRuntimeHarness')).installBrowserRuntimeForTests({
+    url: 'https://encryption-settings.test', onNavigate: () => {},
+});
+await (await import('@/dev/testkit/harness/authRouteRuntimeHarness')).initializeAuthRouteRuntimeForTests();
+const { configureConnectedServerSocketBoundaryWithoutInitialCurrentness, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+installDisconnectedServerSocketBoundary();
+const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
+const { enrollCreatedAccountPq } = await import('@/auth/flows/enrollCreatedAccountPq');
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { deriveRecoveryContentKey, isLegacyAuthCredentials, TokenStorage, withAccountE2eeCustody } = await import('@/auth/storage/tokenStorage');
+const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
+const { prepareAccountRecoveryKeyRotation } = await import('./prepareAccountRecoveryKeyRotation');
+const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+const { readConnectedAccountCatalog } = await import('@/sync/api/account/apiConnectedAccountCatalog');
+const { writeAcpCatalogRecord } = await import('@/sync/api/account/apiAcpCatalog');
+const { writeMcpServerCatalog } = await import('@/sync/api/account/apiMcpServerCatalog');
+const { writeProviderCatalog } = await import('@/sync/api/account/apiProviderCatalog');
+const { writeNotificationChannelCatalogInContext } = await import('@/sync/api/account/apiNotificationChannelCatalog');
+const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
+const { renderSettingsView } = await import('@/dev/testkit');
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+const { Modal, ModalProvider } = await import('@/modal');
+const { storage } = await import('@/sync/domains/state/storage');
+const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
+const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
+const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
+const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
+const { createAutomationDefinition, getAutomationDefinition } = await import('@/sync/api/automations/apiAutomations');
+const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+const { getQualifiedConnectedAccountCredentialV4 } = await import('@/sync/api/account/apiQualifiedConnectedAccountsV4');
+const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
+const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { ROTATED_E2EE_REENABLE_UNAVAILABLE } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+const { t } = await import('@/text');
+const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+
+const homeUrl = 'https://encryption-settings.test';
+const homeId = 'srv_encryption_settings_conversion';
+let database: LightSqliteHarness;
+let app: ReturnType<typeof createAuthenticatedTestApp>;
+let restoreExecutor: (() => void) | undefined;
+const migrations: number[] = [];
+const homeRequests: string[] = [];
+const migrationRootExposure: boolean[] = [];
+let sourceRoot: Uint8Array | undefined;
+
+beforeAll(async () => {
+    restoreExecutor = await installRealActionExecutorModuleLoader();
+    finishLaunchCurtain();
+    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
+            HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId } });
+    app = createAuthenticatedTestApp({ authentication: 'real' });
+    authRoutes(app);
+    featuresRoutes(app);
+    accountRoutes(app);
+    automationRoutes(app);
+    connectRoutes(app);
+    artifactsRoutes(app);
+    changesRoutes(app);
+    kvRoutes(app);
+    machinesRoutes(app);
+    sessionRoutes(app);
+    await app.ready();
+});
+afterAll(async () => { restoreExecutor?.(); await app?.close(); await database?.close(); browser.restore(); });
+
+async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const url = new URL(String(input));
+    const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
+        ...(init?.body ? { payload: String(init.body) } : {}) });
+    homeRequests.push(`${method} ${url.pathname} ${result.statusCode}`);
+    if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate') {
+        migrations.push(result.statusCode);
+        if (sourceRoot) {
+            const body = String(init?.body);
+            migrationRootExposure.push(body.includes(encodeBase64(sourceRoot, 'base64'))
+                || body.includes(encodeBase64(sourceRoot, 'base64url'))
+                || body.includes(JSON.stringify(Array.from(sourceRoot))));
+        }
+    }
+    return new Response([204, 205, 304].includes(result.statusCode) ? null : result.body,
+        { status: result.statusCode, headers: { 'Content-Type': 'application/json' } });
+}
+
+async function withCurrentAccount(run: (fixture: Readonly<{
+    scope: { serverId: string; accountId: string };
+    credentials: AuthCredentials;
+    request: ReturnType<typeof createServerFetchAtEndpoint>;
+}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' = 'recovery',
+    beforeRotation?: (fixture: CurrentAccount) => Promise<void>) {
+    browser.activate();
+    setRuntimeFetch(homeFetch);
+    migrations.length = 0;
+    migrationRootExposure.length = 0;
+    homeRequests.length = 0;
+    const secret = nacl.randomBytes(32);
+    const { token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId,
+        serverIdentityId: homeId, secret, requireKeyChallengeV2: true });
+    const principal = await serverAuth.verifyToken(token);
+    if (!principal) throw new Error('Home did not create an Account');
+    const accountId = principal.userId;
+    let credentials: AuthCredentials = { token, secret: encodeBase64(secret, 'base64url') };
+    const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+        accountId, credentials, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+    let account = await restore(credentials);
+    const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: account.serverId, credentials });
+    try {
+        storage.setState({ isDataReady: true });
+        expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
+            serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
+        if (signIn === 'data-key') {
+            const scope = { serverId: account.serverId, accountId };
+            expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
+            const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try { await context.mutateRawSettings(withFixtureSettingsSecret); } finally { context.dispose(); }
+            await account.dispose();
+            credentials = { token, encryption: deriveRecoveryContentKey(secret) };
+            account = await restore(credentials);
+        }
+        if (signIn === 'rotated') {
+            await beforeRotation?.({
+                scope: { serverId: account.serverId, accountId }, credentials, request: requestFor(credentials),
+            });
+            const prepared = await prepareAccountRecoveryKeyRotation({ request: requestFor(credentials), accountId,
+                homeId, homeOrigin: homeUrl, currentBackup: formatRecoveryKey(secret), password: null });
+            expect(await prepared.commit()).toBe(true);
+            const recovery = parseRecoveryKey(prepared.backup);
+            if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
+            const { bytes, locator } = recovery;
+            try {
+                const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                    secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true, requireKeyChallengeV2: true });
+                const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
+                    locator, secret: bytes, assertCurrent: () => {} });
+                credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                    recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+            } finally { bytes.fill(0); }
+            await account.dispose();
+            account = await restore(credentials);
+        }
+        storage.setState({ isDataReady: true });
+        const request = requestFor(credentials);
+        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
+        expect(currentness).toMatchObject({ mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        if (signIn === 'rotated') expect(currentness.rotatedContentKeyFingerprint).toEqual(expect.any(String));
+        await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
+    } finally {
+        sourceRoot?.fill(0);
+        sourceRoot = undefined;
+        secret.fill(0);
+        await account.dispose();
+    }
+}
+
+it.each([false, true])('converts an enrolled Account with a purposes row present: %s', async present => {
+    await withCurrentAccount(async ({ scope, credentials, request }) => {
+        if (present) {
+            // The product's catalog reader initializes the absent purposes row
+            // from retained Settings through the real catalog writer and Home.
+            expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
+        }
+        for (const key of ['configurations', 'purposes'] as const) {
+            const response = await request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`);
+            expect(ConnectedAccountCatalogRowReadResponseV1Schema.parse(await response.json())).toMatchObject({
+                status: present && key === 'purposes' ? 'present' : 'absent',
+            });
+        }
+        const migration = convertAccountEncryptionMode({
+            credentials, profile: { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] },
+            settingsScope: scope, accountEncryptionMode: 'e2ee', toMode: 'plain', admitSettings: async () => ({ sessionDraftSyncEnabled: false }),
+            persistCredentials: async next => {
+                const written = await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: scope.serverId }, next);
+                if (!written) throw new Error('Could not persist the fixture credentials');
+                return { kind: 'completed' };
+            },
+        });
+        await expect(migration).resolves.toEqual({ mode: 'plain' });
+        expect(migrations).toEqual([200]);
+    });
+});
+
+type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
+
+async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined) => void; closeRecovery?: () => void }>) => Promise<void>,
+        alert: MockInstance<typeof Modal.alertAsync>) => Promise<void>) {
+    storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
+        clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
+    await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: scope.serverId }), { scope: 'tab' });
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue();
+    const screen = await renderSettingsView(<AuthProvider initialCredentials={credentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    try {
+        const switchControl = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
+            .find(node => typeof node.props.onValueChange === 'function');
+        await run(async (enable, options) => {
+            await vi.waitFor(() => expect(switchControl()?.props).toMatchObject({ disabled: false, value: !enable }), { timeout: 5000 });
+            const approval = holdNativeConfirmation();
+            const show = vi.mocked(Modal.show);
+            if (options?.closeRecovery) {
+                const present = show.getMockImplementation();
+                show.mockImplementation(config => {
+                    if (config.props && typeof config.props === 'object' && 'onEntered' in config.props) {
+                        options.closeRecovery?.();
+                        const dismiss = config.onHostUnmount;
+                        if (dismiss) queueMicrotask(dismiss);
+                        return 'recovery-dismissed';
+                    }
+                    return present?.(config) ?? 'confirmation';
+                });
+            }
+            let action: Promise<void> | undefined;
+            await act(async () => { action = switchControl()?.props.onValueChange(enable); });
+            try {
+                if (!action) throw new Error('The encryption switch did not start a conversion');
+                const outcome = await Promise.race([
+                    action.then(() => 'settled'),
+                    vi.waitFor(() => {
+                        expect(approval.presented).toContain('review');
+                        return 'reviewed';
+                    }, { timeout: 15000 }),
+                ]);
+                expect(outcome, JSON.stringify({ migrations })).toBe('reviewed');
+                const review = show.mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+                options?.inspectReview?.(review?.[0].chrome?.subtitle);
+            } finally {
+                await act(async () => { approval.settle(options?.approve ?? true); await action; });
+            }
+            expect(approval.presented).toEqual(['review']);
+        }, alert);
+    } finally {
+        await screen.unmount();
+        await disconnectActiveServerConnection();
+        confirm.mockRestore();
+        alert.mockRestore();
+    }
+}
+
+it('turns encryption off from Settings for an enrolled Account with purposes', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope, request, credentials } = fixture;
+        expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            expect(downgraded.token).toBe(credentials.token);
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+        });
+    });
+});
+
+const settingsSecret = { _isSecretValue: true as const, value: 'original-settings-secret' };
+const withFixtureSettingsSecret = (raw: Readonly<Record<string, unknown>>) => ({
+    ...raw, secrets: [{ id: 'fixture-secret', name: 'Fixture secret', kind: 'apiKey',
+        encryptedValue: settingsSecret, createdAt: 1, updatedAt: 1 }],
+});
+
+async function writeMigrationFixtures({ scope, request }: CurrentAccount) {
+    const { serverId, accountId } = scope;
+    const acp = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review', name: 'review', title: 'Review',
+        launch: { kind: 'command' as const, command: 'review', args: [] }, createdAt: 1, updatedAt: 1 }] });
+    const mcp = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'server', name: 'lookup', transport: 'stdio' as const,
+        stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] });
+    const provider = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1 as const, id: 'pc_named',
+        source: { kind: 'contribution' as const, contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named' as const,
+        displayName: 'Named connection', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }] });
+    const notifications = NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [{ v: 1, id: 'alerts', kind: 'webhook', enabled: true,
+        topics: { ready: true, permissionRequest: false, userActionRequest: false, connectedServiceAccountSwitch: false,
+            connectedServiceQuotaBlocked: false, connectedServiceQuotaRecovered: false, connectedServiceUsage: false, machines: false },
+        readyIncludeMessageText: false, requestIncludeMessageText: false, url: 'https://hooks.example.test', signingSecretRef: null }] });
+    const ruleDefinition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1({ scope: 'all_accessible' }) };
+    const policy = { preset: 'important' as const };
+
+    const latestSettingsVersion = async (): Promise<number> => {
+        const response = await request('/v2/account/settings');
+        expect(response.status).toBe(200);
+        const { version } = await response.json();
+        expect(typeof version).toBe('number');
+        return version;
+    };
+    expect(await writeAcpCatalogRecord(scope, { record: acp, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
+    expect(await writeMcpServerCatalog(scope, { catalog: mcp, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
+    expect(await writeProviderCatalog(scope, { catalog: provider, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() })).toMatchObject({ status: 'updated' });
+    const purposes = await readConnectedAccountCatalog(scope, 'purposes');
+    if (purposes.status !== 'ready') throw new Error('Could not initialize the purposes catalog');
+    const context = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
+    try {
+        expect(await writeNotificationChannelCatalogInContext(context, { record: notifications, expectedRevision: 'absent', sourceSettingsVersion: await latestSettingsVersion() }))
+            .toMatchObject({ status: 'updated' });
+        await context.mutateRawSettings(withFixtureSettingsSecret);
+    } finally { context.dispose(); }
+    expect(await executeSessionFollowAction({ actionId: 'follow.set', serverId, expectedAccountId: accountId,
+        input: { receiver: { kind: 'account' }, source: { kind: 'rule', ruleId: 'fixture-rule' },
+            ruleDefinition, policy, expectedVersion: -1 } })).toMatchObject({ kind: 'ok' });
+
+    const readFollowContent = async () => {
+        const response = await request(SESSION_FOLLOW_RULES_ROUTE_V1);
+        expect(response.status).toBe(200);
+        return ListSessionFollowRulesResponseV1Schema.parse(await response.json()).rules.find(rule => rule.ruleId === 'fixture-rule')?.content;
+    };
+    const catalogs = [
+        [ACP_CATALOG_ROWS_ROUTE_V1, acp, ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1],
+        [MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mcp, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1],
+        [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, provider, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1],
+        [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, purposes.record, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1],
+        [NOTIFICATION_CHANNELS_ROUTE_V1, notifications, NOTIFICATION_CHANNELS_CIPHER_KIND_V1],
+    ] as const;
+    const readContent = async (path: string) => {
+        const response = await request(path);
+        expect(response.status).toBe(200);
+        const row = await response.json();
+        expect(row.status).toBe('present');
+        return row.content;
+    };
+    const expectEncrypted = async () => {
+        const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId });
+        if (!credentials) throw new Error('Expected the mounted Account credential');
+        const context = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
+        try {
+            const { encryption } = await context.resolveAccountEncryption();
+            const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId });
+            if (admitted.mode !== 'e2ee' || !admitted.material.contentRoot) throw new Error('Expected the Account content root');
+            const { material } = admitted;
+            sourceRoot?.fill(0);
+            sourceRoot = material.contentRoot?.slice();
+            const open = (content: unknown, kind: Parameters<typeof openAccountScopedBlobCiphertext>[0]['kind']) => {
+                const parsed = content as { t?: string; c?: string };
+                expect(parsed.t).toBe('encrypted');
+                expect(parsed.c?.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+                if (!parsed.c) throw new Error('Expected ciphertext');
+                return openAccountScopedBlobCiphertext({ kind, ciphertext: parsed.c, material })?.value;
+            };
+            for (const [path, value, kind] of catalogs) expect(open(await readContent(path), kind), path).toEqual(value);
+            expect(open(await readFollowContent(), SESSION_FOLLOW_RULE_CIPHER_KIND_V1)).toEqual({
+                ruleId: 'fixture-rule', receiver: { kind: 'account' }, definition: { ...ruleDefinition, policy },
+            });
+            const response = await request('/v2/account/settings');
+            const raw = open((await response.json()).content, 'account_settings') as { secrets: { encryptedValue: unknown }[] };
+            const secretSlot = SecretStringV1Schema.parse(raw.secrets[0]?.encryptedValue);
+            expect(secretSlot.encryptedValue?.t).toBe('enc-v2');
+            expect(decryptSecretValueForAccount(secretSlot, material) === settingsSecret.value).toBe(true);
+        } finally { context.dispose(); }
+    };
+    const expectPlain = async () => {
+        for (const [path, value] of catalogs) expect(await readContent(path), path).toEqual({ t: 'plain', v: value });
+        expect(await readFollowContent()).toEqual({ t: 'plain', v: { ...ruleDefinition, policy } });
+        const response = await request('/v2/account/settings');
+        expect(await response.json()).toMatchObject({ content: { t: 'plain', v: { secrets: [{ encryptedValue: settingsSecret }] } } });
+    };
+    return { expectEncrypted, expectPlain };
+}
+
+it('preserves all six current catalogs and Settings secrets through a Settings round trip', async () => {
+    await withCurrentAccount(async fixture => {
+        const rows = await writeMigrationFixtures(fixture);
+        await rows.expectEncrypted();
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            await rows.expectPlain();
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            await rows.expectEncrypted();
+            expect(migrationRootExposure).toEqual([false, false]);
+        });
+    });
+});
+
+async function createLayoutOneSession({ credentials, request }: CurrentAccount, name: string) {
+    if (!isLegacyAuthCredentials(credentials)) throw new Error('Session birth requires the fixture Recovery Key');
+    const secret = decodeBase64(credentials.secret, 'base64url');
+    const recoveryLocator = credentials.recoveryLocator ? decodeBase64(credentials.recoveryLocator, 'base64url') : undefined;
+    const writerCredentials = { token: credentials.token, encryption: {
+        type: 'legacy' as const, secret, ...(recoveryLocator ? { recoveryLocator } : {}),
+    } };
+    const { accountScopedWriteV2At } = await fetchAccountEncryptionCurrentness(credentials, { request });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null });
+    expect(writePolicy.writeRule).toBe('current');
+    // The ordinary birth route accepts the classic Session DEK envelope without
+    // a launch Machine. Its recipient is separate from the Account owner metadata key.
+    const predecessorKey = credentials.legacyContentKey ? decodeBase64(credentials.legacyContentKey, 'base64url') : undefined;
+    const sessionCredentials = predecessorKey ? { token: credentials.token, encryption: {
+        type: 'dataKey' as const, publicKey: nacl.box.keyPair.fromSecretKey(predecessorKey).publicKey, machineKey: predecessorKey,
+    } } : writerCredentials;
+    const key = await createResourceDataKey({ credentials: sessionCredentials, mode: 'e2ee', suite: 'legacy', purpose: 'session' });
+    if (key.mode !== 'e2ee') throw new Error('Expected the Session data key');
+    try {
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+            credentials: writerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', writePolicy,
+            metadata: { name, path: `/workspace/${name}` }, agentState: null, encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+        });
+        const response = await request('/v1/sessions', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tag: name, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, ...fields }),
+        });
+        const body = await response.json();
+        expect(response.status, JSON.stringify({ error: body.error, code: body.code })).toBe(200);
+        const { session } = V2SessionByIdResponseSchema.parse(body);
+        expect(session).toMatchObject({ metadataLayoutVersion: 1, encryptionMode: 'e2ee', ownerMetadata: { t: 'encrypted' } });
+        if (session.ownerMetadata?.t !== 'encrypted') throw new Error('Expected encrypted Session owner metadata');
+        expect(session.ownerMetadata.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)).toBe(true);
+        return { id: session.id, name, path: `/workspace/${name}`, ciphertext: session.ownerMetadata.c,
+            sharedMetadata: session.metadata, dataEncryptionKey: session.dataEncryptionKey };
+    } finally {
+        key.dataKey.fill(0);
+        secret.fill(0);
+        predecessorKey?.fill(0);
+    }
+}
+
+async function createPreRotationAutomation(fixture: CurrentAccount) {
+    const { credentials, request, scope } = fixture;
+    const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const template = { v: 1 as const, prompt: '', actionInput: { kind: 'literal' as const, value: { marker: 'retained-automation' } } };
+    try {
+        const { encryption } = await context.resolveAccountEncryption();
+        const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
+            signal: new AbortController().signal,
+            resolveAccountEncryptionCurrentness: () => fetchAccountEncryptionCurrentness(credentials, { request }),
+            resolveAccountEncryptionMaterial: async () => {
+                const admitted = await resolveAccountScopedStorageContext(credentials, { request, encryption, serverId: scope.serverId });
+                if (admitted.mode !== 'e2ee') return null;
+                return createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: admitted.material });
+            },
+        });
+        if (accountEncryption.kind !== 'available' || accountEncryption.witness.mode !== 'e2ee') {
+            throw new Error('Expected the pre-rotation Automation key');
+        }
+        const sealed = sealAutomationStoredActionDefinitionTemplateV1({ template, encryption: accountEncryption, randomBytes: nacl.randomBytes });
+        expect(sealed).toMatchObject({ t: 'encrypted', c: expect.stringContaining(ACCOUNT_SCOPED_BLOB_V2_PREFIX) });
+        const automation = await createAutomationDefinition(credentials, {
+            automationId: randomUUID(), name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, enabled: false, triggers: [],
+            executionRecipe: { v: 1, templateVersion: 1, template: sealed, triggerEvidence: null,
+                target: { kind: 'contributedAction', action: { pluginId: 'example.automations', localId: 'retained-action' } } },
+        }, { request, serverId: scope.serverId });
+        expect(automation).toMatchObject({ executionRecipe: { template: sealed } });
+        return { id: automation.id, template };
+    } finally { context.dispose(); }
+}
+
+async function createPreRotationCredential({ credentials, request, scope }: CurrentAccount) {
+    const ref = { service: { pluginId: 'example.connected-accounts', localId: 'test' }, accountId: 'connected-fixture' };
+    const payload = { v: 1, values: { token: 'synthetic-retained-token' } };
+    const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const content = await createUiConnectedAccountContent(context).seal('credential', 'e2ee', payload);
+        expect(content).toMatchObject({ t: 'encrypted', c: expect.stringContaining(ACCOUNT_SCOPED_BLOB_V2_PREFIX) });
+        const response = await request('/v4/connect/qualified/credential', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ref, authenticationModeId: 'token', expectedCredentialRevision: null, content, metadata: { scopes: [] } }),
+        });
+        expect(response.status, JSON.stringify(await response.json())).toBe(200);
+        const stored = await getQualifiedConnectedAccountCredentialV4(credentials, ref, { request });
+        expect(stored.content).toEqual(content);
+        return { ref, payload, revision: stored.credentialRevision };
+    } finally { context.dispose(); }
+}
+
+it.each(['Automation', 'Connected Account', 'both'] as const)('preserves catalogs, Sessions, and retained content when switching a rotated Account to Plain (%s)', async retained => {
+    let predecessor: Awaited<ReturnType<typeof createLayoutOneSession>> | undefined;
+    let automation: Awaited<ReturnType<typeof createPreRotationAutomation>> | undefined;
+    let credential: Awaited<ReturnType<typeof createPreRotationCredential>> | undefined;
+    await withCurrentAccount(async fixture => {
+        const { credentials, request, scope } = fixture;
+        const current = await createLayoutOneSession(fixture, 'after-rotation');
+        if (!predecessor) throw new Error('Expected a Session created before recovery rotation');
+        if (credential) {
+            await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
+            expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({ ref: credential.ref }));
+        }
+        const rows = await writeMigrationFixtures(fixture);
+        await rows.expectEncrypted();
+        if (!sourceRoot) throw new Error('Expected the current Account content root');
+        const material = { type: 'contentRoot' as const, contentRoot: sourceRoot };
+        expect(openSessionOwnerMetadataV1({ material, ciphertext: predecessor.ciphertext })).toBeNull();
+        expect(openSessionOwnerMetadataV1({ material, ciphertext: current.ciphertext }))
+            .toMatchObject({ workspace: { name: current.name, path: current.path } });
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+            await rows.expectPlain();
+            expect(migrationRootExposure).toEqual([false]);
+            if (automation) {
+                const saved = await getAutomationDefinition(credentials, automation.id, { request, serverId: scope.serverId });
+                expect(saved).toMatchObject({ executionRecipe: { templateVersion: 2, template: { t: 'plain', v: automation.template } } });
+            }
+            if (credential) {
+                const saved = await getQualifiedConnectedAccountCredentialV4(credentials, credential.ref, { request });
+                expect(saved.content).toEqual({ t: 'plain', v: credential.payload });
+                expect(saved.credentialRevision).not.toBe(credential.revision);
+            }
+            for (const born of [predecessor, current]) {
+                if (!born) throw new Error('Expected both Session births');
+                const response = await fixture.request(`/v2/sessions/${born.id}`);
+                expect(response.status).toBe(200);
+                const { session } = V2SessionByIdResponseSchema.parse(await response.json());
+                expect(session).toMatchObject({
+                    metadataLayoutVersion: 1, encryptionMode: 'e2ee',
+                    metadata: born.sharedMetadata, dataEncryptionKey: born.dataEncryptionKey,
+                    ownerMetadata: { t: 'plain', v: { workspace: { name: born.name, path: born.path } } },
+                    displayProjectionV1: { owner: { t: 'plain' } },
+                });
+            }
+        });
+    }, 'rotated', async fixture => {
+        predecessor = await createLayoutOneSession(fixture, 'before-rotation');
+        if (retained !== 'Connected Account') automation = await createPreRotationAutomation(fixture);
+        if (retained !== 'Automation') credential = await createPreRotationCredential(fixture);
+    });
+});
+
+async function setEncryptionReviewPreference(fixture: CurrentAccount, preference: 'default' | 'waived') {
+    if (preference === 'default') return;
+    const { scope } = fixture;
+    const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        await context.mutateRawSettings(raw => ({
+            ...raw,
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
+        }));
+        expect((await context.readSettings()).actionsSettingsV1).toMatchObject({
+            approvalWaivedSurfaces: { 'settings.invoke': ['ui'] },
+        });
+    } finally { context.dispose(); }
+}
+
+it.each(['default', 'waived'] as const)('discloses the rotated Account limitation in the Settings Action review with %s approval', async preference => {
+    await withCurrentAccount(async fixture => {
+        await setEncryptionReviewPreference(fixture, preference);
+        await withEncryptionSettings(fixture, async toggle => {
+            await toggle(false, { approve: false, inspectReview: summary => {
+                expect(summary).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                expect(migrations).toEqual([]);
+            } });
+            expect(migrations).toEqual([]);
+        });
+    }, 'rotated');
+});
+
+it('turns encryption off with one Settings review when the action has waived approval', async () => {
+    await withCurrentAccount(async fixture => {
+        await setEncryptionReviewPreference(fixture, 'waived');
+        await withEncryptionSettings(fixture, async toggle => {
+            await toggle(false, { inspectReview: summary => {
+                expect(summary).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                expect(migrations).toEqual([]);
+            } });
+            expect(migrations).toEqual([200]);
+        });
+    }, 'rotated');
+});
+
+it.each([
+    ['agent', 'default'], ['agent', 'waived'], ['cli', 'default'], ['cli', 'waived'],
+] as const)('shows the same Account encryption review when requested from %s with %s approval', async (surface, preference) => {
+    await withCurrentAccount(async fixture => {
+        await setEncryptionReviewPreference(fixture, preference);
+        await withEncryptionSettings(fixture, async () => {
+            const { scope } = fixture;
+            const signal = new AbortController().signal;
+            const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => !signal.aborted });
+            const reverse = createClientActionReverseDispatcher(() => ({
+                hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+                callConnectedClientRpc: async (_method, payload, options) => {
+                    expect(options.principalAccountId).toBe(scope.accountId);
+                    options.onIssued();
+                    return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal }) };
+                },
+            }));
+            const executor = createActionExecutor({ clientActionExecute: reverse });
+            const approval = holdNativeConfirmation();
+            const result = executor.execute('settings.invoke', { anchor: 'account.encryptionMode',
+                input: { kind: 'account_encryption_mode_convert', toMode: 'plain' } },
+            { surface, serverId: scope.serverId, runtimeAccountId: scope.accountId, actionRequestId: randomUUID(), signal,
+                authority: surface === 'cli' ? 'present_user' : 'account_automation' });
+            try {
+                await expect(Promise.race([
+                    result,
+                    vi.waitFor(() => {
+                        const review = vi.mocked(Modal.show).mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
+                        expect(review?.[0].chrome?.subtitle).toContain('settingsAccount.rotatedE2eeReenableUnavailable');
+                        return 'reviewed';
+                    }, { timeout: 5000 }),
+                ])).resolves.toBe('reviewed');
+            } finally { approval.settle(false); }
+            await expect(result).resolves.toMatchObject({ ok: false });
+            expect(migrations).toEqual([]);
+        });
+    }, 'rotated');
+});
+
+// Spoken answers are the product default: Voice confirms after its own read-back, without waiting for an answer.
+it.each([
+    ['spoken answers', { canApproveRequests: true }, []],
+    ['a waived approval', { canApproveRequests: false }, ['voice']],
+] as const)('only lets a press in the app turn encryption off when Voice has %s', async (_name, voice, waived) => {
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try {
+            await context.mutateRawSettings(raw => ({ ...raw, voiceSettingsV1: voice,
+                ...(waived.length ? { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.invoke': waived } } } : {}) }));
+            expect((await context.readSettings()).voice).toMatchObject(voice);
+        } finally { context.dispose(); }
+        await withEncryptionSettings(fixture, async () => {
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'encryption-call',
+                status: 'connected', mode: 'listening', canStop: true });
+            const spoken: string[] = [];
+            const tools = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: scope.serverId,
+                playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' as const }; } });
+            try {
+                const response = JSON.parse(await tools.action_execute!({ actionId: 'settings.invoke', input: {
+                    anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'plain' },
+                } }, { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person' }));
+                expect({ response, migrations }).toMatchObject({
+                    response: { ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } }, migrations: [],
+                });
+                // The operation summary says nothing about the limitation, so Voice never reads it out as the question.
+                expect(spoken.filter(text => text !== t('voiceSurface.approvalTapRequired'))).toEqual([]);
+                const { artifactId } = response.result;
+                const app = createDefaultActionExecutor();
+                const inApp = { surface: 'ui', serverId: scope.serverId } as const;
+                const decision = { artifactId, decision: 'approve' };
+                const answer = JSON.parse(await tools.action_execute!({ actionId: 'approval.request.decide', input: decision },
+                    { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person' }));
+                expect({ answer, migrations }).toMatchObject({ answer: { ok: false, errorCode: 'present_user_required' }, migrations: [] });
+                await expect(app.execute('approval.request.get', { artifactId }, inApp)).resolves.toMatchObject({ ok: true,
+                    result: { request: { status: 'open', actionId: 'settings.invoke',
+                        preview: { accountEncryptionNotice: ROTATED_E2EE_REENABLE_UNAVAILABLE } } } });
+
+                for (const press of ['first', 'repeated']) {
+                    expect({ press, outcome: await app.execute('approval.request.decide', decision, inApp), migrations })
+                        .toMatchObject({ press, outcome: { ok: true }, migrations: [200] });
+                }
+            } finally { resetVoiceSessionStoreForTests(); }
+        });
+    }, 'rotated');
+});
+
+it('shows the re-enable limitation for a rotated Plain Account without prompting for recovery or offering reset', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations).toEqual([200]);
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            const plain = await fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request });
+            expect(plain.mode).toBe('plain');
+            expect(plain.rotatedContentKeyFingerprint).toBeUndefined();
+            const previousRequestCount = homeRequests.length;
+            alert.mockClear();
+            const recoveryOpened = vi.fn();
+            await toggle(true, { closeRecovery: recoveryOpened });
+            expect(recoveryOpened).not.toHaveBeenCalled();
+            expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.rotatedE2eeReenableUnavailable');
+            expect(homeRequests.slice(previousRequestCount).filter(row => row.startsWith('PATCH /v1/account/encryption ')))
+                .toEqual(['PATCH /v1/account/encryption 409']);
+            expect(migrations).toEqual([200]);
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request })).resolves.toMatchObject({ mode: 'plain' });
+            // Start a new challenge with the portable Recovery Key, independent of the current client's token or cached data.
+            if (!isLegacyAuthCredentials(fixture.credentials) || !fixture.credentials.recoveryLocator) {
+                throw new Error('Expected the rotated Recovery Key');
+            }
+            const secret = decodeBase64(fixture.credentials.secret, 'base64url');
+            try {
+                const fresh = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                    secret, locator: decodeBase64(fixture.credentials.recoveryLocator, 'base64url'), proofSuite: 'discover' });
+                expect(await serverAuth.verifyToken(fresh.token)).toMatchObject({ userId: fixture.scope.accountId });
+            } finally { secret.fill(0); }
+        });
+    }, 'rotated');
+});
+
+const accountPassword = 'correct horse battery staple';
+
+/** Add a password as Settings does. Only the mailbox click is replaced, by the Home's own verified-address writer. */
+async function enrollPassword({ scope, credentials, request }: CurrentAccount): Promise<string> {
+    installPasswordKdfWorkerBoundary();
+    const { serverId, accountId } = scope;
+    const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+    const expectedAudience = resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: serverId });
+    if (!email || !expectedAudience || !isLegacyAuthCredentials(credentials)) throw new Error('Expected a Recovery Key on a saved Home');
+    await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+    await enrollAccountPassword(request, await prepareE2eeAccountPasswordEnroll(request, {
+        accountId, email: email.address, normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword, expectedAudience,
+        secret: decodeBase64(credentials.secret, 'base64url'),
+        ...(credentials.recoveryLocator ? { recoveryLocator: decodeBase64(credentials.recoveryLocator, 'base64url') } : {}),
+    }));
+    return email.normalizedEmail;
+}
+
+// The Home checks a password change against the Account's original signing key, which a rotated secret no longer derives.
+it.each(['recovery', 'rotated'] as const)('turns encryption off for an Account with a password: %s', async signIn => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            const { scope, request } = fixture;
+            const email = await enrollPassword(fixture);
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false);
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
+            });
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            const signedIn = await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
+            expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: scope.accountId });
+        }, signIn);
+    } finally { prompt.mockRestore(); }
+});
+
+it('presents the restore step and leaves storage encrypted when a data-key device has no content root', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope, credentials, request } = fixture;
+        await expect(convertAccountEncryptionMode({ credentials, settingsScope: scope,
+            profile: { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] },
+            accountEncryptionMode: 'e2ee', toMode: 'plain', admitSettings: async () => ({ sessionDraftSyncEnabled: false }),
+            persistCredentials: async () => { throw new Error('A refused transition cannot persist credentials'); },
+        })).rejects.toMatchObject({ code: 're_link_required' });
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyMissing');
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    }, 'data-key');
+});

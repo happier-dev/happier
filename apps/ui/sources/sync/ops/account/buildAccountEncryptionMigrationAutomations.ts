@@ -9,9 +9,10 @@ import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Sche
 import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedBlobHistoryReader, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
+import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1,
+    readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -21,6 +22,7 @@ import type { AccountEncryptionAutomationTemplatesRecoverResultV1 } from '@happi
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import { encodeAutomationTemplateForTransport, resolveAutomationTemplatePayload, tryDecodeAutomationTemplateEnvelope,
     AUTOMATION_TEMPLATE_ENVELOPE_KIND } from '@/sync/domains/automations/automationTemplateTransport';
@@ -77,7 +79,7 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     id: string; templateCiphertext: string; toMode: 'plain' | 'e2ee';
     decryptRaw?: (ciphertext: string) => Promise<unknown | null>;
     target?: Readonly<{ material: AccountScopedCryptoMaterial; writePolicy: AdmittedAccountWritePolicy }>;
-    historicalMaterial?: AccountScopedCryptoMaterial;
+    historicalMaterial?: AccountScopedContentCryptoMaterial;
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<string> {
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
@@ -88,12 +90,15 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     const historical = params.historicalMaterial ? openAutomationTemplateStoredForMigrationV1({
         templateCiphertext: params.templateCiphertext, material: params.historicalMaterial,
     }) : null;
-    const opened = historical
-        ? historical.ok ? { kind: 'ready' as const, payload: historical.template } : { kind: 'locked' as const }
-        : await resolveAutomationTemplatePayload({ templateCiphertext: params.templateCiphertext, decryptRaw: params.decryptRaw });
+    const opened = historical?.ok
+        ? { kind: 'ready' as const, payload: historical.template }
+        : historical && !params.decryptRaw ? { kind: 'locked' as const }
+            : await resolveAutomationTemplatePayload({ templateCiphertext: params.templateCiphertext, decryptRaw: params.decryptRaw });
     if (opened.kind === 'locked') throw new AutomationTemplateEncryptionMaterialUnavailableError();
     if (opened.kind !== 'ready') throw new Error(`Invalid automation template envelope (${params.id})`);
-    let template = decodeAutomationTemplate(JSON.stringify(opened.payload));
+    const stored = historical && !historical.ok ? readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext) : null;
+    const payload = stored ? readAutomationTemplateStoredPayloadV1(stored, opened.payload) : opened.payload;
+    let template = decodeAutomationTemplate(JSON.stringify(payload));
     if (!template) throw new Error(`Invalid automation template payload (${params.id})`);
     if (params.toMode === 'plain' && template.existingSessionId) {
         const session = await params.resolveSession?.(template.existingSessionId);
@@ -168,8 +173,8 @@ export async function recoverAccountEncryptionMigrationAutomations(params: Reado
 export async function buildAccountEncryptionMigrationAutomations(params: Readonly<{
     accountId: string; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     inventory: AccountEncryptionMigrateAutomationsInventoryResponse;
-    sourceCredentials: AuthCredentials; targetCredentials: AuthCredentials | null;
-    sourceEncryption: Encryption | null; targetEncryption: Encryption | null;
+    sourceStorage: AccountScopedStorageContext; targetCredentials: AuthCredentials | null;
+    sourceEncryption: Encryption | null; sourceContentKeyFingerprint?: string | null; targetEncryption: Encryption | null;
     targetWritePolicy?: AdmittedAccountWritePolicy;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     targetRecipientHomeId?: string;
@@ -184,19 +189,20 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             ...(material.type === 'dataKey' ? { dataKeyPublicKey: encryption?.contentDataKey } : {}),
         });
     };
-    const sourceMaterial = snapshot(params.fromMode, params.sourceCredentials, params.sourceEncryption);
+    const sourceMaterial = params.sourceStorage.material;
     const targetMaterial = snapshot(params.toMode, params.targetCredentials, params.targetEncryption);
     const writePolicy = params.targetWritePolicy;
     if (targetMaterial && !writePolicy) throw new AutomationTemplateEncryptionMaterialUnavailableError();
     const target = targetMaterial && writePolicy ? { material: targetMaterial.material, writePolicy } : undefined;
-    const open = (serialized: string, kind: AccountScopedBlobKind): unknown => {
-    const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(serialized));
+    const history = createAccountScopedBlobHistoryReader(params.sourceStorage.readPredecessorHistory);
+    const open = async (serialized: string, kind: AccountScopedBlobKind): Promise<unknown> => {
+        const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(serialized));
         if (params.fromMode === 'plain') {
             if (envelope.t !== 'plain') throw new Error('automation_stored_content_unavailable');
             return envelope.v;
         }
         if (envelope.t !== 'encrypted' || !sourceMaterial) throw new Error('automation_stored_content_unavailable');
-        const opened = openAccountScopedBlobCiphertext({ kind, material: sourceMaterial.material, ciphertext: envelope.c });
+        const opened = await history.open({ kind, material: sourceMaterial, ciphertext: envelope.c });
         if (!opened) throw new Error('automation_stored_content_unavailable');
         return opened.value;
     };
@@ -206,19 +212,20 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             kind, material: target.material, payload, randomBytes: getRandomBytes,
         }) },
     );
-    const convert = (serialized: string | null, kind: AccountScopedBlobKind) => serialized === null ? null : seal(open(serialized, kind), kind);
-    const convertCurrentDefinition = (templateCiphertext: string): string | null => {
+    const convert = async (serialized: string | null, kind: AccountScopedBlobKind) =>
+        serialized === null ? null : seal(await open(serialized, kind), kind);
+    const convertCurrentDefinition = async (templateCiphertext: string, expectedTemplateVersion: number): Promise<string | null> => {
         const serializeJson = (value: unknown): string => {
             const serialized = JSON.stringify(value);
             if (serialized === undefined) throw new Error('automation_stored_content_unavailable');
             return serialized;
         };
-        const convertTemplateEnvelope = (envelope: unknown) => {
-            const converted = convert(serializeJson(envelope), 'automation_template_payload');
+        const convertTemplateEnvelope = async (envelope: unknown) => {
+            const converted = await convert(serializeJson(envelope), 'automation_template_payload');
             if (converted === null) throw new Error('automation_stored_content_unavailable');
             return JSON.parse(converted);
         };
-        const replaceRecipeEnvelope = (field: 'template' | 'workflow'): string => {
+        const replaceRecipeEnvelope = async (field: 'template' | 'workflow'): Promise<string> => {
             let raw: unknown;
             try {
                 raw = JSON.parse(templateCiphertext);
@@ -229,7 +236,8 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                 throw new Error('automation_stored_content_unavailable');
             }
             const recipe = raw as Record<string, unknown>;
-            return serializeJson({ ...recipe, [field]: convertTemplateEnvelope(recipe[field]) });
+            return serializeJson({ ...recipe, templateVersion: expectedTemplateVersion + 1,
+                [field]: await convertTemplateEnvelope(recipe[field]) });
         };
         const action = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
         if (action.kind === 'available') {
@@ -241,63 +249,84 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         }
         return null;
     };
-    const templates = await Promise.all(params.inventory.templates.map(async row => ({
-        automationId: row.automationId, expectedTemplateVersion: row.expectedTemplateVersion,
-        templateCiphertext: convertCurrentDefinition(row.templateCiphertext) ?? await convertAccountEncryptionMigrationTemplate({ id: row.automationId,
-            templateCiphertext: row.templateCiphertext, toMode: params.toMode,
-            decryptRaw: sourceMaterial ? async ciphertext => openAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
-                material: sourceMaterial.material, ciphertext })?.value ?? null : undefined,
-            target, historicalMaterial: sourceMaterial?.material,
-            resolveSession: params.resolveSession }),
-        triggerDefinitionEnvelopes: row.triggerDefinitionEnvelopes.map(trigger => ({ ...trigger,
-            envelope: convert(trigger.envelope, 'automation_trigger_definition')! })),
-    })));
-    const runs: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['runs'] = [];
-    for (const row of params.inventory.runs) {
-        // No supported legacy-summary opener exists in the canonical content owner.
-        if (row.summaryCiphertext !== null) throw new Error('automation_legacy_summary_unsupported');
-        let workflowTarget: Awaited<ReturnType<typeof convertWorkflowRunAccountEncryptionV1>> | undefined;
-        if (row.workflow) {
-            const witness = row.workflow.keyCensus.ownerAccountCurrentness;
-            if (witness.mode !== params.fromMode) throw new Error('automation_stored_content_unavailable');
-            if (sourceMaterial && witness.contentKeyFingerprint !== convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(sourceMaterial.contentPublicKeyFingerprint)) {
-                throw new Error('automation_stored_content_unavailable');
+    try {
+        const templates: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['templates'] = [];
+        for (const row of params.inventory.templates) {
+            const templateCiphertext = await convertCurrentDefinition(row.templateCiphertext, row.expectedTemplateVersion)
+                ?? await convertAccountEncryptionMigrationTemplate({
+                id: row.automationId, templateCiphertext: row.templateCiphertext, toMode: params.toMode,
+                decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
+                    const opened = await history.openPredecessor({ kind: 'automation_template_payload',
+                        ciphertext, source: 'trusted_stored_field' });
+                    return opened?.value ?? null;
+                } : undefined,
+                target, historicalMaterial: sourceMaterial ?? undefined, resolveSession: params.resolveSession,
+            });
+            const triggers: typeof templates[number]['triggerDefinitionEnvelopes'] = [];
+            for (const trigger of row.triggerDefinitionEnvelopes) {
+                triggers.push({ ...trigger, envelope: (await convert(trigger.envelope, 'automation_trigger_definition'))! });
             }
-            const sourceEncryption: AvailableAutomationAccountEncryptionV1 = sourceMaterial
-                ? { kind: 'available', witness: { ...witness, mode: 'e2ee', contentKeyFingerprint: witness.contentKeyFingerprint! }, material: sourceMaterial }
-                : { kind: 'available', witness: { ...witness, mode: 'plain', contentKeyFingerprint: null } };
-            // Proposed target only; Account activation remains owned by the signed V4 transaction.
-            const targetEncryption: AvailableAutomationAccountEncryptionV1 = targetMaterial
-                ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
-                    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
-                : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
-            workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
-                sourceEncryption, homeId: params.targetRecipientHomeId,
-                ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { targetEncryption }),
-                randomBytes: getRandomBytes });
+            templates.push({ automationId: row.automationId, expectedTemplateVersion: row.expectedTemplateVersion,
+                templateCiphertext, triggerDefinitionEnvelopes: triggers });
         }
-        let occurrenceEvidenceEqualityTag: string | null = null;
-        if (row.triggerEvidenceEnvelope !== null && targetMaterial) {
-            if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
-            const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(open(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'));
-            const binding = { material: targetMaterial.material, accountId: params.accountId, automationId: row.automationId,
-                occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey) };
-            if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, evidence });
-            else {
-                if (!row.triggerId) throw new Error('automation_occurrence_binding_unavailable');
-                occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
+        const runs: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['runs'] = [];
+        for (const row of params.inventory.runs) {
+            // No supported legacy-summary opener exists in the canonical content owner.
+            if (row.summaryCiphertext !== null) throw new Error('automation_legacy_summary_unsupported');
+            let workflowTarget: Awaited<ReturnType<typeof convertWorkflowRunAccountEncryptionV1>> | undefined;
+            if (row.workflow) {
+                const witness = row.workflow.keyCensus.ownerAccountCurrentness;
+                if (witness.mode !== params.fromMode) throw new Error('automation_stored_content_unavailable');
+                const sourceSnapshot = sourceMaterial?.type === 'contentRoot'
+                    ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: sourceMaterial })
+                    : sourceMaterial ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: sourceMaterial,
+                        ...(sourceMaterial.type === 'dataKey' ? { dataKeyPublicKey: params.sourceEncryption?.contentDataKey } : {}),
+                    }) : undefined;
+                const sourceFingerprint = sourceSnapshot?.contentPublicKeyFingerprint
+                    ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(sourceSnapshot.contentPublicKeyFingerprint)
+                    : params.sourceContentKeyFingerprint;
+                if (sourceSnapshot && (!sourceFingerprint || witness.contentKeyFingerprint !== sourceFingerprint)) {
+                    throw new Error('automation_stored_content_unavailable');
+                }
+                const sourceEncryption: AvailableAutomationAccountEncryptionV1 = sourceSnapshot
+                    ? { kind: 'available', witness: { ...witness, mode: 'e2ee', contentKeyFingerprint: witness.contentKeyFingerprint! },
+                        material: sourceSnapshot, readPredecessorHistory: params.sourceStorage.readPredecessorHistory }
+                    : { kind: 'available', witness: { ...witness, mode: 'plain', contentKeyFingerprint: null } };
+                // Proposed target only; Account activation remains owned by the signed V4 transaction.
+                const targetEncryption: AvailableAutomationAccountEncryptionV1 = targetMaterial
+                    ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
+                        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
+                    : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
+                workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
+                    sourceEncryption, homeId: params.targetRecipientHomeId,
+                    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { targetEncryption }),
+                    randomBytes: getRandomBytes });
             }
+            let occurrenceEvidenceEqualityTag: string | null = null;
+            if (row.triggerEvidenceEnvelope !== null && targetMaterial) {
+                if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
+                const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(await open(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'));
+                const binding = { material: targetMaterial.material, accountId: params.accountId, automationId: row.automationId,
+                    occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey) };
+                if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, evidence });
+                else {
+                    if (!row.triggerId) throw new Error('automation_occurrence_binding_unavailable');
+                    occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
+                }
+            }
+            runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,
+                ...(row.triggerDefinitionEnvelope === undefined ? {}
+                    : { triggerDefinitionEnvelope: (await convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition'))! }),
+                triggerEvidenceEnvelope: await convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
+                executionInputEnvelope: await convert(row.executionInputEnvelope, 'automation_template_payload'),
+                resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : await convert(row.resultEnvelope, 'automation_run_result'),
+                replyContextEnvelope: await convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),
+                failureDetailEnvelope: await convert(row.failureDetailEnvelope, 'automation_run_failure_detail'),
+                ...(workflowTarget ? { workflow: workflowTarget.workflow } : {}),
+            });
         }
-        runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,
-            ...(row.triggerDefinitionEnvelope === undefined ? {}
-                : { triggerDefinitionEnvelope: convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition')! }),
-            triggerEvidenceEnvelope: convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
-            executionInputEnvelope: convert(row.executionInputEnvelope, 'automation_template_payload'),
-            resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : convert(row.resultEnvelope, 'automation_run_result'),
-            replyContextEnvelope: convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),
-            failureDetailEnvelope: convert(row.failureDetailEnvelope, 'automation_run_failure_detail'),
-            ...(workflowTarget ? { workflow: workflowTarget.workflow } : {}),
-        });
+        return AccountEncryptionMigrateAutomationsDirectiveSchema.parse({ action: 'migrate', templates, runs });
+    } finally {
+        history.dispose();
     }
-    return AccountEncryptionMigrateAutomationsDirectiveSchema.parse({ action: 'migrate', templates, runs });
 }

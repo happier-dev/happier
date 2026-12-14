@@ -1,4 +1,5 @@
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -74,7 +75,7 @@ describe('active Account migration Workflow client', () => {
       targetRecipientHomeId: 'home',
     }), fromMode: 'plain' as const, toMode: 'e2ee' as const,
       targetWritePolicy: admitAccountWritePolicy({ mode: 'plain' }),
-      sourceEncryption: null, targetEncryption: await Encryption.create(new Uint8Array(32).fill(7)),
+      sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, sourceEncryption: null, targetEncryption: await Encryption.create(new Uint8Array(32).fill(7)),
       machines: [], todos: [], artifacts: [], sessions: [], reviewCommentsInventory: { v: 1 as const, items: [] },
       sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
       sessionSourceCredentials: { token: 'token' },

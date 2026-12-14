@@ -12,6 +12,7 @@ import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '../settings/settingsDeclarations.js';
 import { WidgetLayoutFragmentActionIdV1Schema } from '../../widgets/fragmentActionIdsV1.js';
 import { readWidgetLayoutFragmentActionAccountV1, readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentActionsV1.js';
 import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
@@ -121,7 +122,8 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),
     summary: buildApprovalPreviewSummary(spec, normalizedInput),
     ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,
-    canConfirmInFlow: isPresentUserHostInvocation(context),
+    // A spoken read-back lacks this review's disclosure, so it takes the approval request instead.
+    canConfirmInFlow: isPresentUserHostInvocation(context) && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),
     ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
     ...(context.agentStartWorkDepth === undefined ? {} : { agentStartAdmission: { workDepth: context.agentStartWorkDepth,
       ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}) } }) };

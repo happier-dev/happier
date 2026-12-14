@@ -1,4 +1,4 @@
-import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createE2eeAccountScopedStorageFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { describe, expect, it } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -92,7 +92,7 @@ async function buildPlainRequestWithSettings(
   return await buildAccountEncryptionMigrateToPlainRequest({
     storageDirectives: EMPTY_STORAGE_DIRECTIVES,
     ...CURRENTNESS,
-    credentials,
+    sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
     expectedSettingsVersion: 9,
     settings,
     rawSettings: settings,
@@ -143,7 +143,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
         { revision: 7, migrationSource: opened.migrationSource }];
     }));
     const result = await buildAccountEncryptionMigrateToPlainRequest({
-      credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...candidates,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
@@ -171,7 +171,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const source: Readonly<Record<string, unknown>> = rawSettings;
     const parsedSettings = settingsParse(rawSettings);
     const request = await buildAccountEncryptionMigrateToPlainRequest({
-      credentials: createLegacyCredentials(), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 11, settings: parsedSettings, rawSettings,
       connectedServiceProfiles: [], automations: [],
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
@@ -199,7 +199,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
         content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, material, payload: record,
           randomBytes: length => new Uint8Array(length).fill(36) }) } }) }]));
     const request = await buildAccountEncryptionMigrateToPlainRequest({
-      credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...candidates,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
@@ -217,7 +217,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     }) } });
     expect(opened.status).toBe('partial');
     await expect(buildAccountEncryptionMigrateToPlainRequest({
-      credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       ...{ [field]: { revision: 7, opened } },
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
@@ -248,7 +248,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
       readTransfer: async () => transferControl,
     });
     const request = await buildAccountEncryptionMigrateToPlainRequest({
-      credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       profileRows,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
@@ -264,7 +264,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
 
   it('refuses a partial Profile census rather than producing an incomplete Plain migration', async () => {
     await expect(buildAccountEncryptionMigrateToPlainRequest({
-      credentials: createLegacyCredentials(), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       profileRows: { status: 'partial', authority: 'inactive', control: null, controlRevision: 'absent', records: [], referenceGuardRevision: 'absent',
         diagnostics: [{ id: 'profile-locked', revision: 0, reason: 'invalid-stored-content' }] },
@@ -275,7 +275,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
 
   it('preserves Profile and transfer tombstone revisions without resealing deleted payloads', async () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
-      credentials: { token: 'plain-target-token' }, storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
+      sourceStorage: createE2eeAccountScopedStorageFixture(createLegacyCredentials()), storageDirectives: EMPTY_STORAGE_DIRECTIVES, ...CURRENTNESS,
       expectedSettingsVersion: 7, settings: settingsParse({}), rawSettings: {}, connectedServiceProfiles: [], automations: [],
       profileRows: { status: 'ready', authority: 'inactive', control: null, controlRevision: 9, records: [], tombstones: [{ id: 'deleted-profile', revision: 8 }],
         diagnostics: [], referenceGuardRevision: 11 },
@@ -317,7 +317,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 7,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,
       rawSettings: {},
@@ -367,7 +367,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 7,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,
       rawSettings: {},
@@ -405,7 +405,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 7,
       settings: settingsParse({
         secrets: [{
@@ -528,7 +528,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 7,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,
       connectedServiceProfiles: [{ serviceId: 'openai-codex', profileId: 'work' }],
@@ -603,7 +603,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     await expect(buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 7,
       settings: { schemaVersion: 2, backendEnabledById: {} } as any,
       connectedServiceProfiles: [{ serviceId: 'openai-codex', profileId: 'work' }],
@@ -628,7 +628,7 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     const request = await buildAccountEncryptionMigrateToPlainRequest({
       storageDirectives: EMPTY_STORAGE_DIRECTIVES,
       ...CURRENTNESS,
-      credentials,
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials),
       expectedSettingsVersion: 9,
       rawSettings: {},
       settings: {
@@ -693,19 +693,4 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     )).rejects.toMatchObject({ code: 'local_secret_unavailable' });
   });
 
-  it('refuses a target-plain request when token-only credentials cannot open a nested SavedSecret', async () => {
-    const sourceSettingsKey = deriveSettingsSecretsKeyV1(
-      deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(4)),
-    );
-    const encryptedValue = encryptSecretStringV1(
-      'sk-token-only',
-      sourceSettingsKey,
-      () => new Uint8Array(24).fill(6),
-    );
-
-    await expect(buildPlainRequestWithSettings(
-      { token: 'token-only' },
-      createSettingsWithSavedSecret(encryptedValue),
-    )).rejects.toMatchObject({ code: 'local_secret_unavailable' });
-  });
 });

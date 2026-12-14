@@ -136,6 +136,12 @@ export function readBuiltInSettingsPermissionChangingV1(input: unknown, kind: 'w
 
 export const BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1 = { uiConfirmation: 'direct' } as const;
 
+export function isAccountEncryptionDowngradeSettingsInvocationV1(input: unknown): boolean {
+  const parsed = SettingsDeclarationActionInputSchemasV1['settings.invoke'].safeParse(input);
+  return parsed.success && readBuiltInSettingDeclarationV1(parsed.data.anchor)?.anchor === 'account.encryptionMode'
+    && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain';
+}
+
 /** Action inputs select an existing declaration; they cannot supply their own safety. */
 export function readBuiltInSettingsWriteSafetyV1(input: unknown): 'safe' | 'danger' {
   const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
@@ -213,8 +219,7 @@ export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsD
   if (actionId === 'settings.invoke') {
     const collectionDeletion = readCollectionSpaceDeletionApprovalV1(parsed.data);
     if (collectionDeletion) return collectionDeletion.summary;
-    if (declaration.anchor === 'account.encryptionMode' && 'input' in parsed.data
-      && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain') {
+    if (isAccountEncryptionDowngradeSettingsInvocationV1(parsed.data)) {
       return 'Turn off end-to-end encryption for this Account. This Home will be able to read its data and the content of Artifacts you own, including associated Review comments, event details and verdict prose written by collaborators, even after their access was removed.';
     }
   }

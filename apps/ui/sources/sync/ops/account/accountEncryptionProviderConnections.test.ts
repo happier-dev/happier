@@ -1,3 +1,4 @@
+import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, openProviderConnectionsContentV1,
@@ -49,13 +50,13 @@ describe('Account Provider catalog encryption conversion', () => {
     // Known records and every reference are complete; tolerant display alone is not the conversion source.
     expect(openProviderConnectionsContentV1({ mode, material: mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials),
       content })).toEqual({ status: 'opened', catalog });
-    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials, mode,
+    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: mode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE : createE2eeAccountScopedStorageFixture(credentials),
       request: census({ status: 'present', revision: 7, content }) });
     const request = mode === 'plain' ? await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
         contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'signature', sign: () => 'signature' },
       fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
-    }) : await buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, providerConnections,
+    }) : await buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), providerConnections,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
     });
@@ -74,7 +75,7 @@ describe('Account Provider catalog encryption conversion', () => {
         payload: catalog, randomBytes: length => new Uint8Array(length).fill(21) }) };
     for (const invalid of [{ ...content, retainedCredential: { secretRef: formatSharedSavedSecretRefV1('unclassified') } },
       mode === 'plain' ? { ...content, c: 'competing-encrypted-arm' } : { ...content, v: catalog }]) {
-      await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials, mode,
+      await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: mode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE : createE2eeAccountScopedStorageFixture(credentials),
         request: census({ status: 'present', revision: 7, content: invalid }) })).rejects.toThrow();
     }
   });
@@ -89,13 +90,13 @@ describe('Account Provider catalog encryption conversion', () => {
     expect(openProviderConnectionsContentV1({ mode, material: mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials),
       content })).toMatchObject({ status: 'partial', catalog });
     const convert = async () => {
-      const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials, mode,
+      const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: mode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE : createE2eeAccountScopedStorageFixture(credentials),
         request: census({ status: 'present', revision: 7, content }) });
       return mode === 'plain' ? buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
         keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
           contentPublicKey: Buffer.from(new Uint8Array(32).fill(2)).toString('base64'), contentPublicKeySig: 'signature', sign: () => 'signature' },
         fetchConnectedServiceCredentialPlain: async () => { throw new Error('unexpected credential read'); },
-      }) : buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, providerConnections,
+      }) : buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), providerConnections,
         fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
         decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
       });
@@ -105,8 +106,7 @@ describe('Account Provider catalog encryption conversion', () => {
 
   it('preserves the complete populated catalog through keyless Plain census, both builders and exact acknowledgements', async () => {
     const sourceContent: ProviderConnectionsContentV1 = { t: 'plain', v: catalog };
-    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials: { token: 'token' },
-      mode: 'plain', request: census({ status: 'present', revision: 7, content: sourceContent }) });
+    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, request: census({ status: 'present', revision: 7, content: sourceContent }) });
     expect(providerConnections).toMatchObject({ revision: 7, catalog, migrationSource: { content: sourceContent, payload: catalog } });
     const encryptedRequest = await buildAccountEncryptionMigrateToE2eeRequest({ ...common, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountId: 'owner', credentials, providerConnections,
       keyProof: { v: 1, publicKey: Buffer.from(new Uint8Array(32).fill(1)).toString('base64'),
@@ -121,9 +121,9 @@ describe('Account Provider catalog encryption conversion', () => {
     await runAccountEncryptionModeMigration({ request: encryptedRequest,
       migrate: async () => ({ success: true, mode: 'e2ee', accountVersion: 2, settingsVersion: 2,
         providerConnections: { row: { revision: 8, content: encrypted.content } } }), activateTargetMode, acknowledgeSessionDrafts: vi.fn() });
-    const opened = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials, mode: 'e2ee',
+    const opened = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: createE2eeAccountScopedStorageFixture(credentials),
       request: census({ status: 'present', revision: 8, content: encrypted.content }) });
-    const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, providerConnections: opened,
+    const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), providerConnections: opened,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
     });
@@ -136,9 +136,9 @@ describe('Account Provider catalog encryption conversion', () => {
   });
 
   it('preserves tombstone currentness and refuses malformed, unavailable and mixed-mode census', async () => {
-    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials: { token: 'token' }, mode: 'plain',
+    const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
       request: census({ status: 'deleted', revision: 11 }) });
-    const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common, credentials, providerConnections,
+    const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), providerConnections,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
     });
@@ -160,12 +160,10 @@ describe('Account Provider catalog encryption conversion', () => {
       { status: 'present', revision: 1, content: { t: 'plain', v: { ...catalog, v: 2 } } },
       { status: 'present', revision: 1, content: { t: 'plain', v: { ...catalog, futureCredential: { secretRef: 'retained-secret' } } } },
       { status: 'listed', rows: [] }]) {
-      await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials: { token: 'token' }, mode: 'plain',
+      await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
         request: census(response) })).rejects.toThrow();
     }
-    await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials, mode: 'e2ee',
+    await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ storage: createE2eeAccountScopedStorageFixture(credentials),
       request: census({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }) })).rejects.toThrow('account-mode-mismatch');
-    await expect(fetchAccountEncryptionProviderConnectionsMigrationCandidate({ credentials: { token: 'token' }, mode: 'e2ee',
-      request: census({ status: 'deleted', revision: 11 }) })).rejects.toThrow('Account encryption material is unavailable');
   });
 });

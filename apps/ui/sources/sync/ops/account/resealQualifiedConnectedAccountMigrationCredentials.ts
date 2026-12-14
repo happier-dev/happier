@@ -1,9 +1,9 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import type { AccountScopedCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionMigrateConnectedServicesDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -43,40 +43,42 @@ function sameRef(
     && left.accountId === right.accountId;
 }
 
-function openSourceEnvelope(params: Readonly<{
+async function openSourceEnvelope(params: Readonly<{
   kind: 'credential' | 'configuration';
   sourceMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
   envelope:
     | QualifiedConnectedAccountCredentialSnapshotV4['content']
     | QualifiedConnectedAccountConfigurationSnapshotV4[
         'configurationContent'
       ];
-}>): unknown {
-  const opened = params.sourceMode === 'plain'
-    ? openQualifiedConnectedAccountContentEnvelope({
+}>): Promise<unknown> {
+  const opened = await (params.sourceMode === 'plain'
+    ? openQualifiedConnectedAccountContentEnvelopeResultWithHistory({
         kind: params.kind,
         accountMode: 'plain',
         envelope: params.envelope,
       })
-    : openQualifiedConnectedAccountContentEnvelope({
+    : openQualifiedConnectedAccountContentEnvelopeResultWithHistory({
         kind: params.kind,
         accountMode: 'e2ee',
         material: params.material,
         envelope: params.envelope,
-      });
-  if (opened === null) {
+        readPredecessorHistory: params.readPredecessorHistory,
+      }));
+  if (opened.status !== 'opened' || opened.value == null) {
     throw new Error(
       `Qualified connected-account ${params.kind} does not match its source account encryption mode`,
     );
   }
-  return opened;
+  return opened.value;
 }
 
 function sealTargetEnvelope(params: Readonly<{
   kind: 'credential' | 'configuration';
   toMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   writePolicy: AdmittedAccountWritePolicy;
   payload: unknown;
   randomBytes(length: number): Uint8Array;
@@ -106,7 +108,8 @@ function sealTargetEnvelope(params: Readonly<{
 export async function resealQualifiedConnectedAccountMigrationCredentials(
   params: Readonly<{
     toMode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial;
+    material: AccountScopedContentCryptoMaterial;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     writePolicy: AdmittedAccountWritePolicy;
     accounts: readonly QualifiedConnectedAccountProfileV4[];
     fetchCredential(
@@ -151,10 +154,11 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         'Qualified connected-account credential changed during migration preparation',
       );
     }
-    const sourcePlaintext = openSourceEnvelope({
+    const sourcePlaintext = await openSourceEnvelope({
       kind: 'credential',
       sourceMode,
       material: params.material,
+      readPredecessorHistory: params.readPredecessorHistory,
       envelope: credential.content,
     });
     const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
@@ -206,10 +210,11 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         toMode: params.toMode,
         material: params.material,
         writePolicy: params.writePolicy,
-        payload: openSourceEnvelope({
+        payload: await openSourceEnvelope({
           kind: 'configuration',
           sourceMode,
           material: params.material,
+          readPredecessorHistory: params.readPredecessorHistory,
           envelope: configuration.configurationContent,
         }),
         randomBytes: params.randomBytes,

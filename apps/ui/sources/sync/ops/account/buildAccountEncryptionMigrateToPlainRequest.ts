@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { deriveSettingsSecretsKeySet, unsealSecretsDeepWithKeysForPlainStorage } from '@/sync/encryption/secretSettings';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -11,10 +11,9 @@ import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { convertAccountEncryptionMigrationTemplate } from './buildAccountEncryptionMigrationAutomations';
-import { buildAccountEncryptionSettingsHistoryDirective, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
+import { buildAccountEncryptionSettingsHistoryDirective, openSettingsSecretsForConversion, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
 
 import {
   AccountEncryptionMigrateRequestSchema,
@@ -56,7 +55,7 @@ type ConnectedServiceCredentialMetadataInput = Readonly<{
 }>;
 
 export async function buildAccountEncryptionMigrateToPlainRequest(params: Readonly<{
-  credentials: AuthCredentials;
+  sourceStorage: Extract<AccountScopedStorageContext, { mode: 'e2ee' }>;
   expectedAccountVersion: number;
   expectedSigningKeyFingerprint: string | null;
   expectedContentKeyFingerprint: string | null;
@@ -92,25 +91,23 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
   decryptAutomationTemplateRaw: (payloadCiphertext: string) => Promise<unknown | null>;
   resolveSession?: Parameters<typeof convertAccountEncryptionMigrationTemplate>[0]['resolveSession'];
 }> & AccountEncryptionEntityCatalogMigrationCandidates & AccountEncryptionConnectedAccountCatalogMigrationCandidates): Promise<AccountEncryptionMigrateRequest> {
-  const settingsCrypto = (() => {
-    try {
-      const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
-      return { material, readKeys: deriveSettingsSecretsKeySet(material).readKeys };
-    } catch {
-      return { material: null, readKeys: [] };
-    }
-  })();
-  const settingsSecretsReadKeys = settingsCrypto.readKeys;
-  const settingsHistory = buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [],
-    target: { mode: 'plain', material: settingsCrypto.material } });
+  const { material } = params.sourceStorage;
 
   const rawSettings = params.rawSettings ?? {};
   const settingsForServer = restoreAccountEncryptionAcpCatalogSettingsSource({ settings: restoreAccountEncryptionMcpServerCatalogSettingsSource({ settings: restoreAccountEncryptionPromptLibrarySettingsSources({
     settings: normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(params.settings), rawSettings),
     rawSettings,
   }), rawSettings }), rawSettings });
-  const plainSettings = params.rawSettings === null ? null
-    : unsealSecretsDeepWithKeysForPlainStorage(settingsForServer, settingsSecretsReadKeys);
+  const history = createRecoverySelectedResealHistoryReader(params.sourceStorage.readPredecessorHistory);
+  const targetSettings = { mode: 'plain' as const, material, readHistory: history.read };
+  const { plainSettings, settingsHistory } = await (async () => {
+    try {
+      return {
+        plainSettings: params.rawSettings === null ? null : await openSettingsSecretsForConversion(settingsForServer, targetSettings),
+        settingsHistory: await buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [], target: targetSettings }),
+      };
+    } finally { history.dispose(); }
+  })();
 
   const connectedServices = await (async () => {
     const qualifiedAccounts = params.qualifiedConnectedAccounts ?? [];
@@ -123,7 +120,6 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
       return { action: 'assert_empty' as const };
     }
 
-    const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
     const credentials: any[] = [];
     for (const profile of params.connectedServiceProfiles) {
       if (
@@ -182,6 +178,7 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
           toMode: 'plain',
           writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
           material,
+          readPredecessorHistory: params.sourceStorage.readPredecessorHistory,
           accounts: qualifiedAccounts,
           fetchCredential:
             params.fetchQualifiedConnectedAccountCredential,

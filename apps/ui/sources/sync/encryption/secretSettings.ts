@@ -1,4 +1,4 @@
-import { decryptSecretStringV1, decryptSecretValueV1, decryptSecretValueWithKeysV1, deriveSettingsSecretsKeySetV1, deriveSettingsSecretsKeyV1, encryptSecretStringV1, resealSecretsDeepV1, sealSecretsDeepV1, unsealSecretsDeepV1, unsealSecretsDeepWithKeysV1, type SettingsSecretsKeySetV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { decryptSecretStringV1, decryptSecretValueV1, decryptSecretValueWithKeysV1, deriveSettingsSecretsKeySetV1, deriveSettingsSecretsKeyV1, encryptSecretStringV1, resealSecretsDeepV1, sealSecretsDeepV1, unsealAccountSettingsSecrets, unsealSecretsDeepV1, unsealSecretsDeepWithKeysV1, type SettingsSecretsKeySetV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { EncryptedStringV1Schema, SecretStringV1Schema, type EncryptedStringV1, type SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -130,5 +130,11 @@ export function unsealSecretsDeepWithKeysForPlainStorage<T>(
   if (hasSecretValueUnsafeForPlainStorage(unsealed)) {
     throw new LocalSettingsSecretUnavailableError();
   }
+  return unsealed;
+}
+
+export function unsealAccountSettingsSecretsForPlainStorage<T>(input: T, params: Parameters<typeof unsealAccountSettingsSecrets>[1]): T {
+  const unsealed = unsealAccountSettingsSecrets(input, params);
+  if (hasSecretValueUnsafeForPlainStorage(unsealed)) throw new LocalSettingsSecretUnavailableError();
   return unsealed;
 }

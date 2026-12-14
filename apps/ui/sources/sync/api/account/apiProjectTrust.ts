@@ -10,10 +10,8 @@ import {
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext,
     type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -51,11 +49,6 @@ type TrustRequest = (path: string, init?: RequestInit) => Promise<Response>;
 function failure(code: ProjectTrustErrorCode): never { throw new ProjectTrustOperationError(code); }
 function preserveScopeFailure(error: unknown): void {
     if (error instanceof Error && ('code' in error ? error.code : error.message) === 'action_account_scope_changed') failure('action_account_scope_changed');
-}
-function materialFor(credentials: AuthCredentials, mode: 'plain' | 'e2ee'): AccountScopedContentCryptoMaterial | null {
-    if (mode === 'plain') return null;
-    try { return resolveAccountScopedCryptoMaterialFromCredentials(credentials, true); }
-    catch { return failure('project_trust_encryption_material_unavailable'); }
 }
 async function openContentPayload(input: ProjectTrustRowContentV1, mode: 'plain' | 'e2ee', material: AccountScopedContentCryptoMaterial | null,
     open = openAccountScopedBlobCiphertextWithHistory): Promise<unknown> {
@@ -134,21 +127,25 @@ export async function fetchProjectTrustInventory(params: Readonly<{
 
 /** Account conversion requires every purpose at the captured Home. */
 export async function fetchProjectTrustMigrationInventory(params: Readonly<{
-    credentials: AuthCredentials; mode: 'plain' | 'e2ee'; request: TrustRequest;
+    material: AccountScopedContentCryptoMaterial | null; mode: 'plain' | 'e2ee'; request: TrustRequest;
+    readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
 }>): Promise<readonly OpenedProjectTrustInventoryRow[]> {
-    const material = materialFor(params.credentials, params.mode);
+    const { material } = params;
     const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {});
     const parsed = StoredInventorySchema.safeParse(await responseJson(response));
     if (!parsed.success) return failure('project_trust_storage_unavailable');
-    return Promise.all(parsed.data.rows.flatMap((row): Promise<OpenedProjectTrustInventoryRow>[] => {
-        if (row.content === null) return [];
-        const { project, revision } = row;
-        if ('purpose' in row) {
-            return [openContentPayload(row.content, params.mode, material).then(payload => ({ project, revision, purpose: row.purpose,
-                value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }))];
-        }
-        return [openContent(project, row.content, params.mode, material).then(value => ({ project, revision, value }))];
-    }));
+    const history = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);
+    try {
+        return await Promise.all(parsed.data.rows.flatMap((row): Promise<OpenedProjectTrustInventoryRow>[] => {
+            if (row.content === null) return [];
+            const { project, revision } = row;
+            if ('purpose' in row) {
+                return [openContentPayload(row.content, params.mode, material, history.open).then(payload => ({ project, revision, purpose: row.purpose,
+                    value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }))];
+            }
+            return [openContent(project, row.content, params.mode, material, history.open).then(value => ({ project, revision, value }))];
+        }));
+    } finally { history.dispose(); }
 }
 
 /** Internal port for the already-admitted projectAction family, using that invocation's captured Account. */

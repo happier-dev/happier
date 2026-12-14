@@ -1,6 +1,8 @@
 import {
+    AccountPqEnrollmentConflictResponseSchema,
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
+    ROTATED_E2EE_REENABLE_UNAVAILABLE,
     type AccountPqEnrollmentMutationRequestV1,
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -17,6 +19,13 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { parseToken } from '@/utils/auth/parseToken';
+
+export class AccountPqEnrollmentConflictError extends Error {
+    constructor(readonly code: typeof ROTATED_E2EE_REENABLE_UNAVAILABLE) {
+        super(code);
+        this.name = 'AccountPqEnrollmentConflictError';
+    }
+}
 
 export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpoint>[0],
     'endpointUrl' | 'homeCarrier'> & Readonly<{
@@ -48,6 +57,10 @@ export function requestAccountPqEnrollmentAtHome(
             const body = await response.json().catch(() => null);
             const refusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(body);
             if (refusal.success) throw new AccountRecipientKeyUnavailableError(refusal.data.reason);
+            const conflict = AccountPqEnrollmentConflictResponseSchema.safeParse(body);
+            if (conflict.success && conflict.data.reason) {
+                throw new AccountPqEnrollmentConflictError(conflict.data.reason);
+            }
             if (body?.error === 'account_pq_enrollment_conflict') return null;
         }
         if (!response.ok) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);

@@ -415,6 +415,7 @@ export async function prepareAccountEncryptionModePasswordCredential(
         },
         getRandomBytes,
         prepared.proofSuite,
+        input.recoveryLocator,
     ));
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
     return {

@@ -271,7 +271,7 @@ describe('session organization display envelopes', () => {
         const request = currentnessRequest();
         const directive = await buildSessionOrganizationAccountEncryptionMigrationDirective({
             inventory,
-            sourceCredentials: credentials,
+            sourceMaterial: null,
             targetCredentials: credentials,
             toMode: 'e2ee',
             targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -325,7 +325,7 @@ describe('session organization display envelopes', () => {
                 tags: [],
                 labels: [],
             },
-            sourceCredentials: credentials,
+            sourceMaterial: { type: 'legacy', secret },
             targetCredentials: null,
             toMode: 'plain',
         })).rejects.toThrow('source mode');

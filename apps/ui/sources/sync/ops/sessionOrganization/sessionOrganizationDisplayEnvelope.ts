@@ -9,7 +9,7 @@ import type { SessionOrganizationSnapshot } from '@happier-dev/protocol/sessions
 import type { SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
 import type { SessionOrganizationSessionAppearance } from '@happier-dev/protocol/sessions/organization/appearances';
 
-import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -122,11 +122,10 @@ export async function openSessionOrganizationDisplayEnvelope(params: SessionOrga
 export async function buildSessionOrganizationAccountEncryptionMigrationDirective(
     params: Readonly<{
         inventory: SessionOrganizationAccountEncryptionMigrationInventory;
-        sourceCredentials: AuthCredentials;
         targetCredentials: AuthCredentials | null;
         toMode: 'plain' | 'e2ee';
         targetWritePolicy?: AdmittedAccountWritePolicy;
-        sourceMaterial?: AccountScopedContentCryptoMaterial | null;
+        sourceMaterial: AccountScopedContentCryptoMaterial | null;
         readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
     }>,
 ): Promise<AccountEncryptionMigrateSessionOrganizationDirective> {
@@ -159,10 +158,7 @@ export async function buildSessionOrganizationAccountEncryptionMigrationDirectiv
         );
     }
 
-    const sourceMaterial = params.toMode === 'plain' ? params.sourceMaterial ?? (
-        isTokenOnlyAuthCredentials(params.sourceCredentials) ? null
-            : resolveAccountScopedCryptoMaterialFromCredentials(params.sourceCredentials, true, true)
-    ) : null;
+    const sourceMaterial = params.toMode === 'plain' ? params.sourceMaterial : null;
     if (params.toMode === 'plain' && !sourceMaterial) {
         throw new Error('Account encryption material is unavailable for Session Organization source content');
     }

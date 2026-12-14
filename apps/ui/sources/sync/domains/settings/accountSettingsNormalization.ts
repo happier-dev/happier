@@ -4,6 +4,8 @@ import {
 } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { openAccountScopedBlobCiphertext, type AccountScopedCiphertextFormat, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+
 import type { Encryption } from '@/sync/encryption/encryption';
 import {
     assertNoUnsealedSettingsSecretValues,
@@ -52,7 +54,7 @@ type OpenAccountSettingsStoredContentParams = Readonly<{
     content: unknown;
     expectedMode?: AccountSettingsStorageMode;
 }> & (Readonly<{ encryption: Encryption | null; material?: never }>
-    | Readonly<{ material: AccountScopedContentCryptoMaterial | null; encryption?: never }>);
+    | Readonly<{ material: AccountScopedContentCryptoMaterial | null; encryption?: never; predecessorHistory?: RecoverySelectedResealHistory | null }>);
 
 export function openAccountSettingsStoredContent(
     params: OpenAccountSettingsStoredContentParams & Readonly<{ content: AccountSettingsStoredContentEnvelope }>,
@@ -101,6 +103,7 @@ export function openAccountSettingsStoredContent(
             kind: 'account_settings',
             source: 'trusted_stored_field',
             material: params.material,
+            predecessorHistory: params.predecessorHistory,
             ciphertext: content.c,
         })
         : params.encryption?.openStoredAccountSettings(content.c);

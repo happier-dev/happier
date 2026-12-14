@@ -1,16 +1,15 @@
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
-  openConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+  connectedAccountCatalogCipherKindV1, openConnectedAccountCatalogContentV1, type ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { AccountEncryptionConnectedAccountCatalogMigrationCandidates } from './buildAccountEncryptionConnectedAccountCatalogDirectives';
 
 /** Read both actual captured Home rows; display projections cannot authorize conversion. */
 export async function fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates(params: Readonly<{
-  credentials: AuthCredentials; mode: 'plain' | 'e2ee'; request(path: string, init?: RequestInit): Promise<Response>;
+  storage: AccountScopedStorageContext; request(path: string, init?: RequestInit): Promise<Response>;
   assertCurrent?: () => void;
 }>): Promise<AccountEncryptionConnectedAccountCatalogMigrationCandidates> {
   params.assertCurrent?.();
-  const material = params.mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
   const read = async (key: ConnectedAccountCatalogKeyV1) => {
     const response = await params.request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`, { method: 'GET' });
     params.assertCurrent?.();
@@ -20,7 +19,10 @@ export async function fetchAccountEncryptionConnectedAccountCatalogMigrationCand
     if (row.status === 'absent') return undefined;
     if (row.status === 'deleted') return { revision: row.revision, migrationSource: null };
     if (row.status !== 'present') throw new Error(row.status);
-    const opened = openConnectedAccountCatalogContentV1({ key, mode: params.mode, material, content: row.content, admission: 'migration' });
+    const { mode, material, readPredecessorHistory } = params.storage;
+    const opened = await openAccountScopedStoredContentWithHistory({ kind: connectedAccountCatalogCipherKindV1(key),
+      mode, content: row.content, readPredecessorHistory }, predecessorHistory =>
+      openConnectedAccountCatalogContentV1({ key, mode, material, content: row.content, predecessorHistory, admission: 'migration' }));
     if (opened.status !== 'opened') throw new Error(opened.status === 'partial'
       ? 'Connected catalog migration census is incomplete' : opened.reason);
     return { revision: row.revision, migrationSource: opened.migrationSource };

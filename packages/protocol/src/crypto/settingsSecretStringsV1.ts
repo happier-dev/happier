@@ -15,6 +15,7 @@ import { deriveAccountScopedCipherKeyV2, deriveKey } from './keyDerivation.js';
 import {
   EncryptedStringV1Schema,
   EncryptedStringV2Schema,
+  SecretStringV1Schema,
   type EncryptedStringV1,
   type SealedSettingsSecretString,
   type SecretStringV1,
@@ -362,6 +363,38 @@ export function decryptSecretValueForAccount(
   const parsed = EncryptedStringV1Schema.safeParse(input.encryptedValue);
   if (!parsed.success || material.type === 'contentRoot') return null;
   return decryptSecretStringWithKeysV1(parsed.data, deriveSettingsSecretsKeySetV1(material).readKeys);
+}
+
+/** Opens nested Settings secrets for an explicitly admitted conversion to Plain. */
+export function unsealAccountSettingsSecrets<T>(input: T, params: Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  history?: RecoverySelectedResealHistory | null;
+}>): T {
+  let previousKeys: readonly Uint8Array[] | undefined;
+  let previousV2Keys: readonly Uint8Array[] | undefined;
+  return replaceSettingsSecretStrings(input, entry => {
+    const parsed = SecretStringV1Schema.safeParse(entry);
+    if (!parsed.success || parsed.data.encryptedValue === undefined) return entry;
+    const encrypted = parsed.data.encryptedValue;
+    let opened = decryptSecretValueForAccount(parsed.data, params.material);
+    if (opened === null && params.history) {
+      if (encrypted.t === 'enc-v2') {
+        previousV2Keys ??= params.history.predecessorContentRoots
+          .map(root => deriveAccountScopedCipherKeyV2(root, 'settings_secret_string'));
+        for (const key of previousV2Keys) {
+          opened = openSecretString(encrypted.c, key);
+          if (opened !== null) break;
+        }
+      } else {
+        previousKeys ??= [deriveSettingsSecretsKeyV1(params.history.legacyContentKey),
+          ...(params.history.legacySecretboxKey ? [deriveSettingsSecretsKeyV1(params.history.legacySecretboxKey)] : [])];
+        opened = decryptSecretStringWithKeysV1(encrypted, previousKeys);
+      }
+    }
+    if (opened === null) return entry;
+    const { encryptedValue: _removed, ...rest } = entry;
+    return { ...rest, value: opened };
+  });
 }
 
 /** Prepares a selected Settings document for its owner's CAS, retaining unreadable rows intact. */

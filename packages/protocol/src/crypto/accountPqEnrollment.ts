@@ -62,6 +62,13 @@ export const AccountPqEnrollmentMutationRequestV1Schema = lazyZodSchema(() => z.
 ]));
 export type AccountPqEnrollmentMutationRequestV1 = z.infer<typeof AccountPqEnrollmentMutationRequestV1Schema>;
 
+export const ROTATED_E2EE_REENABLE_UNAVAILABLE = 'rotated_e2ee_reenable_unavailable';
+
+export const AccountPqEnrollmentConflictResponseSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('account_pq_enrollment_conflict'),
+  reason: z.optional(z.literal(ROTATED_E2EE_REENABLE_UNAVAILABLE)),
+}));
+
 export const AccountPqEnrollmentMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), ...AccountPqEnrollmentFactsV1Schema.shape }),
   z.strictObject({ status: z.literal('enrolled'), enrollment: AccountPqEnrollmentV1Schema }),

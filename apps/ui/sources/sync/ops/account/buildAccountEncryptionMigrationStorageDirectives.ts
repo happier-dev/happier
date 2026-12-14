@@ -9,15 +9,14 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEn
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
-import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createSessionOwnerMetadataOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
+import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -601,7 +600,7 @@ async function buildArtifactDirective(params: Readonly<{
     return { action: 'migrate', items };
 }
 
-function buildSessionDirective(params: Readonly<{
+async function buildSessionDirective(params: Readonly<{
     fromMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
     rows: readonly AccountEncryptionMigrationSessionRow[];
@@ -609,7 +608,8 @@ function buildSessionDirective(params: Readonly<{
     targetCredentials: AuthCredentials | null;
     targetWritePolicy: ReturnType<typeof admitAccountWritePolicy>;
     sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
-}>): AccountEncryptionMigrateSessionsDirective {
+    sourceStorage: AccountScopedStorageContext;
+}>): Promise<AccountEncryptionMigrateSessionsDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const seenSessionIds = new Set<string>();
     const targetCredentials = params.targetCredentials;
@@ -630,20 +630,31 @@ function buildSessionDirective(params: Readonly<{
             );
         })()
         : null;
-    const items = params.rows.map((row) => {
+    const history = createAccountScopedStoredContentHistoryReader(params.sourceStorage.readPredecessorHistory);
+    const buildItem = async (row: AccountEncryptionMigrationSessionRow) => {
         if (seenSessionIds.has(row.id)) {
             throw new Error(
                 `Duplicate Session migration row (${row.id})`,
             );
         }
         seenSessionIds.add(row.id);
-        const ownerRead = readSessionLayout1OwnerMetadata({
-            // This owner-only inventory is the Account migration endpoint, not a Session list.
-            access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
-            accountMode: params.fromMode,
-            accountCurrentness: params.sourceAccountCurrentness,
-            ownerMetadataEnvelope: row.ownerMetadata,
-            credentials: params.sourceCredentials,
+        const { ownerRead } = await history.open({
+            kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
+            mode: params.fromMode, content: row.ownerMetadata,
+        }, predecessorHistory => {
+            const ownerRead = readSessionLayout1OwnerMetadata({
+                // This owner-only inventory comes from the Account migration endpoint.
+                access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
+                accountMode: params.fromMode,
+                accountCurrentness: params.sourceAccountCurrentness,
+                ownerMetadataEnvelope: row.ownerMetadata,
+                credentials: params.sourceCredentials,
+                readAccountMaterial: () => params.sourceStorage.material,
+                ...(predecessorHistory ? { openAccountOwnerMetadata: (material, ciphertext) =>
+                    createSessionOwnerMetadataOpenerV1(material, predecessorHistory)(ciphertext) } : {}),
+            });
+            return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
+                ? 'unavailable' : 'settled', ownerRead };
         });
         if (ownerRead.kind !== 'owner') {
             if (
@@ -732,8 +743,14 @@ function buildSessionDirective(params: Readonly<{
             ownerMetadata,
             ...(ownerDisplay?.ok ? { ownerDisplay: ownerDisplay.envelope } : {}),
         };
-    });
-    return { action: 'migrate', items };
+    };
+    const items: Awaited<ReturnType<typeof buildItem>>[] = [];
+    try {
+        for (const row of params.rows) items.push(await buildItem(row));
+        return { action: 'migrate', items };
+    } finally {
+        history.dispose();
+    }
 }
 
 export async function buildAccountEncryptionMigrationStorageDirectives(
@@ -762,6 +779,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
         targetRecipientHomeId?: string;
         sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
+        sourceStorage: AccountScopedStorageContext;
         scope: AccountEncryptionMigrationScope;
         /** The network reader captured for this exact Home/Account transition. */
         readArtifactRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
@@ -789,20 +807,14 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const hasReviewComments = params.reviewCommentsInventory.items.length > 0;
     const organization = params.sessionOrganizationInventory;
-    const hasOrganization = organization.folders.length > 0 || organization.tags.length > 0
-        || organization.labels.length > 0 || Boolean(organization.sessionAppearances?.length);
     const sourceCurrentness = params.sourceAccountCurrentness;
     const targetWritePolicy = params.targetWritePolicy ?? admitAccountWritePolicy({
         mode: params.toMode, accountScopedWriteV2At: sourceCurrentness?.accountScopedWriteV2At ?? null,
     });
     const hasRawKvRows = params.todos.length > 0 || Boolean(params.workspace?.length);
-    const usesCurrentSourceKv = hasRawKvRows && sourceCurrentness?.accountScopedWriteV2At != null;
-    const sourceAccountStorage = params.toMode === 'plain' && (hasReviewComments || hasOrganization || usesCurrentSourceKv) && sourceCurrentness
-        ? await resolveAccountScopedStorageContext(params.sessionSourceCredentials, { usage: 'identity',
-            encryption: params.sourceEncryption, serverId: params.scope.scope.serverId,
-            readIdentity: async () => projectAccountEncryptionIdentity(sourceCurrentness) })
-        : null;
-    const sourceKvCipher = usesCurrentSourceKv && sourceAccountStorage?.mode === 'e2ee'
+    const usesCurrentSourceKv = hasRawKvRows && params.sourceStorage.writePolicy.writeRule === 'current';
+    const sourceAccountStorage = params.sourceStorage;
+    const sourceKvCipher = usesCurrentSourceKv && sourceAccountStorage.mode === 'e2ee'
         ? createUiAccountKvCipher('e2ee', sourceAccountStorage.material,
             { readPredecessorHistory: sourceAccountStorage.readPredecessorHistory })
         : null;
@@ -834,7 +846,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
-    const sessions = buildSessionDirective({
+    const sessions = await buildSessionDirective({
         fromMode: params.fromMode,
         toMode: params.toMode,
         rows: params.sessions,
@@ -842,9 +854,11 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         targetCredentials: params.sessionTargetCredentials,
         targetWritePolicy,
         sourceAccountCurrentness: params.sourceAccountCurrentness,
+        sourceStorage: sourceAccountStorage,
     });
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sourceReviewMaterial = params.toMode === 'plain' && hasReviewComments
-        ? sourceAccountStorage?.material ?? resolveAccountScopedCryptoMaterialFromCredentials(params.sessionSourceCredentials, true, true)
+        ? sourceAccountStorage.material ?? undefined
         : undefined;
     const targetReviewMaterial = params.toMode === 'e2ee' && hasReviewComments && params.sessionTargetCredentials
         ? resolveAccountScopedCryptoMaterialFromCredentials(params.sessionTargetCredentials, true, true)
@@ -857,7 +871,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
                 sourceMaterial: sourceReviewMaterial,
                 targetMaterial: targetReviewMaterial,
                 targetWritePolicy: params.targetWritePolicy,
-                readPredecessorHistory: sourceAccountStorage?.readPredecessorHistory,
+                readPredecessorHistory: sourceAccountStorage.readPredecessorHistory,
                 openLegacyCiphertext: params.sourceEncryption
                     ? async (ciphertext) =>
                         await params.sourceEncryption!.decryptRaw(
@@ -873,18 +887,17 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             toMode: params.toMode,
             inventory: organization,
             targetWritePolicy: params.targetWritePolicy,
-            sourceMaterial: sourceAccountStorage?.material,
-            readPredecessorHistory: sourceAccountStorage?.readPredecessorHistory,
-            sourceCredentials: params.sessionSourceCredentials,
+            sourceMaterial: sourceAccountStorage.material,
+            readPredecessorHistory: sourceAccountStorage.readPredecessorHistory,
             targetCredentials: params.sessionTargetCredentials,
         });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const automations = params.automationsInventory
         ? await buildAccountEncryptionMigrationAutomations({ accountId: params.scope.scope.accountId,
             fromMode: params.fromMode, toMode: params.toMode, inventory: params.automationsInventory,
-            sourceCredentials: params.sessionSourceCredentials, targetCredentials: params.sessionTargetCredentials,
-            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption,
-            targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
+            sourceStorage: sourceAccountStorage, targetCredentials: params.sessionTargetCredentials,
+            sourceEncryption: params.sourceEncryption, sourceContentKeyFingerprint: sourceCurrentness?.contentKeyFingerprint,
+            targetEncryption: params.targetEncryption, targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
             targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

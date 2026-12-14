@@ -44,10 +44,11 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                 expectedAccountId: binding.accountId,
                 signal: context.signal,
             };
-            const execution = spec.approvalPolicy?.requesterAppReview
+            const requesterAppReview = requiresRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface);
+            const execution = requesterAppReview || spec.approvalPolicy?.requesterAppReview === true
                 ? await (async () => {
                     const personAtCli = admitted.surface === 'cli' && isPresentUserHostInvocation(admitted);
-                    if (!requiresRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface)
+                    if (!requesterAppReview
                         || (admitted.authority !== 'account_automation' && !personAtCli) || admitted.externalActionCredential) {
                         return failure('admission_unavailable').execution;
                     }
@@ -58,6 +59,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                     const reviewedInput = withoutClientActionInput(input);
                     return await withDefaultActionExecuteContext(undefined, ownInvocation, async (ownExecutor, account) => {
                         const local = { ...ownInvocation, runtimeAccountId: account.accountId, serverIdentityId: account.serverIdentityId };
+                        if (spec.approvalPolicy?.uiConfirmation === 'direct') return ownExecutor.execute(actionId, reviewedInput, local);
                         const confirmed = await createActionConfirmationPresenter(account)({ actionId, input: reviewedInput, context: local });
                         if (context.signal.aborted || !binding.isCurrent()) return failure('cancelled').execution;
                         return confirmed ? ownExecutor.executeConfirmed(actionId, reviewedInput, local)

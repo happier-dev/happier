@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -65,7 +66,7 @@ import {
 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import {
-    buildAccountEncryptionMigrationStorageDirectives,
+    buildAccountEncryptionMigrationStorageDirectives as buildStorageDirectivesFromSource,
 } from './buildAccountEncryptionMigrationStorageDirectives';
 
 describe('buildAccountEncryptionMigrationStorageDirectives', () => {
@@ -74,6 +75,15 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         token: 'token',
         secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url'),
     };
+    type StorageDirectiveInput = Parameters<typeof buildStorageDirectivesFromSource>[0];
+    function buildAccountEncryptionMigrationStorageDirectives(input: Omit<StorageDirectiveInput, 'sourceStorage'>) {
+        return buildStorageDirectivesFromSource({
+            ...input,
+            sourceStorage: input.fromMode === 'plain' ? PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE
+                : createE2eeAccountScopedStorageFixture(legacyCredentials),
+        });
+    }
+
     const emptyTransitionInventories = {
         sourceAccountCurrentness: { mode: 'e2ee' as const, version: 1, updatedAt: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -459,11 +469,12 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(result.sessions.items[1]).not.toHaveProperty('ownerDisplay');
         expect(result.sessions.items[2]).not.toHaveProperty('ownerDisplay');
         if (fromMode === 'e2ee') {
-            await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input, sourceAccountCurrentness: undefined }))
+            const wrongSource = createE2eeAccountScopedStorageFixture({
+                token: legacyCredentials.token,
+                secret: Buffer.from(new Uint8Array(32).fill(8)).toString('base64url'),
+            });
+            await expect(buildStorageDirectivesFromSource({ ...input, sourceStorage: wrongSource }))
                 .rejects.toThrow('Session owner metadata is unavailable');
-            await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input, sourceAccountCurrentness: {
-                ...input.sourceAccountCurrentness, contentKeyFingerprint: 'aemk1_other-key',
-            } })).rejects.toThrow('Session owner metadata is unavailable');
         }
     });
 

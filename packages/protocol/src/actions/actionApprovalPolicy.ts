@@ -22,7 +22,7 @@ import { resolveActionApprovalFlow, type ActionApprovalFlow, type ActionApproval
 import { getActionSpec, resolveActionExecutionPlacementForInput, resolveActionPermissionChangingV1, type ActionSpec } from './actionSpecs.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { isAgentOrUnresolvedSurface, resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
-import { readBuiltInSettingDeclarationV1, readBuiltInSettingsPermissionChangingV1 } from './settings/settingsDeclarations.js';
+import { isAccountEncryptionDowngradeSettingsInvocationV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsPermissionChangingV1 } from './settings/settingsDeclarations.js';
 import { isSettingsDeclarationWriteActionIdV1 } from './settingsDeclarationActionIdsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { matchesApprovedOperationStepV1 } from './approvedOperationV1.js';
@@ -564,9 +564,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       args.context, undefined, undefined, args.input, undefined, undefined, undefined, args.approvalScope);
   // The person's profile-control Ask joins the carrier's native confirmation;
   // a carrier waiver cannot waive that consequence or create self-approval.
-  // Erasing an Account must present its store cancellation disclosure even if ordinary UI confirmations were waived.
+  // Account erasure and turning off encryption keep their disclosures even when ordinary confirmations are waived.
   const preparedReviewRequired = !args.reviewAdmitted && (args.reviewRequired === true
-    || args.actionId === ACCOUNT_DELETE_ACTION_ID_V1 && args.context?.surface === 'ui');
+    || args.actionId === ACCOUNT_DELETE_ACTION_ID_V1 && args.context?.surface === 'ui'
+    || (args.context?.surface === 'ui' || args.context?.surface === 'voice')
+      && isAccountEncryptionDowngradeSettingsInvocationV1(args.input));
   const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
     || !args.reviewAdmitted && !args.context?.bypassApprovals
     && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired

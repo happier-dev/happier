@@ -1,6 +1,7 @@
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
-import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { AccountPqEnrollmentConflictError, requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -9,7 +10,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
 import { Modal } from '@/modal';
@@ -69,7 +70,6 @@ import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSetti
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { Encryption } from '@/sync/encryption/encryption';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { AuthContextType } from '@/auth/context/AuthContext';
@@ -105,16 +105,15 @@ export const AccountEncryptionModeConversionFailureSchema = z.object({
 /** One whole-Account conversion owner shared by Settings and Agent Actions. */
 export async function convertAccountEncryptionMode(params: Readonly<{
     credentials: AuthCredentials;
-    sourceEncryption: Encryption | null;
     profile: Pick<Profile, 'connectedServicesV2' | 'connectedAccountsV4' | 'linkedProviders'>;
     settingsScope: AccountSettingsScope;
     accountEncryptionMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
-    sessionDraftSyncEnabled: boolean;
+    admitSettings: () => Promise<Readonly<{ sessionDraftSyncEnabled: boolean }>>;
     persistCredentials: AuthContextType['loginWithCredentials'];
     signal?: AbortSignal;
 }>): Promise<Readonly<{ mode: 'plain' | 'e2ee' }> | 'interaction_opened' | null> {
-    const { credentials, sourceEncryption, profile, settingsScope, accountEncryptionMode, sessionDraftSyncEnabled } = params;
+    const { credentials, profile, settingsScope, accountEncryptionMode } = params;
     const nextMode = params.toMode;
     let temporaryRecoverySecret: Uint8Array | undefined;
     let capturedRequest: Awaited<ReturnType<typeof captureAccountSettingsRequest>> = null;
@@ -183,10 +182,24 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             throw new AccountEncryptionModeChangedError(currentness.mode);
         }
-        if (currentness.mode === nextMode) return { mode: currentness.mode };
-        if (nextMode === 'plain' && !sourceEncryption) {
-            throw new Error('Account encryption material is unavailable for the E2EE-to-plaintext migration');
+        if (currentness.mode === nextMode) {
+            await params.admitSettings();
+            requireCurrentScope();
+            return { mode: currentness.mode };
         }
+        const sourceIdentity = projectAccountEncryptionIdentity(currentness);
+        if (currentness.mode === 'e2ee' && isTokenOnlyAuthCredentials(credentials)) throw new AccountScopedContentRootRequiredError();
+        const sourceEncryption = currentness.mode === 'plain' ? null : await resolveScopedAccountEncryption({
+            serverId: target.serverId, serverUrl: target.serverUrl, credentials, observedIdentity: sourceIdentity,
+        });
+        const sourceStorage = await resolveAccountScopedStorageContext(credentials, {
+            encryption: sourceEncryption, request: homeRequest, serverId: target.serverId, usage: 'identity',
+            readIdentity: async () => sourceIdentity,
+        });
+        requireCurrentScope();
+        if (sourceStorage.mode === 'e2ee' && !sourceStorage.material.contentRoot) throw new AccountScopedContentRootRequiredError();
+        const { sessionDraftSyncEnabled } = await params.admitSettings();
+        requireCurrentScope();
         const connectedServiceProfiles = profile.connectedServicesV2.flatMap((svc) =>
             svc.profiles.map((p) => ({
                 serviceId: ConnectedServiceIdSchema.parse(svc.serviceId),
@@ -195,6 +208,16 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         );
         const accountSecurity = await fetchAccountSecurity(homeRequest, params.signal);
         requireCurrentScope();
+        let retainedRecipientPreparation: ReturnType<typeof requestAccountPqEnrollmentAtHome> | undefined;
+        const prepareRetainedRecipient = () => retainedRecipientPreparation ??= requestAccountPqEnrollmentAtHome(
+            async (path, init, consume) => consume(await homeRequest(path, init, { retry: 'none' })),
+            { operation: 'prepare_pq_enrollment' }, params.signal,
+        ).catch((error: unknown) => {
+            if (error instanceof AccountPqEnrollmentConflictError) {
+                throw new HappyError(t('settingsAccount.rotatedE2eeReenableUnavailable'), false, { code: error.code, status: 409 });
+            }
+            throw error;
+        });
         const prepareKey = async () => {
             const expectedSigningKeyFingerprint = currentness.signingKeyFingerprint;
             const expectedContentKeyFingerprint = currentness.contentKeyFingerprint;
@@ -204,6 +227,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             } catch (error) {
                 if (!(error instanceof HappyError) || error.code !== 'restore_required'
                     || !expectedSigningKeyFingerprint || !expectedContentKeyFingerprint) throw error;
+                requireCurrentScope();
+                // Plain currentness omits the rotated recipient. The Home's retained proof
+                // refusal can distinguish rotation before we ask for a different key.
+                await prepareRetainedRecipient();
                 requireCurrentScope();
                 const entered = await presentAccountRecoveryKeyEntry();
                 try {
@@ -293,10 +320,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             recipientProof = { targetAccountRecipient: enrollment };
         } else if (preparedE2eeKey && expectedAudience) {
             if (isTokenOnlyAuthCredentials(credentials)) throw new AccountRecipientKeyUnavailableError('update_required');
-            const response = await requestAccountPqEnrollmentAtHome(
-                async (path, init, consume) => consume(await homeRequest(path, init, { retry: 'none' })),
-                { operation: 'prepare_pq_enrollment' }, params.signal,
-            );
+            const response = await prepareRetainedRecipient();
             requireCurrentScope();
             if (response?.status !== 'enrolled') throw new AccountRecipientKeyUnavailableError('update_required');
             // prepareKey compared this locator to the independent Account currentness fingerprint.
@@ -396,6 +420,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const storageDirectives =
             await buildAccountEncryptionMigrationStorageDirectives({
                 sourceAccountCurrentness: currentness,
+                sourceStorage,
                 fromMode:
                     currentness.mode,
                 toMode: nextMode,
@@ -459,16 +484,12 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 sessionDraftScope,
             )
             : [];
-        const sourceStorage = await resolveAccountScopedStorageContext(credentials, {
-            encryption: sourceEncryption, request: homeRequest, serverId: capturedRequest.scope.serverId, usage: 'identity',
-            readIdentity: async () => projectAccountEncryptionIdentity(currentness),
-        });
         const authoringMemory = await fetchAccountEncryptionAuthoringMemoryMigrationCandidates({
             storage: sourceStorage,
             request: homeRequest,
         });
         const sessionFollowRules = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
-            credentials, mode: currentness.mode, request: homeRequest, assertCurrent: requireCurrentScope,
+            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
         });
         const projectRows = await fetchAccountEncryptionProjectRowsMigrationCandidates({
             storage: sourceStorage, request: homeRequest,
@@ -484,10 +505,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         }
         const promptLibrary = promptLibraryProjection.catalog.rows;
         const acpCatalog = await fetchAccountEncryptionAcpCatalogMigrationCandidate({
-            credentials, mode: currentness.mode, request: homeRequest, assertCurrent: requireCurrentScope,
+            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
         });
         const mcpServerCatalog = await fetchAccountEncryptionMcpServerCatalogMigrationCandidate({
-            credentials, mode: currentness.mode, request: homeRequest, assertCurrent: requireCurrentScope,
+            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
         });
         const providerCatalog = await readProviderCatalog(capturedRequest.scope, undefined, requireCurrentScope);
         requireCurrentScope();
@@ -495,17 +516,17 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             throw new Error('Provider catalog migration census is unavailable');
         }
         const providerConnections = await fetchAccountEncryptionProviderConnectionsMigrationCandidate({
-            credentials, mode: currentness.mode, request: homeRequest,
+            storage: sourceStorage, request: homeRequest,
         });
         requireCurrentScope();
         const connectedCatalogs = await fetchAccountEncryptionConnectedAccountCatalogMigrationCandidates({
-            credentials, mode: currentness.mode, request: homeRequest, assertCurrent: requireCurrentScope,
+            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
         });
         requireCurrentScope();
-        const projectTrust = await fetchAccountEncryptionProjectTrustMigrationCandidates({ credentials, mode: currentness.mode, request: homeRequest });
+        const projectTrust = await fetchAccountEncryptionProjectTrustMigrationCandidates({ storage: sourceStorage, request: homeRequest });
         requireCurrentScope();
         const entityCatalogs = await fetchAccountEncryptionEntityCatalogMigrationCandidates({
-            credentials, mode: currentness.mode, capturedRequest,
+            storage: sourceStorage, capturedRequest,
         });
         requireCurrentScope();
         // Catalog admission can atomically transfer retained roots and
@@ -547,9 +568,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // fingerprints stay bound to the material used to open the inventory.
         const { version: expectedAccountVersion } = await fetchAccountEncryptionCurrentness(credentials, { request: homeRequest });
         requireCurrentScope();
-        let request: AccountEncryptionMigrateRequest = nextMode === 'plain'
+        let request: AccountEncryptionMigrateRequest = sourceStorage.mode === 'e2ee'
             ? await buildAccountEncryptionMigrateToPlainRequest({
-                credentials,
+                sourceStorage,
                 expectedAccountVersion,
                 expectedSigningKeyFingerprint:
                     currentness
@@ -646,6 +667,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 expectedCredentialRevision: transitionCredentialRevision!,
                 normalizedNativeEmail: accountSecurity.nativeEmail,
                 secret: transitionSecret,
+                // After rotation the Account keeps its original signing key, which the current secret cannot derive.
+                ...(isLegacyAuthCredentials(credentials) && credentials.recoveryLocator
+                    ? { recoveryLocator: decodeBase64(credentials.recoveryLocator, 'base64url') }
+                    : {}),
                 expectedAudience: transitionChallengeAudience!,
                 baseRequest: request,
                 scope: capturedRequest,
@@ -787,6 +812,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             error, migrationIssued: retainStagedArtifactUploads, firstKey: firstKeyArtifactCustody,
         });
         if (!retainStagedArtifactUploads) await cancelStagedArtifactUploads?.();
+        if (error instanceof AccountScopedContentRootRequiredError) {
+            throw new HappyError(t('settingsAccount.secretKeyMissing'), false, { code: error.code, cause: error });
+        }
         if (error instanceof AccountEncryptionMachineKeyUnavailableError && capturedRequest?.isCurrent()) {
             const machines = storage.getState().machineListByServerId[capturedRequest.scope.serverId];
             const machine = machines?.find(row => row.id === error.machineId);

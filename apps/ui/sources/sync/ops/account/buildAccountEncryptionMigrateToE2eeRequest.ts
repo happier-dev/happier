@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { KeyChallengeContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import { sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -26,7 +26,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { convertAccountEncryptionMigrationTemplate } from './buildAccountEncryptionMigrationAutomations';
-import { buildAccountEncryptionSettingsHistoryDirective, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
+import { buildAccountEncryptionSettingsHistoryDirective, sealSettingsForConversion, type AccountEncryptionSettingsHistoryMigrationCandidate } from './buildAccountEncryptionSettingsHistoryDirective';
 
 import {
   type AccountEncryptionMigrateRequest,
@@ -134,14 +134,8 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
     settings: normalizeVoiceSettingsServerDelta(stripLocalOnlyAccountSettings(params.settings), rawSettings),
     rawSettings,
   }), rawSettings }), rawSettings });
-  const settingsCiphertext = params.rawSettings === null ? null : sealAccountScopedBlobCiphertext({
-    writePolicy: target.writePolicy,
-    kind: 'account_settings',
-    material,
-    payload: settingsForServer,
-    randomBytes: getRandomBytes,
-  });
-  const settingsHistory = buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [], target });
+  const settingsCiphertext = params.rawSettings === null ? null : sealSettingsForConversion(settingsForServer, target);
+  const settingsHistory = await buildAccountEncryptionSettingsHistoryDirective({ candidates: params.settingsHistory ?? [], target });
 
   const connectedServices = await (async () => {
     const qualifiedAccounts = params.qualifiedConnectedAccounts ?? [];

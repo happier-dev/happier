@@ -1,4 +1,5 @@
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -399,7 +400,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     return {
         confirmLabel,
         title,
-        summary: [confirmationDraftSubject, governanceSummary ?? acquireLine ?? visibleSummary, disclosure, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
+        summary: [confirmationDraftSubject, governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
+            readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
+                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone.

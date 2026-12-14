@@ -3,8 +3,9 @@ import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { pick } from 'zod/mini';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { TokenStorage, areCredentialsEqual, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
@@ -1295,10 +1296,20 @@ export async function captureApprovalSettlementAccount(original: LazyActionAccou
         && 'operation' in request.actionArgs && request.actionArgs.operation === 'open'
         && typeof request.execution.result === 'object' && request.execution.result !== null
         && 'status' in request.execution.result && request.execution.result.status === 'completed';
-    if (!intentEnded && !homeOpenAck) return null;
+    // The original context keeps the encryption it was captured with; the Account and this request are Plain now.
+    // A decided request no longer holds its input, so its result says what happened.
+    const settingsOutcome = request.actionId === 'settings.invoke' && request.status === 'executed' && request.execution?.ok === true
+        ? SettingsDeclarationActionOutputSchemasV1['settings.invoke'].safeParse(request.execution.result).data : undefined;
+    const encryptionTurnedOff = settingsOutcome?.anchor === 'account.encryptionMode' && settingsOutcome.status === 'completed'
+        && typeof settingsOutcome.value === 'object' && settingsOutcome.value !== null && 'mode' in settingsOutcome.value
+        && settingsOutcome.value.mode === 'plain';
+    if (!intentEnded && !homeOpenAck && !encryptionTurnedOff) return null;
     const settlement = await captureLazyActionAccountContext(original.serverId, intentEnded ? undefined : original.invocationSignal);
     if (settlement.accountId !== original.accountId || settlement.endpointUrl !== original.endpointUrl
-        || settlement.serverIdentityId !== original.serverIdentityId || !retainsHomeAccountCredential(original.credentials, settlement.credentials)) {
+        || settlement.serverIdentityId !== original.serverIdentityId || !(retainsHomeAccountCredential(original.credentials, settlement.credentials)
+            // Turning encryption off keeps the bearer and key bytes and only marks the keys historical.
+            || encryptionTurnedOff && !isTokenOnlyAuthCredentials(original.credentials)
+                && retainsHomeAccountCredential(withAccountE2eeCustody(original.credentials, 'historical'), settlement.credentials))) {
         settlement.dispose();
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
     }

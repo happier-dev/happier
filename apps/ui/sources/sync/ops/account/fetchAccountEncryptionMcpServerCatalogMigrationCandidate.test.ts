@@ -1,3 +1,4 @@
+import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -14,7 +15,7 @@ import { fetchAccountEncryptionMcpServerCatalogMigrationCandidate } from './fetc
 describe('MCP Account conversion census', () => {
   it('refuses an unclassified SavedSecret carrier in retained envelope metadata', async () => {
     await expect(fetchAccountEncryptionMcpServerCatalogMigrationCandidate({
-      credentials: { token: 'account-token' }, mode: 'plain',
+      storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
       request: async () => Response.json({ status: 'present', revision: 7, content: {
         t: 'plain', v: { v: 1, servers: [], bindings: [] },
         futureEnvelopeCredential: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:future' },
@@ -35,7 +36,7 @@ describe('MCP Account conversion census', () => {
       return Response.json({ status: 'present', revision, content });
     };
     const candidate = await fetchAccountEncryptionMcpServerCatalogMigrationCandidate({
-      credentials: { token: credentials.token }, mode: 'plain', request: census(7, { t: 'plain', v: rawCatalog }),
+      storage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, request: census(7, { t: 'plain', v: rawCatalog }),
     });
     const empty = { action: 'assert_empty' as const };
     const common = { expectedAccountVersion: 1, expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
@@ -58,10 +59,10 @@ describe('MCP Account conversion census', () => {
     expect(openAccountScopedBlobCiphertext({ kind: 'account_mcp_catalog',
       material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), ciphertext: encrypted.c })?.value).toEqual(rawCatalog);
     const opened = await fetchAccountEncryptionMcpServerCatalogMigrationCandidate({
-      credentials, mode: 'e2ee', request: census(8, encrypted),
+      storage: createE2eeAccountScopedStorageFixture(credentials), request: census(8, encrypted),
     });
     const plainRequest = await buildAccountEncryptionMigrateToPlainRequest({ ...common,
-      credentials: { token: credentials.token }, expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key',
+      sourceStorage: createE2eeAccountScopedStorageFixture(credentials), expectedSigningKeyFingerprint: 'signing-key', expectedContentKeyFingerprint: 'content-key',
       mcpServerCatalog: opened,
       fetchConnectedServiceCredentialSealed: async () => { throw new Error('unexpected credential read'); },
       decryptAutomationTemplateRaw: async () => { throw new Error('unexpected automation read'); },
