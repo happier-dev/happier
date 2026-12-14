@@ -73,6 +73,7 @@ import { CommunityIndexActionErrorV1Schema, CommunityIndexNotFoundV1Schema, Comm
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import { PluginAvailabilityIntentReadErrorV1Schema } from '../plugins/availability/actions.js';
+import { SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1 } from '../growth/actionIdsSocialPostsV1.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -114,6 +115,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
   ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
+  ...SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1,
   PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
   PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
@@ -160,6 +162,7 @@ export type HomeDomainActionIdV1 =
   | ManagedGitHubAppActionIdV1
   | SharedSavedSecretHomeActionIdV1
   | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
+  | typeof SOCIAL_SCHEDULED_POST_METADATA_ACTION_IDS_V1[number]
   | typeof PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1
   | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]

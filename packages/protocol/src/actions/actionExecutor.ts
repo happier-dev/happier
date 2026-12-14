@@ -463,6 +463,7 @@ import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDisc
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../artifacts/artifactActionsV1.js';
 import { SocialScheduledPostActionIdV1Schema, SocialScheduledPostActionOutputSchemasV1 } from '../growth/socialScheduledPostActionsV1.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '../growth/actionIdsSocialPostsV1.js';
 import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
   BotTemplateInstantiateAgentAuthoringInputV1Schema } from '../bots/templates/botTemplateActionSchemasV1.js';
 import { executeDocReadV1, executeDocDiscussionWriteV1, executeDocEditDecisionV1,
@@ -5985,7 +5986,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return readActionFailureEnvelope(result) ?? { ok: true, result: BotTemplateActionOutputSchemasV1[botTemplateActionId].parse(result) };
       }
       const cloudSocialPostActionId = isActionFamilyId(actionId, SocialScheduledPostActionIdV1Schema) ? actionId : null;
-      if (cloudSocialPostActionId !== null) {
+      if (cloudSocialPostActionId !== null && (!isHomeDomainActionIdV1(cloudSocialPostActionId)
+        || (cloudSocialPostActionId === SOCIAL_SCHEDULED_POST_ACTION_V1.get && ctx.cloudSocialPost?.opened)
+        || (cloudSocialPostActionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list && ctx.cloudSocialPost?.openedPage))) {
         if (!deps.cloudSocialPostAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.cloudSocialPostAction({ actionId: cloudSocialPostActionId, input: parsed.data,
           context: ctx, signal: ctx.signal });

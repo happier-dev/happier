@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1 } from './socialScheduledPostActionsV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { bindHomeDomainActionHttpRequestV1 } from '../actions/homeDomainActionFamily.js';
 import { executeSocialScheduledPostActionV1 } from './socialScheduledPostClientV1.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from './actionIdsSocialPostsV1.js';
 
 describe('Cloud Social post Action wire', () => {
   it('keeps post content out of Action JSON and requires explicit create disclosure', () => {
@@ -62,6 +64,37 @@ describe('Cloud Social post Action wire', () => {
       },
     });
     expect(result).toEqual({ ok: true });
+  });
+
+  it('carries the authentication refusal without opening the private Social collection', async () => {
+    const body = { error: 'invalid_token', authorizationRefusal: 'verification_purpose' };
+    const openedPage = () => { throw new Error('Denied read must deliver no data'); };
+    const executor = createActionExecutor({ cloudSocialPostAction: async args => executeSocialScheduledPostActionV1({
+      actionId: args.actionId,
+      input: args.input,
+      transfer: args.context.cloudSocialPost,
+      request: async () => ({ status: 401, body }),
+    }) });
+    await expect(executor.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.list, {}, { surface: 'ui', cloudSocialPost: { openedPage } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_token', details: body });
+  });
+
+  it('dispatches signed Social metadata through the registered Home executor without private transfer', async () => {
+    const requests: Array<{ method: string; path: string }> = [];
+    const executor = createActionExecutor({ homeDomainAction: async ({ actionId, input }) => {
+      requests.push(bindHomeDomainActionHttpRequestV1(actionId, input));
+      return actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list ? { count: 2, nextAfterId: 'post-2' }
+        : { found: true, revision: 3 };
+    } });
+    const context = { surface: 'cli' } as const;
+    await expect(executor.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.list, { take: 2 }, context))
+      .resolves.toMatchObject({ ok: true, result: { count: 2, nextAfterId: 'post-2' } });
+    await expect(executor.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.get, { scheduledPostId: 'post-1' }, context))
+      .resolves.toMatchObject({ ok: true, result: { found: true, revision: 3 } });
+    expect(requests).toEqual([
+      expect.objectContaining({ method: 'GET', path: '/v1/growth/social/scheduled-post-metadata?take=2' }),
+      expect.objectContaining({ method: 'GET', path: '/v1/growth/social/scheduled-post-metadata/post-1' }),
+    ]);
   });
 
   it('routes the metadata-only Action through the admitted host port', async () => {

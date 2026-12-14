@@ -1,5 +1,5 @@
 import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '../../growth/actionIdsSocialPostsV1.js';
-import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1 } from '../../growth/socialScheduledPostActionsV1.js';
+import { SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1, SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1 } from '../../growth/socialScheduledPostActionsV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
@@ -23,6 +23,7 @@ export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActio
     approvalPolicy: { uiConfirmation: 'direct' as const },
     placements: [],
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
+    ...(read ? { serverTransport: SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[id] } : {}),
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: false },
     inputSchema: SocialScheduledPostActionInputSchemasV1[id],
     outputSchema: SocialScheduledPostActionOutputSchemasV1[id],

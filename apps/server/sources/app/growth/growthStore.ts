@@ -63,6 +63,8 @@ export interface GrowthStore {
     createScheduledSocialPost(value: CloudScheduledSocialPost): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     readScheduledSocialPost(id: string, scope?: Readonly<{ siteId: string; teamId: string | null }>): Promise<CloudScheduledSocialPostRow | null>;
     listScheduledSocialPosts(page: Page): Promise<Readonly<{ rows: CloudScheduledSocialPostRow[]; nextAfterId?: string }>>;
+    readScheduledSocialPostRevision(id: string): Promise<number | null>;
+    listScheduledSocialPostMetadata(page: Page): Promise<Readonly<{ count: number; nextAfterId?: string }>>;
     putScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     putAuthoringScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     deleteScheduledSocialPost(id: string, expectedRevision: number): Promise<Readonly<{ ok: true }> | ScheduledPostRefusal>;
@@ -94,6 +96,18 @@ const placementKey = (siteId: string) => `${namespace}placement/${encodeId(siteI
 const historyPrefix = (siteId: string) => `${namespace}history/${encodeId(siteId)}/`;
 const scheduledSocialPrefix = `${namespace}scheduled-social/`;
 const scheduledSocialKey = (id: string) => `${scheduledSocialPrefix}${encodeId(id)}`;
+
+function scheduledSocialPage(accountId: string, page: Page) {
+    return { where: { accountId, key: { startsWith: scheduledSocialPrefix,
+        ...(page.afterId === undefined ? {} : { gt: scheduledSocialKey(page.afterId) }) } },
+        orderBy: { key: 'asc' }, take: page.take } as const;
+}
+
+function scheduledSocialCursor(rows: readonly { key: string }[], take: number): { nextAfterId?: string } {
+    const last = rows.at(-1);
+    return last && rows.length === take
+        ? { nextAfterId: Buffer.from(last.key.slice(scheduledSocialPrefix.length), 'hex').toString('utf8') } : {};
+}
 const conflict = { ok: false, error: 'placement_conflict' } as const;
 const keyPath = (accountId: string, storageKey: string) => ['storage', 'growth', accountId, storageKey];
 const sameDestination = (placement: GrowthPlacement, destination: GrowthPlacementDestination) =>
@@ -454,14 +468,22 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 ? row : null;
         },
         listScheduledSocialPosts: async page => {
-            const rows = await db.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix,
-                ...(page.afterId === undefined ? {} : { gt: scheduledSocialKey(page.afterId) }) } },
-                orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true, version: true } });
+            const rows = await db.userKVStore.findMany({ ...scheduledSocialPage(accountId, page),
+                select: { key: true, value: true, version: true } });
             const mapped = rows.map(row => {
                 if (!row.value) throw new Error('Cloud scheduled Social row is missing content');
                 return { value: decodeScheduledSocial(row.key, new Uint8Array(row.value)), revision: row.version };
             });
-            return { rows: mapped, ...(mapped.length === page.take ? { nextAfterId: mapped.at(-1)!.value.id } : {}) };
+            return { rows: mapped, ...scheduledSocialCursor(rows, page.take) };
+        },
+        readScheduledSocialPostRevision: async id => {
+            const row = await db.userKVStore.findUnique({ where: { accountId_key: { accountId, key: scheduledSocialKey(id) } },
+                select: { version: true } });
+            return row?.version ?? null;
+        },
+        listScheduledSocialPostMetadata: async page => {
+            const rows = await db.userKVStore.findMany({ ...scheduledSocialPage(accountId, page), select: { key: true } });
+            return { count: rows.length, ...scheduledSocialCursor(rows, page.take) };
         },
         putScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, false),
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),

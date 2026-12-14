@@ -1,17 +1,21 @@
 import { z } from 'zod';
 import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import {
     SocialScheduledPostCreateWireV1Schema, SocialScheduledPostPutWireV1Schema,
     SocialScheduledPostDeleteWireV1Schema, SocialScheduledPostRowWireV1Schema,
     SocialScheduledPostListWireV1Schema, SocialScheduledPostErrorWireV1Schema,
+    SOCIAL_SCHEDULED_POST_BODY_PATH_V1 as base, SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1,
+    SocialScheduledPostActionOutputSchemasV1,
 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 
 import type { Fastify } from '@/app/api/types';
 import { createHostedGrowthStore, type CloudScheduledSocialPost } from './growthStore';
 
-const base = '/v1/growth/social/scheduled-posts';
 const postParams = z.strictObject({ scheduledPostId: z.string().min(1) });
 const listQuery = z.strictObject({ take: z.coerce.number().int().positive(), afterId: z.string().min(1).optional() });
+
 
 function parsePost(value: unknown): CloudScheduledSocialPost | null {
     try { return scheduledPosts.schema.parse(value); }
@@ -20,6 +24,24 @@ function parsePost(value: unknown): CloudScheduledSocialPost | null {
 
 /** Host-only transport: Action inputs and outputs contain metadata, while this authenticated route carries opted-in content. */
 export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
+    const { get, list } = SOCIAL_SCHEDULED_POST_ACTION_V1;
+    app.get(SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[list].path, {
+        config: { allowAdmittedRemoteMcpAction: list },
+        preHandler: app.authenticate,
+        schema: { querystring: listQuery.partial(), response: { 200: SocialScheduledPostActionOutputSchemasV1[list] } },
+    }, async request => createHostedGrowthStore(request.userId).listScheduledSocialPostMetadata({
+        ...request.query, take: request.query.take ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1,
+    }));
+
+    app.get(SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[get].path, {
+        config: { allowAdmittedRemoteMcpAction: get },
+        preHandler: app.authenticate,
+        schema: { params: postParams, response: { 200: SocialScheduledPostActionOutputSchemasV1[get] } },
+    }, async request => {
+        const revision = await createHostedGrowthStore(request.userId).readScheduledSocialPostRevision(request.params.scheduledPostId);
+        return revision === null ? { found: false as const } : { found: true as const, revision };
+    });
+
     app.post(base, {
         preHandler: app.authenticate,
         schema: { body: SocialScheduledPostCreateWireV1Schema, response: {

@@ -36,7 +36,7 @@ describe('CLI Cloud Social post Action host', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  it.each([false, true])('pages Cloud posts using requester HTTP with a private callback present=%s', async withCallback => {
+  it('pages private Cloud posts using requester HTTP', async () => {
     const page = { rows: [{ value: { id: 'post-2', parts: [{ text: 'private draft' }] }, revision: 1 }], nextAfterId: 'post-2' };
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const request = new Request(url, init);
@@ -51,19 +51,14 @@ describe('CLI Cloud Social post Action host', () => {
     const openedPage = vi.fn();
     const result = await execute({ actionId: SOCIAL_SCHEDULED_POST_ACTION_V1.list,
       input: JSON.parse('{"afterId":"post-1"}'),
-      context: withCallback ? { cloudSocialPost: { openedPage } } : {},
+      context: { cloudSocialPost: { openedPage } },
     });
     expect(result).toEqual({ count: 1, nextAfterId: 'post-2' });
-    if (withCallback) expect(openedPage).toHaveBeenCalledWith(page);
+    expect(openedPage).toHaveBeenCalledWith(page);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { withCallback: false, found: false },
-    { withCallback: false, found: true },
-    { withCallback: true, found: false },
-    { withCallback: true, found: true },
-  ])('reads Cloud post metadata with the original requester (callback=$withCallback, found=$found)', async ({ withCallback, found }) => {
+  it.each([false, true])('opens the private Cloud post for its original requester (found=%s)', async found => {
     const row = { value: { id: 'post-2', parts: [{ text: 'private draft' }] }, revision: 1 };
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const request = new Request(url, init);
@@ -78,9 +73,9 @@ describe('CLI Cloud Social post Action host', () => {
 
     const opened = vi.fn();
     await expect(execute({ actionId: SOCIAL_SCHEDULED_POST_ACTION_V1.get,
-      input: { scheduledPostId: row.value.id }, context: withCallback ? { cloudSocialPost: { opened } } : {},
+      input: { scheduledPostId: row.value.id }, context: { cloudSocialPost: { opened } },
     })).resolves.toEqual(found ? { found: true, revision: row.revision } : { found: false });
-    if (withCallback) expect(opened).toHaveBeenCalledWith(found ? row : null);
+    expect(opened).toHaveBeenCalledWith(found ? row : null);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });

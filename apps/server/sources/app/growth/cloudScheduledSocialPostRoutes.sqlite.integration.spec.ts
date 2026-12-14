@@ -1,13 +1,33 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import fastify, { type InjectOptions } from 'fastify';
+import { encodePlainMachineStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { decodeBase64 } from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+import { SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createHostedGrowthStore } from './growthStore';
 import { registerCloudScheduledSocialPostRoutes } from './cloudScheduledSocialPostRoutes';
 import { claimNextCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
@@ -17,12 +37,138 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
     initAuth: true, initEncrypt: true }); }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
+it('serves signed terminal Social metadata without returning the draft or another Account’s row', async () => {
+    const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', plan: 'pro', planSource: 'manual' } });
+    const stranger = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const [postId, secondPostId] = [randomUUID(), randomUUID()].sort();
+    const store = createHostedGrowthStore(owner.id);
+
+    const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    enableSchemaValidation(app);
+    enableAuthentication(app);
+    enableErrorHandlers(app);
+    const dispatch = vi.fn(async () => ({ kind: 'placement_error', code: 'target_unavailable' } as const));
+    registerExternalActionRoutes(app, { dispatch });
+    registerCloudScheduledSocialPostRoutes(app);
+    harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
+    try {
+        await store.createPlacement(siteId, { kind: 'cloud' });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        for (const id of [postId, secondPostId]) {
+            const created = await app.inject({ method: 'POST', url: '/v1/growth/social/scheduled-posts',
+                headers: { authorization: `Bearer ${ownerToken}` }, payload: { serverReadableApproved: true, value: {
+                    id, siteId,
+                    account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'sender' },
+                    parts: [{ text: 'Private draft' }], scheduledAt: Date.now() + 60_000, automationId: null, outcome: null,
+                    cloudCredential: { resourceId: 'secret-1', revision: 1 },
+                } } });
+            expect(created.statusCode, created.body).toBe(201);
+        }
+        const ownerBody = await app.inject({ method: 'GET', url: `/v1/growth/social/scheduled-posts/${postId}`,
+            headers: { authorization: `Bearer ${ownerToken}` } });
+        expect(ownerBody.statusCode).toBe(200);
+        expect(ownerBody.json()).toMatchObject({ value: { id: postId, parts: [{ text: 'Private draft' }] }, revision: 1 });
+        type ReadActionId = typeof SOCIAL_SCHEDULED_POST_ACTION_V1.list | typeof SOCIAL_SCHEDULED_POST_ACTION_V1.get;
+        type ReadInput = Record<string, string | number>;
+        async function requester(accountId: string) {
+            const keys = tweetnacl.sign.keyPair();
+            const installationId = randomUUID();
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId, installationId,
+                installationPublicKey: new Uint8Array(keys.publicKey), metadataVersion: 1,
+                metadata: encodePlainMachineStoredContent({ host: 'qa', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/qa', happyHomeDir: '/home/qa/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            } });
+            const credential = await createAccountTokenForTests(accountId, { kind: 'terminal', authority: 'account_automation' });
+            return {
+                invoke: (actionId: ReadActionId, input: ReadInput) => app.inject({
+                    method: 'POST', url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${credential}` },
+                    payload: { v: 1, requestId: randomUUID(), input },
+                }),
+                signedRead: async (effectActionId: ReadActionId, input: ReadInput, path: string) => {
+                    const method = 'GET';
+                    const requestId = randomUUID();
+                    const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(effectActionId),
+                        headers: { authorization: `Bearer ${credential}` }, payload: { v: 1, machineId: machine.id,
+                            envelope: { v: 1, requestId, target: { kind: 'machine', machineId: machine.id }, input } } });
+                    expect(minted.statusCode).toBe(200);
+                    const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                    return app.inject({ method, url: path, headers: {
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(binding.target),
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: token,
+                            effectActionId, target: binding.target, requestId, installationId, method, path, privateKey: keys.secretKey }),
+                    } });
+                },
+            };
+        }
+        const { list, get } = SOCIAL_SCHEDULED_POST_ACTION_V1;
+        const ownerRead = await requester(owner.id);
+        const strangerRead = await requester(stranger.id);
+        const metadata = '/v1/growth/social/scheduled-post-metadata';
+        expect((await ownerRead.signedRead(list, {}, metadata)).json()).toEqual({ count: 2 });
+        expect((await ownerRead.signedRead(list, { take: 1 }, `${metadata}?take=1`)).json())
+            .toEqual({ count: 1, nextAfterId: postId });
+        expect((await ownerRead.signedRead(list, { take: 1, afterId: postId }, `${metadata}?take=1&afterId=${postId}`)).json())
+            .toEqual({ count: 1, nextAfterId: secondPostId });
+        expect((await ownerRead.signedRead(list, { take: 1, afterId: secondPostId }, `${metadata}?take=1&afterId=${secondPostId}`)).json())
+            .toEqual({ count: 0 });
+        expect((await strangerRead.signedRead(list, {}, metadata)).json()).toEqual({ count: 0 });
+        expect((await ownerRead.signedRead(get, { scheduledPostId: postId }, `${metadata}/${postId}`)).json())
+            .toEqual({ found: true, revision: 1 });
+        expect((await strangerRead.signedRead(get, { scheduledPostId: postId }, `${metadata}/${postId}`)).json()).toEqual({ found: false });
+
+        const reads: { operation: string; selected: string[] }[] = [];
+        const stopObserving = observeSqliteRequests({ before(request) {
+            if (request.model !== 'UserKVStore') return;
+            const { select } = request.args as { select?: object };
+            reads.push({ operation: request.action, selected: Object.keys(select ?? {}) });
+        } });
+        try {
+            const homePage = await ownerRead.invoke(list, { take: 1, afterId: postId });
+            expect(homePage.statusCode, homePage.body).toBe(200);
+            const first = homePage.json().execution;
+            expect(first).toMatchObject({ ok: true });
+            expect(first.result).toEqual({ count: 1, nextAfterId: secondPostId });
+
+            const homePost = await ownerRead.invoke(get, { scheduledPostId: postId });
+            expect(homePost.statusCode, homePost.body).toBe(200);
+            const owned = homePost.json().execution;
+            expect(owned).toMatchObject({ ok: true });
+            expect(owned.result).toEqual({ found: true, revision: 1 });
+
+            const foreignPost = await strangerRead.invoke(get, { scheduledPostId: postId });
+            expect(foreignPost.statusCode, foreignPost.body).toBe(200);
+            const foreign = foreignPost.json().execution;
+            expect(foreign).toMatchObject({ ok: true });
+            expect(foreign.result).toEqual({ found: false });
+
+            expect(reads).toEqual([
+                { operation: 'findMany', selected: ['key'] },
+                { operation: 'findUnique', selected: ['version'] },
+                { operation: 'findUnique', selected: ['version'] },
+            ]);
+            expect(dispatch).toHaveBeenCalledTimes(0);
+        } finally {
+            stopObserving();
+        }
+        const raw = await ownerRead.signedRead(get, { scheduledPostId: postId }, `/v1/growth/social/scheduled-posts/${postId}`);
+        expect(raw.statusCode).toBe(401);
+        expect(raw.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+    } finally {
+        harness.resetEnv();
+        await app.close();
+    }
+});
+
 it('requires authenticated disclosure, returns only requester rows, and maps CAS conflicts', async () => {
-    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+    const { accountId: ownerId } = await createRotatedE2eeAccount();
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
     const siteId = randomUUID();
     const postId = randomUUID();
-    await createHostedGrowthStore(owner.id).createPlacement(siteId, { kind: 'cloud' });
+    await createHostedGrowthStore(ownerId).createPlacement(siteId, { kind: 'cloud' });
     const value = { id: postId, siteId, account: { service: { pluginId: 'happier.social', localId: 'x' },
         accountId: 'sender' }, parts: [{ text: 'Secret post' }], scheduledAt: Date.now() + 60_000,
         automationId: null, outcome: null, cloudCredential: { resourceId: 'secret-1', revision: 1 } };
@@ -30,39 +176,75 @@ it('requires authenticated disclosure, returns only requester rows, and maps CAS
     enableSchemaValidation(app);
     enableAuthentication(app);
     enableErrorHandlers(app);
+    const dispatch = vi.fn(async () => ({ kind: 'placement_error', code: 'target_unavailable' } as const));
+    registerExternalActionRoutes(app, { dispatch });
+    registerRemoteMcpRoutes(app, { dispatch });
     registerCloudScheduledSocialPostRoutes(app);
     await app.ready();
     try {
-        const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        const ownerToken = await createAccountTokenForTests(ownerId, { kind: 'account', authority: 'present_user' });
         const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
-        const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+        const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
         const base = '/v1/growth/social/scheduled-posts';
         expect((await app.inject({ method: 'POST', url: base, payload: { value, serverReadableApproved: true } })).statusCode).toBe(401);
-        expect((await app.inject({ method: 'POST', url: base, headers: auth(ownerToken), payload: { value } })).statusCode).toBe(400);
-        const created = await app.inject({ method: 'POST', url: base, headers: auth(ownerToken),
+        expect((await app.inject({ method: 'POST', url: base, headers: bearer(ownerToken), payload: { value } })).statusCode).toBe(400);
+        const created = await app.inject({ method: 'POST', url: base, headers: bearer(ownerToken),
             payload: { value, serverReadableApproved: true } });
         expect(created.statusCode).toBe(201);
         expect(created.json()).toMatchObject({ value, revision: 1 });
-        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: auth(strangerToken) })).statusCode).toBe(404);
-        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: auth(ownerToken) })).json())
+        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: bearer(strangerToken) })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: bearer(ownerToken) })).json())
             .toMatchObject({ value, revision: 1 });
-        expect((await app.inject({ method: 'GET', url: `${base}?take=10`, headers: auth(ownerToken) })).json())
+        expect((await app.inject({ method: 'GET', url: `${base}?take=10`, headers: bearer(ownerToken) })).json())
             .toMatchObject({ rows: [{ value, revision: 1 }] });
+        const { list, get } = SOCIAL_SCHEDULED_POST_ACTION_V1;
+        const tokenId = randomUUID();
+        const apiToken = await auth.createApiToken({
+            accountId: ownerId, tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(ownerId, tokenId, 'Social metadata'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [get] } },
+        });
+        const headers = bearer(apiToken.token);
+        const invoke = (actionId: typeof list | typeof get, input: object) => app.inject({
+            method: 'POST', url: `/v1/actions/${actionId}`, headers,
+            payload: { v: 1, requestId: randomUUID(), input },
+        });
+        const allowed = await invoke(get, { scheduledPostId: postId });
+        expect(allowed.statusCode, allowed.body).toBe(200);
+        expect(allowed.json().execution, allowed.body).toMatchObject({ ok: true, result: { found: true, revision: 1 } });
+        const deniedList = await invoke(list, {});
+        expect(deniedList.statusCode, deniedList.body).toBe(403);
+        expect(deniedList.json()).toMatchObject({ error: 'credential_scope_denied' });
+        const metadataPath = SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[get].path.replace(':scheduledPostId', postId);
+        for (const url of [metadataPath, base + '/' + postId]) {
+            const direct = await app.inject({ method: 'GET', url, headers });
+            expect(direct.statusCode, direct.body).toBe(403);
+            expect(direct.json()).toEqual({ error: 'present_user_required' });
+        }
+        const name = getActionSpec(get).bindings?.mcpToolName;
+        expect(name).toBeDefined();
+        const mcp = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers, payload: {
+            jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { scheduledPostId: postId } },
+        } }));
+        expect(mcp.statusCode, mcp.body).toBe(200);
+        const frame = readRemoteMcpTestResponse(mcp) as { result: { content: { text: string }[] } };
+        expect(JSON.parse(frame.result.content[0].text)).toEqual({ found: true, revision: 1 });
+        expect(dispatch).toHaveBeenCalledTimes(0);
+
         const changed = { ...value, automationId: 'automation-1' };
-        expect((await app.inject({ method: 'PUT', url: `${base}/${postId}`, headers: auth(ownerToken),
+        expect((await app.inject({ method: 'PUT', url: `${base}/${postId}`, headers: bearer(ownerToken),
             payload: { value: changed, expectedRevision: 1 } })).json()).toMatchObject({ value: changed, revision: 2 });
-        const conflict = await app.inject({ method: 'PUT', url: `${base}/${postId}`, headers: auth(ownerToken),
+        const conflict = await app.inject({ method: 'PUT', url: `${base}/${postId}`, headers: bearer(ownerToken),
             payload: { value: changed, expectedRevision: 1 } });
         expect(conflict.statusCode).toBe(409);
         expect(conflict.json()).toEqual({ error: 'plugin_collection_conflict' });
-        const staleDelete = await app.inject({ method: 'DELETE', url: `${base}/${postId}`, headers: auth(ownerToken),
+        const staleDelete = await app.inject({ method: 'DELETE', url: `${base}/${postId}`, headers: bearer(ownerToken),
             payload: { expectedRevision: 1 } });
         expect(staleDelete.statusCode).toBe(409);
         expect(staleDelete.json()).toEqual({ error: 'plugin_collection_conflict' });
-        expect((await app.inject({ method: 'DELETE', url: `${base}/${postId}`, headers: auth(ownerToken),
+        expect((await app.inject({ method: 'DELETE', url: `${base}/${postId}`, headers: bearer(ownerToken),
             payload: { expectedRevision: 2 } })).json()).toEqual({ ok: true });
-        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: auth(ownerToken) })).statusCode).toBe(404);
-    } finally { await app.close(); }
+        expect((await app.inject({ method: 'GET', url: `${base}/${postId}`, headers: bearer(ownerToken) })).statusCode).toBe(404);
+    } finally { harness.resetEnv(); await app.close(); }
 });
 
 it('keeps active Cloud Social receipts worker-owned while allowing terminal manual reconciliation', async () => {

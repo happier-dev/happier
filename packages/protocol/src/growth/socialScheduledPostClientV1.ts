@@ -1,16 +1,26 @@
 import type { ActionExecutorContext } from '../actions/executor/types.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '../actions/externalActionHttpError.js';
 import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 } from '../plugins/data/collectionLimitsV1.js';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from './actionIdsSocialPostsV1.js';
 import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostDeleteResultWireV1Schema,
   SocialScheduledPostErrorWireV1Schema, SocialScheduledPostListWireV1Schema,
-  SocialScheduledPostRowWireV1Schema, type SocialScheduledPostActionIdV1 } from './socialScheduledPostActionsV1.js';
+  SocialScheduledPostRowWireV1Schema, SOCIAL_SCHEDULED_POST_BODY_PATH_V1 as basePath,
+  type SocialScheduledPostActionIdV1 } from './socialScheduledPostActionsV1.js';
 
-const basePath = '/v1/growth/social/scheduled-posts';
 type Transfer = NonNullable<ActionExecutorContext['cloudSocialPost']>;
 type Request = Readonly<{ method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; body?: Record<string, unknown> }>;
 
 function refusal(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
+}
+
+function requireSuccessfulResponse(response: Readonly<{ status: number; body: unknown }>): void {
+  if (response.status >= 200 && response.status < 300) return;
+  const refusalWire = ExternalActionHttpErrorSchema.safeParse(response.body);
+  if (refusalWire.success) throw createActionExecuteFailureError(projectExternalActionHttpFailureV1(refusalWire.data));
+  const error = SocialScheduledPostErrorWireV1Schema.safeParse(response.body);
+  throw refusal(error.success ? error.data.error : 'cloud_social_post_unavailable');
 }
 
 function requireValue(value: Transfer['value'], rowId: string): NonNullable<Transfer['value']> {
@@ -38,9 +48,11 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
     }
     request = { method: 'POST', path: basePath, body: { value, serverReadableApproved: true } };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
+    if (!input.transfer?.opened) throw refusal('cloud_social_post_payload_unavailable');
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
     request = { method: 'GET', path: `${basePath}/${encodeURIComponent(metadata.scheduledPostId)}` };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+    if (!input.transfer?.openedPage) throw refusal('cloud_social_post_payload_unavailable');
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
     const query = new URLSearchParams({ take: String(metadata.take ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1) });
     if (metadata.afterId !== undefined) query.set('afterId', metadata.afterId);
@@ -60,10 +72,7 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
     input.transfer?.opened?.(null);
     return { found: false };
   }
-  if (response.status < 200 || response.status >= 300) {
-    const error = SocialScheduledPostErrorWireV1Schema.safeParse(response.body);
-    throw refusal(error.success ? error.data.error : 'cloud_social_post_unavailable');
-  }
+  requireSuccessfulResponse(response);
   if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.delete) {
     return SocialScheduledPostDeleteResultWireV1Schema.parse(response.body);
   }

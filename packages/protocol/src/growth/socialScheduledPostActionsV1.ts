@@ -1,6 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1 } from './actionIdsSocialPostsV1.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, SOCIAL_SCHEDULED_POST_ACTION_V1 } from './actionIdsSocialPostsV1.js';
+
+export const SOCIAL_SCHEDULED_POST_BODY_PATH_V1 = '/v1/growth/social/scheduled-posts';
+const metadataPath = '/v1/growth/social/scheduled-post-metadata';
+export const SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1 = {
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.list]: { method: 'GET', path: metadataPath },
+  [SOCIAL_SCHEDULED_POST_ACTION_V1.get]: { method: 'GET', path: `${metadataPath}/:scheduledPostId` },
+} as const;
 
 const id = z.string().check(z.minLength(1));
 const revision = z.number().check(z.int(), z.positive());
