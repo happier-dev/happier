@@ -121,7 +121,7 @@ import { createDeploymentTeardownExecutor, resumeDeploymentTeardownReceiptForHos
 import { createOwnServerTeardownForHost } from './targets/ownServer/teardown';
 import { readDeploymentUniformTargetLinkRevisionV1 } from './deploymentUniformProof';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
-import { readStoredPromotionCandidateForHost, createStoredPromotionReceiptContentForHost, usesCapturedPromotionSource } from './storedPromotionCandidate';
+import { admitPromotionArtifactForTarget, readStoredPromotionCandidateForHost, createStoredPromotionReceiptContentForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { preparePromotionForHost } from './preparePromotionForHost';
 import { projectDeploymentReviewRevisionV1, type DeploymentPromotionReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHost';
@@ -3019,6 +3019,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     || selectedLink?.revision !== request.input.expectedTargetLinkRevision)) return failure('approval_stale');
                 if (!selectedLink) return failure('target_mismatch');
                 if (selectedLink.source.kind === 'plugin') {
+                    if (!authorsCandidate && request.actionId === 'deployments.promote' && 'artifact' in request.input) {
+                        admitPromotionArtifactForTarget(request.input, selectedLink);
+                    }
                     if (request.actionId === 'deployments.deploy' && 'services' in request.input && request.input.services)
                         return failure('unsupported_action');
                     const platform = DeploymentPlatformContentV1Schema.safeParse(candidate.content);
@@ -3051,20 +3054,20 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 let promotionReview: z.infer<typeof DeploymentPromotionReviewV1Schema> | undefined;
                 if (request.actionId === 'deployments.promote') {
                     if (!('sourceDeploymentId' in request.input)) return failure('deployment_invalid');
-                    // The current native producer only admits immutable images.
-                    // P41's explicit rebuild producer must co-land before this choice can execute.
-                    if (request.input.artifact !== 'image') return failure('unsupported');
                     const promotion = preparationPromotion ?? await readStoredPromotionCandidateForHost({ input: request.input, context: request.context }, targetHostReaders);
                     const { sourceReceipt, destination } = promotion;
                     contentOwner = destination.environment.owner;
-                    sourceImageArchives = sourceReceipt.content.ownServer?.imageArchives;
+                    sourceImageArchives = request.input.artifact === 'image' ? sourceReceipt.content.ownServer?.imageArchives : undefined;
                     candidateEnvironmentContent = promotion.candidateEnvironmentContent;
                     const definition = candidateEnvironmentContent.definition;
                     const incumbent = destination.content.definition;
                     const capturedProduction = usesCapturedPromotionSource(request.actionId, destination.environment.protection);
                     if (!capturedProduction && definition.kind === 'stored' && incumbent.kind === 'stored') {
                         await admitStoredComposeDefinition(definition);
-                        promotionReview = { artifact: 'image', previousDocument: incumbent.document, candidateDocument: definition.document,
+                        promotionReview = { artifact: request.input.artifact, previousDocument: incumbent.document, candidateDocument: definition.document,
+                            sourceRevision: projectDeploymentReviewRevisionV1(sourceReceipt.content.sourceIntent, sourceReceipt.content.commitSubject) };
+                    } else if (capturedProduction && request.input.artifact === 'rebuild') {
+                        promotionReview = { artifact: 'rebuild',
                             sourceRevision: projectDeploymentReviewRevisionV1(sourceReceipt.content.sourceIntent, sourceReceipt.content.commitSubject) };
                     }
                     const { ownServer: _review, ...unreviewed } = nativeCandidate;
@@ -3088,7 +3091,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             if (!isDeepStrictEqual(retained.content, candidateEnvironmentContent)) return failure('target_mismatch');
                         }
                         content = nativeCandidate;
-                    } else if (promotionReview) {
+                    } else if (promotionReview && 'candidateDocument' in promotionReview) {
                         const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts,
                             owner: destination.environment.owner, assertCurrent: assertContentOwnerCurrent, content: {
                             ...await candidateIdentity(request.input.environmentId, request.context, 'environment', metadata.environment, request.admittedTemplateSource),
@@ -3157,7 +3160,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         && isDeepStrictEqual(content.machines, selectedLink.machines)
                         && content.buildMachineId === expectedBuildMachineId
                         && (!content.services || basis.services.every(service => content.services!.includes(service)))
-                        && (!usesCapturedPromotionSource(request.actionId, environment.environment.protection)
+                        && (!usesCapturedPromotionImages(request.actionId, environment.environment.protection, request.input)
                             || (basis.servicePlatforms !== undefined
                                 && basis.servicePlatforms.every(pair => content.images.some(image => image.service === pair.service
                                     && normalizeNativeComposePlatform(image.platform) === normalizeNativeComposePlatform(pair.platform)))));

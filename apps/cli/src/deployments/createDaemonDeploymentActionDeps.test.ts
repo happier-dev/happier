@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -63,8 +65,8 @@ import * as installationStore from '@/daemon/identity/store';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceRead';
@@ -88,10 +90,9 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { prepareStoredPromotionCandidate } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { decryptWithDataKey, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
-import { signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint,
-    openEncryptedDataKeyEnvelopeV1, MachineInstallationIdentityV1Schema } from '@happier-dev/protocol';
+import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import * as persistence from '@/persistence';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
@@ -4854,13 +4855,24 @@ describe('installed deployment storage and target composition', () => {
     });
 
     it.each((['plain', 'e2ee'] as const).flatMap(mode => (['prepared', 'simple'] as const).map(form => ({ mode, form }))))('prepares $mode $form Team promotion content with destination grants and recipient keys before any definition write', async ({ mode, form }) => {
+        const homeId = 'srv_preparation_home';
         const settings = await persistence.readSettings();
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+        const settingsWithHome: typeof settings = { ...settings, servers: { home: {
             id: 'home', name: 'Home', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
             createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
-            homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_preparation_home',
+            homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
                 canonicalServerUrl: 'https://home.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] }),
-        } } });
+        } } };
+        vi.spyOn(persistence, 'readSettings').mockResolvedValue(settingsWithHome);
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue(settingsWithHome);
+        const reviewContext = { ...ownerContext, serverId: 'home', serverIdentityId: homeId,
+            machineAdmission: { ...ownerContext.machineAdmission!, encryptionMode: mode } };
+        const requesterAdmission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => homeId,
+            resolveHostIdentity: async () => ({ machineId: 'machine-a', installationId: 'installation-a', custodianAccountId: 'owner' }) });
+        const resolveReviewRequester: Parameters<typeof createDaemonDeploymentActionDeps>[0]['resolveRequesterIdentity'] = async context => {
+            const requester = await requesterAdmission.resolveActionRequester!(context);
+            try { return requester.identity; } finally { await requester.dispose(); }
+        };
         const root = await mkdtemp(join(tmpdir(), 'happier-promotion-review-'));
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
@@ -4868,19 +4880,18 @@ describe('installed deployment storage and target composition', () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
             const machineKey = new Uint8Array(32).fill(7);
             const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
-                : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+                : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey),
+                    contentRoot: deriveAccountContentRootV2(machineKey) } };
+            const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
             const seededKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                 : Buffer.from(encryptWithDataKey(value, seededKey.dataKey)).toString('base64');
             const teammateSeed = new Uint8Array(32).fill(8);
-            const teammatePublicKey = x25519.getPublicKey(teammateSeed);
-            const signing = tweetnacl.sign.keyPair();
-            const fingerprint = computeContentPublicKeyFingerprint(teammatePublicKey);
-            const teammateContentKey = { status: 'available' as const,
-                accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'),
-                contentPublicKey: Buffer.from(teammatePublicKey).toString('base64'),
-                contentPublicKeySignature: Buffer.from(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: teammatePublicKey })).toString('base64') };
+            const teammateProof = mode === 'e2ee' ? await createArtifactOwnerRecipientFixture({
+                homeId, accountId: 'teammate', accountSecret: teammateSeed,
+            }) : undefined;
+            const fingerprint = teammateProof
+                ? projectVerifiedOtherResourceRecipientV1(teammateProof.signedXWingRecipient.binding).bindingFingerprint : null;
             const docker = await createOwnServerDockerBoundary(join(root, 'tools'));
             vi.stubEnv('PATH', `${join(root, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
             const image = await docker.registerImage('app', 'X');
@@ -4932,21 +4943,23 @@ describe('installed deployment storage and target composition', () => {
             put(servingDestination.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, servingDestination.content);
             put('caller-candidate', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: source.content.definition, images: [newerImage] });
+            const promotionWorkspaceRows: ReturnType<typeof createPlainProjectAccountRefRow>[] = [];
             const keys = tweetnacl.sign.keyPair();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
-                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
-                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
-                const segments = new URL(url).pathname.split('/');
-                if (url.endsWith('/access/grants')) return { status: 200, data: {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+                const segments = path.split('/');
+                if (path.endsWith('/access/grants')) return { status: 200, data: {
                     artifactId: decodeURIComponent(segments[3]!), ownerAccountId: 'owner', access: 'owner',
                     grants: [{ principal: destination.environment.owner, accessLevel: 'admin', createdByAccountId: 'owner',
                         createdAt: 1, display: { name: null } }],
                 } };
-                if (url.endsWith('/access/recipients')) {
+                if (path.endsWith('/access/recipients')) {
                     const artifactId = decodeURIComponent(segments[3]!);
                     const row = documents.get(artifactId)!;
                     return { status: 200, data: { artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
@@ -4955,12 +4968,13 @@ describe('installed deployment storage and target composition', () => {
                             provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
                             callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
                         } : {}),
-                        recipients: [{ recipientAccountId: 'teammate', contentKey: teammateContentKey,
+                        recipients: teammateProof ? [{ recipientAccountId: 'teammate',
+                            contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, ...teammateProof,
                             contentPublicKeyFingerprint: fingerprint, encryptedDataKey: recipientKeys.get(artifactId) ?? null,
                             encryptedProvenanceDataKey: recipientProvenanceKeys.get(artifactId) ?? null,
-                            recipientContentPublicKeyFingerprint: recipientKeys.has(artifactId) ? fingerprint : null }] } };
+                            recipientContentPublicKeyFingerprint: recipientKeys.has(artifactId) ? fingerprint : null }] : [] } };
                 }
-                const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
+                const id = decodeURIComponent(segments.at(-1)!);
                 return { status: documents.has(id) ? 200 : 404, data: documents.get(id) ?? {} };
             });
             vi.spyOn(axios, 'put').mockImplementation(async (url, value) => {
@@ -4975,6 +4989,17 @@ describe('installed deployment storage and target composition', () => {
             vi.spyOn(axios, 'request').mockImplementation(async request => {
                 const path = new URL(request.url!).pathname;
                 if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [] } };
+                if (request.method === 'GET' && path === `/v1/projects/sources/${destination.environment.projectSourceId}`) {
+                    return { status: 200, data: { ok: true, canManage: true, source: {
+                        id: destination.environment.projectSourceId, revision: 1, name: 'Production repository',
+                        owner: destination.environment.owner, audience: [], createdByAccountId: 'owner',
+                        repository: {
+                            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                            repository: { nameWithOwner: 'owner/production-repository', cloneUrl: 'https://github.com/owner/production-repository.git' },
+                            protocol: 'https',
+                        },
+                    } } };
+                }
                 const environment = path.endsWith(`/${source.environment.id}`) ? source : destination;
                 if (request.method === 'GET' && path.includes('/environments/')) return { status: 200,
                     data: { ok: true, environment: environment.environment, secretScope: environment.secretScope, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
@@ -4985,6 +5010,10 @@ describe('installed deployment storage and target composition', () => {
                 throw new Error(`Promotion review must not write definitions or admit effects: ${path}`);
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, value, config) => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/project-rows/list' || path === '/v1/account/project-rows/read') {
+                    return projectAccountRowsReadHttpResponse(promotionWorkspaceRows, path, value);
+                }
                 if (url.endsWith('/access/key-envelopes')) {
                     const mutation = readCarrierMutation(value);
                     const envelope = (mutation.recipientKeyEnvelopes as { recipientAccountId: string; encryptedDataKey: string;
@@ -5020,11 +5049,12 @@ describe('installed deployment storage and target composition', () => {
                 return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
             });
             const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-                resolveRequesterIdentity: resolveOwnerRequesterIdentity,
+                resolveRequesterIdentity: resolveReviewRequester,
                 machineId: 'machine-a', async acquirePluginRuntimeRegistryLease() { return mounted.lease; },
                 readEnvironmentSecretLaunchAdmission: readEnvironmentSecretLaunchAdmissionForHost });
             const deps = createDaemonDeploymentActionDeps({
-                resolveRequesterIdentity: resolveOwnerRequesterIdentity,
+                resolveRequesterIdentity: resolveReviewRequester,
+                accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId }),
                 credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a', runtime });
             const promotionInput = {
                 serverId: 'home', environmentId: destination.environment.id, expectedRevision: destination.environment.revision,
@@ -5038,23 +5068,24 @@ describe('installed deployment storage and target composition', () => {
                 artifact: 'image' as const, requestKey: 'promote' };
             if (form === 'simple') {
                 source.environment.capabilities.deploy = false;
-                expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: ownerContext,
+                expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
                     input: simpleInput })).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
                 source.environment.capabilities.deploy = true;
                 destination.environment.capabilities.manage = false;
-                expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: ownerContext,
+                expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
                     input: simpleInput })).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
                 destination.environment.capabilities.manage = true;
-                expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: ownerContext,
-                    input: { ...simpleInput, artifact: 'rebuild' } })).toMatchObject({ ok: false, errorCode: 'unsupported' });
                 expect(await deps.prepareDeploymentAction({ actionId: 'deployments.promote',
-                    context: { ...ownerContext, approvedActionReplay: {} }, input: simpleInput }))
+                    context: { ...reviewContext, approvedActionReplay: {} }, input: simpleInput }))
                     .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
                 expect(createdIds.size).toBe(0);
             }
-            const prepared = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: ownerContext,
+            const prepared = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
                 input: form === 'prepared' ? promotionInput : simpleInput });
-            expect(prepared).not.toHaveProperty('errorCode');
+            if ('errorCode' in prepared) {
+                const diagnostic = readActionOutputDiagnostic(prepared);
+                throw new Error(`Image promotion control failed: ${prepared.errorCode} ${JSON.stringify(diagnostic)}`);
+            }
             if (!('input' in prepared) || !('destinationContent' in prepared.input)) throw new Error('Expected prepared promotion');
             const activation = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.promote',
                 input: prepared.input, machineId: 'machine-a', installationId: 'installation-a',
@@ -5077,12 +5108,14 @@ describe('installed deployment storage and target composition', () => {
                 expect(recipientKeys.size).toBe(createdIds.size);
                 expect(recipientProvenanceKeys.size).toBe(createdIds.size);
                 for (const id of createdIds) {
-                    const key = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(recipientKeys.get(id)!, 'base64'), recipientSecretKeyOrSeed: teammateSeed });
+                    const teammate = { encryption: { type: 'legacy' as const, secret: teammateSeed } };
+                    const key = await openResourceDataKeyEnvelope({ credentials: teammate,
+                        dataEncryptionKey: recipientKeys.get(id)!, purpose: 'artifact' });
                     expect(key).not.toBeNull();
                     const body = decryptWithDataKey(Buffer.from(String(documents.get(id)!.body), 'base64'), key!);
                     expect(body).toMatchObject({ body: expect.any(String) });
-                    const provenanceKey = openEncryptedDataKeyEnvelopeV1({
-                        envelope: Buffer.from(recipientProvenanceKeys.get(id)!, 'base64'), recipientSecretKeyOrSeed: teammateSeed });
+                    const provenanceKey = await openResourceDataKeyEnvelope({ credentials: teammate,
+                        dataEncryptionKey: recipientProvenanceKeys.get(id)!, purpose: 'artifact-provenance' });
                     expect(provenanceKey).not.toBeNull();
                     expect(decryptWithDataKey(Buffer.from(String(documents.get(id)!.provenance), 'base64'), provenanceKey!))
                         .toMatchObject({ artifactId: id, bodyVersion: documents.get(id)!.bodyVersion,
@@ -5107,12 +5140,58 @@ describe('installed deployment storage and target composition', () => {
             if (form === 'simple') {
                 const receiptCandidate = { ...documents.get(prepared.input.contentArtifactId) };
                 const destinationCandidate = { ...candidateRow };
-                const reopened = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: ownerContext,
+                const reopened = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
                     input: prepared.input });
                 expect(reopened).toEqual(prepared);
                 expect(createdIds.size).toBe(2);
                 expect(documents.get(prepared.input.contentArtifactId)).toEqual(receiptCandidate);
                 expect(documents.get(prepared.input.destinationContent.contentArtifactId)).toEqual(destinationCandidate);
+                const rebuildPrepared = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
+                    input: { ...simpleInput, artifact: 'rebuild', requestKey: 'promote-rebuild' } });
+                expect(rebuildPrepared).not.toHaveProperty('errorCode');
+                if (!('input' in rebuildPrepared) || !('destinationContent' in rebuildPrepared.input)) throw new Error('Expected prepared rebuild promotion');
+                expect(rebuildPrepared.preview).toMatchObject({ promotion: { artifact: 'rebuild',
+                    candidateDocument: receipt.content.sourceIntent.document,
+                    sourceRevision: { kind: 'stored', contentRevision: receipt.content.sourceIntent.contentRevision } } });
+                const repository = join(root, 'production-repository');
+                await mkdir(repository);
+                const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+                git('init', '--quiet');
+                git('config', 'user.name', 'Deployment Fixture');
+                git('config', 'user.email', 'deployment@example.test');
+                await writeFile(join(repository, 'compose.yaml'),
+                    JSON.stringify({ services: { app: { image: image.registryReference, build: '.' } } }));
+                await writeFile(join(repository, 'Dockerfile'), 'FROM scratch\n');
+                git('add', '.');
+                git('commit', '--quiet', '-m', 'Reviewed release');
+                const sha = git('rev-parse', 'HEAD');
+                const compose = { path: 'compose.yaml', services: ['app'], profiles: [] };
+                const projectSourceId = destination.environment.projectSourceId;
+                const workspace = createPlainProjectAccountRefRow({ id: 'production-checkout', serverId: reviewContext.serverId,
+                    machineId: 'machine-a', rootPath: repository, source: { sourceId: projectSourceId, revision: 1 }, createdAtMs: 1 });
+                if (mode === 'e2ee' && workspace.content?.t === 'plain') workspace.content = createProjectAccountRowCipherV1({
+                    mode, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+                    material: { type: 'dataKey', machineKey }, randomBytes: length => new Uint8Array(randomBytes(length)),
+                }).seal(workspace.content.v);
+                promotionWorkspaceRows.push(workspace);
+                source.environment.protection = 'nonProduction';
+                source.environment.projectSourceId = projectSourceId;
+                destination.environment.protection = 'production';
+                destination.content.definition = { kind: 'repository', ref: git('rev-parse', '--abbrev-ref', 'HEAD'), compose };
+                receipt.content.sourceIntent = { kind: 'repository', projectSourceId, sourceRevision: 1, sha, compose };
+                put(destination.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, destination.content);
+                put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+                const retainedDestination = documents.get(destination.environment.contentArtifactId);
+                const production = await deps.prepareDeploymentAction({ actionId: 'deployments.promote', context: reviewContext,
+                    input: { ...simpleInput, artifact: 'rebuild', requestKey: 'promote-production-rebuild' } });
+                if ('errorCode' in production) {
+                    throw new Error(`Production rebuild review failed: ${production.errorCode} ${JSON.stringify(readActionOutputDiagnostic(production))}`);
+                }
+                expect(production).toMatchObject({
+                    input: { destinationContent: { contentArtifactId: destination.environment.contentArtifactId } },
+                    preview: { promotion: { artifact: 'rebuild', sourceRevision: { kind: 'repository', sha } } },
+                });
+                expect(documents.get(destination.environment.contentArtifactId)).toEqual(retainedDestination);
             }
             expect((await docker.readInvocations()).some(invocation => invocation.args.includes('up') || invocation.args.includes('build'))).toBe(false);
         } finally { await mounted.dispose(); await rm(root, { recursive: true, force: true }); }

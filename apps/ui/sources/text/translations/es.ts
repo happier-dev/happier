@@ -21943,6 +21943,7 @@ settingsSession: {
           rolloutTitle: "Cómo se despliega",
           promotion: "Promoción",
           promotionImages: "Promueve las imágenes ya construidas del entorno de origen.",
+          promotionRebuild: "Vuelve a compilar la versión seleccionada.",
           promotionCompose: "Sustituye el archivo Compose de este entorno.",
           rollout: "Despliegue",
           rollouts: {

@@ -21,7 +21,7 @@ import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machin
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { configuration as cliConfiguration } from '@/configuration';
-import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
+import { usesCapturedPromotionImages, usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { createDeploymentExecEnvPortForHost, createDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -381,12 +381,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             retainFolder(retained);
             rollbackReceipt = retained;
         } else if (request.actionId === 'deployments.promote') {
-            if (!('sourceDeploymentId' in request.input) || request.input.artifact !== 'image') refuse('unsupported');
+            if (!('sourceDeploymentId' in request.input)
+                || (request.input.artifact !== 'image' && request.input.artifact !== 'rebuild')) refuse('unsupported');
             const retained = await host.readReceipt({ environmentId: request.input.sourceEnvironmentId,
                 deploymentId: request.input.sourceDeploymentId, context: request.context });
             if (retained.deployment.id !== request.input.sourceDeploymentId
                 || retained.deployment.environmentId !== request.input.sourceEnvironmentId
-                || !isDeepStrictEqual(retained.content.images, content.images)) refuse('target_mismatch');
+                || (request.input.artifact === 'image' && !isDeepStrictEqual(retained.content.images, content.images))) refuse('target_mismatch');
             if (usesCapturedPromotionSource(request.actionId, environment.environment.protection)) {
                 if (!isDeepStrictEqual(retained.content.sourceIntent, sourceIntent)) refuse('target_mismatch');
                 retainedSourceIntent = sourceIntent;
@@ -1153,7 +1154,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             profiles: snapshot.content.sourceIntent.kind === 'stored' ? snapshot.content.sourceIntent.profiles : snapshot.content.sourceIntent.compose.profiles,
             members: snapshot.link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
             bindings: snapshot.environment.content.bindings, images: snapshot.content.images,
-            ...(native.buildServices.length && !usesCapturedPromotionSource(request.actionId, snapshot.environment.environment.protection)
+            ...(native.buildServices.length && !usesCapturedPromotionImages(request.actionId, snapshot.environment.environment.protection, request.input)
                 ? { buildServices: native.buildServices } : {}),
             ...(snapshot.environment.content.ownServer ? { ownServer: snapshot.environment.content.ownServer } : {}) });
     }
@@ -1180,7 +1181,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // A reviewed restriction cannot start dependencies outside its explicit set.
             const services = content.services;
             if (services && native.services.some(service => !services.includes(service))) refuse('target_mismatch');
-            if (usesCapturedPromotionSource(request.actionId, snapshot.environment.environment.protection)
+            if (usesCapturedPromotionImages(request.actionId, snapshot.environment.environment.protection, request.input)
                 && native.servicePlatforms.some(pair => !content.images.some(image => image.service === pair.service
                     && normalizeNativeComposePlatform(image.platform) === normalizeNativeComposePlatform(pair.platform)))) {
                 refuse('rollback_image_unavailable');

@@ -121,7 +121,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import { createDeploymentReceiptHeaderV1, createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { sealMachineSecretGrant } from '../../secrets/machineSecretGrant';
 import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRequest, type OwnServerDeploymentTargetHostInput, type OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
-import { prepareStoredPromotionCandidate, readStoredPromotionCandidateForHost } from '../../storedPromotionCandidate';
+import { createStoredPromotionReceiptContentForHost, prepareStoredPromotionCandidate, readStoredPromotionCandidateForHost } from '../../storedPromotionCandidate';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
@@ -352,7 +352,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
@@ -386,7 +386,8 @@ describe('own-server target at the Action host boundary', () => {
             : scenario === 'public_backup_restore_sftp' ? 'sftp' : undefined;
         const runtimeRead = scenario === 'runtime_reads' || scenario === 'runtime_health' || scenario === 'runtime_failed_logs';
         const exactProductionPromotion = scenario === 'promote_repository_production';
-        const promotionScenario = exactProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
+        const rebuildProductionPromotion = scenario === 'promote_repository_production_rebuild';
+        const promotionScenario = exactProductionPromotion || rebuildProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
             || scenario === 'promote_build_refused' || scenario === 'promote_archive_custody' || scenario === 'promote_cleanup_refused';
         const startFirst = scenario.startsWith('candidate_start_first');
         const replacesStartFirst = scenario === 'stop_first_replaces_start_first';
@@ -419,6 +420,8 @@ describe('own-server target at the Action host boundary', () => {
             ...(replaceRoute ? { recreateContainerIds: true } : {}) });
         vi.stubEnv('PATH', `${join(root, 'docker')}${delimiter}${process.env.PATH ?? ''}`);
         const registeredImage = await docker.registerImage('app', 'A');
+        const rebuiltImage = rebuildProductionPromotion ? await docker.registerBuildResult('app', 'rebuilt') : null;
+        if (rebuildProductionPromotion) await writeFile(join(repository, 'Dockerfile'), 'FROM scratch\n');
         const workerImage = scenario === 'telemetry_delivery' ? await docker.registerImage('worker', 'A') : null;
         const image = scenario === 'joining_current_successor'
             ? { ...registeredImage, registryReference: `registry.example.test/app@${registeredImage.manifestDigest}` } : registeredImage;
@@ -426,7 +429,7 @@ describe('own-server target at the Action host boundary', () => {
             execFileSync(process.execPath, [docker.executablePath, 'image', 'tag', registeredImage.registryReference!, image.registryReference!]);
         }
         await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: { app: { image: image.registryReference,
-            ...(exactProductionPromotion ? { build: { context: '.' } } : {}),
+            ...(exactProductionPromotion || rebuildProductionPromotion ? { build: { context: '.' } } : {}),
             ...(scenario === 'iroh_publication_host_network' ? { network_mode: 'host' } : {}),
             ...(scenario === 'runtime_stage' ? { healthcheck: { test: ['CMD', 'true'] } } : {}),
             privileged: true, restart: 'on-failure', deploy: { replicas: scenario === 'public_restore_drill' ? 1 : 2,
@@ -461,6 +464,7 @@ describe('own-server target at the Action host boundary', () => {
         if (!storedPrivatePublication) {
             git('init', '--quiet'); git('config', 'user.name', 'Deployment Health Fixture');
             git('config', 'user.email', 'health@example.test'); git('add', 'compose.yaml');
+            if (rebuildProductionPromotion) git('add', 'Dockerfile');
             if (scenario === 'required_project_secret') git('add', '.happier/project.json');
             git('commit', '--quiet', '-m', 'A');
             if (previewCopy) {
@@ -1138,8 +1142,8 @@ describe('own-server target at the Action host boundary', () => {
             ...measuredHost,
             // Same-Machine transport forwards into the incumbent builder. Its
             // native images, archive custody and receipt transitions stay real.
-            ...(previewCopy ? { dispatchBuild: input => buildOwnServerDeploymentReceipt(measuredHost, input) } : {}),
-            ...(scenario === 'canonical_home_build' || exactProductionPromotion ? { reviewMember: input => target.reviewMember(input) } : {}),
+            ...(previewCopy || rebuildProductionPromotion ? { dispatchBuild: input => buildOwnServerDeploymentReceipt(measuredHost, input) } : {}),
+            ...(scenario === 'canonical_home_build' || exactProductionPromotion || rebuildProductionPromotion ? { reviewMember: input => target.reviewMember(input) } : {}),
             // Observe the member transport boundary while forwarding into the
             // real executor, so aggregate failure cannot hide its native cause.
             ...(runtimeRead || telemetry ? { dispatchMember: async (input: Parameters<NonNullable<OwnServerDeploymentTargetHostInput['dispatchMember']>>[0]) => {
@@ -1357,16 +1361,79 @@ describe('own-server target at the Action host boundary', () => {
                 expect(consumerReceipts.get(original.deployment.id)).toEqual(original);
                 return;
             }
-            if (exactProductionPromotion) {
+            if (exactProductionPromotion || rebuildProductionPromotion) {
                 environment.environment.protection = 'production';
                 receipt.deployment.operation = 'promote';
                 serving.deployment.environmentId = promotionSource.environment.id;
                 serving.content.sourceIntent = structuredClone(receipt.content.sourceIntent);
-                const input = { ...request.input, sourceEnvironmentId: promotionSource.environment.id,
+                if (rebuildProductionPromotion) {
+                    serving.content.images = [{ ...image, platform: 'linux/arm64' }];
+                    receipt.content.images = structuredClone(serving.content.images);
+                }
+                const imageInput = { ...request.input, sourceEnvironmentId: promotionSource.environment.id,
                     sourceDeploymentId: serving.deployment.id, artifact: 'image' as const,
                     destinationContent: { contentArtifactId: environment.environment.contentArtifactId,
                         contentHeaderVersion: environment.environment.contentHeaderVersion,
                         contentBodyVersion: environment.environment.contentBodyVersion } };
+                if (rebuildProductionPromotion) {
+                    const imagePromotion = await readStoredPromotionCandidateForHost({ input: imageInput, context: request.context }, measuredHost);
+                    await expect(target.review({ actionId: 'deployments.promote', input: imageInput, content: receipt.content,
+                        candidateEnvironmentContent: imagePromotion.candidateEnvironmentContent, context: sourceContext }))
+                        .rejects.toMatchObject({ code: 'rollback_image_unavailable' });
+                    const rebuildInput = { ...imageInput, artifact: 'rebuild' as const };
+                    const rebuildPromotion = await readStoredPromotionCandidateForHost({ input: rebuildInput, context: request.context }, measuredHost);
+                    expect(rebuildPromotion.candidateEnvironmentContent).toEqual(environment.content);
+                    // The runtime member reviews the candidate independently of
+                    // the build Machine. Artifact reads use the fixture carrier.
+                    const builder = environment.environment.buildMachineId;
+                    const controller = environment.environment.controllerMachineId;
+                    environment.environment.buildMachineId = 'separate-builder';
+                    environment.environment.controllerMachineId = 'separate-controller';
+                    try {
+                        const selected = await readStoredPromotionCandidateForHost({ input: rebuildInput, context: sourceContext }, measuredHost);
+                        const candidate = createStoredPromotionReceiptContentForHost(selected, 'rollbackAll');
+                        expect(candidate.buildMachineId).toBe('separate-builder');
+                        const member = createOwnServerDeploymentTargetForHost({ ...measuredHost,
+                            dispatchMember: input => target.executeMember(input) });
+                        const child = createDaemonDeploymentChildExecutor(measuredHost, { target: member,
+                            async open(id) {
+                                const document = id === rebuildInput.contentArtifactId
+                                    ? { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, value: candidate }
+                                    : id === rebuildInput.destinationContent.contentArtifactId
+                                        ? { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, value: environment.content } : null;
+                                return document && { artifactId: id, ownerAccountId: accountId, access: 'owner',
+                                    header: { kind: document.kind, title: 'Promotion' }, body: JSON.stringify(document.value),
+                                    revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
+                            },
+                            async assertCurrent(context) { context.signal?.throwIfAborted(); },
+                            async storage() { throw new Error('Review must not allocate a receipt'); },
+                            async domainNative() { throw new Error('Unexpected Domain execution'); },
+                            async teardown() { throw new Error('Unexpected teardown'); },
+                            async prepareCandidate() { throw new Error('Unexpected candidate preparation'); },
+                        });
+                        const received = await child(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: 'deployments.promote',
+                            machineId: 'machine-a', installationId: 'installation-a', input: rebuildInput }), sourceContext);
+                        expect(received, JSON.stringify(received)).toMatchObject({
+                            inputBasis: { sourceIntent: serving.content.sourceIntent, buildServices: ['app'] },
+                        });
+                    } finally {
+                        environment.environment.buildMachineId = builder;
+                        environment.environment.controllerMachineId = controller;
+                    }
+                    const review = await target.review({ actionId: 'deployments.promote', input: rebuildInput, content: receipt.content,
+                        candidateEnvironmentContent: rebuildPromotion.candidateEnvironmentContent, context: sourceContext });
+                    expect(review.inputBasis).toMatchObject({ sourceIntent: serving.content.sourceIntent, images: serving.content.images, buildServices: ['app'] });
+                    receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
+                    const result = await target.execute({ ...request, actionId: 'deployments.promote', input: rebuildInput });
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                    expect(['succeeded', 'running_unverified']).toContain(receipt.deployment.state);
+                    const invocations = await docker.readInvocations();
+                    expect(invocations.some(call => call.args.includes('bake'))).toBe(true);
+                    expect(invocations.some(call => call.args.includes('up'))).toBe(true);
+                    expect(await docker.readRunningImageConfig('app')).toBe(rebuiltImage!.configDigest);
+                    return;
+                }
+                const input = imageInput;
                 const promotion = await readStoredPromotionCandidateForHost({ input, context: request.context }, measuredHost);
                 expect(promotion.candidateEnvironmentContent).toEqual(environment.content);
                 const review = await target.review({ actionId: 'deployments.promote', input, content: receipt.content,

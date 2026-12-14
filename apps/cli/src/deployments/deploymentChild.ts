@@ -22,7 +22,7 @@ import { assertReviewedDeploymentSource } from './reviewedSource';
 import { matchesDeploymentRepositoryBuildSelection } from './deploymentSourceAdmission';
 import type { DaemonDeploymentCandidateRequest, DaemonDeploymentCandidateResult } from './createDaemonDeploymentActionDeps';
 import { buildOwnServerDeploymentReceipt } from './targets/ownServer/buildReceipt';
-import { readStoredPromotionCandidateForHost } from './storedPromotionCandidate';
+import { readStoredPromotionCandidateForHost, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { projectDeploymentTransitionResultForHost } from './deploymentTransitionResult';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentTargetHostInput,
     OwnServerDeploymentTargetForHost, OwnServerDeploymentResult, OwnServerDeploymentMemberRequest } from './targets/ownServer/ownServerDeploymentTarget';
@@ -64,12 +64,19 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
             await open(input.destinationContent.contentArtifactId, context));
         if (!opened.ok) return refuseDeploymentArtifactRead(opened);
         const promotion = await readStoredPromotionCandidateForHost({ input, context }, host);
+        if (!promotion.candidateEnvironmentContent) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+        }
+        const expectedSourceIntent = usesCapturedPromotionSource('deployments.promote', promotion.destination.environment.protection)
+            ? promotion.sourceReceipt.content.sourceIntent
+            : promotion.candidateEnvironmentContent.definition;
+        const expectedImageArchives = input.artifact === 'image' ? promotion.sourceReceipt.content.ownServer?.imageArchives : undefined;
         if (!isDeepStrictEqual(opened.content, promotion.candidateEnvironmentContent)
-            || !isDeepStrictEqual(content.sourceIntent, promotion.candidateEnvironmentContent.definition)
+            || !isDeepStrictEqual(content.sourceIntent, expectedSourceIntent)
             || !isDeepStrictEqual(content.images, promotion.sourceReceipt.content.images)
             || !isDeepStrictEqual(content.machines, promotion.link.machines)
             || content.ownServer
-                && !isDeepStrictEqual(content.ownServer.imageArchives, promotion.sourceReceipt.content.ownServer?.imageArchives)
+                && !isDeepStrictEqual(content.ownServer.imageArchives, expectedImageArchives)
             || content.buildMachineId !== promotion.buildMachineId
             || !isDeepStrictEqual(content.ingress, promotion.destination.content.ingress)
             || content.steps.length || content.machineResults.length) {

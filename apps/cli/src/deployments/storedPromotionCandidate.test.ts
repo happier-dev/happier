@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createStoredPromotionReceiptContentForHost, prepareStoredPromotionCandidate, readStoredPromotionCandidateForHost } from './storedPromotionCandidate';
+import { createStoredPromotionReceiptContentForHost, prepareStoredPromotionCandidate, readPromotionSelectionForHost, readStoredPromotionCandidateForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
@@ -9,6 +9,26 @@ const definition = (document: string, contentRevision: number) => ({ kind: 'stor
     composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] });
 
 describe('stored promotion destination candidate', () => {
+    it('refuses a platform rebuild while allowing image promotion to the same target', async () => {
+        const source = createDeploymentReceiptDetailV1();
+        const destination = createDeploymentEnvironmentDetailV1();
+        const link = destination.targetLinks[0].targetLink;
+        link.source = { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } };
+        link.targetKind = 'cloudflare-workers';
+        destination.environment.runtimeTargetLinkId = link.id;
+        const input = { serverId: destination.environment.serverId, environmentId: destination.environment.id,
+            sourceEnvironmentId: source.deployment.environmentId, sourceDeploymentId: source.deployment.id };
+        const readers = {
+            async readEnvironmentMetadata() { return { ...destination.environment, id: source.deployment.environmentId }; },
+            async readEnvironment() { return destination; },
+            async readReceipt() { return source; },
+        };
+        await expect(readPromotionSelectionForHost({ input: { ...input, artifact: 'image' }, context: {} }, readers))
+            .resolves.toMatchObject({ link: { id: link.id }, artifact: 'image' });
+        await expect(readPromotionSelectionForHost({ input: { ...input, artifact: 'rebuild' }, context: {} }, readers))
+            .rejects.toMatchObject({ code: 'unsupported' });
+    });
+
     it('refuses promotion when the destination Environment content is unavailable', () => {
         const source = createDeploymentReceiptDetailV1();
         const destination = { ...createDeploymentEnvironmentDetailV1(), content: null };
@@ -69,12 +89,47 @@ describe('stored promotion destination candidate', () => {
         };
         const candidate = await readStoredPromotionCandidateForHost(request, readers);
         expect(candidate.candidateEnvironmentContent).toEqual(destination.content);
+        expect(candidate.artifact).toBe('image');
+        expect(usesCapturedPromotionSource('deployments.promote', destination.environment.protection)).toBe(true);
+        expect(usesCapturedPromotionImages('deployments.promote', destination.environment.protection, request.input)).toBe(true);
         expect(createStoredPromotionReceiptContentForHost(candidate, 'rollbackAll')).toMatchObject({
             sourceIntent: source.content.sourceIntent, images: source.content.images,
         });
         await expect(readStoredPromotionCandidateForHost(request, { ...readers,
             async readEnvironmentMetadata() { return { ...sourceEnvironment, projectSourceId: 'different-app' }; },
         })).rejects.toMatchObject({ code: 'target_mismatch' });
+    });
+
+    it('admits explicitly reviewed exact-definition rebuild promotion without rejecting before reading Environments', async () => {
+        const source = createDeploymentReceiptDetailV1();
+        const destination = createDeploymentEnvironmentDetailV1();
+        destination.environment.id = 'production';
+        destination.environment.protection = 'production';
+        destination.environment.capabilities.manage = false;
+        destination.environment.runtimeTargetLinkId = destination.targetLinks[0].targetLink.id;
+        destination.targetLinks[0].targetLink.environmentId = destination.environment.id;
+        if (source.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+        source.content.sourceIntent = { ...source.content.sourceIntent, projectSourceId: destination.environment.projectSourceId,
+            sha: 'b'.repeat(40), sourceRevision: 15, compose: { path: 'compose.release.yml', profiles: [], services: ['app'] } };
+        const sourceEnvironment = { ...destination.environment, id: source.deployment.environmentId, protection: 'nonProduction' as const };
+        const request = { input: {
+            serverId: destination.environment.serverId, environmentId: destination.environment.id,
+            sourceEnvironmentId: sourceEnvironment.id, sourceDeploymentId: source.deployment.id, artifact: 'rebuild' as const,
+        }, context: {} };
+        const readers = {
+            async readEnvironmentMetadata() { return sourceEnvironment; },
+            async readEnvironment() { return destination; },
+            async readReceipt() { return source; },
+        };
+        const candidate = await readStoredPromotionCandidateForHost(request, readers);
+        expect(candidate.candidateEnvironmentContent).toEqual(destination.content);
+        expect(candidate.artifact).toBe('rebuild');
+        expect(usesCapturedPromotionSource('deployments.promote', destination.environment.protection)).toBe(true);
+        expect(usesCapturedPromotionImages('deployments.promote', destination.environment.protection, { artifact: 'image' })).toBe(true);
+        expect(usesCapturedPromotionImages('deployments.promote', destination.environment.protection, request.input)).toBe(false);
+        expect(createStoredPromotionReceiptContentForHost(candidate, 'rollbackAll')).toMatchObject({
+            sourceIntent: source.content.sourceIntent, images: source.content.images,
+        });
     });
 
     it('copies the captured receipt definition while retaining every destination-owned choice', () => {

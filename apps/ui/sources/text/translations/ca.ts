@@ -20765,6 +20765,7 @@ La meva pregunta: `,
               rolloutTitle: "Com es desplega",
               promotion: "Promoció",
               promotionImages: "Promou les imatges ja construïdes de l’entorn d’origen.",
+              promotionRebuild: "Torna a construir la versió seleccionada.",
               promotionCompose: "Substitueix el fitxer Compose d’aquest entorn.",
               rollout: "Desplegament",
               rollouts: {

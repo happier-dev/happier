@@ -16,6 +16,7 @@ import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceInten
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
+import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { adoptOwnServerImageArchives } from './releaseProvenance';
 import { captureOwnServerDeploymentStageLog, openOwnServerDeploymentStageLog } from './stageLog';
@@ -107,10 +108,25 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             if (request.actionId === 'deployments.rollback') refuse('unsupported_action');
             admitOwnServerDeploymentTargetLink(link, host.machineId, host.machineId);
             const content = DeploymentOwnServerContentV1Schema.parse(receipt.content);
-            admitOwnServerDeploymentSource(environment, content.sourceIntent);
+            let retainedSourceIntent: DeploymentOwnServerContentV1['sourceIntent'] | undefined;
+            let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }> | undefined;
+            if (usesCapturedPromotionSource(request.actionId, environment.environment.protection)) {
+                if (!('sourceDeploymentId' in request.input)) refuse('target_mismatch');
+                const retained = await host.readReceipt({ environmentId: request.input.sourceEnvironmentId,
+                    deploymentId: request.input.sourceDeploymentId, context: request.context });
+                if (retained.deployment.id !== request.input.sourceDeploymentId
+                    || retained.deployment.environmentId !== request.input.sourceEnvironmentId
+                    || !isDeepStrictEqual(retained.content.sourceIntent, content.sourceIntent)) refuse('target_mismatch');
+                retainedSourceIntent = content.sourceIntent;
+                if (content.sourceIntent.kind === 'folder') retainedFolderSource = {
+                    environmentId: retained.deployment.environmentId, sources: retained.content.ownServer?.sources ?? [],
+                };
+            } else {
+                admitOwnServerDeploymentSource(environment, content.sourceIntent);
+            }
             const basis = content.ownServer?.approvedInputBasis;
             if (!basis?.runtimeProjections?.length) refuse('invalid_parameters');
-            return { environment, receipt, content, basis, link, deployment: receipt.deployment };
+            return { environment, receipt, content, basis, link, deployment: receipt.deployment, retainedSourceIntent, retainedFolderSource };
         };
         let initial = await read();
         const approvedInputBasis = initial.basis;
@@ -132,6 +148,8 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
         if (initial.basis.buildServices?.length && initial.content.sourceIntent.kind === 'stored') refuse('needs_repository');
         const runtime = await host.runtime.acquire({ ...request, executionRole: 'build',
             materialization: { kind: 'deployment', deploymentId: initial.receipt.deployment.id } }, { ...initial,
+                ...(initial.retainedSourceIntent ? { retainedSourceIntent: initial.retainedSourceIntent } : {}),
+                ...(initial.retainedFolderSource ? { retainedFolderSource: initial.retainedFolderSource } : {}),
                 readReferenceEnvironment: host.readEnvironment, readPreviewDomain: host.readPreviewDomain });
         let stageOutput: Awaited<ReturnType<typeof openOwnServerDeploymentStageLog>> | undefined;
         try {

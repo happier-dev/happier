@@ -21902,6 +21902,7 @@ settingsSession: {
           rolloutTitle: "Как выкатывается",
           promotion: "Продвижение",
           promotionImages: "Продвигает уже собранные образы исходной среды.",
+          promotionRebuild: "Пересобирает выбранную версию.",
           promotionCompose: "Заменяет файл Compose этой среды.",
           rollout: "Выкатка",
           rollouts: {

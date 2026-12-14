@@ -22050,6 +22050,7 @@ settingsSession: {
           rolloutTitle: "Como é implantado",
           promotion: "Promoção",
           promotionImages: "Promove as imagens já criadas do ambiente de origem.",
+          promotionRebuild: "Volta a compilar a versão selecionada.",
           promotionCompose: "Substitui o arquivo Compose deste ambiente.",
           rollout: "Implantação",
           rollouts: {

@@ -1,10 +1,16 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_PROMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext, DeploymentPromoteActionInputV1 } from '@happier-dev/protocol';
 import type { OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
 import { requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+
+/** Platform Promote activates a provider deployment. Only the native builder rebuilds captured inputs. */
+export function admitPromotionArtifactForTarget(input: DeploymentPromoteActionInputV1, link: DeploymentTargetLinkHeaderV1): void {
+    if (input.artifact === 'image' || input.artifact === 'rebuild' && link.source.kind === 'host') return;
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
+}
 
 /** Controller preparation and installed child review reopen the same pinned
  * source receipt and current destination before deriving replacement content. */
@@ -15,7 +21,6 @@ export async function readPromotionSelectionForHost(request: Readonly<{
 }>) {
     const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
     const { input, context } = request;
-    if (input.artifact !== 'image') return refuse('unsupported');
     if (!readers.readEnvironmentMetadata) return refuse('deployment_executor_unavailable');
     const [sourceEnvironment, sourceReceipt, destination] = await Promise.all([
         readers.readEnvironmentMetadata({ environmentId: input.sourceEnvironmentId, context }),
@@ -36,8 +41,9 @@ export async function readPromotionSelectionForHost(request: Readonly<{
     const link = target?.targetLink;
     if (!target || !link || link.id !== destination.environment.runtimeTargetLinkId
         || prepared && link.revision !== prepared.expectedTargetLinkRevision) return refuse('deployment_conflict');
+    admitPromotionArtifactForTarget(input, link);
     const openedDestination = requireOpenedDeploymentEnvironmentForHost(destination);
-    return { sourceEnvironment, sourceReceipt, destination: openedDestination, link, target };
+    return { sourceEnvironment, sourceReceipt, destination: openedDestination, link, target, artifact: input.artifact };
 }
 
 export async function readStoredPromotionCandidateForHost(request: Parameters<typeof readPromotionSelectionForHost>[0],
@@ -48,6 +54,11 @@ export async function readStoredPromotionCandidateForHost(request: Parameters<ty
 /** Production handoff uses the selected Receipt and retains the destination definition. */
 export function usesCapturedPromotionSource(actionId: string, destinationProtection: string): boolean {
     return actionId === DEPLOYMENT_PROMOTE_ACTION_ID_V1 && destinationProtection === 'production';
+}
+
+/** Production image handoff activates the selected Receipt's recorded images without rebuilding. */
+export function usesCapturedPromotionImages(actionId: string, destinationProtection: string, input: object): boolean {
+    return usesCapturedPromotionSource(actionId, destinationProtection) && 'artifact' in input && input.artifact === 'image';
 }
 
 /** Native image promotion derives its snapshot from the selected Receipt. */
@@ -61,7 +72,7 @@ export function prepareStoredPromotionForHost(selection: Awaited<ReturnType<type
     }
     const buildMachineId = requireOwnServerDeploymentBuildMachine(destination.environment.buildMachineId);
     const candidateEnvironmentContent = prepareStoredPromotionCandidate(sourceReceipt, destination);
-    return { sourceReceipt, destination, link, candidateEnvironmentContent, buildMachineId };
+    return { sourceReceipt, destination, link, candidateEnvironmentContent, buildMachineId, artifact: selection.artifact };
 }
 
 /** Initial preparation and prepared replay derive the same receipt content. */

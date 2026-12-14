@@ -21772,6 +21772,7 @@ settingsSession: {
           rolloutTitle: "Jak jest wdrażane",
           promotion: "Promocja",
           promotionImages: "Promuje obrazy już zbudowane dla środowiska źródłowego.",
+          promotionRebuild: "Ponownie buduje wybraną wersję.",
           promotionCompose: "Zastępuje plik Compose tego środowiska.",
           rollout: "Wdrożenie",
           rollouts: {

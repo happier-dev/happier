@@ -21857,6 +21857,7 @@ settingsSession: {
           rolloutTitle: "展開の方法",
           promotion: "プロモーション",
           promotionImages: "元の環境で作成済みのイメージを昇格します。",
+          promotionRebuild: "選択したバージョンを再ビルドします。",
           promotionCompose: "この環境の Compose ファイルを置き換えます。",
           rollout: "ロールアウト",
           rollouts: {

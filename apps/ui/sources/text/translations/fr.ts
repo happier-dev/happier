@@ -21818,6 +21818,7 @@ settingsSession: {
           rolloutTitle: "Comment cela se déploie",
           promotion: "Promotion",
           promotionImages: "Promeut les images déjà construites de l’environnement source.",
+          promotionRebuild: "Reconstruit la version sélectionnée.",
           promotionCompose: "Remplace le fichier Compose de cet environnement.",
           rollout: "Déploiement",
           rollouts: {

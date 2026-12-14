@@ -354,6 +354,21 @@ describe('DeploymentReviewApprovalFacts', () => {
     if (target === 'platform') expect(text).not.toContain('projects.deployments.review.promotionImages');
   });
 
+  it('shows that the selected Production version will be rebuilt', async () => {
+    const revision = { kind: 'repository' as const, sha: 'a'.repeat(40) };
+    const preview = { deploymentReview: {
+      deployment: { ...machineReview, environment: { id: 'destination', name: 'Production' }, revision },
+      promotion: { artifact: 'rebuild', sourceRevision: revision },
+    } };
+    const approval = readDeploymentReviewApproval({ preview });
+    if (!approval) throw new Error('Expected a typed rebuild review');
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="promotion-rebuild-facts" />,
+    );
+    expect(screen.getTextContent()).toContain('projects.deployments.review.promotionRebuild');
+    expect(screen.getTextContent()).not.toContain('projects.deployments.review.promotionImages');
+  });
+
   it.each([false, true])('shows required build platforms and the emulation cost without claiming an observed execution mode (controller: %s)', async controller => {
     const review = { ...machineReview,
       buildSupport: { status: 'notObserved' as const, requestedPlatforms: ['linux/amd64', 'linux/arm64'] } };

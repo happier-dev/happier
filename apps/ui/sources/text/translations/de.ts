@@ -22046,6 +22046,7 @@ settingsSession: {
               rolloutTitle: "Wie es ausgerollt wird",
               promotion: "Promotion",
               promotionImages: "Übernimmt die bereits gebauten Images der Quellumgebung.",
+              promotionRebuild: "Baut die ausgewählte Version neu.",
               promotionCompose: "Ersetzt die Compose-Datei dieser Umgebung.",
               rollout: "Rollout",
               rollouts: {

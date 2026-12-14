@@ -2461,7 +2461,9 @@ creation flow. The native Action runs the source Receipt's recorded images with
 the destination's configuration. Repository releases use the recorded commit and
 Compose path. Folder releases also require a verified local copy of the captured
 Compose manifest and files on the destination installation. A missing capture or
-image produces a typed refusal. Explicit rebuild is unsupported by this producer.
+image produces a typed refusal. An explicit rebuild on an own server builds from
+the selected Receipt’s captured source. Platform targets refuse an explicit
+rebuild and continue to offer their provider’s Promote action.
 The review names the receiving Environment and the selected Receipt's version. For platform
 receipts, the chooser shows the effect declared by the target's Promote Action,
 and review names the provider target. A platform Rollback review shows which

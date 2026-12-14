@@ -21563,6 +21563,7 @@ settingsSession: {
           rolloutTitle: "发布方式",
           promotion: "晋升",
           promotionImages: "晋升源环境中已构建的镜像。",
+          promotionRebuild: "重新构建所选版本。",
           promotionCompose: "替换此环境的 Compose 文件。",
           rollout: "发布",
           rollouts: {

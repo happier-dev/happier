@@ -168,13 +168,19 @@ export const DeploymentReviewV1Schema = z.strictObject({
 });
 export type DeploymentReviewV1 = z.infer<typeof DeploymentReviewV1Schema>;
 
-/** A promotion wraps the destination's deploy review with the Compose document change it applies. */
-export const DeploymentPromotionReviewV1Schema = z.strictObject({
-  artifact: z.literal('image'),
-  previousDocument: z.string(),
-  candidateDocument: z.string(),
-  sourceRevision: z.optional(DeploymentReviewRevisionV1Schema),
-});
+/** A promotion identifies the reviewed artifact and includes both Compose documents when it applies a definition change. */
+export const DeploymentPromotionReviewV1Schema = z.union([
+  z.strictObject({
+    artifact: z.enum(['image', 'rebuild']),
+    previousDocument: z.string(),
+    candidateDocument: z.string(),
+    sourceRevision: z.optional(DeploymentReviewRevisionV1Schema),
+  }),
+  z.strictObject({
+    artifact: z.literal('rebuild'),
+    sourceRevision: DeploymentReviewRevisionV1Schema,
+  }),
+]);
 const platformReview = {
   environment: environmentReview,
   revision: DeploymentReviewRevisionV1Schema,

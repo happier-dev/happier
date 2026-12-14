@@ -31,8 +31,7 @@ type PlatformReview =
 
 export type DeploymentReviewApproval = Readonly<{
   review: DeploymentReviewV1 | PlatformReview | DeploymentPlatformCreateReviewV1 | DeploymentRemovalReviewV1;
-  /** A promotion wraps the destination's deploy review with the Compose document change it applies. */
-  promotion: Readonly<{ composeChanges?: boolean; sourceRevision?: DeploymentReviewRevisionV1 }> | null;
+  promotion: Readonly<{ artifact?: 'image' | 'rebuild'; composeChanges?: boolean; sourceRevision?: DeploymentReviewRevisionV1 }> | null;
 }>;
 
 /**
@@ -59,8 +58,9 @@ export function readDeploymentReviewApproval(
     ? {
         review: parsed.data.deployment,
         promotion: {
+          artifact: parsed.data.promotion.artifact,
           sourceRevision: parsed.data.promotion.sourceRevision,
-          composeChanges:
+          composeChanges: 'previousDocument' in parsed.data.promotion &&
             parsed.data.promotion.previousDocument !==
             parsed.data.promotion.candidateDocument,
         },
@@ -451,7 +451,9 @@ function describeReviewFields(
       ? ingress.kind === 'cloudflareTunnel' ? t('projects.deployments.review.ingressTunnel') : valueNameOf(ingress.edgeMachineId)
       : null),
     ...(promotion && !platform ? field('promotion', t('projects.deployments.review.promotion'), [
-      t('projects.deployments.review.promotionImages'),
+      promotion.artifact === 'rebuild'
+        ? t('projects.deployments.review.promotionRebuild')
+        : t('projects.deployments.review.promotionImages'),
       promotion.composeChanges ? t('projects.deployments.review.promotionCompose') : null,
     ].filter(Boolean).join(' ')) : []),
     ...(ownServer ? [

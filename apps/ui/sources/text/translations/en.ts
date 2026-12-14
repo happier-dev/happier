@@ -24707,6 +24707,7 @@ const enProjects = {
         rolloutTitle: "How it rolls out",
         promotion: "Promotion",
         promotionImages: "Promotes the images already built for the source environment.",
+        promotionRebuild: "Rebuilds the selected version.",
         promotionCompose: "Replaces this environment’s Compose file.",
         rollout: "Rollout",
         rollouts: {

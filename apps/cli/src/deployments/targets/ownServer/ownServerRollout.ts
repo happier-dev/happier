@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
-import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
+import { usesCapturedPromotionImages } from '../../storedPromotionCandidate';
 import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerExpectedDownPublisher } from './expectedDown';
@@ -328,7 +328,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         // These actions activate the recorded images, with any required
         // transfer admitted against the selected Receipt's image lineage.
-        if (request.actionId !== 'deployments.rollback' && !usesCapturedPromotionSource(request.actionId, initial.environment.environment.protection)
+        if (request.actionId !== 'deployments.rollback' && !usesCapturedPromotionImages(request.actionId, initial.environment.environment.protection, request.input)
             && requiresOwnServerBuildReceipt(receipt.content) && !isOwnServerBuildReceiptComplete(receipt.content)) {
             if (!host.dispatchBuild) return await write('failed', { ...receipt.content,
                 failure: { code: 'deployment_executor_unavailable', phase: 'build' } });

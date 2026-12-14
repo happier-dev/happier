@@ -21946,6 +21946,7 @@ settingsSession: {
           rolloutTitle: "Come viene rilasciato",
           promotion: "Promozione",
           promotionImages: "Promuove le immagini già create dell’ambiente di origine.",
+          promotionRebuild: "Ricostruisce la versione selezionata.",
           promotionCompose: "Sostituisce il file Compose di questo ambiente.",
           rollout: "Rilascio",
           rollouts: {
