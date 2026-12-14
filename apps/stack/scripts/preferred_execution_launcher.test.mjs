@@ -3266,6 +3266,15 @@ async function installBusyAdmissionTransport(fixture) {
   ].join('\n'));
 }
 
+test('a nested queue-first option refuses before any worker dispatch', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--',
+    'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation',
+    '--queue-first', '--', 'bash', '-c', 'true'], fixture.invocation);
+  assert.equal(result.status, 64, result.stderr);
+  assert.match(result.stderr, /--queue-first must be on the outer hstack-exec/);
+});
+
 test('automatic admission waits on the selected worker and preserves payload status', async (t) => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   const controller = await isolatedRoutingController(fixture);

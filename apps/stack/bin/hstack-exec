@@ -1299,6 +1299,20 @@ esac
 [ "$#" -gt 0 ] || { printf '%s\n' '[preferred-execution] command is required' >&2; exit 1; }
 requested_command=$1
 requested_command_name=${requested_command##*/}
+# This dispatch acquires the worker slot before a nested launcher can run.
+# Reject priority on the nested admission so it cannot silently queue normally.
+if [ -z "$queue_first_option" ] && [ "$requested_command_name" = hstack-exec ] \
+  && [ "${2-}" = --heavyweight-admission ]; then
+  for nested_admission_argument in "$@"; do
+    case "$nested_admission_argument" in
+      --) break ;;
+      --queue-first)
+        printf '%s\n' '[preferred-execution] --queue-first must be on the outer hstack-exec, before its -- separator' >&2
+        exit 64
+        ;;
+    esac
+  done
+fi
 resolve_nested_worker_policy "$@"
 resolve_self_publisher_policy "$@"
 command_class=$policy_commandClass
