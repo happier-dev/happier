@@ -13,8 +13,8 @@ import {
   PluginError,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
-import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import {
@@ -22,6 +22,7 @@ import {
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  createTestResourceInvocationContext,
   type PluginUiTestkitExecuteActionInput,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -31,9 +32,11 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../analytics-views/src/actionIds.js';
+import { plugin as analyticsViews } from '../../../../analytics-views/src/manifest.js';
 import {
   createWorkbenchAccountCollectionFixture,
   resolveWorkbenchAccountCollectionFixture,
@@ -82,10 +85,12 @@ async function settle(rounds = 10) {
 }
 
 /** The daemon side is the real Workbench plugin over in-memory Account Collections and a real SQLite file. */
-async function daemon() {
+async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void) {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
   const path = join(directory, 'billing.sqlite');
-  openSqliteDatabaseSync(path).close();
+  const database = openSqliteDatabaseSync(path);
+  try { setup?.(database); }
+  finally { database.close(); }
   const { collection: queryRows } = createWorkbenchAccountCollectionFixture({
     definition: savedDatabaseQueries,
     pluginId: plugin.manifest.id,
@@ -218,10 +223,12 @@ async function mountConsole(
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
     readRailPage?: (cursor?: string) => Promise<JsonValue>;
+    setupDatabase?: Parameters<typeof daemon>[0];
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
+    invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
-  const remote = await daemon();
+  const remote = await daemon(options.setupDatabase);
   const descriptor = connectionDescriptor();
   const snapshot = JSON.stringify({
     descriptor,
@@ -241,10 +248,9 @@ async function mountConsole(
       try {
         return {
           ok: true as const,
-          result: await remote.invoke(
-            typeof action === 'string' ? action : action.localId,
-            input,
-          ),
+          result: typeof action === 'object' && action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && options.invokeAnalyticsView
+            ? await options.invokeAnalyticsView(action.localId, input, remote)
+            : await remote.invoke(typeof action === 'string' ? action : action.localId, input),
         };
       } catch (error) {
         if (error instanceof PluginError)
@@ -329,6 +335,9 @@ async function mountConsole(
       }),
       actionControl: control.handler,
       executeAction: async (request: PluginUiTestkitExecuteActionInput) => {
+        if (typeof request.action === 'object' && request.action.pluginId === ANALYTICS_VIEWS_PLUGIN_ID && options.invokeAnalyticsView) {
+          return options.invokeAnalyticsView(request.action.localId, request.input, remote);
+        }
         if (request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 && options.readRailPage) {
           return options.readRailPage((request.input as { cursor?: string }).cursor);
         }
@@ -593,11 +602,161 @@ describe('saved queries in the Console', () => {
     expect(
       await page.queryByRole('button', { name: 'Share for viewing…' }),
     ).toBeUndefined();
-    await act(async () => control.press('Create Data View'));
+    await page.press(await page.getByRole('button', { name: 'Create Data View' }));
+    await settle();
+    await act(async () => control.press('Save Data View'));
     expect(createAnalyticsView).toHaveBeenCalledExactlyOnceWith({
       title: 'Team revenue', presentation: { kind: 'table' },
       source: { kind: 'database-query', savedQuery: { ownerAccountId: 'someone-else', rowId: 'q:1', revision: 1 } },
     });
+  });
+
+  it('lets the person choose a chart before creating a View from an exact saved query revision', async () => {
+    vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
+    cleanups.push(async () => { vi.useRealTimers(); });
+    const sql = "SELECT day AS period, ?1 AS orders, 'unknown' AS description FROM report_days";
+    const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
+    cleanups.push(() => kit.dispose());
+    const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    let saved: { header: Record<string, unknown>; body: string } | undefined;
+    const writes: unknown[] = [];
+    const reads: ReturnType<typeof kit.invokeAction>[] = [];
+    let readResponseGate: Promise<void> | undefined;
+    async function invokeAnalyticsView(localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) {
+      const execute = async (action: string | { localId: string }, operand: unknown) => {
+        if (typeof action === 'object') return remote.invoke(action.localId, operand);
+        if (action === 'artifact.create') {
+          writes.push(operand);
+          saved = operand as typeof saved;
+          return { artifactId, revision };
+        }
+        if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({
+          artifact: saved ? {
+            ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
+            publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+          } : null,
+        });
+        throw new Error(`Unexpected fixture Action ${action}`);
+      };
+      const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+      const invocation = kit.invokeAction(localId, input ?? null, {
+        ...ownerCall,
+        surface: 'ui',
+        services: { actions: {
+          execute: execute as ActionsService['execute'], observe: unavailable,
+          executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+          executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+        } satisfies ActionsService },
+      });
+      if (localId === ANALYTICS_VIEW_ACTION_IDS.read) reads.push(invocation);
+      const responseGate = readResponseGate;
+      readResponseGate = undefined;
+      const result = await invocation;
+      if (responseGate) await responseGate;
+      return projectNativeJsonValueForTransport(result);
+    }
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql,
+      invokeAnalyticsView,
+      setupDatabase: database => database.exec("CREATE TABLE report_days(day DATE); INSERT INTO report_days VALUES ('2026-12-09'), ('2026-12-10');"),
+    });
+    const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Daily orders', connectionRef, sql,
+      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '4' } }],
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Create Data View' }));
+    await settle();
+
+    expect(await page.getByText('Presentation')).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    async function select(label: string, option: string) {
+      await page.press(await page.getByRole('button', { name: label }));
+      await settle();
+      await page.press(await page.getByRole('menuitemradio', { name: option }));
+      await settle();
+    }
+    async function readWhileBusy(name: string, count: number) {
+      let release = () => {};
+      readResponseGate = new Promise<void>(resolve => { release = resolve; });
+      try {
+        await act(async () => page.press(await page.getByRole('button', { name })));
+        await vi.waitFor(() => expect(reads).toHaveLength(count));
+        expect.soft((await page.getByRole('button', { name })).state?.busy, name).toBe(true);
+      } finally {
+        await act(async () => release());
+      }
+    }
+    await select('Presentation: Table', 'Chart');
+    await readWhileBusy('Read columns', 1);
+    await expect(reads[0]).resolves.toMatchObject({
+      result: { ok: true, operation: 'statement.run', results: [expect.objectContaining({
+        columns: expect.arrayContaining(['period', 'orders', 'description'].map(name => expect.objectContaining({ name }))),
+      })] },
+    });
+    await vi.waitFor(async () => expect(await page.queryByRole('button', { name: 'Period column' })).toBeDefined());
+    await select('Period column', 'period');
+    await select('Measure column', 'description');
+    await page.press(await page.getByRole('button', { name: 'Preview' }));
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    await expect(reads[1]).rejects.toMatchObject({
+      code: 'analytics_view_invalid_source_result', details: { reason: 'measure_not_numeric' },
+    });
+    await settle();
+    expect.soft(await page.queryByText('Choose a numeric Measure column.')).toBeDefined();
+    expect(document.querySelector('[data-testid="workbench-saved-query-view-preview"]')).toBeNull();
+    expect(writes).toHaveLength(0);
+    await select('Measure column: description', 'orders');
+    await select('Granularity: Day', 'Week');
+    await page.press(await page.getByRole('button', { name: 'Preview' }));
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    await expect(reads[2]).rejects.toMatchObject({
+      code: 'analytics_view_invalid_source_result', details: { reason: 'period_start_unaligned' },
+    });
+    await settle();
+    expect.soft(await page.queryByText('The Period column must contain one start time per selected hour, day, or week.')).toBeDefined();
+    await select('Granularity: Week', 'Day');
+    await readWhileBusy('Preview', 4);
+    await expect(reads[3]).resolves.toMatchObject({
+      chart: { rows: [expect.objectContaining({ partial: false }), expect.objectContaining({ partial: true })] },
+    });
+    const preview = await vi.waitFor(() => {
+      const chart = document.querySelector<HTMLElement & {
+        __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void;
+      }>('[data-testid="workbench-saved-query-view-preview"]');
+      if (!chart) throw new Error('The saved query chart preview is missing');
+      return chart;
+    });
+    await act(async () => preview.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 150 } } }));
+    expect(preview.querySelectorAll('[data-testid^="workbench-saved-query-view-preview-mark-dot-"]')).toHaveLength(1);
+    expect(writes).toHaveLength(0);
+    await act(async () => control.press('Save Data View'));
+    expect(writes).toHaveLength(1);
+    const read = remote.invoked.filter(call => call.action === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
+    expect(read).toHaveLength(4);
+    for (const call of read) {
+      expect(call.input).toMatchObject({ savedQuery: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision } });
+    }
+
+    const widget = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
+    if (!widget) throw new Error('The saved-view document is unavailable');
+    const viewDocument = JSON.parse(String(await widget.read(createTestResourceInvocationContext({
+      context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: { artifactId } },
+      readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
+    }))));
+    expect(viewDocument.root.children).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'text', text: 'Source: Database query' }),
+      expect.objectContaining({ kind: 'chart', label: 'orders', data: { kind: 'value', value: {
+        rows: [
+          { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
+          { key: '2026-12-10T00:00:00.000Z (to date)', value: 4, partial: true },
+        ],
+      } } }),
+    ]));
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {

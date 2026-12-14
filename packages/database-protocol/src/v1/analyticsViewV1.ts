@@ -47,6 +47,15 @@ export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewSeriesMappingV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesMappingV1Schema>;
 
+export const AnalyticsViewChartPreviewV1Schema = defineProtocolObject({
+    style: defineProtocolLiteral('line'),
+    rows: defineProtocolArray(defineProtocolObject({
+        key: id, value: defineProtocolNumber(), partial: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    }, closed)),
+    hasMore: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+}, closed);
+export type AnalyticsViewChartPreviewV1 = ProtocolSchemaOutput<typeof AnalyticsViewChartPreviewV1Schema>;
+
 const DatabaseTablePresentationV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('table'),
     series: AnalyticsViewSeriesMappingV1Schema.optional(),

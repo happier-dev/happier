@@ -3107,7 +3107,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Save and verify a query, then publish it as a Data View',
-                detail: 'Write the query in Database Workbench, check its plan, save it, and mark it Verified. Choose Create Data View from the saved query’s menu, then add the View to a Board.',
+                detail: 'Write the query in Database Workbench, check its plan, save it, and mark it Verified. Choose Create Data View from the saved query’s menu, save a table or preview a chart, and add the saved View to a Board.',
                 featureSlug: '/features/databases',
                 featureLabel: 'Databases',
                 shot: {

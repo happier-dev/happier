@@ -1,9 +1,8 @@
 import * as React from 'react';
-import { type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
   Action,
   Button,
@@ -57,6 +56,7 @@ import {
 import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
+import { SavedQueryViewForm } from './SavedQueryViewForm.js';
 import { workbenchPageDestination } from './openWorkbenchPage.js';
 
 /** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
@@ -474,10 +474,10 @@ export function useSavedQueryMenu(
   props: Readonly<{ targetKey: string; onShare(): void; onEditDefaults(): void; onNew(): void }>,
 ): React.ReactElement | null {
   const t = usePluginTranslation();
-  const host = usePluginHostApi();
   const instance = useWorkbenchInstance();
   const { saved, badge, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
   const [open, setOpen] = React.useState(false);
+  const [creatingView, setCreatingView] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
@@ -487,28 +487,6 @@ export function useSavedQueryMenu(
     : null, [open, saved, exact]);
   if (!saved) return null;
   const own = isOwnSavedQuery(saved);
-  const viewInput = projectNativeJsonValueForTransport({
-    title: saved.label,
-    source: { kind: 'database-query', savedQuery: savedQueryRef(saved) },
-    presentation: { kind: 'table' },
-  } satisfies AnalyticsViewDefinitionInputV1);
-  const settleView = (value: PluginUiActionControlExecution) => {
-    const settled = projectPluginActionControlExecutionV1(value, t);
-    if (isPluginActionConfirmationDeclined(settled)) return;
-    if (settled.status !== 'success') {
-      setExecution(settled);
-      return;
-    }
-    const pending = isPluginActionApprovalRequestCreated(settled.result);
-    if (!pending && !ArtifactActionOutputSchemasV1['artifact.create'].safeParse(settled.result).success) {
-      setExecution(projectPluginActionRejectionV1(new TypeError('The Data View receipt was not readable.'), t));
-      return;
-    }
-    setOpen(false);
-    void host.notify(pending
-      ? t('plugins.database.savedQuery.viewApprovalPending', 'Sent for approval')
-      : t('plugins.database.savedQuery.viewCreated', 'Data View created')).catch(() => undefined);
-  };
   const settle = (value: PluginUiActionControlExecution) => {
     const settled = settleQuery(value, t);
     if (settled.kind === 'failed') {
@@ -525,6 +503,7 @@ export function useSavedQueryMenu(
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
+        setCreatingView(false);
         setExecution({ status: 'idle' });
       }}
       trigger={label}
@@ -532,13 +511,15 @@ export function useSavedQueryMenu(
       triggerIcon="more"
       sheet={{ title: saved.label }}
     >
-      <Stack gap="small">
+      {creatingView && exact ? (
+        <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
+          onDone={() => { setOpen(false); setCreatingView(false); }} />
+      ) : <Stack gap="small">
         {exact ? (
-          <Action.Control
-            action={{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create }}
+          <Button
             variant="plain"
             title={t('plugins.database.savedQuery.createView', 'Create Data View')}
-            controller={{ prepare: () => ({ input: viewInput }), onSettled: settleView }}
+            onPress={() => setCreatingView(true)}
           />
         ) : null}
         {input && saved.status === 'draft' ? (
@@ -597,7 +578,7 @@ export function useSavedQueryMenu(
           }}
         />
         <Action.Failure execution={execution} />
-      </Stack>
+      </Stack>}
     </Popover>
   );
 }

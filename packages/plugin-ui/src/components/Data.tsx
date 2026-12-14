@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react';
 
-import { HappierDataChart } from '../presentation/data/Chart.js';
+import { HappierDataChart, type HappierDataChartProps } from '../presentation/data/Chart.js';
 import { HappierDataRows, HappierDataTable, type HappierDataRowsProps } from '../presentation/data/DataRows.js';
-import { resolveHappierSeriesAreaWash, type HappierDataColumn, type HappierDataPoint, type HappierDataValue } from '../presentation/data/dataModel.js';
+import { resolveHappierSeriesAreaWash, type HappierDataColumn, type HappierDataValue } from '../presentation/data/dataModel.js';
 import { useHappierUiPlatform } from '../environment/context.js';
 import { HappierDataMetric, type HappierDataMetricComparison } from '../presentation/data/Metric.js';
 import { usePluginTheme } from './PluginUiProvider.js';
@@ -53,12 +53,7 @@ export function DataTable(props: DataRowsProps): ReactElement {
   return <HappierDataTable {...props} theme={usePluginTheme()} />;
 }
 
-export type ChartProps = Readonly<{
-  label: string;
-  style: 'bar' | 'line';
-  points: readonly HappierDataPoint[];
-  testID?: string;
-}>;
+export type ChartProps = Pick<HappierDataChartProps, 'label' | 'style' | 'points' | 'partialLabel' | 'testID'>;
 
 /** One series: bars for counts per period, a line for a rate. */
 export function Chart(props: ChartProps): ReactElement {

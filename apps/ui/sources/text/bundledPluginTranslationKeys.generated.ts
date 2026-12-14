@@ -1846,16 +1846,21 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.refresh'
     | 'plugins.database.retry'
     | 'plugins.database.savedQuery.audience'
+    | 'plugins.database.savedQuery.day'
     | 'plugins.database.savedQuery.defaultsLead'
     | 'plugins.database.savedQuery.deprecate'
     | 'plugins.database.savedQuery.deprecated'
     | 'plugins.database.savedQuery.draft'
     | 'plugins.database.savedQuery.editDefaults'
     | 'plugins.database.savedQuery.edited'
+    | 'plugins.database.savedQuery.granularity'
+    | 'plugins.database.savedQuery.hour'
     | 'plugins.database.savedQuery.invalidDefault'
     | 'plugins.database.savedQuery.loadingMore'
+    | 'plugins.database.savedQuery.measureColumn'
     | 'plugins.database.savedQuery.more'
     | 'plugins.database.savedQuery.morePages'
+    | 'plugins.database.savedQuery.moreRows'
     | 'plugins.database.savedQuery.name'
     | 'plugins.database.savedQuery.new'
     | 'plugins.database.savedQuery.noStatement'
@@ -1865,10 +1870,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.onlyYou'
     | 'plugins.database.savedQuery.parameters'
     | 'plugins.database.savedQuery.pending'
+    | 'plugins.database.savedQuery.periodColumn'
+    | 'plugins.database.savedQuery.previewView'
     | 'plugins.database.savedQuery.railTitle'
+    | 'plugins.database.savedQuery.readColumns'
     | 'plugins.database.savedQuery.save'
     | 'plugins.database.savedQuery.saveLead'
     | 'plugins.database.savedQuery.saveTitle'
+    | 'plugins.database.savedQuery.saveView'
     | 'plugins.database.savedQuery.savedAs'
     | 'plugins.database.savedQuery.share'
     | 'plugins.database.savedQuery.shareConsequence'
@@ -1878,8 +1887,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.team'
     | 'plugins.database.savedQuery.teamView'
     | 'plugins.database.savedQuery.teamsUnavailable'
+    | 'plugins.database.savedQuery.toDate'
     | 'plugins.database.savedQuery.verified'
     | 'plugins.database.savedQuery.verify'
+    | 'plugins.database.savedQuery.viewChart'
+    | 'plugins.database.savedQuery.viewMappedColumnsMissing'
+    | 'plugins.database.savedQuery.viewMeasureNotNumeric'
+    | 'plugins.database.savedQuery.viewPeriodStartUnaligned'
+    | 'plugins.database.savedQuery.viewPresentation'
+    | 'plugins.database.savedQuery.viewTable'
+    | 'plugins.database.savedQuery.week'
     | 'plugins.database.savedSecretUnavailable.body'
     | 'plugins.database.savedSecretUnavailable.title'
     | 'plugins.database.serviceStopped.bodyUnnamed'
@@ -7200,16 +7217,21 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.refresh",
   "plugins.database.retry",
   "plugins.database.savedQuery.audience",
+  "plugins.database.savedQuery.day",
   "plugins.database.savedQuery.defaultsLead",
   "plugins.database.savedQuery.deprecate",
   "plugins.database.savedQuery.deprecated",
   "plugins.database.savedQuery.draft",
   "plugins.database.savedQuery.editDefaults",
   "plugins.database.savedQuery.edited",
+  "plugins.database.savedQuery.granularity",
+  "plugins.database.savedQuery.hour",
   "plugins.database.savedQuery.invalidDefault",
   "plugins.database.savedQuery.loadingMore",
+  "plugins.database.savedQuery.measureColumn",
   "plugins.database.savedQuery.more",
   "plugins.database.savedQuery.morePages",
+  "plugins.database.savedQuery.moreRows",
   "plugins.database.savedQuery.name",
   "plugins.database.savedQuery.new",
   "plugins.database.savedQuery.noStatement",
@@ -7219,10 +7241,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.onlyYou",
   "plugins.database.savedQuery.parameters",
   "plugins.database.savedQuery.pending",
+  "plugins.database.savedQuery.periodColumn",
+  "plugins.database.savedQuery.previewView",
   "plugins.database.savedQuery.railTitle",
+  "plugins.database.savedQuery.readColumns",
   "plugins.database.savedQuery.save",
   "plugins.database.savedQuery.saveLead",
   "plugins.database.savedQuery.saveTitle",
+  "plugins.database.savedQuery.saveView",
   "plugins.database.savedQuery.savedAs",
   "plugins.database.savedQuery.share",
   "plugins.database.savedQuery.shareConsequence",
@@ -7232,8 +7258,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.team",
   "plugins.database.savedQuery.teamView",
   "plugins.database.savedQuery.teamsUnavailable",
+  "plugins.database.savedQuery.toDate",
   "plugins.database.savedQuery.verified",
   "plugins.database.savedQuery.verify",
+  "plugins.database.savedQuery.viewChart",
+  "plugins.database.savedQuery.viewMappedColumnsMissing",
+  "plugins.database.savedQuery.viewMeasureNotNumeric",
+  "plugins.database.savedQuery.viewPeriodStartUnaligned",
+  "plugins.database.savedQuery.viewPresentation",
+  "plugins.database.savedQuery.viewTable",
+  "plugins.database.savedQuery.week",
   "plugins.database.savedSecretUnavailable.body",
   "plugins.database.savedSecretUnavailable.title",
   "plugins.database.serviceStopped.bodyUnnamed",
