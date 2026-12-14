@@ -188,6 +188,8 @@ export function LocalServiceCaptureView(
   const selected = props.restartSelectedService;
   const openApp = props.openApp ?? null;
   const fault = props.occurrenceFault ?? null;
+  // Running, but its launch points at capture listeners the previous daemon held: capture says nothing true for it.
+  const listenersLost = fault?.state === 'listenersLost';
   const restarting = serviceAction.pendingId === 'restart';
   const restart = async () => {
     if (!selected || restarting) return;
@@ -306,7 +308,7 @@ export function LocalServiceCaptureView(
   const stale = bodyKind === 'list' && failed;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
   // The empty state takes the place of the capture status line.
-  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'empty' || enabled === false
+  const statusText = stale || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -353,7 +355,7 @@ export function LocalServiceCaptureView(
           }}
         />
         {/* Retry lives on the gaps line while it shows; the menu keeps the rare moves. */}
-        <TelemetryMenu onRestart={enabled && selected && !restartRequired ? () => { void restart(); } : null}
+        <TelemetryMenu onRestart={enabled && selected && !restartRequired && !listenersLost ? () => { void restart(); } : null}
           restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
       </View>
     </View>
@@ -394,7 +396,7 @@ export function LocalServiceCaptureView(
               },
             })}
       />
-    ) : bodyKind === 'fault' && fault ? (
+    ) : bodyKind === 'fault' && listenersLost ? null : bodyKind === 'fault' && fault ? (
       // One server's fault inside a Logs page is a local failure, not a whole surface that could not open: it keeps its
       // failure mark in a sized phone or pane column instead of taking that column's failure scene.
       <SurfaceStateSizeProvider size={undefined}>
@@ -508,6 +510,24 @@ export function LocalServiceCaptureView(
               disabled: turningOn,
               testID: `${testID}-turn-on`,
             }}
+          />
+        ) : null}
+        {fault?.state === 'listenersLost' ? (
+          // The service row's own notice and Restart, from the same diagnostic: not "Capture on", not a wait.
+          <SurfaceStateCard
+            testID={`${testID}-listeners-lost`}
+            kind="unavailable"
+            size="line"
+            title={t('localServices.row.listenersLostTitle', { service: fault.serviceName })}
+            reason={t('localServices.row.listenersLostBody')}
+            diagnosticCode={fault.diagnosticCode}
+            {...(selected ? { action: {
+              label: t('localServices.actions.restartTitle'),
+              busy: restarting,
+              disabled: restarting,
+              onPress: () => { void restart(); },
+              testID: `${testID}-listeners-lost-action`,
+            } } : {})}
           />
         ) : null}
         {restartRequired ? (

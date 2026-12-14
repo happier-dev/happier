@@ -1,5 +1,5 @@
 import type { LocalServiceLaunchTarget } from './launch';
-import { hasUncertainLocalServiceNativeCustodyV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
 
@@ -35,7 +35,8 @@ export function resolveLocalServiceOutput(
  * diagnostics to the occurrence that carries them, so they read here exactly as that occurrence reports them.
  */
 export type LocalServiceOccurrenceFault = Readonly<{
-    state: 'failed' | 'unhealthy';
+    /** `listenersLost`: running, but launched through capture listeners an earlier daemon held, so captured calls may fail. */
+    state: 'failed' | 'unhealthy' | 'listenersLost';
     serviceName: string;
     /** The lead diagnostic's machine code: a Details fact, never spoken. */
     diagnosticCode: string | null;
@@ -44,8 +45,13 @@ export type LocalServiceOccurrenceFault = Readonly<{
 
 export function resolveLocalServiceOccurrenceFault(target: LocalServiceLaunchTarget | null | undefined): LocalServiceOccurrenceFault | null {
     if (!target || target.source !== 'managed_service' || target.state === 'stale'
-        || (target.serviceState !== 'failed' && target.serviceState !== 'unhealthy')
         || hasUncertainLocalServiceNativeCustodyV1(target)) return null;
+    if (target.serviceState !== 'failed' && target.serviceState !== 'unhealthy') {
+        return isLocalServiceStateRunningV1(target.serviceState)
+            && target.diagnostics?.some(diagnostic => diagnostic.code === LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1)
+            ? { state: 'listenersLost', serviceName: target.title, diagnosticCode: LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, recovery: null }
+            : null;
+    }
     return {
         state: target.serviceState,
         serviceName: target.title,

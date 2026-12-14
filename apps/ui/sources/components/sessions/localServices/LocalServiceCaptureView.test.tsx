@@ -819,6 +819,45 @@ describe('LocalServiceCaptureView', () => {
     });
   });
 
+  // A running service whose capture listeners died with the old daemon: the row says so, and so does Logs, instead of
+  // "Capture on" or an empty-capture card that says it is waiting for requests.
+  describe('a service whose capture listeners were lost with the old daemon', () => {
+    const lost = { state: 'listenersLost' as const, serviceName: 'billing-api', diagnosticCode: 'launch_listeners_lost', recovery: null };
+    const body = 'Happier restarted since this service was started with capture. Captured calls may fail until you restart it.';
+    const line = { id: 'l1', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'billing-api', severityNumber: 17, bodyPrefix: 'billing failed', bodyPrefixTruncated: false };
+
+    it('says captured calls may fail, with Restart, instead of waiting for a first request', async () => {
+      const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage, enabled: true } : { ok: true, source, items: [] });
+      const run = vi.fn(async () => ({ status: 'succeeded' }));
+      const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, { name: 'billing-api', run }, undefined, lost));
+      try {
+        await settle();
+        const text = screen.getTextContent();
+        expect(text).toContain('Restart billing-api');
+        expect(text).toContain(body);
+        expect(screen.findByTestId('capture-empty-endpoints')).toBeNull();
+        expect(screen.findByTestId('capture-waiting')).toBeNull();
+        expect(text).not.toContain('Capture on');
+        await screen.pressByTestIdAsync('capture-listeners-lost-action');
+        expect(run).toHaveBeenCalledOnce();
+      } finally { await screen.unmount(); }
+    });
+
+    it('does not say Capture on over the lines it did capture', async () => {
+      const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage, enabled: true } : { ok: true, source, items: [line] });
+      const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run: vi.fn() }, undefined, lost));
+      try {
+        await settle();
+        const text = screen.getTextContent();
+        expect(text).toContain(body);
+        expect(text).toContain('billing failed');
+        expect(text).not.toContain('Capture on');
+      } finally { await screen.unmount(); }
+    });
+  });
+
   // DBW review R6 N1: the time window stands over a list; a capture that did not answer has none to apply it to.
   it('offers no time window over a capture that did not answer', async () => {
     const { invoke } = machine((call) => {

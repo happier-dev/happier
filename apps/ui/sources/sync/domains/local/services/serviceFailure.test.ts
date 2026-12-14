@@ -55,6 +55,12 @@ describe('an occurrence\'s own fault', () => {
             { code: 'service_launch_environment_unavailable', severity: 'warning', message: 'An optional integration is unavailable.' }]))).toBeNull();
     });
 
+    it.each(['running', 'healthy'])('reads a %s occurrence that carries the lost-listeners code as listenersLost, with no output to review', state => {
+        expect(resolveLocalServiceOccurrenceFault(managed(state, [
+            { code: 'launch_listeners_lost', severity: 'warning', message: 'English message from the daemon.' }])))
+            .toEqual({ state: 'listenersLost', serviceName: 'web', diagnosticCode: 'launch_listeners_lost', recovery: null });
+    });
+
     it('reads no fault for no occurrence', () => {
         expect(resolveLocalServiceOccurrenceFault(null)).toBeNull();
     });
