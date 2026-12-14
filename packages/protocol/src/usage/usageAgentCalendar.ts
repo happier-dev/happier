@@ -251,7 +251,14 @@ function appendBusyFigures(target: BusyFigures, source: BusyFigures): void {
 
 function appendBucketPopulation(target: BucketPopulation, source: BucketPopulation, costMode: UsageCostMode): void {
     for (const row of source.rows) target.rows.push(row);
-    for (const [agentId, facts] of source.accounting) target.accounting.set(agentId, [...target.accounting.get(agentId) ?? [], ...facts]);
+    for (const [agentId, facts] of source.accounting) {
+        let combined = target.accounting.get(agentId);
+        if (!combined) {
+            combined = [];
+            target.accounting.set(agentId, combined);
+        }
+        for (const fact of facts) combined.push(fact);
+    }
     for (const [agentId, figures] of source.busy) {
         const combined = target.busy.get(agentId) ?? { busyMs: 0, peakParallel: 0 };
         appendBusyFigures(combined, figures);
