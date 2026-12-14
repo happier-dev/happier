@@ -4538,12 +4538,10 @@ export function createCodexAppServerRuntime(params: Readonly<{
             }
             nativeReadyThreadId = attachedThreadId;
         }
-        // The attached CLI and later remote resumes read the published identity, so settle it here.
-        // A failed write is retried by the next call and must not fail the attach.
-        await publishThreadId();
-        if (threadId !== attachedThreadId) {
-            throw new Error('Codex native attachment thread changed during publication');
-        }
+        // The attached CLI resumes by the returned id, and the runtime's published identity is set
+        // synchronously; the outward metadata write must not hold the terminal launch for its
+        // retry window. A failed write is retried by the next call.
+        void publishThreadId();
         return attachedThreadId;
     };
 

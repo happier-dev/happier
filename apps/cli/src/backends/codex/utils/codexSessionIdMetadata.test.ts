@@ -627,6 +627,56 @@ describe('maybeUpdateCodexSessionIdMetadata', () => {
     expect(lastPublished.value).toBe('thread-1');
   });
 
+  it('republishes an earlier thread id after its write and a later overlapping write both fail', async () => {
+    const lastPublished = { value: null as string | null };
+    const writes: Array<{ threadId: string; reject: (error: Error) => void; resolve: () => void }> = [];
+    const session = {
+      updateMetadata: (updater: (metadata: Metadata) => Metadata) => new Promise<void>((resolve, reject) => {
+        writes.push({ threadId: String(updater(createTestMetadata()).codexSessionId), resolve, reject });
+      }),
+    };
+    const publish = (threadId: string) => publishCodexSessionIdMetadata({
+      session,
+      getCodexThreadId: () => threadId,
+      lastPublished,
+    });
+
+    const first = publish('thread-a');
+    const second = publish('thread-b');
+    writes[0]!.reject(new Error('a failed'));
+    await expect(first).rejects.toThrow('a failed');
+    writes[1]!.reject(new Error('b failed'));
+    await expect(second).rejects.toThrow('b failed');
+
+    const retry = publish('thread-a');
+    expect(writes.map((write) => write.threadId)).toEqual(['thread-a', 'thread-b', 'thread-a']);
+    writes[2]!.resolve();
+    await retry;
+    expect(lastPublished.value).toBe('thread-a');
+  });
+
+  it('keeps an acknowledged thread id when a later write fails', async () => {
+    const lastPublished = { value: null as string | null };
+    let calls = 0;
+    const session = {
+      updateMetadata: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error('b failed');
+      },
+    };
+    const publish = (threadId: string) => publishCodexSessionIdMetadata({
+      session,
+      getCodexThreadId: () => threadId,
+      lastPublished,
+    });
+
+    await publish('thread-a');
+    await expect(publish('thread-b')).rejects.toThrow('b failed');
+    expect(lastPublished.value).toBe('thread-a');
+    await publish('thread-a');
+    expect(calls).toBe(2);
+  });
+
   it('skips a redundant resume write only when the persisted Codex identity fingerprint is equivalent', async () => {
     let metadata = createTestMetadata({ path: '/tmp', codexSessionId: 'stale' });
     const seedSession = {

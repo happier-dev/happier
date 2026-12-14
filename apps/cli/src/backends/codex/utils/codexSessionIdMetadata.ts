@@ -163,6 +163,8 @@ type CodexSessionIdPublication = {
   value: string | null;
   fingerprint?: string | null;
   inFlight?: Promise<void>;
+  /** Last identity the metadata owner acknowledged; a failed write rolls back to it. */
+  acknowledged?: Readonly<{ value: string; fingerprint: string }>;
 };
 
 type UpdateCodexSessionIdMetadataParams = {
@@ -272,12 +274,11 @@ async function updateCodexSessionIdMetadata(params: UpdateCodexSessionIdMetadata
     if (metadataSnapshot && isPersistedCodexPublicationEquivalent(metadataSnapshot, next, params)) {
       params.lastPublished.value = next;
       params.lastPublished.fingerprint = publishFingerprint;
+      params.lastPublished.acknowledged = { value: next, fingerprint: publishFingerprint };
       delete params.lastPublished.inFlight;
       return;
     }
   }
-  const prev = params.lastPublished.value;
-  const prevFingerprint = params.lastPublished.fingerprint ?? null;
   params.lastPublished.value = next;
   params.lastPublished.fingerprint = publishFingerprint;
 
@@ -287,11 +288,12 @@ async function updateCodexSessionIdMetadata(params: UpdateCodexSessionIdMetadata
   params.lastPublished.inFlight = publication;
   try {
     await publication;
+    params.lastPublished.acknowledged = { value: next, fingerprint: publishFingerprint };
   } catch (error) {
-    // Revert optimistic publish so future calls can retry.
+    // Revert the optimistic publish to the last acknowledged identity so future calls retry.
     if (params.lastPublished.inFlight === publication) {
-      params.lastPublished.value = prev;
-      params.lastPublished.fingerprint = prevFingerprint;
+      params.lastPublished.value = params.lastPublished.acknowledged?.value ?? null;
+      params.lastPublished.fingerprint = params.lastPublished.acknowledged?.fingerprint ?? null;
     }
     throw error;
   } finally {
