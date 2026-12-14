@@ -505,7 +505,7 @@ const mcpIdentityCases: readonly Readonly<{
   { name: 'a different curated source', curatedSource: 'other', expectedTitle: 'io.github.microsoft/playwright-mcp' },
   { name: 'a different curated version', curatedVersion: '0.0.85', expectedTitle: 'io.github.microsoft/playwright-mcp' },
   { name: 'an exact authored pin', selectionVersion: '0.0.86', curatedVersion: '0.0.86', expectedTitle: 'Playwright' },
-  { name: 'an explicit pin without its own curated version', selectionVersion: '0.0.86', expectedTitle: 'io.github.microsoft/playwright-mcp' },
+  { name: 'an explicit pin with its unversioned editorial name', selectionVersion: '0.0.86', expectedTitle: 'Playwright' },
 ];
 it.each(mcpIdentityCases)('names the shared MCP detail from $name without opening sibling bodies', async testCase => {
   const reference = { type: 'registryItem' as const, kind: 'mcpServer' as const,
@@ -562,6 +562,7 @@ it.each(mcpIdentityCases)('names the shared MCP detail from $name without openin
   // An unversioned read resolves the pointer, then the detail reads that exact pin. No sibling body opens.
   await waitForHomeGovernance(() => expect(bodyReads).toHaveLength(testCase.selectionVersion ? 1 : 2));
   for (const path of bodyReads) expect(decodeURIComponent(path)).toContain(`/servers/${reference.itemId}/versions/`);
+  if (testCase.selectionVersion) expect(bodyReads.every(path => decodeURIComponent(path).endsWith(`/versions/${testCase.selectionVersion}`))).toBe(true);
 });
 
 it('hands native MCP Text edits through a lazy pane-to-page transition without URL disclosure', async () => {

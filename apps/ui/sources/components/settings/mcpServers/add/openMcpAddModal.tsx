@@ -477,7 +477,7 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
     const listed = catalog.items.find(row => row.sourceId === seed.sourceId && row.itemId === seed.itemId && row.version === seed.version);
     const choice = needsCuratedTitle
       ? curated.items.find(item => item.sourceId === selectedSummary.sourceId && item.itemId === selectedSummary.itemId
-        && (item.version === selectedSummary.version || !seed.version && item.version === undefined)) : undefined;
+        && (item.version === selectedSummary.version || item.version === undefined)) : undefined;
     const title = authoredTitle || choice?.title;
     const summary = selectedSummary && title ? { ...selectedSummary, title } : selectedSummary;
     const row = summary ? admitRegistrySummaryMark(summary, listed)
