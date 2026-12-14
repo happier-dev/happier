@@ -371,9 +371,9 @@ export function SeoSiteSurface(
         markers: deployMarkers(chartReport, days, { now }),
         finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate) : null,
         health: audit ? siteHealth(audit, issues) : null,
-        healthLine: offline ? `Crawl history lives on ${machineName}, currently offline.`
-          : latest ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
-            : 'No finished crawl yet.',
+        ...(offline ? { offlineCrawlMachine: machineName } : {}),
+        healthLine: latest ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
+          : offline ? '' : 'No finished crawl yet.',
         crawls: crawlRows(crawls?.items ?? [], { now }),
       }
     : offline

@@ -69,6 +69,15 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     if (result.status === 'success') onSave((result.result as { site: Site }).site);
   }
 
+  async function openMachineSetup() {
+    setFailure(null);
+    try {
+      await host.executeAction('workspace.tabs.open', { href: '/settings/machines/add' });
+    } catch (error) {
+      setFailure({ code: errorCode(error), message: errorMessage(error) });
+    }
+  }
+
   async function chooseSearchAccount() {
     setFailure(null);
     try {
@@ -127,6 +136,12 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
         <TextField label="Site name" value={name} onChange={setName} placeholder="Example" required />
         {!site && (machines.kind === 'loading' ? <LoadingState title="Reading Machines" rows={1} />
           : machines.kind === 'failed' ? <ErrorState title={machines.message} details={machines.code} onRetry={retryMachines} />
+          : choices.length === 0 ? <Field label="History Machine" description="Add a Machine, then refresh this list to select it.">
+            <Row gap="small" align="center" wrap>
+              <Button title="Add a machine" variant="secondary" size="small" onPress={openMachineSetup} />
+              <Button title="Refresh machines" variant="plain" size="small" onPress={retryMachines} />
+            </Row>
+          </Field>
           : <Select label="History Machine" presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
               value={machineId} onChange={value => setMachineId(String(value))} />)}
         <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"

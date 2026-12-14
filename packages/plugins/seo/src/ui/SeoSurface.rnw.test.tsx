@@ -491,7 +491,9 @@ describe('the site surface', () => {
     );
     await settle(mounted, 'currently offline');
     const text = mounted.text();
-    expect(text).toContain('History lives on dev-box-2, currently offline.');
+    const recovery = 'History lives on dev-box-2, currently offline.';
+    expect(text).toContain(recovery);
+    expect(text.indexOf(recovery)).toBeLessThan(text.indexOf('Impressions'));
     expect(text).not.toContain('11.7k');
     expect(
       await mounted.queryByRole('button', { name: 'Crawl now' }),
@@ -512,6 +514,13 @@ describe('the site surface', () => {
     await settle(mounted, '11.7k');
     expect(mounted.text()).toContain('11.7k');
     expect(mounted.byTestId('seo-overview-chart')).not.toBeNull();
+    const text = mounted.text();
+    const recovery = 'Crawl history lives on dev-box-2, currently offline.';
+    expect(text).toContain(recovery);
+    expect(text.indexOf(recovery)).toBeLessThan(text.indexOf('Crawls and deploys'));
+    expect(mounted.byTestId('seo-site-health')?.textContent).toContain('Shown when dev-box-2 is online.');
+    expect(mounted.byTestId('seo-site-health')?.textContent).not.toContain('No finished crawl yet');
+    expect(await mounted.queryByRole('button', { name: 'Re-crawl' })).toBeUndefined();
   });
 
   it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {
@@ -544,6 +553,36 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('See how search finds your site');
     expect(mounted.text()).toContain('Name the site to add it.');
     await mounted.getByRole('button', { name: 'Add site', state: { disabled: true } });
+  });
+  it('opens Machine setup once and lets the Add Site form pick the Machine after it appears', async () => {
+    const machine = { label: 'New History Machine', value: { serverId: 'home', machineId: 'new-machine' } };
+    const options = vi.fn().mockReturnValueOnce([]).mockReturnValueOnce([machine]);
+    const openMachineSetup = vi.fn();
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      async executeAction({ action, input }) {
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [] };
+        if (action === 'action.options.resolve') return { actionId: null, fieldPath: null,
+          optionsSourceId: 'host-input:machine', options: options() };
+        if (action === 'workspace.tabs.open') { openMachineSetup(input); return json({ ok: true }); }
+        throw new Error(`unexpected ${JSON.stringify(action)}`);
+      },
+    }, {});
+    await mounted.pressByName('Add a site');
+    await act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Site name"]');
+      expect(field).not.toBeNull();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Recovery draft');
+      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await mounted.pressByName('Add a machine');
+    expect(openMachineSetup).toHaveBeenCalledExactlyOnceWith({ href: '/settings/machines/add' });
+    expect(options).toHaveBeenCalledOnce();
+    await mounted.pressByName('Refresh machines');
+    expect(await mounted.getByRole('textbox', { name: 'Site name' })).toHaveProperty('value', 'Recovery draft');
+    await mounted.pressByName('History Machine');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: machine.label })));
+    expect(options).toHaveBeenCalledTimes(2);
+    expect(await mounted.getByRole('button', { name: `History Machine: ${machine.label}` })).toBeDefined();
   });
 });
 

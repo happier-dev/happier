@@ -55,6 +55,7 @@ export type SeoOverviewHistory =
       days: readonly SeoChartDay[];
       markers: readonly SeoDeployMarker[];
       finalThrough: string | null;
+      offlineCrawlMachine?: string;
       /** Null until the first crawl finishes. */
       health: SeoHealth | null;
       healthLine: string;
@@ -543,7 +544,7 @@ function SearchCard(props: SeoOverviewProps) {
           />
         ))}
       </Row>
-      <Stack gap="small" style={{ padding: theme.spacing.medium }}>
+      {history.kind !== 'offline' ? <Stack gap="small" style={{ padding: theme.spacing.medium }}>
         {history.kind === 'ready' ? (
           <>
             <SearchChart
@@ -582,13 +583,6 @@ function SearchCard(props: SeoOverviewProps) {
               </Stack>
             ) : null}
           </>
-        ) : history.kind === 'offline' ? (
-          <EmptyState
-            size="pane"
-            icon="desktop"
-            title={`History lives on ${history.machine}, currently offline.`}
-            description={`Crawls and Search Console history are kept on ${history.machine}${history.lastSeen ? `, last online ${history.lastSeen}` : ''}. Everything shows again when it is back.`}
-          />
         ) : history.kind === 'failed' ? (
           <ErrorState
             title={history.title}
@@ -598,9 +592,13 @@ function SearchCard(props: SeoOverviewProps) {
         ) : (
           <LoadingState title="Reading search history" rows={6} />
         )}
-      </Stack>
+      </Stack> : null}
     </ItemGroup>
   );
+}
+
+function OfflineHealth({ machine }: Readonly<{ machine: string }>) {
+  return <ItemGroup title="Site health" description={`Shown when ${machine} is online.`} testID="seo-site-health" />;
 }
 
 function HealthSection(
@@ -608,8 +606,9 @@ function HealthSection(
     Readonly<{ ready: Extract<SeoOverviewHistory, { kind: 'ready' }> }>,
 ) {
   const theme = usePluginTheme();
-  const { health } = props.ready;
+  const { health, offlineCrawlMachine } = props.ready;
   const running = props.running;
+  if (!health && offlineCrawlMachine !== undefined) return <OfflineHealth machine={offlineCrawlMachine} />;
   return (
     <ItemGroup
       title="Site health"
@@ -618,7 +617,7 @@ function HealthSection(
           ? 'From the last finished crawl. A new one is running.'
           : props.ready.healthLine
       }
-      action={
+      action={offlineCrawlMachine === undefined ? (
         <Button
           title="Re-crawl"
           variant="plain"
@@ -627,7 +626,7 @@ function HealthSection(
           disabled={running !== null}
           onPress={props.onRecrawl}
         />
-      }
+      ) : undefined}
       testID="seo-site-health"
     >
       {running ? (
@@ -777,8 +776,20 @@ function CrawlsSection(
 
 export function SeoOverview(props: SeoOverviewProps) {
   const { history } = props;
+  const offlineMachine = history.kind === 'offline' ? history.machine
+    : history.kind === 'ready' ? history.offlineCrawlMachine : undefined;
   return (
     <Stack gap="large" testID="seo-overview">
+      {offlineMachine !== undefined ? (
+        <EmptyState
+          size="pane"
+          layout={history.kind === 'ready' ? 'line' : undefined}
+          icon="desktop"
+          title={`${history.kind === 'offline' ? 'History' : 'Crawl history'} lives on ${offlineMachine}, currently offline.`}
+          description={`Crawl history will be available when ${offlineMachine} reconnects${history.kind === 'offline' && history.lastSeen
+            ? ` (last online ${history.lastSeen})` : ''}.`}
+        />
+      ) : null}
       <FilterBar {...props} />
       <SearchCard {...props} />
       {history.kind === 'ready' ? (
@@ -793,10 +804,7 @@ export function SeoOverview(props: SeoOverviewProps) {
       ) : history.kind === 'offline' ? (
         <Row gap="large" align="flex-start" wrap>
           <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
-            <ItemGroup
-              title="Site health"
-              description={`Shown when ${history.machine} is online.`}
-            />
+            <OfflineHealth machine={history.machine} />
           </Stack>
           <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
             <ItemGroup
