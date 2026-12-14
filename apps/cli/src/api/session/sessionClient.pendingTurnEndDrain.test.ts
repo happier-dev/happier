@@ -105,6 +105,7 @@ vi.mock('./mutations/createSessionMutationOutbox', () => ({
     enqueueAgentStateRequestSettlement: async () => ({ persisted: true, delivered: true }),
     enqueueSessionTurn: (mutation: { action?: unknown }) => enqueueSessionTurnMock(mutation),
     enqueueTranscriptMessage: (mutation: unknown) => enqueueTranscriptMessageMock(mutation),
+    enqueueRecoveredTranscriptMessages: async () => true,
     enqueueRuntimeActivitySnapshot: async () => ({ persisted: true, delivered: true }),
     setSessionSyncPendingInputServerContract: (result: unknown) => setServerContractMock(result),
     readRuntimeActivitySnapshotTail: () => ({
