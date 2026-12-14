@@ -33,6 +33,9 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
         request, signal: context.signal,
         unsupportedSendDiagnostic: { code: 'roborev_follow_up_unsupported', severity: 'error', message: 'Start a new review round to review again.' },
         mapFailure(error) {
+          if (error instanceof RoborevReviewError && error.termination?.observed.kind === 'failed') {
+            return error.termination.observed.diagnostic;
+          }
           return { code: error instanceof RoborevReviewError ? error.code : 'roborev_review_failed', severity: 'error',
             message: 'roborev could not finish. Check the native review installation and repository configuration.' };
         },

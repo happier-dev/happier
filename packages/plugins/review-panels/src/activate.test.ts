@@ -2,6 +2,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { describe, expect, it, vi } from 'vitest';
 import selectedReview from './agent/reviews/fixtures/selected-review.json';
@@ -12,7 +13,7 @@ function completed(stdout = '', exitCode = 0): PluginProcessResult {
     termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
 }
 
-async function runFixture(options: { engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+async function runFixture(options: { processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -31,6 +32,9 @@ async function runFixture(options: { engineId?: string; failedMember?: boolean; 
   const waiting = new Promise<void>(resolve => { waitStarted = resolve; });
   // The process and durable-directory services are the genuine OS boundaries.
   const run = vi.fn<ExecService['run']>(async ({ args }, invocation) => {
+    if (options.processFailure && args?.[0] === 'review') return { ...completed(),
+      termination: { observed: { kind: 'failed', diagnostic: options.processFailure }, requestedBy: { kind: 'none' } },
+    };
     if (options.cleanupFailure && args?.[1] === 'stop') return completed('', 1);
     if (args?.[0] === 'review') return completed('Enqueued job 3 (panel: fixture, 2 reviewers) for review\n');
     if (args?.[1] === 'list') return completed('[{"id":3,"job_type":"synthesis"}]');
@@ -88,6 +92,12 @@ async function runFixture(options: { engineId?: string; failedMember?: boolean; 
 }
 
 describe('activated roborev reviewer', () => {
+  it('preserves the host process diagnostic when the native review cannot run', async () => {
+    const diagnostic = { code: 'agent_isolation_unavailable', severity: 'error' as const,
+      message: 'Native execution was unavailable; retry the command' };
+    const result = await runFixture({ processFailure: diagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic });
+  });
   it('refuses missing selected-account materialization despite an ambient Machine home', async () => {
     const result = await runFixture({ panel: 'none', model: 'selected-model',
       runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
