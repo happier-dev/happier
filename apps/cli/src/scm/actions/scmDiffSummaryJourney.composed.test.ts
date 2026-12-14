@@ -11,6 +11,8 @@ import {
     type ScmDiffSummaryResultResponse, type ScmReviewedMarksRecord, type ScmReviewedMarkResponse, type ScmReviewedUnmarkInput,
     type ScmDiffSummaryResultClearInput, type ScmDiffSummaryResultClearResponse,
 } from '@happier-dev/protocol';
+import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
+import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { isActionEnabledByActionsSettings, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
@@ -18,6 +20,7 @@ import { removeTempDir } from '@/testkit/fs/tempDir';
 import type { ExecutionRunProfileStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { resolveExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/intentRegistry';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { executeScmDiffSummaryResultAction } from './executeScmDiffSummaryResultAction';
 import { executeScmActionOperation } from './executeScmActionOperation';
@@ -31,12 +34,25 @@ const uiSetupPath = new URL('../../../../ui/sources/dev/vitestSetup.ts', import.
 await import(uiSetupPath);
 // Its glyph shortcut is an internal view replacement, not a system boundary.
 vi.doUnmock(fileURLToPath(new URL('../../../../ui/sources/components/ui/icons/Icon.tsx', import.meta.url)));
+const uiActionPath = new URL('../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor.ts', import.meta.url).href;
 const uiResultsPath = new URL('../../../../ui/sources/sync/ops/scmDiffSummary/results.ts', import.meta.url).href;
 const uiMarksPath = new URL('../../../../ui/sources/dev/testkit/harness/scmActionTransport.ts', import.meta.url).href;
+const uiKvPath = new URL('../../../../ui/sources/dev/testkit/fixtures/accountKvHttpFixture.ts', import.meta.url).href;
 const uiSavedPath = new URL('../../../../ui/sources/sync/ops/scmDiffSummary/savedResultOperations.ts', import.meta.url).href;
+type JourneyKvRow = Readonly<{ key: string; value: string; version: number }>;
+const { createAccountKvHttpFixture }: Readonly<{
+    createAccountKvHttpFixture(options: { rows: Map<string, JourneyKvRow> }): {
+        handleFetch(input: URL, init?: RequestInit): Promise<Response | null>;
+    };
+}> = await import(uiKvPath);
+type JourneyActionExecutor = ReturnType<typeof createActionExecutor>;
+type UiScmActionExecute = JourneyActionExecutor['execute'] & Readonly<{ confirmed: JourneyActionExecutor['execute'] }>;
+const { createFrontDoorActionExecute }: Readonly<{
+    createFrontDoorActionExecute(executor: JourneyActionExecutor): UiScmActionExecute;
+}> = await import(uiActionPath);
 type UiResultsModule = Readonly<{
     createScmDiffSummaryResultOperations(params: Readonly<{ machineId: string; shouldContinue(): boolean;
-        actionExecutor: ReturnType<typeof createActionExecutor> }>): Readonly<{
+        actionExecutor: UiScmActionExecute }>): Readonly<{
         read(input: ScmDiffSummaryResultReadInput): Promise<ScmDiffSummaryResultResponse>;
         edit(input: ScmDiffSummaryResultEditInput): Promise<ScmDiffSummaryResultResponse>;
         setReviewed(input: ScmReviewedUnmarkInput, reviewed: boolean): Promise<ScmReviewedMarkResponse>;
@@ -56,7 +72,7 @@ const { createScmDiffSummaryResultOperations }: UiResultsModule = await import(u
 const { createScmReviewedMarksOperationsWithTransport }: UiMarksModule = await import(uiMarksPath);
 const { createScmDiffSummarySavedResultOperations }: Readonly<{
     createScmDiffSummarySavedResultOperations(params: Readonly<{ machineId: string; shouldContinue(): boolean;
-        actionExecutor: ReturnType<typeof createActionExecutor> }>): Readonly<{
+        actionExecutor: UiScmActionExecute }>): Readonly<{
         clear(input: ScmDiffSummaryResultClearInput): Promise<ScmDiffSummaryResultClearResponse>;
         retryMarksCleanup(failure: unknown): Promise<ScmReviewedMarkResponse>;
     }>;
@@ -65,7 +81,7 @@ const { createScmDiffSummarySavedResultOperations }: Readonly<{
 afterEach(() => vi.restoreAllMocks());
 
 describe('captured comparison, structured publication and personal marks', () => {
-    it('reads the generated saved revision on CLI and UI and rebases an explicit unmark over concurrent KV marks', async () => {
+    it('reads the generated saved revision on CLI and UI and rebases an explicit unmark over concurrent KV marks', async () => runWithScmAccountScope('journey-account', async () => {
         const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-summary-journey-' });
         const cwd = repository.rootPath;
         const profile = resolveExecutionRunIntentProfile('scm_diff_summary');
@@ -130,16 +146,29 @@ describe('captured comparison, structured publication and personal marks', () =>
                     { surface: context.surface ?? 'cli', placement: context.placement ?? null }),
                 readActionsSettings: () => settings,
             } as ActionExecutorDeps);
-            const ui = createScmDiffSummaryResultOperations({ machineId: 'journey-machine', shouldContinue: () => true, actionExecutor: executor });
+            const actionExecutor = createFrontDoorActionExecute(executor);
+            const ui = createScmDiffSummaryResultOperations({ machineId: 'journey-machine', shouldContinue: () => true, actionExecutor });
             const scope = { cwd, resultId: generated.resultId };
             const cliRead = await executor.execute('scm.diffSummary.result.read', scope, { surface: 'cli',
                 externalActionTarget: { kind: 'machine', machineId: 'journey-machine' } });
             expect(cliRead.ok).toBe(true);
             if (!cliRead.ok) throw new Error(cliRead.error);
             const saved = ScmDiffSummaryResultResponseSchema.parse(cliRead.result);
-            expect(saved).toMatchObject({ success: true, result: { output: publication } });
+            const retained = await scmDiffSummaryResultStore.read(scope);
+            if (!retained.success) throw new Error(retained.error);
+            expect(retained.result.output).toEqual(publication);
+            expect(retained.result.output.comparison?.inventory.files).toEqual(expect.arrayContaining([
+                expect.objectContaining({ path: repository.trackedPath,
+                    evidence: { state: 'available', unifiedDiff: expect.stringContaining('+Captured change\n') } }),
+                expect.objectContaining({ path: 'second.txt',
+                    evidence: { state: 'available', unifiedDiff: expect.stringContaining('+Other captured change\n') } }),
+            ]));
             expect(await ui.read(scope)).toEqual(saved);
             if (!saved.success) throw new Error(saved.error);
+            expect(saved.result).toMatchObject({ resultId: scope.resultId, revision: retained.result.revision,
+                output: { outputs: publication.outputs, comparison: { id: comparison.id } } });
+            expect(saved.result.output.comparison?.inventory.files.map(({ path, evidence }) => ({ path, state: evidence.state })))
+                .toEqual(retained.result.output.comparison?.inventory.files.map(({ path }) => ({ path, state: 'deferred' })));
             const manual = await ui.edit({ ...scope, expectedRevision: saved.result.revision,
                 edit: { kind: 'renameWalkthrough', title: 'Human reading' } });
             expect(manual).toMatchObject({ success: true, result: { output: { outputs: { walkthrough: { value: { title: 'Human reading' } } } } } });
@@ -150,25 +179,42 @@ describe('captured comparison, structured publication and personal marks', () =>
             // Reuse the canonical UI Action/Account transport harness. Only Home HTTP
             // persistence is substituted, shared by Axios (CLI) and Fetch (UI).
             const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
-            let version = -1;
-            let content: string | null = null;
+            const homeUrl = 'https://journey.test';
+            const key = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: comparison.repository.rootPath, source: comparison.source }));
+            const rows = new Map<string, JourneyKvRow>();
+            const kv = createAccountKvHttpFixture({ rows });
             let injectConcurrentMark = false;
             let failNextMarkWrite = false;
             const record = (refs: string[]) => applyScmReviewedMarkIntent(comparison, null, refs, true);
-            const encode = (value: unknown) => Buffer.from(JSON.stringify({ t: 'plain', v: value })).toString('base64');
-            const route = (path: string, body?: { mutations: { key: string; value: string; version: number }[] }) => {
-                if (path.endsWith('/currentness')) return { status: 200, data: currentness };
-                if (!body) return content === null ? { status: 404, data: {} }
-                    : { status: 200, data: { key: decodeURIComponent(path.slice('/v1/kv/'.length)), value: content, version } };
-                if (failNextMarkWrite) { failNextMarkWrite = false; return { status: 503, data: { error: 'Account KV unavailable' } }; }
-                const mutation = body.mutations[0]!;
-                if (injectConcurrentMark) { injectConcurrentMark = false; content = encode(record(occurrences.slice(0, 2).map(change => change.id))); version++; }
-                if (mutation.version !== version) return { status: 409, data: { success: false, errors: [{ key: mutation.key, value: content, version, error: 'version-mismatch' }] } };
-                content = mutation.value;
-                return { status: 200, data: { success: true, results: [{ key: mutation.key, version: ++version }] } };
+            const seedMark = (value: ScmReviewedMarksRecord) => {
+                const version = (rows.get(key)?.version ?? -1) + 1;
+                rows.set(key, { key, version, value: Buffer.from(JSON.stringify({ t: 'plain', v: value })).toString('base64') });
             };
-            vi.spyOn(axios, 'get').mockImplementation(async url => route(new URL(url).pathname));
-            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => route(new URL(url).pathname, body));
+            const readMark = () => {
+                const row = rows.get(key);
+                if (!row) throw new Error('No personal mark was persisted');
+                return JSON.parse(Buffer.from(row.value, 'base64').toString('utf8'));
+            };
+            const requestAccount = async (path: string, init?: RequestInit) => {
+                const url = new URL(path, homeUrl);
+                if (url.pathname.endsWith('/currentness')) return Response.json(currentness);
+                if (url.pathname === '/v1/kv' && init?.method === 'POST') {
+                    if (failNextMarkWrite) {
+                        failNextMarkWrite = false;
+                        return Response.json({ error: 'Account KV unavailable' }, { status: 503 });
+                    }
+                    if (injectConcurrentMark) {
+                        injectConcurrentMark = false;
+                        seedMark(record(occurrences.slice(0, 2).map(change => change.id)));
+                    }
+                }
+                const response = await kv.handleFetch(url, init);
+                if (!response) throw new Error(`Unexpected Account fixture path: ${url.pathname}`);
+                return response;
+            };
+            const axiosReply = async (response: Response) => ({ status: response.status, data: await response.json() });
+            vi.spyOn(axios, 'get').mockImplementation(async url => axiosReply(await requestAccount(url)));
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => axiosReply(await requestAccount(url, { method: 'POST', body: JSON.stringify(body) })));
             const firstRef = occurrences[0]!.id;
             const markInput = { v: 2 as const, cwd, comparisonId: comparison.id, source: comparison.source, changeRefs: [firstRef] };
             const marked = await executor.execute('scm.diffSummary.reviewed.mark', markInput,
@@ -179,17 +225,13 @@ describe('captured comparison, structured publication and personal marks', () =>
             expect(cliMark).toMatchObject({ success: true, record: record([firstRef]) });
             const marks = createScmReviewedMarksOperationsWithTransport({ comparison, credentials: { token: 'journey-account' },
                 setReviewedAction: (input, reviewed) => ui.setReviewed(input, reviewed),
-                encryption: null, shouldContinue: () => true, request: async (path, init) => {
-                    const answer = route(path, init?.body ? JSON.parse(String(init.body)) : undefined);
-                    return Response.json(answer.data, { status: answer.status });
-                } });
+                encryption: null, shouldContinue: () => true, request: requestAccount });
             try {
                 expect((await marks.read()).record).toEqual(cliMark.success ? cliMark.record : null);
                 injectConcurrentMark = true;
                 const unmarked = await marks.setReviewed([firstRef], false);
                 expect(unmarked).toMatchObject({ success: true, record: record([occurrences[1]!.id]) });
-                expect(content).not.toBeNull();
-                const stored = JSON.parse(Buffer.from(content!, 'base64').toString('utf8'));
+                const stored = readMark();
                 expect(ScmReviewedMarksRecordSchema.parse(stored.v)).toEqual(record([occurrences[1]!.id]));
                 expect(ScmReviewedMarksRecordSchema.safeParse({ ...stored.v, generatedReviewed: true }).success).toBe(false);
                 const firstKey = buildScmChangeKeys(comparison).get(firstRef)![0]!;
@@ -198,15 +240,15 @@ describe('captured comparison, structured publication and personal marks', () =>
                     record: { reviewedChangeKeys: [...record([occurrences[1]!.id]).reviewedChangeKeys, firstKey] } });
                 expect(await ui.setReviewed({ ...keyed, changeKeys: ['forged'] }, true))
                     .toMatchObject({ success: false, errorCode: 'reviewed_marks_invalid_selection' });
-                content = encode({ ...record([firstRef]), reviewedChangeKeys: [firstKey, 'obsolete-key'] }); version++;
+                seedMark({ ...record([firstRef]), reviewedChangeKeys: [firstKey, 'obsolete-key'] });
                 expect(await ui.setReviewed({ v: 2, cwd, comparisonId: comparison.id, source: comparison.source, reset: true }, false))
                     .toMatchObject({ success: true, record: { reviewedChangeKeys: [] } });
                 expect(await ui.read(scope)).toMatchObject({ success: true, result: { output: {
-                    outputs: { walkthrough: { value: { title: 'Human reading' } } }, comparison,
+                    outputs: { walkthrough: { value: { title: 'Human reading' } } }, comparison: saved.result.output.comparison,
                 } } });
-                content = encode(record([firstRef])); version++;
+                seedMark(record([firstRef]));
                 const savedOperations = createScmDiffSummarySavedResultOperations({ machineId: 'journey-machine',
-                    shouldContinue: () => true, actionExecutor: executor });
+                    shouldContinue: () => true, actionExecutor });
                 failNextMarkWrite = true;
                 const cleared = await savedOperations.clear({ results: [{ ...scope, expectedRevision: manual.success ? manual.result.revision : -1,
                     comparisonId: comparison.id }] });
@@ -220,12 +262,12 @@ describe('captured comparison, structured publication and personal marks', () =>
                 if (!cleared.success) throw new Error(cleared.error);
                 expect(await savedOperations.retryMarksCleanup(cleared.failures[0])).toMatchObject({ success: true, record: { reviewedChangeKeys: [] } });
                 expect(nativeClearCalls).toBe(1);
-                expect(JSON.parse(Buffer.from(content!, 'base64').toString('utf8')).v.reviewedChangeKeys).toEqual([]);
+                expect(ScmReviewedMarksRecordSchema.parse(readMark().v).reviewedChangeKeys).toEqual([]);
             } finally { marks.retire(); }
         } finally { await removeTempDir(cwd); }
-    });
+    }));
 
-    it('publishes real captured review findings before narration and reads narration through the same saved-result owner', async () => {
+    it('publishes real captured review findings before narration and reads narration through the same saved-result owner', async () => runWithScmAccountScope('review-journey-account', async () => {
         const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-journey-' });
         const cwd = repository.rootPath;
         try {
@@ -266,5 +308,5 @@ describe('captured comparison, structured publication and personal marks', () =>
             expect(read.result.output).toStrictEqual(output);
             expect(ReviewFindingsV2Schema.parse(findings!.structuredMeta!.payload)).toEqual(findingsPayload);
         } finally { await removeTempDir(cwd); }
-    });
+    }));
 });
