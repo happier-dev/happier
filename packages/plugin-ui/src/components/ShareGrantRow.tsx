@@ -22,8 +22,8 @@ function useGrantPresentation(useHost: ShareGrantRowHostProps['useHost']) {
 }
 
 /** Domain level order stays with the sharing adapter, not the neutral presenter. */
-export function orderShareAccessLevels(levels: readonly ShareAccessLevel[]): readonly ShareAccessLevel[] {
-    return SHARE_ACCESS_LEVEL_ORDER.filter(level => levels.includes(level));
+export function orderShareAccessLevels<TLevel extends ShareAccessLevel>(levels: readonly TLevel[]): readonly TLevel[] {
+    return SHARE_ACCESS_LEVEL_ORDER.filter((level): level is TLevel => levels.some(option => option === level));
 }
 
 export function ShareRowAction(props: Omit<HappierShareRowActionProps, 'host'> & ShareGrantRowHostProps): React.ReactElement {
@@ -36,12 +36,13 @@ function isBusy(row: ShareGrantRowModel): boolean {
 }
 
 export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readonly<{
-    row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions; onExpand(): void; testID: string; editable: boolean;
+    row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions<TRow['level']['value']>; onExpand(): void; testID: string; editable: boolean;
 }> & ShareGrantRowHostProps): React.ReactElement {
     const { row, actions } = props;
     const presentation = useGrantPresentation(props.useHost);
     const { host } = presentation;
-    const label = props.adapter.levels[row.level.value]?.label ?? presentation.accessLevel;
+    const levels: ShareGrantRowAdapter['levels'] = props.adapter.levels;
+    const label = levels[row.level.value]?.label ?? presentation.accessLevel;
     return <HappierShareLevelControl host={host} label={label} testID={props.testID}
         // A quiet mark at the row's trailing-glyph step, in the one icon family, beside the level it locks.
         // In a sheet the viewer manages, a level they cannot change here is marked too, so it reads as a held
@@ -57,7 +58,7 @@ export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readon
 
 /** Qualify capabilities and bind exact grant callbacks; shared presentation draws every control. */
 export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
-    row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions; context: ShareSheetSectionContext;
+    row: TRow; adapter: ShareGrantRowAdapter<TRow>; actions: ShareSheetActions<TRow['level']['value']>; context: ShareSheetSectionContext;
 }> & ShareGrantRowHostProps): React.ReactElement {
     const { row, actions, adapter, context } = props;
     const presentation = useGrantPresentation(props.useHost);
@@ -65,7 +66,7 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
     const { editable } = context;
     const removalLabels = adapter.removalLabels?.(row);
     const id = (kind: string) => `${context.idPrefix}${adapter.namespace}-${kind}:${row.principal.key}`;
-    const levels = editable && row.level.kind === 'editable' ? orderShareAccessLevels(row.level.options).flatMap(level => {
+    const levels = editable && row.level.kind === 'editable' ? orderShareAccessLevels<TRow['level']['value']>(row.level.options).flatMap(level => {
         const presentation = adapter.levels[level];
         return presentation ? [{ id: level, label: presentation.label, testID: `${id('level')}:${level}`,
             selected: row.level.value === level, accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.label}`,

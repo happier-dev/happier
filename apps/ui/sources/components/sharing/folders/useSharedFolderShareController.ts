@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderGrantsV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
@@ -18,7 +18,6 @@ import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type {
-  ShareAccessLevel,
   ShareGrantRowModel,
   ShareOperationModel,
   ShareSheetActions,
@@ -30,7 +29,7 @@ import type {
 const NO_TEAMS: readonly [] = [];
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const EMPTY_OPERATIONS: Readonly<Record<string, ShareOperationModel>> = {};
-const EDITABLE_LEVELS: readonly ShareAccessLevel[] = ['view', 'edit', 'admin'];
+const EDITABLE_LEVELS = ResourceContributedAccessLevelV1Schema.options;
 
 /** One sentence per typed folder refusal; the API owner keeps the codes. */
 export function presentSharedFolderFailure(
@@ -244,26 +243,14 @@ export function useSharedFolderShareController(
               ? viewerProfile
               : null,
         });
-        // The one share sheet has no comment level; a comment grant keeps its role and says so.
-        const level: ShareGrantRowModel['level'] =
-          grant.accessLevel === 'comment'
-            ? {
-                kind: 'locked',
-                value: 'view',
-                reason: {
-                  code: 'artifact_folder_comment_role',
-                  message: t('shareSheet.folders.commentLocked'),
-                },
-              }
-            : {
-                kind: 'editable',
-                value: grant.accessLevel,
-                options: EDITABLE_LEVELS,
-              };
         return {
           grant: grant.principal,
           principal,
-          level,
+          level: {
+            kind: 'editable',
+            value: grant.accessLevel,
+            options: EDITABLE_LEVELS,
+          },
           removal:
             principal.key === confirmingRemoval
               ? { kind: 'confirming', consequences: [] }

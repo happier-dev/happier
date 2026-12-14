@@ -31,6 +31,10 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
         label: t('shareSheet.folders.levels.canView'),
         help: t('shareSheet.folders.help.view'),
       },
+      comment: {
+        label: t('shareSheet.folders.levels.canComment'),
+        help: t('shareSheet.folders.help.comment'),
+      },
       edit: {
         label: t('shareSheet.folders.levels.canEdit'),
         help: t('shareSheet.folders.help.edit'),

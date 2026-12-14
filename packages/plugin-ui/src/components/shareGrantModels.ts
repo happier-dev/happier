@@ -8,9 +8,9 @@ type PrincipalRefV1 = Parameters<PluginCollectionSharing<never>['setGrant']>[1][
  * launch profile) uses the same level vocabulary and principals. The adapter declares its supported
  * subset and what each level means; the sheet carries values and asks its adapter for words.
  */
-export type ShareAccessLevel = 'view' | 'edit' | 'admin';
+export type ShareAccessLevel = 'view' | 'comment' | 'edit' | 'admin';
 /** The one level order every sheet shows, whatever order an owner or a server returns. */
-export const SHARE_ACCESS_LEVEL_ORDER: readonly ShareAccessLevel[] = ['view', 'edit', 'admin'];
+export const SHARE_ACCESS_LEVEL_ORDER: readonly ShareAccessLevel[] = ['view', 'comment', 'edit', 'admin'];
 
 /** `action`: the one step that resolves the reason (a sign-in it needs), shown beside it instead of Retry or Add. */
 export type ShareUiReason = Readonly<{ code: string; message: string; action?: Readonly<{ label: string; onPress: () => void }> }>;
@@ -32,9 +32,9 @@ export type SharePrincipalPresentation = Readonly<{
     avatar?: ShareAvatarPresentation;
     accessibilityLabel: string;
 }>;
-export type ShareLevelControlModel =
-    | Readonly<{ kind: 'editable'; value: ShareAccessLevel; options: readonly ShareAccessLevel[] }>
-    | Readonly<{ kind: 'locked'; value: ShareAccessLevel; reason: ShareUiReason }>;
+export type ShareLevelControlModel<TLevel extends ShareAccessLevel = ShareAccessLevel> =
+    | Readonly<{ kind: 'editable'; value: TLevel; options: readonly TLevel[] }>
+    | Readonly<{ kind: 'locked'; value: TLevel; reason: ShareUiReason }>;
 export type ShareRemovalModel =
     | Readonly<{ kind: 'allowed' }>
     /** `consequences` are the owner's own preview of what this removal breaks; empty when none. */
@@ -44,10 +44,10 @@ export type ShareOperationModel =
     | Readonly<{ kind: 'idle' | 'saving' | 'removing' }>
     | Readonly<{ kind: 'error'; error: ShareUiError }>;
 export type ShareOwnerRowModel = Readonly<{ principal: SharePrincipalPresentation }>;
-export type ShareGrantRowModel = Readonly<{
+export type ShareGrantRowModel<TLevel extends ShareAccessLevel = ShareAccessLevel> = Readonly<{
     grant: PrincipalRefV1;
     principal: SharePrincipalPresentation;
-    level: ShareLevelControlModel;
+    level: ShareLevelControlModel<TLevel>;
     removal: ShareRemovalModel;
     operation: ShareOperationModel;
 }>;
@@ -88,14 +88,14 @@ export type ShareSheetModel<TRow extends ShareGrantRowModel = ShareGrantRowModel
 }>;
 
 /** The roster intents every sheet offers; each adapter's controller owns how they are written. */
-export type ShareSheetActions = Readonly<{
+export type ShareSheetActions<TLevel extends ShareAccessLevel = ShareAccessLevel> = Readonly<{
     setQuery(query: string): void;
     retryDirectory(kind: ShareDirectoryKind): void;
     loadMore(kind: ShareDirectoryKind): void;
     addPrincipal(principal: PrincipalRefV1): void;
     /** Retries the exact mutation this row represents. */
     retryMutation(grant: PrincipalRefV1): void;
-    setAccessLevel(grant: PrincipalRefV1, level: ShareAccessLevel): void;
+    setAccessLevel(grant: PrincipalRefV1, level: TLevel): void;
     requestRemove(grant: PrincipalRefV1): void;
     confirmRemove(grant: PrincipalRefV1): void;
     cancelRemove(grant: PrincipalRefV1): void;
@@ -121,7 +121,7 @@ export type ShareSheetSectionContext = Readonly<{
 
 export type ShareGrantRowAdapter<TRow extends ShareGrantRowModel = ShareGrantRowModel> = Readonly<{
   namespace: string;
-  levels: Readonly<Partial<Record<ShareAccessLevel, ShareLevelPresentation>>>;
+  levels: Readonly<Partial<Record<TRow['level']['value'], ShareLevelPresentation>>>;
   showsLevelLock?: (row: TRow) => boolean;
   renderGrantDetails?: (row: TRow, context: ShareSheetSectionContext) => ReactNode;
   removalLabels?: (row: TRow) => Readonly<{ request: string; confirm: string }> | undefined;

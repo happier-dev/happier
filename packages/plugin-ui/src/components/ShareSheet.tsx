@@ -11,7 +11,7 @@ const noop = () => {};
 export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
     host?: ShareSheetHost;
     model: ShareSheetModel<TRow>;
-    actions: ShareSheetActions;
+    actions: ShareSheetActions<TRow['level']['value']>;
     adapter: ShareSheetAdapter<TRow>;
     presentation: ShareSheetPresentation;
     onRequestClose?: () => void;
@@ -67,6 +67,7 @@ async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetMo
  */
 export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetProps<TRow>): React.ReactElement {
     const { model, actions, adapter, presentation, onRequestClose, testID } = props;
+    const levels: ShareSheetAdapter['levels'] = adapter.levels;
     const host = useShareSheetHost(props.host);
     const { writeClipboard, phone, host: presentationHost } = host.usePresentation();
     const [expanded, setExpanded] = React.useState<string | null>(props.openRowRequest?.key ?? null);
@@ -132,7 +133,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     // The head's controls: Copy link, and the level meanings behind ⋯ (they open in the list, closing from their row).
     const latest = React.useRef({ copyLink, setExpanded, expanded });
     latest.current = { copyLink, setExpanded, expanded };
-    const helpLabel = (Object.values(adapter.levels).some(level => level.help) || adapter.notes?.length)
+    const helpLabel = (Object.values(levels).some(level => level.help) || adapter.notes?.length)
         ? adapter.helpLabel ?? host.text('common.details') : null;
     const copyLabel = host.text(copyLink?.copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink');
     const publishHeaderActions = props.publishHeaderActions;

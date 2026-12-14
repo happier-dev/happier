@@ -80,9 +80,8 @@ export type ShareSheetTranslations = Readonly<{
         description: string;
         footnote: string;
         levels: Readonly<{ canView: string; canComment: string; canEdit: string; admin: string }>;
-        help: Readonly<{ view: string; edit: string; admin: string }>;
+        help: Readonly<{ view: string; comment: string; edit: string; admin: string }>;
         notes: Readonly<{ higherWins: string; sealed: string }>;
-        commentLocked: string;
         via: (params: Readonly<{ name: string }>) => string;
         changeOnFolder: string;
         section: string;
@@ -234,9 +233,8 @@ export const shareSheetTranslationsEnglish = { en: {
             description: "Everything in this folder, now and later. Anything added later is shared the same way.",
             footnote: "Changes apply as you make them.",
             levels: { canView: "Can view", canComment: "Can comment", canEdit: "Can edit", admin: "Admin" },
-            help: { view: "open everything in it", edit: "change everything in it", admin: "change everything in it and manage sharing" },
+            help: { view: "open everything in it", comment: "open everything in it and add comments", edit: "change everything in it", admin: "change everything in it and manage sharing" },
             notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
-            commentLocked: "Can comment. Remove and add them again to change it.",
             via: ({ name }) => `Via ${name}`,
             changeOnFolder: "Change on folder",
             section: "Shared folder",

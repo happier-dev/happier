@@ -23,9 +23,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import type { DocumentPrivateChoice, DocumentShareKind } from './documentShareAdapter';
+import type { createDocumentShareAdapter, DocumentPrivateChoice, DocumentShareKind } from './documentShareAdapter';
 import type {
-    ShareAccessLevel,
     ShareGrantRowModel,
     ShareOperationModel,
     ShareSheetActions,
@@ -34,8 +33,11 @@ import type {
     ShareUiReason,
 } from '../shareSheetTypes';
 
+type DocumentShareLevel = keyof ReturnType<typeof createDocumentShareAdapter>['levels'];
+type DocumentShareRow = ShareGrantRowModel<DocumentShareLevel>;
+
 type Mutation =
-    | Readonly<{ actionId: 'artifact.access.grants.set'; principal: PrincipalRefV1; accessLevel: ShareAccessLevel }>
+    | Readonly<{ actionId: 'artifact.access.grants.set'; principal: PrincipalRefV1; accessLevel: DocumentShareLevel }>
     | Readonly<{ actionId: 'artifact.access.grants.remove'; principal: PrincipalRefV1 }>;
 export type DocumentShareIssue = ShareUiError & Readonly<{ actionFailure?: ActionExecuteFailure }>;
 
@@ -125,8 +127,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     /** The opened profile sheet consumes the selected-subject query, never the whole catalog. */
     reviewLinkedWorkflows?: boolean;
 }> | null): Readonly<{
-    model: ShareSheetModel;
-    actions: ShareSheetActions;
+    model: ShareSheetModel<DocumentShareRow>;
+    actions: ShareSheetActions<DocumentShareLevel>;
     issue?: DocumentShareIssue;
     notice?: ShareUiReason;
     loading: boolean;
@@ -385,7 +387,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             ...(operation?.kind === 'saving' ? { loading: true } : {}),
             ...(operation?.kind === 'error' ? { issue: operation.error } : {}) };
     }), [repairChoice, repairs, review]);
-    const rows = React.useMemo<readonly ShareGrantRowModel[]>(() => grants.map((row) => {
+    const rows = React.useMemo<readonly DocumentShareRow[]>(() => grants.map((row) => {
         const principal = presentSharePrincipal({ ref: row.principal,
             name: row.principal.kind === 'group' ? groupDisplayNames.get(row.principal.groupId) ?? null : row.display.name,
             username: row.display.username, viewerAccountId: scope?.accountId,
@@ -418,7 +420,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         enabled: editable,
     });
 
-    const actions = React.useMemo<ShareSheetActions>(() => ({
+    const actions = React.useMemo<ShareSheetActions<DocumentShareLevel>>(() => ({
         setQuery,
         retryDirectory: directory.retry,
         loadMore: directory.loadMore,

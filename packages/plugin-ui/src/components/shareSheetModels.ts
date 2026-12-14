@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { SelectionListSectionDescriptor } from './shareSelectionListTypes.js';
-import type { ShareAccessLevel, ShareCandidateRowModel, ShareGrantRowModel, ShareLevelPresentation, SharePrincipalPresentation, ShareSheetSectionContext } from './shareGrantModels.js';
+import type { ShareCandidateRowModel, ShareGrantRowModel, ShareLevelPresentation, SharePrincipalPresentation, ShareSheetSectionContext } from './shareGrantModels.js';
 
 export type ShareSheetAdapterSections<TInvocation = unknown> = Readonly<{
     /** Above "Who has access" (for example the viewer's own access). */
@@ -28,7 +28,7 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
     /** The add field's words when this domain adds more than people and Teams (for example agents). */
     searchPlaceholder?: string;
     /** Only levels the domain actually accepts. The sheet never invents missing levels. */
-    levels: Readonly<Partial<Record<ShareAccessLevel, ShareLevelPresentation>>>;
+    levels: Readonly<Partial<Record<TRow['level']['value'], ShareLevelPresentation>>>;
     /** The domain's sharing rules, one sentence each. */
     notes?: readonly string[];
     /** What the rules row names ("How agents join"); the generic Details when the domain names none. */

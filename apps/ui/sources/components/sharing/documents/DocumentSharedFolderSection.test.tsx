@@ -6,6 +6,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { ArtifactSharedFolderGrantSetInputV1Schema, type ArtifactSharedFolderGrantsV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -483,11 +484,11 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('opens the folder share sheet from Change on folder, adds a grant there and moves the folder into another', async () => {
+  it('opens the folder share sheet from Change on folder, changes Comment access and moves the folder into another', async () => {
     const writes: ServedHomeRequest[] = [];
     const folder = { id: 'folder-1', name: 'Team Docs', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
     const parent = { id: 'folder-2', name: 'Launches', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
-    const grant = {
+    let grant: ArtifactSharedFolderGrantsV1['grants'][number] = {
       principal: { kind: 'account', accountId: 'acct-lena' }, accessLevel: 'comment', createdByAccountId: accountId, createdAt: 1,
       display: { name: 'Lena Park', username: null },
     };
@@ -498,6 +499,12 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [folder, parent] });
         if (request.path === '/v1/artifact-folders/folder-1/access/grants' && request.method === 'GET') {
           return Response.json({ folder, grants: [grant] });
+        }
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants' && request.method === 'PUT') {
+          writes.push(request);
+          const change = ArtifactSharedFolderGrantSetInputV1Schema.parse(request.body);
+          grant = { ...grant, accessLevel: change.accessLevel };
+          return Response.json({ folder, grants: [grant], prepare: [] });
         }
         if (request.path === '/v1/artifact-folders/folder-1/parent' && request.method === 'PUT') {
           writes.push(request);
@@ -513,12 +520,25 @@ describe('DocumentSharedFolderSection', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.change-on-folder')).not.toBeNull());
       await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
-      // The folder's own audience, from the folder grant owner.
+      // The folder's own audience and Comment role, from the folder grant owner.
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Lena Park'));
+      const roleControl = 'shared-folder-share:shared-folder-share-level:account:acct-lena';
+      expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment');
+      expect(screen.findByTestId(`${roleControl}:lock`)).toBeNull();
+      await screen.pressByTestIdAsync(roleControl);
+      expect(screen.findByTestId(`${roleControl}:comment`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${roleControl}:edit`);
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.body).toEqual({ principal: grant.principal, accessLevel: 'edit' });
+      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can edit'));
+      await screen.pressByTestIdAsync(`${roleControl}:comment`);
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      expect(writes[1]!.body).toEqual({ principal: grant.principal, accessLevel: 'comment' });
+      await vi.waitFor(() => expect(screen.findByTestId(roleControl)?.props.accessibilityLabel).toContain('Can comment'));
       await vi.waitFor(() => expect(screen.findByTestId('shared-folder-share.parent.folder-2')).not.toBeNull());
       await screen.pressByTestIdAsync('shared-folder-share.parent.folder-2');
-      await vi.waitFor(() => expect(writes).toHaveLength(1));
-      expect(writes[0]!.body).toEqual({ parentId: 'folder-2' });
+      await vi.waitFor(() => expect(writes).toHaveLength(3));
+      expect(writes[2]!.body).toEqual({ parentId: 'folder-2' });
     } finally {
       await screen.unmount();
     }

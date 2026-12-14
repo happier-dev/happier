@@ -35,8 +35,9 @@ export function ShareHelp<TRow extends ShareGrantRowModel>(props: Readonly<{
     markNote?: boolean;
 }>): React.ReactElement {
     const presentationHost = props.host.useSharePresentation();
+    const levels: ShareSheetAdapter['levels'] = props.adapter.levels;
     const lines = SHARE_ACCESS_LEVEL_ORDER.flatMap(level => {
-        const presentation = props.adapter.levels[level];
+        const presentation = levels[level];
         return presentation?.help ? [{ label: presentation.label, text: presentation.help }] : [];
     });
     return <HappierShareHelp host={presentationHost} testID={props.testID} levels={lines}
@@ -47,7 +48,7 @@ export function ShareHelp<TRow extends ShareGrantRowModel>(props: Readonly<{
 export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
     host: ShareSheetHost;
     model: ShareSheetModel<TRow>;
-    actions: ShareSheetActions;
+    actions: ShareSheetActions<TRow['level']['value']>;
     adapter: ShareSheetAdapter<TRow>;
     presentation: ShareSheetPresentation;
     onExpand(key: string | null): void;
@@ -86,6 +87,7 @@ export function shareSheetStepId(namespace: string, directoryKind?: ShareDirecto
  */
 export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(input: ShareSheetStepInput<TRow>): SelectionListStep {
     const { model, actions, adapter, idPrefix, host } = input;
+    const levels: ShareSheetAdapter['levels'] = adapter.levels;
     const ns = adapter.namespace;
     // Collapsed, the Browse entries share one group instead of trailing three empty headings.
     const suggestionsShown = input.directoryKind !== undefined || input.revealSuggestions !== false;
@@ -108,7 +110,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
 
     // A sheet with one level for everyone (every level reads the same) says it once, in its description;
     // there a removable row's one control is Remove, visible at rest rather than behind opening the row.
-    const singleLevel = new Set(Object.values(adapter.levels).flatMap(level => level ? [level.label] : [])).size <= 1;
+    const singleLevel = new Set(Object.values(levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
         ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
@@ -294,7 +296,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // Popovers and full sheets disclose the level meanings and sharing rules behind one row, so they never
     // trail the list as an orphan legend; an inline sheet inside a host's form shows them in its footer.
     // A head that hosts them opens the meanings from its ⋯; the row then shows until it is closed again.
-    if (input.presentation !== 'inline' && (Object.values(adapter.levels).some(level => level.help) || adapter.notes?.length)
+    if (input.presentation !== 'inline' && (Object.values(levels).some(level => level.help) || adapter.notes?.length)
         && (!input.headerHosted || input.expandedKey === 'access-help')) {
         // A disclosure row, not a heading: it carries its mark so it reads as something to open.
         sections.push({ kind: 'static', id: 'help', options: [{ id: 'access-help', testID: `${idPrefix}${ns}-help`, label: adapter.helpLabel ?? host.text('common.details'),

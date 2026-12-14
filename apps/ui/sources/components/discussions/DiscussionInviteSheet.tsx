@@ -1,3 +1,4 @@
+import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import * as React from 'react';
@@ -14,8 +15,8 @@ import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import type {
-  ShareAccessLevel,
   ShareGrantRowModel,
+  ShareLevelPresentation,
   ShareOperationModel,
   ShareSheetActions,
   ShareSheetAdapter,
@@ -51,11 +52,14 @@ import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveAccountActorAvatar, resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 
+type DiscussionShareLevel = keyof ReturnType<typeof createDiscussionInviteAdapter>['levels'];
+type DiscussionShareRow = ShareGrantRowModel<DiscussionShareLevel>;
+
 type Mutation =
   | Readonly<{
       kind: 'set';
       principal: PrincipalRefV1;
-      accessLevel: ShareAccessLevel;
+      accessLevel: DiscussionShareLevel;
     }>
   | Readonly<{ kind: 'remove'; principal: PrincipalRefV1 }>;
 
@@ -263,7 +267,7 @@ function useDiscussionInviteController(
   const accountActors = React.useMemo(() => new Map((response?.accountActors ?? []).map(actor => [actor.accountId, actor])), [response?.accountActors]);
   const isOwner = response?.access === 'owner';
   const editable = isOwner || response?.access === 'admin';
-  const grants = React.useMemo<readonly ShareGrantRowModel[]>(
+  const grants = React.useMemo<readonly DiscussionShareRow[]>(
     () =>
       (response?.grants ?? []).map((row) => {
         const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display: row.display, scope, viewerProfile,
@@ -307,7 +311,7 @@ function useDiscussionInviteController(
     enabled: editable,
   });
 
-  const actions = React.useMemo<ShareSheetActions>(
+  const actions = React.useMemo<ShareSheetActions<DiscussionShareLevel>>(
     () => ({
       setQuery,
       retryDirectory: directory.retry,
@@ -337,7 +341,7 @@ function useDiscussionInviteController(
     [directory.loadMore, directory.retry, mutate],
   );
 
-  const model: ShareSheetModel = {
+  const model: ShareSheetModel<DiscussionShareRow> = {
     revision,
     editable,
     stale: state.phase === 'error' && response !== null,
@@ -376,7 +380,7 @@ function createDiscussionInviteAdapter(
     notes?: readonly string[];
     namespace?: string;
   }>,
-): ShareSheetAdapter {
+): Omit<ShareSheetAdapter, 'levels'> & Readonly<{ levels: Readonly<Record<ResourceAccessLevelV1, ShareLevelPresentation>> }> {
   return {
     namespace: input.namespace ?? 'discussion-invite',
     title: input.title,

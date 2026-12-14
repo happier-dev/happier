@@ -1,3 +1,4 @@
+import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { TaskRecipientReadinessV1 } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -6,6 +7,7 @@ import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import type {
   ShareSheetAdapter,
+  ShareLevelPresentation,
   ShareUiError,
   ShareUiReason,
 } from '../shareSheetTypes';
@@ -172,7 +174,7 @@ export function createTaskShareAdapter(
     readOnly: boolean;
     retryContent(): void;
   }>,
-): ShareSheetAdapter {
+): Omit<ShareSheetAdapter, 'levels'> & Readonly<{ levels: Readonly<Record<Exclude<ResourceAccessLevelV1, 'admin'>, ShareLevelPresentation>> }> {
   const pendingKeys = [...input.readiness.values()].some(
     (state) => state.pendingCount > 0,
   );

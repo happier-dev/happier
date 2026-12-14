@@ -1,5 +1,5 @@
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
-import type { ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactAccessGrantRowV1, ArtifactAccessLevelV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -11,7 +11,7 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
-import type { ShareAccessLevel, ShareGrantRowModel, ShareLevelPresentation, ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
+import type { ShareGrantRowModel, ShareLevelPresentation, ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import type { DocumentLinkedWorkflowOffer } from './useLinkedWorkflowShareOffer';
@@ -66,7 +66,7 @@ function documentViewLabel(artifactId: string, kind: DocumentShareKind): string 
 }
 
 /** One recipient-level vocabulary for the sheet and compact document summaries. */
-export function documentShareAccessLabel(artifactId: string, kind: DocumentShareKind, access: ShareAccessLevel): string {
+export function documentShareAccessLabel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string {
     return access === 'view' ? documentViewLabel(artifactId, kind)
         : access === 'edit' ? t('shareSheet.documents.levels.canEdit') : t('shareSheet.documents.levels.admin');
 }
@@ -120,7 +120,7 @@ export function createDocumentShareAdapter(input: Readonly<{
     notice?: ShareUiReason;
     readOnly: boolean;
     retryContent(): void;
-}>): ShareSheetAdapter & Readonly<{ levels: Readonly<Record<ShareAccessLevel, ShareLevelPresentation>> }> {
+}>): Omit<ShareSheetAdapter, 'levels'> & Readonly<{ levels: Readonly<Record<ArtifactAccessLevelV1, ShareLevelPresentation>> }> {
     const versionReports = input.kind === 'bot_template.v1'
         ? new Map(input.grants.map(grant => [sharePrincipalKey(grant.principal), grant.acceptedVersions === undefined
             ? [t('botTemplates.versionReportsUnavailable')]

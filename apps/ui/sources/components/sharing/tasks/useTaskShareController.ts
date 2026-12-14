@@ -21,7 +21,6 @@ import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type {
-  ShareAccessLevel,
   ShareGrantRowModel,
   ShareOperationModel,
   ShareSheetActions,
@@ -31,15 +30,19 @@ import type {
 } from '../shareSheetTypes';
 import {
   readTaskShareDisclosure,
+  type createTaskShareAdapter,
   type TaskShareDisclosure,
   type TaskShareRecipientState,
 } from './taskShareAdapter';
+
+type TaskShareLevel = keyof ReturnType<typeof createTaskShareAdapter>['levels'];
+type TaskShareRow = ShareGrantRowModel<TaskShareLevel>;
 
 type Mutation =
   | Readonly<{
       kind: 'set';
       principal: PrincipalRefV1;
-      accessLevel: ShareAccessLevel;
+      accessLevel: TaskShareLevel;
     }>
   | Readonly<{ kind: 'remove'; principal: PrincipalRefV1 }>;
 type Roster = Readonly<{
@@ -137,8 +140,8 @@ export function useTaskShareController(
     scope: ServerAccountScope;
   }>,
 ): Readonly<{
-  model: ShareSheetModel;
-  actions: ShareSheetActions;
+  model: ShareSheetModel<TaskShareRow>;
+  actions: ShareSheetActions<TaskShareLevel>;
   disclosure: TaskShareDisclosure | null;
   encrypted: boolean;
   readiness: ReadonlyMap<string, TaskShareRecipientState>;
@@ -337,7 +340,7 @@ export function useTaskShareController(
       : [[sessionAccessSubjectKey(row.principal), row.readiness] as const])),
     [grants],
   );
-  const rows = React.useMemo<readonly ShareGrantRowModel[]>(
+  const rows = React.useMemo<readonly TaskShareRow[]>(
     () =>
       grants.map((row) => {
         const principal = presentSharePrincipal({
@@ -429,7 +432,7 @@ export function useTaskShareController(
     setSendingKeys(false);
   }, [actionScope, address, applyAccess, context, execute, identity]);
 
-  const actions = React.useMemo<ShareSheetActions>(
+  const actions = React.useMemo<ShareSheetActions<TaskShareLevel>>(
     () => ({
       setQuery,
       retryDirectory: directory.retry,
