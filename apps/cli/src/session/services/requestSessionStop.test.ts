@@ -3,9 +3,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 // Load the real CLI graph during collection, not inside each timed stop operation.
 // Configuration has an explicit reload boundary for the per-test Happier home.
 import './requestSessionStop';
@@ -233,7 +235,8 @@ describe('requestSessionStop', () => {
       sessionId,
       rawSession: { id: sessionId, active: true, machineId: 'machine-owning-session' },
     });
-    callMachineRpcMock.mockRejectedValue(new Error('Machine RPC target unavailable'));
+    await updateMachineRegistration(() => ({ machineId: 'machine-caller-local' }));
+    callMachineRpcMock.mockRejectedValue(markRpcRequestDisposition(new Error('Machine RPC target unavailable'), 'notSent'));
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
@@ -247,10 +250,44 @@ describe('requestSessionStop', () => {
         status: 'physical_stop_unconfirmed',
         reason: 'target_daemon_unavailable',
       },
+      effectAttempted: false,
       failureCause: { phase: 'stop.owner_rpc', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
     expect(stopDaemonSessionMock).not.toHaveBeenCalled();
     expect(listSessionMarkersMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { disposition: 'notSent', reason: null },
+    { disposition: 'outcomeUnknown', reason: 'transport_ambiguous' },
+    { disposition: 'receiver reply', reason: 'runner_signal_incomplete' },
+  ] as const)('uses the owning local Machine only when the RPC disposition proves no dispatch ($disposition)', async ({ disposition, reason }) => {
+    const sessionId = 'sess_caller_local_machine';
+    const machineId = 'machine-caller-local';
+    await updateMachineRegistration(() => ({ machineId }));
+    resolveSessionIdOrPrefixMock.mockResolvedValue({ ok: true, sessionId,
+      rawSession: { id: sessionId, active: true, machineId } });
+    if (disposition === 'receiver reply') {
+      callMachineRpcMock.mockResolvedValue({ status: 'incomplete', reason, effectAttempted: false });
+    } else {
+      callMachineRpcMock.mockRejectedValue(markRpcRequestDisposition(new Error('Machine acknowledgement unavailable'), disposition));
+    }
+    stopDaemonSessionMock.mockResolvedValue({ status: 'stopped' });
+    fetchSessionByIdCompatMock.mockResolvedValue({ id: sessionId, active: false });
+    listSessionMarkersMock.mockResolvedValue([]);
+
+    const { requestSessionStop } = await import('./requestSessionStop');
+    const result = await requestSessionStop({ stopIntent: 'explicit_stop',
+      credentials: { token: 'token_test', encryption: null }, idOrPrefix: sessionId });
+    if (disposition === 'notSent') {
+      expect(result).toMatchObject({ ok: true, sessionId, stopped: true });
+      expect(stopDaemonSessionMock).toHaveBeenCalledWith(sessionId);
+    } else {
+      expect(result).toMatchObject({ ok: true, sessionId, stopped: false,
+        stopOutcome: { status: 'physical_stop_unconfirmed', reason } });
+      expect(stopDaemonSessionMock).not.toHaveBeenCalled();
+      expect(listSessionMarkersMock).not.toHaveBeenCalled();
+    }
   });
 
   afterEach(async () => {

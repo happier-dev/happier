@@ -4,6 +4,9 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 
 export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
 
+// Only this client can report that it never dispatched the request.
+export const DAEMON_CONTROL_NOT_SENT_NO_DAEMON = Object.freeze({ status: 'not_sent', reason: 'no_daemon' } as const);
+
 export type DaemonControlRequestOptions = {
   timeoutMs?: number | null;
   signal?: AbortSignal;
@@ -16,6 +19,7 @@ type DaemonPostOptions = DaemonControlRequestOptions & {
   authScope?: 'daemon-control' | 'connected-service-run-materialize';
   authTokenOverride?: string;
   includeFailureDiagnostics?: true;
+  reportNoDaemonBeforeDispatch?: true;
   onJsonLine?: (value: unknown) => void;
 };
 
@@ -226,6 +230,7 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);
+    if (options.reportNoDaemonBeforeDispatch) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
     return { error, ...(options.includeFailureDiagnostics ? { errorCode: 'daemon_unavailable' } : {}) };
   }
   let requestIssued = false;
@@ -291,8 +296,12 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     const {
       classifyActionTransportFailure,
       isNetworkConnectionErrorCode,
+      isProvenPreDispatchConnectionFailure,
       readNormalizedConnectionErrorCode,
     } = await import('@/api/client/classifyServerEndpointError');
+    if (options.reportNoDaemonBeforeDispatch && isProvenPreDispatchConnectionFailure(cause)) {
+      return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
+    }
     const failure = classifyActionTransportFailure(cause, {
       mutation: options.mutation === true, requestIssued,
       cancelled: options.signal?.aborted === true,

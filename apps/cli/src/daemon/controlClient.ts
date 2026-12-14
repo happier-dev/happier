@@ -55,7 +55,7 @@ import type {
   PersistedTakeoverAdmissionPhase,
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
-import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
+import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
   createPublishedDaemonOwnerObservation,
@@ -556,9 +556,13 @@ export async function notifyDaemonProviderAccountUsageAdoption(
 export async function stopDaemonSession(
   sessionId: string,
   options: DaemonControlRequestOptions = {},
-): Promise<StopSessionResult> {
+): Promise<StopSessionResult | typeof DAEMON_CONTROL_NOT_SENT_NO_DAEMON> {
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
-  const result = await daemonPost('/stop-session', { sessionId }, options);
+  const result: unknown = await daemonPost('/stop-session', { sessionId }, {
+    ...options,
+    reportNoDaemonBeforeDispatch: true,
+  });
+  if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
   return StopSessionResultSchema.parse(result);
 }
 

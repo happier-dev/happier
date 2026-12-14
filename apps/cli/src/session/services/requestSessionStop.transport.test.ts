@@ -2,7 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { Console } from 'node:console';
 import { createServer } from 'node:http';
 import axios from 'axios';
@@ -47,8 +48,15 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
 import { deliverSessionMessageReply } from '@/session/services/sessionMessageReply';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
-const boundary = vi.hoisted(() => ({ socket: null as unknown, mode: 'timeout', connections: 0 }));
+const boundary = vi.hoisted(() => ({
+  socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
+}));
 vi.mock('socket.io-client', () => ({ io: () => { boundary.connections++; return boundary.socket; } }));
 
 async function expectStoppedSessionDelivery(credentials: Parameters<typeof deliverSessionMessageReply>[0]['credentials'],
@@ -177,6 +185,7 @@ describe('requestSessionStop machine transport', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     boundary.connections = 0;
+    boundary.stopAcknowledgement = undefined;
     calls = [];
     active = false;
     forwardedTimeout = undefined;
@@ -245,6 +254,10 @@ describe('requestSessionStop machine transport', () => {
         issuedRequestIds.push(payload.requestId);
       }
       issuedMethods.push(request.method);
+      if (boundary.stopAcknowledgement !== undefined) {
+        callback?.(boundary.stopAcknowledgement);
+        return;
+      }
       const decoded = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
       if (boundary.mode === 'no_runtime') {
         const executor = createMachineSessionStopLifecycleActionExecutor({ stopSession: createStopSession({
@@ -1109,6 +1122,69 @@ describe('requestSessionStop machine transport', () => {
     await expect(requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId })).resolves.toMatchObject({
       ok: false, errorCode: 'RPC_FORBIDDEN',
     });
+  });
+
+  const offlineDiagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+  const offlineAtAdmission = {
+    ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+    failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+    machineAvailabilityDiagnostic: offlineDiagnostic,
+  };
+  const socketVanished = {
+    ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable',
+    machineAvailabilityDiagnostic: offlineDiagnostic,
+  };
+  it.each([
+    { name: 'Home refused admission', acknowledgement: offlineAtAdmission, local: true, stopped: true },
+    { name: 'Home found the socket gone', acknowledgement: socketVanished, local: true, stopped: true },
+    { name: 'Home refused another Machine', acknowledgement: offlineAtAdmission, local: false, stopped: false, forbidden: true },
+    { name: 'Home issued a plain denial', acknowledgement: { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' },
+      local: true, stopped: false, forbidden: true },
+    { name: 'the Machine answered', acknowledgement: { ok: true, result: {
+      error: socketVanished.error, errorCode: socketVanished.errorCode, machineAvailabilityDiagnostic: offlineDiagnostic,
+    } }, local: true, stopped: false },
+  ])('stops only a local runner after a proven Home refusal ($name)', async ({ acknowledgement, local, stopped, forbidden }) => {
+    vi.useRealTimers();
+    const homeDirectory = await createTempDir('happier-stop-home-refusal-');
+    vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
+    reloadConfiguration();
+    const runner = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const exited = once(runner, 'exit');
+    runner.once('exit', () => { active = false; });
+    try {
+      await once(runner, 'message');
+      const pid = runner.pid;
+      if (pid === undefined) throw new Error('Runner PID unavailable');
+      const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+      await persistAcceptedSpawnMarker({ deviceLocalSecretStorage, trackedSession: {
+        pid, trackingKey: legacyPidSessionTrackingKey(pid), happySessionId: sessionId, startedBy: 'daemon',
+        spawnOptions: { directory: homeDirectory, terminal: { mode: 'plain' },
+          backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
+      } });
+      await updateMachineRegistration(() => ({ machineId: local ? 'owning-machine' : 'different-machine' }));
+      boundary.stopAcknowledgement = acknowledgement;
+      active = true;
+      const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
+      const result = await createActionExecutor(deps).execute('session.stop', { sessionId, stopIntent: 'explicit_stop' },
+        { surface: 'cli', authority: 'present_user' });
+      expect(result).toMatchObject(forbidden
+        ? { ok: false, errorCode: 'RPC_FORBIDDEN' }
+        : { ok: true, result: { sessionId, stopped } });
+      expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+      if (stopped) await exited;
+      else {
+        expect(runner.exitCode).toBeNull();
+        expect(runner.signalCode).toBeNull();
+      }
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+      await exited;
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+      await removeTempDir(homeDirectory);
+    }
   });
 
   it('preserves a typed receiver Action refusal instead of reporting daemon unavailability', async () => {

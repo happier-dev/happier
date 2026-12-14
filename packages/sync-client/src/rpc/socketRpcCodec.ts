@@ -1,4 +1,5 @@
 import { isPluginErrorData, restorePluginErrorFromWire } from '@happier-dev/protocol/plugins/errors';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { isMachineRpcTimeoutError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from './rpcDisposition.js';
@@ -19,10 +20,11 @@ function acknowledgementError(
 ) {
   const failure = createRpcCallError({ error, errorCode, failureCause, effectAttempted, machineAvailabilityDiagnostic,
     details: errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS ? { clients: answeringClients } : details });
-  // Reserved refusal codes in an actual error acknowledgement prove the call
-  // did not reach handler execution. Local response-decoding errors do not.
+  // Home's availability diagnostic is carried only on the outer refusal.
   const refusedBeforeExecution = errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
-    && Object.values(RPC_ERROR_CODES).some(code => code === errorCode);
+    && (Object.values(RPC_ERROR_CODES).some(code => code === errorCode)
+      || (machineAvailabilityDiagnostic !== undefined
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(machineAvailabilityDiagnostic).success));
   return refusedBeforeExecution ? markRpcRequestDisposition(failure, 'notSent') : failure;
 }
 function updateRequired(): Error {
@@ -89,7 +91,7 @@ async function decodeResult(content: SocketRpcContent, acknowledgement: unknown,
     ack.details,
     ack.effectAttempted,
     ack.answeringClients,
-    ack.machineAvailabilityDiagnostic,
+    ack.ok === false ? ack.machineAvailabilityDiagnostic : undefined,
   );
 }
 /** Responders encode their raw result; the relay owns the outer acknowledgement. */

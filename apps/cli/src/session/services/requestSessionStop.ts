@@ -3,6 +3,9 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { configuration } from '@/configuration';
 import { stopDaemonSession } from '@/daemon/controlClient';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import { SessionStopCleanupIncompleteReasonSchema, SessionStopOutcomeSchema, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -35,7 +38,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { recordSessionStopIntent, resolveSessionExplicitControlIntent } from './sessionExplicitStopIntent';
@@ -52,11 +55,15 @@ type RequestSessionStopResult = (
   | (ActionExecuteFailure & Readonly<{ code: string; candidates?: string[] }>)
 ) & Pick<SessionStopCommandResult, 'holdRecorded' | 'holdFailure'>;
 
+const MACHINE_STOP_NOT_SENT = Symbol('machineStopNotSent');
+type OwningMachineStopRefusal = ActionExecuteFailure & { [MACHINE_STOP_NOT_SENT]?: true };
+
 type StopSessionAttemptResult = StopSessionResult | Readonly<{
   status: 'incomplete';
   reason: 'transport_ambiguous' | 'marker_fallback_failed' | 'target_daemon_unavailable';
   failureCause?: ActionFailureCauseV1;
   effectAttempted?: false;
+  [MACHINE_STOP_NOT_SENT]?: true;
 }>;
 
 /**
@@ -144,7 +151,7 @@ async function stopSessionOnOwningMachine(params: Readonly<{
   signal?: AbortSignal;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   invokeMachineRpc?: typeof callMachineRpc;
-}>): Promise<StopSessionAttemptResult | Readonly<{ status: 'command_result'; result: SessionStopCommandResult }> | ActionExecuteFailure> {
+}>): Promise<StopSessionAttemptResult | Readonly<{ status: 'command_result'; result: SessionStopCommandResult }> | OwningMachineStopRefusal> {
   try {
     const response = await (params.invokeMachineRpc ?? callMachineRpc)({
       credentials: params.credentials,
@@ -212,13 +219,19 @@ async function stopSessionOnOwningMachine(params: Readonly<{
       return { status: 'incomplete', reason: 'transport_ambiguous', failureCause };
     }
     if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
+      && disposition === 'notSent'
+      && isRpcError(error)
+      && error.details && 'reason' in error.details && error.details.reason === 'machine_offline') {
+      return { ok: false, errorCode: rpcErrorCode, error: rpcErrorCode, failureCause, [MACHINE_STOP_NOT_SENT]: true };
+    }
+    if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
       || rpcErrorCode === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED
       || rpcErrorCode === RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE
       || rpcErrorCode === RPC_ERROR_CODES.UPDATE_REQUIRED) {
       return { ok: false, errorCode: rpcErrorCode, error: rpcErrorCode, failureCause };
     }
     return { status: 'incomplete', reason: 'target_daemon_unavailable', failureCause,
-      ...(disposition === 'notSent' ? { effectAttempted: false as const } : {}),
+      ...(disposition === 'notSent' ? { effectAttempted: false as const, [MACHINE_STOP_NOT_SENT]: true as const } : {}),
     };
   }
 }
@@ -303,13 +316,13 @@ async function stopSessionViaMarkersBestEffort(params: Readonly<{
       });
       return (await terminalHostAdapterInventoryPromise).adapters;
     },
-    areTrackedRunnersExited: async ({ trackedPids }) => await waitForTrackedRunnerProcessesExit({
-      runners: trackedPids.map((pid) => ({ pid })),
+    areTrackedRunnersExited: async ({ runners }) => await waitForTrackedRunnerProcessesExit({
+      runners,
       timeoutMs: 0,
       pollIntervalMs: 0,
     }),
-    waitForTrackedRunnersExit: async ({ trackedPids }) => await waitForTrackedRunnerProcessesExit({
-      runners: trackedPids.map((pid) => ({ pid })),
+    waitForTrackedRunnersExit: async ({ runners }) => await waitForTrackedRunnerProcessesExit({
+      runners,
       timeoutMs: resolveSessionControlStopTimeoutMs(),
       pollIntervalMs: resolveSessionControlStopPollIntervalMs(),
     }),
@@ -537,12 +550,45 @@ export async function requestSessionStop(params: Readonly<{
           ...(signal ? { signal } : {}),
           ...(params.externalAction ? { externalAction: params.externalAction } : {}),
         }));
-      if ('ok' in physicalStopResult) return { ...physicalStopResult, code: physicalStopResult.errorCode };
-      if (physicalStopResult.status === 'command_result') {
-        const result = physicalStopResult.result;
-        return { ...result, ok: true };
-      }
-      if (physicalStopResult.status !== 'stopped') {
+      // Only the sending transport can prove the RPC was never dispatched.
+      // A receiver's effectAttempted field is diagnostic and grants no local authority.
+      const serverId = configuration.activeServerId;
+      const targetServerId = params.actionContext?.serverId;
+      const mayStopOnThisMachine = !signal?.aborted
+        && !params.externalAction
+        && !params.actionContext?.externalActionExecutionAuthorization
+        && MACHINE_STOP_NOT_SENT in physicalStopResult
+        && (!targetServerId || await isServerProfileHomeIdentity(serverId, targetServerId))
+        && await readRegisteredMachineId(serverId, readAccountIdFromToken(params.credentials.token)) === machineId;
+      if (!mayStopOnThisMachine) {
+        if ('ok' in physicalStopResult) {
+          const { [MACHINE_STOP_NOT_SENT]: _notSent, ...refusal } = physicalStopResult;
+          return { ...refusal, code: refusal.errorCode };
+        }
+        if (physicalStopResult.status === 'command_result') {
+          return { ...physicalStopResult.result, ok: true };
+        }
+        if (physicalStopResult.status === 'stopped') {
+          phase = 'observe_inactive';
+          const stopped = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.inactive_projection', () => waitForSessionStopResult({
+            token: params.credentials.token,
+            sessionId: resolved.sessionId,
+            serverFeaturesSnapshot: params.serverFeaturesSnapshot,
+            ...(signal ? { signal } : {}),
+            ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          }));
+          return stopped
+            ? { ok: true, sessionId: resolved.sessionId, stopped: true }
+            : {
+                ok: true,
+                sessionId: resolved.sessionId,
+                stopped: false,
+                stopOutcome: {
+                  status: 'stopped_projection_unconfirmed',
+                  reason: 'relay_inactive_not_observed',
+                },
+              };
+        }
         return {
           ok: true,
           sessionId: resolved.sessionId,
@@ -560,25 +606,6 @@ export async function requestSessionStop(params: Readonly<{
           }),
         };
       }
-      phase = 'observe_inactive';
-      const stopped = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.inactive_projection', () => waitForSessionStopResult({
-        token: params.credentials.token,
-        sessionId: resolved.sessionId,
-        serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-        ...(signal ? { signal } : {}),
-        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      }));
-      return stopped
-        ? { ok: true, sessionId: resolved.sessionId, stopped: true }
-        : {
-            ok: true,
-            sessionId: resolved.sessionId,
-            stopped: false,
-            stopOutcome: {
-              status: 'stopped_projection_unconfirmed',
-              reason: 'relay_inactive_not_observed',
-            },
-          };
     }
 
     if (params.externalAction) {
@@ -591,9 +618,10 @@ export async function requestSessionStop(params: Readonly<{
     let physicalStopResult: StopSessionAttemptResult;
     phase = 'stop_local_daemon';
     try {
-      physicalStopResult = signal
+      const daemonResult = signal
         ? await stopDaemonSession(resolved.sessionId, { signal })
         : await stopDaemonSession(resolved.sessionId);
+      physicalStopResult = daemonResult.status === 'not_sent' ? { status: 'not_found' } : daemonResult;
     } catch (error) {
       physicalStopResult = { status: 'incomplete', reason: 'transport_ambiguous',
         failureCause: projectActionFailureCauseV1(error, 'stop.local_daemon') };
