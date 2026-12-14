@@ -7,6 +7,7 @@ import { subscribeServerScopedMachineRecords } from '@/sync/store/machineFieldSu
 import { useMachineResourceSummary } from './resources/useMachineResourceSummary';
 import { useMachineDaemonRevisionObserver } from './useMachineDaemonReadTarget';
 import { useMachineMonitoringMode } from './resources/useMachineMonitoringMode';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import {
     clearCachedMachineDoctorSnapshot,
     readCachedMachineDoctorSnapshot,
@@ -17,22 +18,11 @@ import {
     subscribeLatestMachineCapabilityCacheState,
 } from '@/hooks/server/useMachineCapabilitiesCache';
 
-const machineCapabilitiesDetectMock = vi.hoisted(() => vi.fn());
-
-vi.mock('@/sync/ops', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/ops')>();
-    return {
-        ...actual,
-        machineCapabilitiesDetect: (...args: unknown[]) => machineCapabilitiesDetectMock(...args),
-    };
-});
-
 const baseline = storage.getState();
 
 afterEach(() => {
     standardCleanup();
     vi.restoreAllMocks();
-    machineCapabilitiesDetectMock.mockReset();
     storage.setState(baseline, true);
 });
 
@@ -235,20 +225,19 @@ describe('W26-K Machines fleet loop cost contracts', () => {
     });
 
     it('suppresses spurious latest-capability listener notifications on unchanged revalidations across 20 machines', async () => {
-        const serverId = 'w26k-caps-srv';
+        const network = await installSessionOpsNetworkBoundary();
+        const home = await network.addHome('https://w26k-caps.example.test', 'caps-owner');
+        const serverId = home.id;
         const machineIds = Array.from({ length: 20 }, (_, index) => `w26k-caps-machine-${index}`);
         let version = '1.2.3';
 
-        machineCapabilitiesDetectMock.mockImplementation(async () => ({
-            supported: true,
-            response: {
-                protocolVersion: 1,
-                results: {
-                    'cli.claude': {
-                        ok: true,
-                        checkedAt: 1_700_000_000_000,
-                        data: { available: true, version },
-                    },
+        network.setRpcResponder(async () => ({
+            protocolVersion: 1,
+            results: {
+                'cli.claude': {
+                    ok: true,
+                    checkedAt: 1_700_000_000_000,
+                    data: { available: true, version },
                 },
             },
         }));
@@ -304,6 +293,7 @@ describe('W26-K Machines fleet loop cost contracts', () => {
             }
         } finally {
             for (const stop of stops) stop();
+            await network.dispose();
         }
     });
 });

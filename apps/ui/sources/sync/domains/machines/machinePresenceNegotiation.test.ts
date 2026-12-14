@@ -8,6 +8,7 @@ import { isMachineReachable } from './reachability/machineReachability';
 describe('negotiated Machine presence consumers', () => {
     it('uses the latest held activity clock for legacy grace and preserves negotiated facts in display rows', () => {
         const legacy = createMachineFixture({ id: 'held', active: true, activeAt: 100_000 });
+        publishMachineActivityForTest([legacy]);
         const display = buildMachineDisplayRenderableFromMachine(legacy);
         expect(isMachineOnline(legacy, 180_001)).toBe(false);
         publishMachineActivityForTest([legacy], { active: true, activeAt: 180_001 });

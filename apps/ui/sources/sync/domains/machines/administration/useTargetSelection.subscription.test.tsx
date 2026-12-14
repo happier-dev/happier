@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionFixture, createRenderCommitCounter, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import {
@@ -40,6 +41,18 @@ function createPublishedMachineFixture(overrides: Parameters<typeof createMachin
     const machine = createMachineFixture(overrides);
     publishMachineActivity(machine, { active: machine.active, activeAt: machine.activeAt }, []);
     return machine;
+}
+
+function machineInventoryHttpResponse(accountId: string, machineIds: readonly string[]) {
+    const rows = machineIds.map(id => createPlainMachineRowFixture({ id, accountId }));
+    return async (path: string, init?: RequestInit): Promise<Response | null> => {
+        const pathname = new URL(path, 'https://fixture.invalid').pathname;
+        if (pathname === '/v1/machines') return Response.json(rows);
+        if (pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+            return createMachineReadBatchResponseFixture(init.body, id => rows.find(row => row.id === id) ?? null);
+        }
+        return null;
+    };
 }
 
 let network: SessionOpsNetworkBoundary;
@@ -577,16 +590,16 @@ describe('machine administration target demand', () => {
         const requested = { serverIdentityId: 'srv_route_recovery', machineId: 'missing-machine' };
         const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
         const account = await createSecretSettingsTestHarness({ accountId: 'route-recovery-account', serverIdentityId: saved.serverIdentityId,
+            handleRequest: machineInventoryHttpResponse('route-recovery-account', [saved.machineId, 'other-machine']),
             settings: settingsParse({ machineAdministrationTargetsLocalV1: { agents: saved },
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }) });
         const scope = account.scope;
         try {
             storage.setState({
                 settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { agents: saved } },
-                machineListByServerId: { [scope.serverId]: [createPublishedMachineFixture({ id: saved.machineId, activeAt: Date.now() }),
-                    createPublishedMachineFixture({ id: 'other-machine', activeAt: Date.now() })] },
-                machineListStatusByServerId: { [scope.serverId]: 'idle' },
             });
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshMachines({ serverId: scope.serverId });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
             expect(hook.getCurrent().selectedTarget).toEqual(requested);
             expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
@@ -636,18 +649,21 @@ describe('machine administration target demand', () => {
         const chosen = { ...saved, machineId: 'next-machine' };
         const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
         const account = await createSecretSettingsTestHarness({ accountId: 'route-transient-account', serverIdentityId: saved.serverIdentityId,
+            handleRequest: machineInventoryHttpResponse('route-transient-account', [saved.machineId, requested.machineId, chosen.machineId]),
             settings: settingsParse({ machineAdministrationTargetsLocalV1: { agents: saved } }) });
         try {
             storage.setState({
                 settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { agents: saved } },
-                machineListByServerId: { [account.scope.serverId]: [saved, requested, chosen].map(target =>
-                    createPublishedMachineFixture({ id: target.machineId, activeAt: Date.now() })) },
-                machineListStatusByServerId: { [account.scope.serverId]: 'idle' },
             });
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshMachines({ serverId: account.scope.serverId });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
             try {
                 expect(hook.getCurrent().selectedTarget).toEqual(requested);
-                expect(hook.getCurrent().resolveExecutionTarget()?.target).toEqual(requested);
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(hook.getCurrent().resolveExecutionTarget()?.target).toEqual(requested);
+                });
                 expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(saved);
                 await act(async () => hook.getCurrent().selectTarget(chosen));
                 expect(hook.getCurrent().selectedTarget).toEqual(chosen);

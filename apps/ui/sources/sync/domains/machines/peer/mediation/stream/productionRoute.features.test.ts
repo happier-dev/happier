@@ -55,7 +55,7 @@ async function withHeldFeatureResponse(run: (peer: {
         homes: [{ key: 'home', serverUrl: 'https://stream-feature-lifetime.example.test', accountId: 'account_1' }],
         route: async request => {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
-                if (hold && request.path === '/v1/features') {
+                if (hold) {
                     featureRequests += 1;
                     acknowledgeRequest();
                     // The network is the only held boundary; feature caching, cancellation,
