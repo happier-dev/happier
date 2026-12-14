@@ -269,12 +269,21 @@ export function projectUsageDaylight(calendar: UsageAgentCalendar, metric: Usage
     ...(peakIneligibleHours.length ? { peakIneligibleHours } : {}) };
 }
 
-/** The actual day shown: the chosen `day`, else the period's busiest day by witnessed peak. */
-export function resolveUsageChartDay(calendar: UsageAgentCalendar, day: string | undefined): CalendarBucket | null {
+/** Use the chosen day, the highest witnessed peak, or the last day with a recorded wait. */
+export function resolveUsageChartDay(calendar: UsageAgentCalendar, day: string | undefined,
+  intervals?: UsageHowYouWork['intervals']): CalendarBucket | null {
   if (day) return calendar.days.find((bucket) => bucket.date === day) ?? null;
   let best: CalendarBucket | null = null;
   for (const bucket of calendar.days) if ((bucket.totals.peakParallel ?? 0) > (best?.totals.peakParallel ?? 0)) best = bucket;
-  return best;
+  if (best) return best;
+
+  let latestWaitEnd: number | undefined;
+  for (const lane of intervals?.lanes ?? []) {
+    for (const wait of lane.waits) latestWaitEnd = Math.max(latestWaitEnd ?? wait.endMs, wait.endMs);
+  }
+  const end = latestWaitEnd;
+  // An interval ending on the date boundary belongs to the day before that boundary.
+  return end === undefined ? null : calendar.days.find(bucket => bucket.startMs < end && end <= bucket.endMs) ?? null;
 }
 
 const DAY_BINS = 96;

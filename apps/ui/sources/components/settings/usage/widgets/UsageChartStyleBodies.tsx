@@ -190,7 +190,9 @@ export function UsageDaylightStyleBody(props: UsageChartStyleBodyProps) {
 export function UsageDayStyleBody(props: UsageChartStyleBodyProps & Readonly<{ style: 'lanes' | 'dial' }>) {
   const host = useUsageChartHost(props.serverId);
   const calendar = useCalendar(props);
-  const bucket = React.useMemo(() => calendar ? resolveUsageChartDay(calendar, props.presentation?.day) : null, [calendar, props.presentation?.day]);
+  const intervals = props.slice.howYouWork?.intervals;
+  const bucket = React.useMemo(() => calendar ? resolveUsageChartDay(calendar, props.presentation?.day, intervals) : null,
+    [calendar, props.presentation?.day, intervals]);
   const model = React.useMemo(() => bucket ? projectUsageDayModel(props.slice, bucket) : null, [bucket, props.slice]);
   const agents = React.useMemo(() => (model?.lanes ?? []).flatMap(lane => lane.agentId === null ? [] : [host.agent(lane.agentId)]), [model, host.agent]);
   const ghost = useChartGhost(props.serverId);

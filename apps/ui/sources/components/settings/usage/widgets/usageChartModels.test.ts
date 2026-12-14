@@ -14,6 +14,7 @@ import {
   projectUsageRunLengthModel,
   projectUsageSkyModel,
   projectUsageSteeringModel,
+  resolveUsageChartDay,
   usageSteeringRecorded,
   usageRiverHasShape,
   projectUsageWeekHours,
@@ -572,6 +573,42 @@ describe('Usage chart models', () => {
         .find((lane) => lane.agentId === 'claude')!
         .spans.flatMap((span) => span.waits),
     ).toEqual([[3 / 60, 4 / 60]]);
+  });
+
+  it('shows a recorded wait on its actual day when there is no busy time', () => {
+    const query = normalizeUsageQuery({
+      period: { startMs: START, endMs: START + 3 * DAY },
+      timeZoneOffsetMinutes: 0,
+      includeActivity: true,
+    });
+    const slice = resolveUsagePageAggregation({
+      queries: [query],
+      howYouWork: [{
+        query,
+        detail: {
+          status: 'partial',
+          facts: [{
+            workId: 'wait-only',
+            evidenceId: 'wait-only',
+            agentId: 'claude',
+            machineId: null,
+            kind: 'user_wait',
+            startMs: START + 2 * DAY - 5 * MINUTE,
+            endMs: START + 2 * DAY,
+          }],
+        },
+      }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    const { agentCalendar: calendar, intervals } = slice.howYouWork!;
+    const explicit = resolveUsageChartDay(calendar!, '2026-09-08');
+    expect(projectUsageDayModel(slice, explicit!)?.waitCount).toBe(1);
+    const selected = resolveUsageChartDay(calendar!, undefined, intervals);
+    expect(selected?.date).toBe('2026-09-08');
+    expect(projectUsageDayModel(slice, selected!)).toMatchObject({
+      peak: { count: 0 },
+      waitCount: 1,
+      lanes: [{ agentId: 'claude', agentTimeMs: 0 }],
+    });
   });
 
   it('keeps Score minute precision and simultaneous Agent time rather than clipping it to one wall hour', () => {
