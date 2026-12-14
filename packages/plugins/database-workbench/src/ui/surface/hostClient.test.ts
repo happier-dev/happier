@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
     DATABASE_CONNECTION_RESOURCE_ID_V1,
-    type DatabaseSelectedRowsExportInputV1,
 } from '@happier-dev/database-protocol';
 import { DatabaseOperationInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
@@ -55,30 +54,6 @@ it('publishes place changes once and keeps sort and paging local', async () => {
     await client.navigate(location);
     expect(replacePageLocation).toHaveBeenCalledTimes(4);
   } finally { client.dispose(); await fixture.dispose(); }
-});
-
-it('saves an export through the host download owner and the export download Action, with the rows and completeness it was given', async () => {
-  const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>(async () => ({
-    success: true, status: 'completed', transferId: 't1', destinationId: 'd1', name: 'invoices.csv', sizeBytes: 32, sha256: 'a'.repeat(64),
-  }));
-  const fixture = await createHostFixture('save-export', { downloadFile });
-  try {
-    const client = createHostWorkbenchClient(fixture.context.hostApi, { pageLocation: false });
-    const result: DatabaseSelectedRowsExportInputV1['result'] = {
-      columns: [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }],
-      rows: [{ cells: [{ type: 'integer', value: '48212' }] }],
-      completeness: { complete: false, reason: 'page', continuation: { kind: 'offset',
-        binding: { target: createDatabaseDescriptorV1Fixture().target,
-          relation: { schema: 'public', name: 'invoices' }, columns: [], order: [] }, offset: 1 } },
-    };
-    await expect(client.saveExport({ format: 'csv', result })).resolves.toMatchObject({ success: true, status: 'completed' });
-    expect(downloadFile).toHaveBeenCalledTimes(1);
-    const [{ request }] = downloadFile.mock.calls[0]!;
-    // The host fills the destination; the plugin names the Action and hands over exactly what it serializes.
-    expect(request.action).toEqual({ pluginId: 'happier.database', localId: 'rows/export-download' });
-    expect(request.input).not.toHaveProperty('destination');
-    expect(request.input).toMatchObject({ format: 'csv', result: { completeness: { complete: false } } });
-  } finally { await fixture.dispose(); }
 });
 
 it('preserves demand admission refusal without reconnecting through an ordinary Action', async () => {

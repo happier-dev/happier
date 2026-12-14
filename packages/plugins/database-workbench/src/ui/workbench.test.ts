@@ -63,7 +63,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         },
         access: readAccess,
         subscribeOwnWrites(listener) { ownWrite = listener; return () => { ownWrite = undefined; }; },
-        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); },
+        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; },
     };
     const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: ['id'], page: { rows: 40, offset: 0 }, fkTrail: [] };
     const instance = createWorkbenchInstance({ client, scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
@@ -192,7 +192,7 @@ it('merges navigation intent into the local location and clears the previous pag
     const unexpected = async (): Promise<never> => { throw new Error('Navigation does not read or write a database'); };
     const client: WorkbenchClient = { targets: unexpected, operation: unexpected, access: unexpected,
         subscribeOwnWrites: () => () => {}, navigate: async value => { navigations.push(value); }, openRoot: async () => {},
-        setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); } };
+        setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; } };
     const instance = createWorkbenchInstance({ client, scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
         workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } }, location, selectedTarget: descriptor,
         cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
@@ -217,7 +217,7 @@ it('prepares Apply for a host gesture and retains proposals edited while the sub
         commit: async () => { commits++; return { ok: true, operation: 'edits.apply', status: 'committed', inserted: '0', updated: '0', deleted: '1' }; },
         subscribeOwnWrites: () => () => {}, navigate: async () => {}, openRoot: async () => {},
         setUnsavedChanges: async dirty => { unsavedTransitions.push(dirty); }, presentDeviceStorageError(error) { throw error; },
-        saveExport: async () => { throw new Error('Nothing is saved as a file here'); } };
+    };
     const instance = createWorkbenchInstance({ client, scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
         workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } }, location, selectedTarget: descriptor,
         cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
@@ -251,7 +251,7 @@ it('blocks stale Apply after a row conflict and reloads only that original befor
     const client: WorkbenchClient = {
         targets: unexpected, access: unexpected, subscribeOwnWrites: () => () => {},
         navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {},
-        presentDeviceStorageError(error) { throw error; }, saveExport: unexpected,
+        presentDeviceStorageError(error) { throw error; },
         async operation(input) {
             reads.push(input);
             const reply = replies.shift();
@@ -336,7 +336,7 @@ it('keeps typed filters, full FK Back state and loaded-only export on the same c
     let rowReads = 0;
     const unexpected = async (): Promise<never> => { throw new Error('Only demanded reads may execute'); };
     const client: WorkbenchClient = { targets: unexpected, access: unexpected, subscribeOwnWrites: () => () => {},
-        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); },
+        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; },
         operation: async input => {
             if (input.operation === 'relation.structure') return { ok: true, operation: input.operation, structure: { relation, kind: 'table', columns,
                 primaryKey: ['id'], indexes: [], capabilities: [], foreignKeys: [{ name: 'parent_fk', columns: ['parent'], target: { schema: 'public', name: 'parents' }, targetColumns: ['id'] }] } };
@@ -380,7 +380,7 @@ it('says a Worktree and an Environment database by the one facts line the page h
     const client: WorkbenchClient = {
         targets: async () => ({ targets: [worktree, environment], completeness: { complete: true } }),
         operation: unexpected, access: unexpected, subscribeOwnWrites: () => () => {},
-        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: unexpected, saveExport: unexpected,
+        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: unexpected,
     };
     const scope = { kind: 'project' as const, accountId: 'account', installationId: 'installation', projectKey: 'project' };
     const instance = createWorkbenchInstance({ client, scope,
@@ -413,7 +413,7 @@ it('projects target facts without looking up Machine names until a selected head
             return known ? { status: 'ready', displayName: request.serverId === 'home' ? 'MacBook Pro' : 'Other Mac' } : { status: 'unavailable' };
         },
         operation: unexpected, access: unexpected, subscribeOwnWrites: () => () => {},
-        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: unexpected, saveExport: unexpected,
+        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError: unexpected,
     };
     const scope = { kind: 'project' as const, accountId: 'account', installationId: 'installation', projectKey: 'project' };
     const instance = createWorkbenchInstance({ client, scope,

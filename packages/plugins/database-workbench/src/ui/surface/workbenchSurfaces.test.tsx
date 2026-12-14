@@ -610,27 +610,39 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); await registration.dispose(); }
   });
 
-  it('opens the existing export chooser from the selection bar and saves only the selected loaded rows', async () => {
-    const daemon = daemonAnswers([descriptor]);
+  it('saves the chosen Environment rows on the client and retries a refused Save', async () => {
+    const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+    const connected = { ...descriptor, target };
+    const daemon = daemonAnswers([connected]);
+    const description = 'Élodie, "東京"\nsecond line';
     const executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async request => {
       const response = await daemon(request);
       if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return response;
       const result = DatabaseOperationResultV1Schema.parse(response);
       if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected loaded rows');
-      return projectNativeJsonValueForTransport({ ...result, result: { ...result.result, rows: [...result.result.rows, {
+      return projectNativeJsonValueForTransport({ ...result, result: { ...result.result, rows: [{
+        ...result.result.rows[0], cells: [...result.result.rows[0]!.cells.slice(0, 2), { type: 'text', value: description }],
+      }, {
         cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'text', value: 'paid' }],
       }] } });
     };
-    let refuseDownload: () => void = () => { throw new Error('Expected a pending file download'); };
-    const downloadFile = vi.fn<NonNullable<PluginUiTestkitHostHandlers['downloadFile']>>(async () => ({
-      success: true, status: 'completed', transferId: 'export', destinationId: 'downloads', name: 'invoices.csv',
-      sizeBytes: 32, sha256: 'a'.repeat(64),
-    })).mockImplementationOnce(() => new Promise(resolve => {
-      refuseDownload = () => resolve({
-        success: false, status: 'failed', errorCode: 'download_destination_unavailable',
-        error: 'The download destination is unavailable.',
+    let refuseSave: () => void = () => { throw new Error('No file reached the client Save Action'); };
+    const files: Array<{ name: string; text: string }> = [];
+    const control = createPluginUiActionControlTestHost(async ({ input }) => {
+      if (!input || typeof input !== 'object' || Array.isArray(input) || !('fileName' in input)
+        || !('source' in input) || typeof input.fileName !== 'string') throw new Error('Expected a file save input');
+      const { source } = input;
+      if (!source || typeof source !== 'object' || Array.isArray(source)
+        || !('kind' in source) || source.kind !== 'text' || !('text' in source) || typeof source.text !== 'string') {
+        throw new Error('Expected the rows already loaded by Workbench');
+      }
+      files.push({ name: input.fileName, text: source.text });
+      if (files.length === 1) return new Promise(resolve => {
+        refuseSave = () => resolve({ ok: false, errorCode: 'file_save_unavailable', error: 'The save destination is unavailable.' });
       });
-    }));
+      return { ok: true, result: { status: files.length === 3 ? 'canceled' : 'saved' } };
+    });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'selected-export', mountNonce: 'selected-export' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -639,12 +651,18 @@ describe('Database workbench surfaces', () => {
         presentationHost={{
           renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
           renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+          renderActionControl: ({ control: bound, presentation }) =>
+            <Button title={presentation.title} disabled={!bound || presentation.disabled}
+              onPress={() => { void control.press(presentation.title); }} />,
         }}>{renderPage(context)}</PluginUiHostPresentationScope>,
-      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      subPath: encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+        pluginId: 'happier.database', localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+        target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { ...connectionResourceHandlers(), executeAction, downloadFile },
+      handlers: { ...connectionResourceHandlers(connected), executeAction, actionControl: control.handler,
+        downloadFile: () => ({ success: false, status: 'failed', errorCode: 'unavailable',
+          error: 'This Environment has no ordinary Machine download.' }) },
     });
     try {
       await settle(20);
@@ -667,19 +685,28 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
       const selectionActionBusy = toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy');
-      await act(async () => refuseDownload());
+      await act(async () => refuseSave());
       await settle(20);
       expect(selectionActionBusy).toBe('true');
       expect(toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy')).not.toBe('true');
-      expect(await fixture.getByText('The download destination is unavailable.')).toBeTruthy();
+      expect(await fixture.getByText('The save destination is unavailable.')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
-      expect(await fixture.queryByText('The download destination is unavailable.')).toBeUndefined();
-      expect(downloadFile).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
-        input: expect.objectContaining({ format: 'csv', result: expect.objectContaining({
-          rows: [expect.objectContaining({ cells: expect.arrayContaining([{ type: 'text', value: 'INV-2026-04812' }]) })],
-        }) }),
-      }) }));
+      expect(await fixture.queryByText('The save destination is unavailable.')).toBeUndefined();
+      expect(files.slice(0, 2)).toEqual(Array.from({ length: 2 }, () => ({ name: 'database-rows.csv',
+        text: 'id,number,status\r\n48212,INV-2026-04812,"Élodie, ""東京""\nsecond line"' })));
+      await fixture.press(await fixture.findByRole('radio', { name: 'JSON' }));
+      await fixture.press(await fixture.findByRole('radio', { name: 'Loaded' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(await fixture.queryByText('The save destination is unavailable.')).toBeUndefined();
+      expect(toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy')).not.toBe('true');
+      const json = files.at(-1);
+      expect(json?.name).toBe('database-rows.json');
+      expect(JSON.parse(json?.text ?? '')).toMatchObject({ rows: [
+        { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
+        { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
+      ] });
     } finally { await fixture.dispose(); }
   });
 

@@ -2,7 +2,6 @@ import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
     DATABASE_PLUGIN_ID_V1,
-    DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1,
     DatabaseDemandSnapshotV1Schema,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
     type DatabaseDemandSnapshotV1,
@@ -261,16 +260,6 @@ export function createHostWorkbenchClient(
     },
     async setUnsavedChanges(value) {
       await hostApi.setUnsavedChanges(value);
-    },
-    async saveExport(input, signal) {
-      return await hostApi.downloadFile(
-        {
-          action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1) },
-          // The serializer input is one object; its rows project member by member for transport.
-          input: { format: input.format, result: projectNativeJsonValueForTransport(input.result) },
-        },
-        signal ? { signal } : undefined,
-      );
     },
     presentDeviceStorageError(error) {
       void hostApi.notify(

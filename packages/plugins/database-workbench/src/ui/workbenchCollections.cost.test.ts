@@ -118,7 +118,6 @@ describe('Database Workbench collection & lookup cost contracts', () => {
             openRoot: async () => {},
             setUnsavedChanges: async () => {},
             presentDeviceStorageError: () => {},
-            saveExport: async () => { throw new Error('unused'); },
             operation: async (input) => {
                 if (input.operation === 'relation.structure') return { ok: true, operation: 'relation.structure', structure };
                 if (input.operation === 'rows.read') {
@@ -233,7 +232,6 @@ describe('Database Workbench collection & lookup cost contracts', () => {
             openRoot: async () => {},
             setUnsavedChanges: async () => {},
             presentDeviceStorageError: () => {},
-            saveExport: async () => { throw new Error('unused'); },
             operation: async (input) => {
                 if (input.operation === 'rows.read') {
                     return {

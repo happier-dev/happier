@@ -25,7 +25,7 @@ function workbench(operation?: WorkbenchClient['operation'], access?: WorkbenchC
     const unexpected = async (): Promise<never> => { throw new Error('Draft intents do not execute database operations'); };
     const client: WorkbenchClient = { targets: unexpected, operation: operation ?? unexpected, access: access ?? unexpected,
         subscribeOwnWrites: () => () => {}, navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {},
-        presentDeviceStorageError(error) { throw error; }, saveExport: async () => { throw new Error('Nothing is saved as a file here'); } };
+        presentDeviceStorageError(error) { throw error; } };
     return createWorkbenchInstance({ client, scope: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
         workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } }, location, selectedTarget: descriptor,
         cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
@@ -106,7 +106,6 @@ it('uses descriptor.access at rest without demanding host viewer access until Ac
         openRoot: async () => {},
         setUnsavedChanges: async () => {},
         presentDeviceStorageError(error) { throw error; },
-        saveExport: async () => { throw new Error('Nothing is saved as a file here'); },
     };
     const instance = createWorkbenchInstance({
         client,

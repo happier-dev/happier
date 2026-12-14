@@ -110,7 +110,6 @@ describe('Flow #31A Database Workbench grid byline & draft counts performance co
             openRoot: async () => {},
             setUnsavedChanges: async () => {},
             presentDeviceStorageError: () => {},
-            saveExport: async () => { throw new Error('unused'); },
             operation: async () => { throw new Error('unused'); },
         };
         const instance = createWorkbenchInstance({

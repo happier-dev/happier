@@ -1,7 +1,6 @@
 import * as React from 'react';
 import {
   Action,
-  Button,
   List,
   Row,
   Popover,
@@ -14,8 +13,13 @@ import {
   useListMultiSelectionStoreSnapshot,
   type ListMultiSelectionStore,
 } from '@happier-dev/plugin-ui/components';
-import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { useWorkbenchInstance, type useRelationPage } from '../hooks.js';
+import {
+  isPluginActionConfirmationDeclined,
+  projectPluginActionControlExecutionV1,
+  projectPluginActionRejectionV1,
+  type PluginActionExecution,
+} from '@happier-dev/plugin-ui/hostApi';
+import type { useRelationPage } from '../hooks.js';
 import { exportSelectedRows } from '../../selectedExport.js';
 import { countLabel } from './sizes.js';
 
@@ -50,7 +54,12 @@ export function useRowsExportController(): RowsExportController {
         return () => { listeners.delete(listener); };
       },
       get: () => state,
-      setOpen: (open) => update({ ...state, open }),
+      setOpen: (open) => update({
+        ...state,
+        open,
+        // The chooser's control retires on close, so its pending presentation does too.
+        execution: !open && state.execution.status === 'pending' ? { status: 'idle' } : state.execution,
+      }),
       setScope: (scope) => update({ ...state, scope }),
       setExecution: (execution) => update({ ...state, execution }),
       openSelected: () => update({ ...state, scope: 'selected', open: true }),
@@ -73,7 +82,6 @@ export function RowsExportTrigger(
   const { controller, page } = props;
   const ui = React.useSyncExternalStore(controller.subscribe, controller.get, controller.get);
   const [format, setFormat] = React.useState<'csv' | 'json'>('csv');
-  const instance = useWorkbenchInstance();
   const chosen = useListMultiSelectionStoreSnapshot(props.selection);
   const selectedKeys = React.useMemo(
     () => (chosen.count === 0
@@ -90,20 +98,6 @@ export function RowsExportTrigger(
     () => (exportInput ? exportSelectedRows(exportInput) : null),
     [exportInput],
   );
-  const save = () => {
-    const input = exportInput ?? (page.exportInput
-      ? page.exportInput(exportsSelected ? selectedKeys : page.rows.map((row) => row.rowKey), format)
-      : null);
-    if (!input) return;
-    controller.setExecution({ status: 'pending' });
-    // The host owns the destination and the transfer. Carry back its typed refusal.
-    instance.client.saveExport(input).then(
-      (result) => controller.setExecution(result.success || result.status === 'cancelled'
-        ? { status: 'idle' }
-        : projectPluginActionRejectionV1({ code: result.errorCode, message: result.error }, translate)),
-      (error: unknown) => controller.setExecution(projectPluginActionRejectionV1(error, translate)),
-    );
-  };
   if (page.rows.length === 0 || !page.exportInput) return null;
   const label =
     selectedKeys.length > 0
@@ -160,19 +154,31 @@ export function RowsExportTrigger(
         <Action.Failure execution={ui.execution} />
         {/* The file is the outcome, so Save file leads; Copy puts the same text on the clipboard (lab p7AddNow/export). */}
         <Row gap="small" justify="flex-end" align="center">
-          {exported ? (
+          {exported ? <>
             <Action.Copy
               value={exported.content}
               variant="plain"
               title={translate('plugins.database.export.copy', 'Copy')}
             />
-          ) : null}
-          <Button
-            size="small"
-            busy={ui.execution.status === 'pending'}
-            title={translate('plugins.database.export.save', 'Save file…')}
-            onPress={save}
-          />
+            <Action.Control
+              action="files.save"
+              variant="primary"
+              title={translate('plugins.database.export.save', 'Save file…')}
+              controller={{
+                prepare() {
+                  controller.setExecution({ status: 'pending' });
+                  return { input: { fileName: `database-rows.${exported.format}`,
+                    source: { kind: 'text', text: exported.content } } };
+                },
+                onSettled(result) {
+                  const settled = projectPluginActionControlExecutionV1(result, translate);
+                  controller.setExecution(settled.status === 'success' || isPluginActionConfirmationDeclined(settled)
+                    ? { status: 'idle' } : settled);
+                },
+              }}
+              onUnavailable={error => controller.setExecution(projectPluginActionRejectionV1(error, translate))}
+            />
+          </> : null}
         </Row>
       </Stack>
     </Popover>

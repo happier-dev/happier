@@ -45,7 +45,6 @@ function makeWorkbench(operation: WorkbenchClient['operation'], historyCount = 0
         openRoot: async () => {},
         setUnsavedChanges: async () => {},
         presentDeviceStorageError: () => {},
-        saveExport: async () => { throw new Error('unused'); },
         operation,
     };
     return createWorkbenchInstance({

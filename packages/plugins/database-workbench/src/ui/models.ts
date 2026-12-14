@@ -21,8 +21,6 @@ import type {
     DatabaseCompletenessV1,
     DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
-import type { DatabaseSelectedRowsExportInputV1 } from '@happier-dev/database-protocol';
-import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ConsoleDeviceStorage } from './consoleState.js';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
@@ -114,8 +112,6 @@ export interface WorkbenchClient {
     setUnsavedChanges(value: boolean): Promise<void>;
     /** Existing device-store failure presentation. */
     presentDeviceStorageError(error: unknown): void;
-    /** Save file (D27 #8): the host's download owner runs the export download Action and picks the destination. */
-    saveExport(input: DatabaseSelectedRowsExportInputV1, signal?: AbortSignal): Promise<FileDownloadResultV1>;
 }
 /** The host injects its canonical presented-demand owner; this is the resource, not a wrapper. */
 export type WorkbenchActivityResource<T> = HostDatabaseActivityResource<T>;
