@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import { SOURCE_REVISION_TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
@@ -74,7 +75,10 @@ test('tree retirement honors selections and rollback from sibling stacks', { ski
   const selected = join(sourceRoot, 'tree-server-01234567');
   const rollback = join(sourceRoot, 'tree-daemon-89abcdef');
   const stale = join(sourceRoot, 'tree-server-abcdef01');
-  await Promise.all([selected, rollback, stale, peerRoot].map(path => mkdir(path, { recursive: true })));
+  const staleDaemon = join(sourceRoot, 'tree-daemon-abcdef01');
+  const treesRoot = sourceRevisionTreesRoot(stackBaseDir);
+  const abandonedBase = join(treesRoot, 'a'.repeat(40));
+  await Promise.all([selected, rollback, stale, staleDaemon, peerRoot, abandonedBase].map(path => mkdir(path, { recursive: true })));
   await writeFile(join(selected, 'main.mjs'), '');
   await writeFile(join(rollback, 'main.mjs'), '');
   await writeFile(join(peerRoot, 'selected-server.json'), JSON.stringify({ runtimeDir: selected }));
@@ -87,7 +91,28 @@ test('tree retirement honors selections and rollback from sibling stacks', { ski
   assert.deepEqual(await releaseStackSourceTrees({ stackBaseDir }), [], 'the scheduled activation still owns its trees');
   await writeFile(pending, JSON.stringify({ pid: process.pid, activation: true }));
   assert.deepEqual(await releaseStackSourceTrees({ stackBaseDir }), [], 'a stop leaves the active preparation alone');
-  assert.deepEqual(await releaseStackSourceTrees({ stackBaseDir, readyOwnerPid: process.pid }), [stale]);
+  // Observe host-wide support inventory reads at the filesystem boundary.
+  const readDirectory = fs.promises.readdir;
+  let scans = 0;
+  t.mock.method(fs.promises, 'readdir', async (path, ...args) => {
+    if (path === join(treesRoot, 'daemon-support-store', 'artifacts', 'daemon-support')) scans++;
+    return await readDirectory(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await releaseStackSourceTrees({ stackBaseDir, readyOwnerPid: process.pid }), [stale, staleDaemon]);
+    assert.equal(scans, 1, 'a server and daemon release share one host inventory scan');
+    if (process.platform === 'linux') assert.equal(await lstat(abandonedBase).catch(error => error.code), 'ENOENT');
+    assert.deepEqual(await releaseStackSourceTrees({ stackBaseDir, readyOwnerPid: process.pid }), []);
+    assert.equal(scans, 1, 'retained trees alone do not trigger cleanup');
+    await mkdir(stale);
+    await mkdir(staleDaemon);
+    await writeFile(join(staleDaemon, SOURCE_REVISION_TREE_MARKER), '{');
+    await assert.rejects(releaseStackSourceTrees({ stackBaseDir, readyOwnerPid: process.pid }), SyntaxError);
+    assert.equal(scans, 2, 'a later invalid marker does not strand cleanup for the released server');
+    assert.equal(await lstat(stale).catch(error => error.code), 'ENOENT');
+    assert.equal((await lstat(staleDaemon)).isDirectory(), true);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   assert.equal((await lstat(selected)).isDirectory(), true);
   assert.equal((await lstat(rollback)).isDirectory(), true);
 });
@@ -1218,6 +1243,49 @@ test('an incoherent described base cannot refuse a coherent requested revision',
     'fallback never captures the checkout\'s unrelated dirty source');
   await assert.rejects(prepare(bad.descriptorPath, 'still-invalid'), /SyntaxError|Unexpected token/,
     'an actually invalid requested revision still fails');
+});
+
+test('a server clone derives changed daemon projections only for a web export or managed guest', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+  const generator = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
+  const input = 'packages/plugins/example/src/version.txt';
+  const log = fixture.path('derivations.txt');
+  await mkdir(dirname(join(repoDir, generator)), { recursive: true });
+  await mkdir(dirname(join(repoDir, input)), { recursive: true });
+  // Observe the revision-owned generator process and the source it actually consumed.
+  await writeFile(join(repoDir, generator), `
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+const out = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+const report = join(out, 'apps/cli', ${JSON.stringify(BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH)});
+mkdirSync(dirname(report), { recursive: true });
+writeFileSync(report, '[]');
+const version = readFileSync(${JSON.stringify(input)}, 'utf8');
+const manifest = join(out, 'packages/plugins/example/.happier-plugin/plugin.json');
+mkdirSync(dirname(manifest), { recursive: true });
+writeFileSync(manifest, JSON.stringify({ version }));
+appendFileSync(${JSON.stringify(log)}, version + '\\n');
+`);
+  await writeFile(join(repoDir, input), 'base');
+  await gitIn('add', generator, input);
+  await gitIn('commit', '--quiet', '-m', 'plugin inputs');
+  await writeFile(join(repoDir, input), 'overlay');
+  const stackBaseDir = fixture.path('stacks/qa');
+  const { descriptorPath } = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+    overlay: [input], outputDir: fixture.path('descriptors') });
+  const prepare = components => prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath, components,
+    env: { ...process.env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') }, logger: { error() {} } });
+  const { server, daemon } = await prepare([{ component: 'server' }, { component: 'daemon' }]);
+  assert.equal(await readFile(join(server.sourceTree.dir, input), 'utf8'), 'overlay');
+  const version = async role => JSON.parse(await readFile(join(role.sourceTree.dir, 'packages/plugins/example/.happier-plugin/plugin.json'), 'utf8')).version;
+  assert.equal(await version(daemon), 'overlay');
+  assert.equal(await readFile(log, 'utf8'), 'base\noverlay\n', 'one shared base and one daemon derivation');
+  const web = await prepare([{ component: 'server', requiresWebExport: true }]);
+  assert.equal(await version(web.server), 'overlay');
+  const guest = await prepare([{ component: 'server', requiresManagedGuest: true }]);
+  assert.equal(await version(guest.server), 'overlay');
+  assert.equal(await readFile(log, 'utf8'), 'base\noverlay\noverlay\noverlay\n');
 });
 
 test('a revision tree publishes its derived plugin manifests to the running CLI and package paths', async t => {

@@ -242,6 +242,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       const localComponents = [
         ...(connection.startServer && !placement?.target ? [{
           component: 'server', serverComponent, dbProvider, requiresManagedGuest: env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1',
+          requiresWebExport: uiMode === 'export',
         }] : []),
         ...(daemonRequested ? [{ component: 'daemon', requiresManagedGuest: request.requiresManagedGuest }] : []),
       ];

@@ -668,15 +668,18 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
  * @returns {Promise<string[] | null>} deleted bases, or null when the tree is retained
  */
 export async function releaseStackSourceRevisionTree({ treesRoot, repoDir, treeDir, signal, liveCommands }) {
-  treeDir = resolve(treeDir);
   liveCommands = liveCommands === undefined ? await readSourceRuntimeProcessCommands() : liveCommands;
-  if (liveCommands === null) return null;
+  if (liveCommands === null || !await removeUnusedSourceTree(resolve(treeDir), liveCommands)) return null;
+  return await sweepSourceRevisionBases({ treesRoot, repoDir, signal });
+}
+
+async function removeUnusedSourceTree(treeDir, liveCommands) {
   const canonicalTreeDir = await realpath(treeDir).catch(error => error.code === 'ENOENT' ? treeDir : Promise.reject(error));
-  if (liveCommands.includes(treeDir + sep) || liveCommands.includes(canonicalTreeDir + sep)) return null;
+  if (liveCommands.includes(treeDir + sep) || liveCommands.includes(canonicalTreeDir + sep)) return false;
   const marker = await readJson(join(treeDir, TREE_MARKER));
   await rm(treeDir, { recursive: true, force: true });
   if (marker?.baseDir) await rm(referencePath(marker.baseDir, treeDir), { force: true });
-  return await sweepSourceRevisionBases({ treesRoot, repoDir, signal });
+  return true;
 }
 
 /**
@@ -684,7 +687,8 @@ export async function releaseStackSourceRevisionTree({ treesRoot, repoDir, treeD
  * The base is never written.
  * @returns {Promise<{ baseDir: string, treeDir: string, baseBuilt: boolean, overlaid: number, revision: string, key: string }>}
  */
-export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir, descriptorPath, preparePluginUi = false, env = process.env, signal, requestBaseArchive }) {
+export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir, descriptorPath, preparePluginUi = false,
+  preparePluginPublication = true, env = process.env, signal, requestBaseArchive }) {
   repoDir = resolve(repoDir);
   treeDir = resolve(treeDir);
   let descriptor = await readTreeDescriptor(descriptorPath);
@@ -746,7 +750,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   const changedPaths = [...Object.keys(descriptor.commit?.paths ?? {}), ...Object.keys(descriptor.overlay)];
   // Shared imports and compiler inputs can change outside plugin directories.
   // The compiler's retained-input inventory owns which graphs need rebuilding.
-  if (touchesPluginInputs(changedPaths)) {
+  if (preparePluginPublication && touchesPluginInputs(changedPaths)) {
     await deriveDaemonPluginPublication({ treeDir, env, signal });
   }
   if (preparePluginUi && changedPaths.length) await prepareDaemonPluginUi({ treeDir, treesRoot, env, signal });
@@ -815,7 +819,7 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
   // A co-located daemon needs Plugin UI in the base. Prepare it first so the
   // server reuses that base and a server-only reload still skips Plugin UI.
   const preparationOrder = [...components].sort((left, right) => Number(right.component === 'daemon') - Number(left.component === 'daemon'));
-  for (const { component, serverComponent = 'happier-server-light', dbProvider, requiresManagedGuest = false } of preparationOrder) {
+  for (const { component, serverComponent = 'happier-server-light', dbProvider, requiresManagedGuest = false, requiresWebExport = false } of preparationOrder) {
     const started = performance.now();
     let phaseStarted = started;
     const finishPhase = phase => {
@@ -826,6 +830,8 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
     // Each preparation gets its own tree: the incumbent keeps running from its tree
     // until the restart retires it, and stop then releases every tree but the selected one.
     const tree = await prepareStackSourceRevisionTree({ repoDir, treesRoot, signal, descriptorPath, env, requestBaseArchive, preparePluginUi: component === 'daemon',
+      // Only a guest CLI or web export consumes daemon projections from a server clone.
+      preparePluginPublication: component === 'daemon' || requiresManagedGuest || requiresWebExport,
       treeDir: join(resolve(stackBaseDir), 'source-runtime', `tree-${component}-${randomUUID().slice(0, 8)}`) });
     finishPhase('revision-tree');
     const t = tree.treeDir;
@@ -951,23 +957,34 @@ export async function releaseStackSourceTrees({ stackBaseDir, repoDir, component
     error.code === 'ENOENT' ? resolve(path) : Promise.reject(error))));
   const released = [];
   let liveCommands;
-  for (const component of components) {
-    // Finished trees only: `tree-<component>[-<id>]`, never a preparation's staging directory.
-    const pattern = new RegExp(`^tree-${component}(?:-[a-f0-9]{8})?$`);
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !pattern.test(entry.name)) continue;
-      const treeDir = join(sourceRoot, entry.name);
-      const canonicalTree = await realpath(treeDir).catch(error =>
-        error.code === 'ENOENT' ? null : Promise.reject(error));
-      if (canonicalTree === null || retained.some(path => path === canonicalTree || path.startsWith(canonicalTree + sep))) continue;
-      // A superseded preparation may still be writing its tree; its marker comes last.
-      if (preparing && !existsSync(join(treeDir, TREE_MARKER))) continue;
-      // One observation per release sweep, shared with the low-level release owner.
-      liveCommands ??= await readSourceRuntimeProcessCommands();
-      if (liveCommands === null) return released;
-      const deletedBases = await releaseStackSourceRevisionTree({ treesRoot: sourceRevisionTreesRoot(stackBaseDir), repoDir, treeDir, signal, liveCommands });
-      if (deletedBases !== null) released.push(treeDir);
+  let releaseError;
+  try {
+    for (const component of components) {
+      // Finished trees only: `tree-<component>[-<id>]`, never a preparation's staging directory.
+      const pattern = new RegExp(`^tree-${component}(?:-[a-f0-9]{8})?$`);
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !pattern.test(entry.name)) continue;
+        const treeDir = join(sourceRoot, entry.name);
+        const canonicalTree = await realpath(treeDir).catch(error =>
+          error.code === 'ENOENT' ? null : Promise.reject(error));
+        if (canonicalTree === null || retained.some(path => path === canonicalTree || path.startsWith(canonicalTree + sep))) continue;
+        // A superseded preparation may still be writing its tree; its marker comes last.
+        if (preparing && !existsSync(join(treeDir, TREE_MARKER))) continue;
+        liveCommands ??= await readSourceRuntimeProcessCommands();
+        if (liveCommands === null) return released;
+        if (await removeUnusedSourceTree(treeDir, liveCommands)) released.push(treeDir);
+      }
     }
+  } catch (error) {
+    releaseError = error;
   }
+  // Sweep once with fresh process evidence, even if a later tree failed to release.
+  if (released.length) {
+    await sweepSourceRevisionBases({ treesRoot: sourceRevisionTreesRoot(stackBaseDir), repoDir, signal }).catch(error => {
+      if (!releaseError) throw error;
+      console.error('[source-tree] base cleanup also failed', error);
+    });
+  }
+  if (releaseError) throw releaseError;
   return released;
 }
