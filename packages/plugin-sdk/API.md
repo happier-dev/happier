@@ -4882,6 +4882,7 @@
 | `./ui/client` | `collectFixedRenderStyles` | value | any |
 | `./ui/client` | `createPluginUiHostApiClient` | value | browser |
 | `./ui/client` | `createPluginUiRenderContext` | value | browser |
+| `./ui/client` | `isHostedGuestRealm` | value | any |
 | `./ui/client` | `isSecondaryEntityRowControl` | value | browser |
 | `./ui/client` | `mountedRenderMethodV1` | value | any |
 | `./ui/icon-tokens` | `PLUGIN_UI_ICON_TOKENS_V1` | value | any |
