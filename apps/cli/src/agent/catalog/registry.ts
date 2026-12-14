@@ -3,7 +3,8 @@ import type {
   CatalogAgentLookupId,
 } from './types';
 import type { ConnectedAccountServiceKey, ConnectedServiceId, PluginAgentContributionV2 } from '@happier-dev/protocol';
-import { resolveAgentIdFromSessionMetadata, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { readAgentCatalogSnapshot } from './snapshot';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
