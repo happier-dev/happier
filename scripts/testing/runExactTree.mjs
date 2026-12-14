@@ -87,7 +87,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt], s
   }
 }
 
-async function runWorker({ ref, repository, scratch, component, resourceClass, red, green, command, tests }, signal) {
+async function runWorker({ ref, repository, scratch, component, resourceClass, red, green, command, tests, queueFirst }, signal) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
@@ -119,6 +119,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
     signal.throwIfAborted();
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
       '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
+      ...(queueFirst ? ['--queue-first'] : []),
       `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
       `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),

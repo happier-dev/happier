@@ -192,6 +192,38 @@ test('an overdue web export holds newer jobs even when its host floor is not yet
   await exportSlot.release();
 });
 
+test('a queue-first submission takes the next safe grant ahead of overdue work', { ...linux, timeout: 6000 }, async t => {
+  let diskReady = false;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0,
+    admitDisk: () => ({ admitted: true }),
+    checkDisk: ({ className }) => className === 'full-validation' && !diskReady
+      ? { admitted: false, waitingForReservations: true } : { admitted: true } });
+  const running = await (await acquire(root, 80, t)).admit();
+  const overdue = await acquire(root, 40, t, { className: 'focused-validation', arrivedAt: Date.now() - headReservationDelayMs });
+  const first = await acquire(root, 70, t, { className: 'full-validation', queueFirst: true });
+  const status = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(status.activeCount, 1);
+  assert.equal(status.waitingCount, 2);
+  assert.equal(status.head?.minimumFloorKiB, 70);
+  assert.equal(status.head?.queueFirst, true);
+  assert.equal(status.queue.waiting[0].queueFirst, true);
+
+  await running.release();
+  const probe = await acquire(root, 1, t, { noWait: true });
+  assert.equal((await probe.next()).reason, 'HSTACK_CPU_BUSY');
+  const blocked = await requestAdmissionSample(root);
+  assert.equal(blocked.activeCount, 0, 'disk reservations still prevent a queue-first grant');
+  assert.equal(blocked.waitingCount, 2);
+
+  diskReady = true;
+  const trigger = await acquire(root, 50, t, { noWait: true });
+  await trigger.next();
+  const preferred = await first.admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  await preferred.release();
+  await (await overdue.admit()).release();
+});
+
 test('workspace-blocked overdue commit checks let unrelated work start and keep their original turn',
   { ...linux, timeout: 6000 }, async t => {
   const holders = [];

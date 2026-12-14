@@ -221,7 +221,7 @@ async function runPayload({ command, args, env, signal, onProgress }) {
  * loss only reconnects control, never the payload.
  */
 export async function runAdmittedTask({ root, className, floorKiB, machine,
-  locks = [], noWait = false, requireInherited = false, failureId, repoDir = process.cwd(),
+  locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
@@ -360,6 +360,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // has succeeded. The new broker uses resourceClass for the gate footprint.
     const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
+      ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
       ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
@@ -950,7 +951,8 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     projects, treeIds: value('judged-trees')?.split(','),
     selectedFiles,
     repoDir, locks: JSON.parse(value('workspace-locks') ?? '[]'),
-    noWait: options.includes('--no-wait'), requireInherited: options.includes('--require-inherited'),
+    noWait: options.includes('--no-wait'), queueFirst: options.includes('--queue-first'),
+    requireInherited: options.includes('--require-inherited'),
     failureId: value('failure-id'), command: argv[delimiter + 1], args: argv.slice(delimiter + 2),
     ...(identityArgs.length ? { authoredArgs: identityArgs } : {}) });
 }

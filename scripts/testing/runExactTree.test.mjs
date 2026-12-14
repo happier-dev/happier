@@ -61,7 +61,8 @@ test('reads only the named commit or tree and the supplied RED and GREEN patches
   const inheritedIndex = git('write-tree');
   for (const input of [base, baseTree]) {
     const result = prepareExactTreeInput(repo, ['--base', input, '--component', 'component',
-      '--patch', greenPatch, '--red-patch', patch, ...command]);
+      '--patch', greenPatch, '--red-patch', patch, '--queue-first', ...command]);
+    assert.equal(result.queueFirst, true);
     assert.equal(result.green, expectedGreen);
     assert.equal(git('show', `${result.red}:component/value`), 'red');
     assert.deepEqual(execFileSync('git', ['show', `${result.green}:component/value`], { cwd: repo }), bytes);

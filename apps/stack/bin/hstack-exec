@@ -249,6 +249,7 @@ heavyweight_command_class() {
 }
 
 try_run_self_dispatching_package_command() {
+  [ -z "${queue_first_option-}" ] || return 1
   if [ "${1-}" = -- ]; then shift; fi
   case "${1-}" in
     --script=*)
@@ -434,6 +435,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
         fi
         heavyweight_forwarded_options="$heavyweight_forwarded_options '$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")'" ;;
       --no-wait) heavyweight_no_wait=1 ;;
+      --queue-first) heavyweight_forwarded_options="$heavyweight_forwarded_options --queue-first" ;;
       --exec-admitted) heavyweight_exec_admitted=1 ;;
       --require-inherited) heavyweight_require_inherited=1 ;;
       --)
@@ -503,6 +505,7 @@ mark_public_typecheck_dispatch() {
 
 run_local() {
   [ "$select_git_worker" = 0 ] || exit 75
+  [ -z "${queue_first_option-}" ] || { printf '%s\n' '[preferred-execution] --queue-first requires a Linux worker' >&2; exit 64; }
   if [ "${explicit_relative_cwd_set-0}" = 1 ]; then
     cd -- "${command_repo_root:-$repo_root}/$explicit_relative_cwd" || exit 1
     invoked_cwd=$(pwd -P) || exit 1
@@ -915,10 +918,17 @@ explicit_remote_dependency_environment=
 explicit_remote_vitest_environment=0
 explicit_relative_cwd=
 explicit_relative_cwd_set=0
+queue_first_option=
 # Resolve cwd against the chosen repository on whichever host is selected.
 # Restart transport retains these validated options across control/host hops.
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --queue-first)
+      queue_first_option=' --queue-first'
+      explicit_remote_restart_options="$explicit_remote_restart_options$queue_first_option"
+      shift
+      continue
+      ;;
     --env=*|--cwd=*)
       remote_option=${1%%=*}
       remote_option_value=${1#*=}
@@ -1320,7 +1330,7 @@ case "$policy_heavyClass" in
   entry-loads) coalescing_mode=reuse-running ;;
   compilation|compilation-*) coalescing_mode=fresh-follower ;;
 esac
-if [ "$select_git_worker" = 0 ] && [ -n "$coalescing_mode" ] && [ "${HAPPIER_CONTROLLER_COALESCED-}" != 1 ] && [ -z "$command_repo_root" ] \
+if [ "$select_git_worker" = 0 ] && [ -z "$queue_first_option" ] && [ -n "$coalescing_mode" ] && [ "${HAPPIER_CONTROLLER_COALESCED-}" != 1 ] && [ -z "$command_repo_root" ] \
     && [ "$explicit_tty" != 1 ] && [ "$control_stdin" != 1 ] \
     && [ -z "$runtime_build_target" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
   run_controller_coalesced "$@"
@@ -1369,6 +1379,10 @@ heavyweight_placement_required=0
 [ -n "${policy_placementHeavyClass:-$policy_heavyClass}" ] && heavyweight_placement_required=1
 heavyweight_admission_required=0
 [ -n "$policy_heavyClass" ] && heavyweight_admission_required=1
+if [ -n "$queue_first_option" ] && { [ "$heavyweight_admission_required" -ne 1 ] || [ "${policy_selfPublisher-0}" = 1 ]; }; then
+  printf '%s\n' '[preferred-execution] --queue-first requires a Linux worker command with broker admission' >&2
+  exit 64
+fi
 heavyweight_placement_class=${policy_placementHeavyClass:-$policy_heavyClass}
 minimum_memory_capacity_kib=0
 if [ -n "$heavyweight_placement_class" ]; then
@@ -2174,6 +2188,11 @@ EOF
     fi
   fi
   # Linux load counts I/O wait. Its broker uses runnable tasks instead.
+  if [ -n "$queue_first_option" ] && { [ "$candidate_name" = local ] ||
+    [ "$(awk '{print $16}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)" != linux ]; }; then
+    candidate_available=0
+    candidate_cache=queue-first-requires-linux
+  fi
   # Apply the Darwin limit to this dispatch's sample, even for a pin.
   candidate_cpu_saturation=
   if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
@@ -2832,7 +2851,7 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "${policy_selfPublisher-0}" 
   # The same native launcher owns local and target admission. The target's
   # POSIX account home is machine-local rather than target-config-local, so
   # independently routed jobs contend even when their CLI homes differ.
-  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$admission_identity_options$remote_validation_preparation_options --"
+  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$admission_identity_options$remote_validation_preparation_options --"
   if [ -n "$remote_workspace_lock_argument" ]; then
     heavyweight_admission_prefix="${heavyweight_admission_prefix% --}$remote_workspace_lock_argument --"
   fi

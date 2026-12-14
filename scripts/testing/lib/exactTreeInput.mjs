@@ -7,6 +7,7 @@ const options = {
   base: { type: 'string' },
   component: { type: 'string' },
   class: { type: 'string' },
+  'queue-first': { type: 'boolean' },
   patch: { type: 'string', multiple: true, default: [] },
   'red-patch': { type: 'string', multiple: true, default: [] },
   red: { type: 'boolean' },
@@ -76,5 +77,6 @@ export function prepareExactTreeInput(cwd, argv) {
   const resourceClass = values.class ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
   const requiredTools = preparationComponent === 'apps/cli' ? 'go' : undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
+    ...(values['queue-first'] ? { queueFirst: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
 }
