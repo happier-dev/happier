@@ -5,6 +5,7 @@ import {
     type HostedAnalyticsWatchResultV1,
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { inReadSnapshot } from '@/storage/inTx';
+import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
 import { admitHostedAnalyticsReadInTx } from '@/app/deployments/hostedAnalyticsReadAdmission';
 import { log } from '@/utils/logging/log';
 
@@ -72,7 +73,7 @@ export function createHostedAnalyticsWatch(io: Server, clustered: boolean) {
                 subscriptions.set(subscriptionId, dispose);
                 void (async () => {
                     if (!(await packetAdmission) || !isCurrent()
-                        || socket.data.authTokenKind !== 'account' || socket.data.authAuthority !== 'present_user') {
+                        || !isPresentUserAuthTokenKind(socket.data.authTokenKind)) {
                         return { ok: false, code: 'not_allowed' } as const;
                     }
                     const admitted = await readAdmission();

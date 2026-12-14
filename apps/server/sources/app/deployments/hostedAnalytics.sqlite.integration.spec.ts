@@ -6,7 +6,10 @@ import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import {
+    HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1,
+    HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema,
+} from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -1340,40 +1343,50 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(0);
     });
 
-    it('wakes a demanded hosted Analytics read after first ingest without waking other tabs', async () => {
+    it('wakes demanded browser and daemon hosted Analytics reads after first ingest without waking other tabs', async () => {
         await start();
         const stopSocket = startSocket(app);
         const address = await app.listen({ port: 0, host: '127.0.0.1' });
         const f = await fixture(false);
         const stranger = await fixture(false);
-        const open = (token: string) => connectSocket(address, {
+        const open = (token: string, clientPurpose?: 'sync') => connectSocket(address, {
             path: '/v1/updates', transports: ['websocket'], reconnection: false,
             auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-                token, clientType: 'user-scoped', clientPurpose: 'sync' },
+                token, clientType: 'user-scoped', ...(clientPurpose ? { clientPurpose } : {}) },
         });
-        const [view, otherTab, outsider] = [open(f.token), open(f.token), open(stranger.token)];
+        // A daemon's ordinary signed-in credential is a terminal Account credential.
+        const daemonToken = await createAccountTokenForTests(f.ownerId, { kind: 'terminal', authority: 'account_automation' });
+        const outsiderToken = await createAccountTokenForTests(stranger.ownerId, { kind: 'terminal', authority: 'account_automation' });
+        const [view, daemon, otherTab, outsider] = [open(f.token, 'sync'), open(daemonToken), open(f.token, 'sync'), open(outsiderToken)];
         try {
-            await Promise.all([view, otherTab, outsider].map(socket => new Promise<void>((ready, fail) => {
+            await Promise.all([view, daemon, otherTab, outsider].map(socket => new Promise<void>((ready, fail) => {
                 socket.once('connect', ready);
                 socket.once('connect_error', fail);
             })));
             const watch = { v: 1, subscriptionId: randomUUID(), serverId, environmentId: f.environmentId, active: true };
-            const watchOn = (socket: typeof view) => socket.timeout(1500).emitWithAck('hosted-analytics-watch', watch);
+            const daemonWatch = { ...watch, subscriptionId: randomUUID() };
+            const watchOn = (socket: typeof view, demand = watch) => socket.timeout(1500).emitWithAck(HOSTED_ANALYTICS_WATCH_EVENT_V1, demand);
             expect(await watchOn(view)).toEqual({ ok: true });
-            expect(await watchOn(outsider)).toMatchObject({ ok: false });
-            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            const initial = await query({ ...f, token: daemonToken });
+            expect(initial.statusCode, initial.body).toBe(200);
+            expect(initial.json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            expect(await watchOn(daemon, daemonWatch)).toEqual({ ok: true });
+            expect(await watchOn(outsider)).toEqual({ ok: false, code: 'deployment_unavailable' });
             const unrequestedWake = vi.fn();
-            otherTab.on('hosted-analytics-changed', unrequestedWake);
-            outsider.on('hosted-analytics-changed', unrequestedWake);
+            otherTab.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, unrequestedWake);
+            outsider.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, unrequestedWake);
             const refreshed = vi.fn();
-            view.on('hosted-analytics-changed', refreshed);
+            const daemonRefreshed = vi.fn();
+            view.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, refreshed);
+            daemon.on(HOSTED_ANALYTICS_CHANGED_EVENT_V1, daemonRefreshed);
             const event = [{ name: 'purchase', actorId, id: randomUUID() }];
             expect((await ingest(f, {}, event)).json()).toMatchObject({ ok: true, accepted: 1 });
             await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: watch.subscriptionId }));
-            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 1 } });
+            await vi.waitFor(() => expect(daemonRefreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: daemonWatch.subscriptionId }));
+            expect((await query({ ...f, token: daemonToken })).json()).toMatchObject({ ok: true, result: { totalEvents: 1 } });
             expect(unrequestedWake).not.toHaveBeenCalled();
         } finally {
-            for (const socket of [view, otherTab, outsider]) socket.disconnect();
+            for (const socket of [view, daemon, otherTab, outsider]) socket.disconnect();
             await stopSocket();
         }
     });
