@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createForgeCiAdapterV1, createForgeCiReadsV1 } from '@happier-dev/forge-ci/runtime';
+import { createForgeCiAdapterV1, createForgeCiReadsV1, type ForgeCiReadLeaseV1, type ForgeCiReadsV1 } from '@happier-dev/forge-ci/runtime';
 import { GITHUB_CI_ACTION_REFS_V1 } from '../ui/actions/model.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
@@ -27,11 +27,7 @@ const forkOperands = { headSha: reviewedFork.headSha!, contributor: reviewedFork
   sourceRepository: reviewedFork.forkApproval!.sourceRepository! };
 
 async function invoke(id: string, input: JsonValue, respond: Parameters<typeof createStubGithubTransport>[0]['respond'], requestId?: string) {
-  const transport = createStubGithubTransport({ respond: async request => {
-    const response = await respond(request);
-    // Native HTTP supplies timing facts; this fixture explicitly requests one minute.
-    return response === undefined ? undefined : { ...response, headers: { 'x-poll-interval': '60', ...response.headers } };
-  },
+  const transport = createStubGithubTransport({ respond,
     nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } } });
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
   try {
@@ -40,6 +36,37 @@ async function invoke(id: string, input: JsonValue, respond: Parameters<typeof c
     if (typeof registration !== 'function') throw new Error('Action is not registered');
     return { result: await registration(input, { ...transport.context, ...(requestId === undefined ? {} : { requestId }) }), transport };
   } finally { await kit.dispose(); }
+}
+
+type GithubRequests = ReturnType<typeof createStubGithubTransport>['requests'];
+
+async function withGithubCiReads(
+  operation: 'readRun' | 'listRuns',
+  responses: StubHttpResponse[],
+  check: (reads: ForgeCiReadsV1, requests: GithubRequests) => Promise<void>,
+) {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-11-09T00:00:00Z'));
+  const transport = createStubGithubTransport({
+    nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
+    respond: () => responses.shift(),
+  });
+  const adapter = createForgeCiAdapterV1({ actionRefs: GITHUB_CI_ACTION_REFS_V1, invoke: (action, input) => {
+    expect(action.localId).toBe(GITHUB_CI_ACTION_IDS_V1[operation]);
+    return executeGithubCiAction(operation, input, transport.context);
+  } });
+  const reads = createForgeCiReadsV1({ adapter, scopeKey: 'provider-cadence' });
+  try { await check(reads, transport.requests); }
+  finally { reads.retire(); vi.useRealTimers(); }
+}
+
+function withGithubRunLease(
+  responses: StubHttpResponse[],
+  check: (lease: ForgeCiReadLeaseV1<'readRun'>, requests: GithubRequests) => Promise<void>,
+) {
+  return withGithubCiReads('readRun', responses, (reads, requests) => check(
+    reads.acquire('readRun', { repository, runId: '81' }), requests,
+  ));
 }
 
 describe('GitHub Actions through generated activation', () => {
@@ -63,51 +90,99 @@ describe('GitHub Actions through generated activation', () => {
     expect(transport.requests.filter(request => request.url.includes('/jobs'))).toHaveLength(1);
   });
 
-  it('paces active Forge reads from the approved fallback and 304 hints, with no reads while hidden or released', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-11-09T00:00:00Z'));
-    let completed = false;
-    const transport = createStubGithubTransport({
-      nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
-      respond: (request): StubHttpResponse => ({ status: !completed && readTriageResponseHeaderV1(request.headers, 'if-none-match') ? 304 : 200,
-        headers: readTriageResponseHeaderV1(request.headers, 'if-none-match') ? { 'x-poll-interval': '45', etag: 'running' } : {
-          'x-ratelimit-remaining': '2', 'x-ratelimit-reset': String(Date.now() / 1000 + 60), etag: 'running',
-        },
-        body: completed ? nativeRun : { ...nativeRun, status: 'in_progress', conclusion: null },
-      }),
-    });
-    const adapter = createForgeCiAdapterV1({ actionRefs: GITHUB_CI_ACTION_REFS_V1, invoke: (action, input) => {
-        const operation = (Object.keys(GITHUB_CI_ACTION_IDS_V1) as Array<keyof typeof GITHUB_CI_ACTION_IDS_V1>)
-          .find(key => GITHUB_CI_ACTION_IDS_V1[key] === action.localId)!;
-        return executeGithubCiAction(operation, input, transport.context);
-      },
-    });
-    const reads = createForgeCiReadsV1({ adapter, scopeKey: 'provider-cadence' });
-    const lease = reads.acquire('readRun', { repository, runId: '81' });
-    try {
+  it('refreshes visible runs every 3 s after a 200 with an ETag or an ETag-less 304, respects retry-after and stops on settle', async () => {
+    const running = { ...nativeRun, status: 'in_progress', conclusion: null };
+    await withGithubRunLease([
+      { status: 200, headers: { etag: 'W/"initial"' }, body: running },
+      { status: 304 },
+      { status: 200, headers: { etag: 'W/"updated"' }, body: { ...running, display_title: 'Updated run title' } },
+      { status: 304, headers: { 'retry-after': '45' } },
+      { status: 200, headers: { etag: 'W/"completed"' }, body: nativeRun },
+    ], async (lease, requests) => {
       await lease.refresh();
       expect(lease.getValue()?.state.phase).toBe('running');
-      expect(transport.requests).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(59_999);
-      expect(transport.requests).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(requests).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
-      expect(transport.requests).toHaveLength(2);
+      expect(requests).toHaveLength(2);
+      expect(readTriageResponseHeaderV1(requests[1]!.headers, 'if-none-match')).toBe('W/"initial"');
       expect(lease.getValue()?.state.phase).toBe('running');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests).toHaveLength(3);
+      expect(readTriageResponseHeaderV1(requests[2]!.headers, 'if-none-match')).toBe('W/"initial"');
+      expect(lease.getValue()?.state.phase).toBe('running');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests).toHaveLength(4);
+      expect(readTriageResponseHeaderV1(requests[3]!.headers, 'if-none-match')).toBe('W/"updated"');
       await vi.advanceTimersByTimeAsync(44_999);
-      expect(transport.requests).toHaveLength(2);
+      expect(requests).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(5);
+      expect(lease.getValue()?.state.phase).toBe('completed');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(requests).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('stops reading a still-running GitHub run when the lease is hidden', async () => {
+    await withGithubRunLease([
+      { status: 200, headers: { etag: 'W/"running"' }, body: { ...nativeRun, status: 'in_progress', conclusion: null } },
+    ], async (lease, requests) => {
+      await lease.refresh();
+      expect(lease.getValue()?.state.phase).toBe('running');
+      expect(vi.getTimerCount()).toBe(1);
       lease.setActive(false);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(transport.requests).toHaveLength(2);
-      completed = true;
-      lease.setActive(true);
-      await lease.refresh();
-      expect(transport.requests).toHaveLength(3);
-      expect(lease.getValue()?.state.phase).toBe('completed');
-      lease.release();
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(transport.requests).toHaveLength(3);
+      expect(requests).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(0);
-    } finally { lease.release(); reads.retire(); vi.useRealTimers(); }
+    });
+  });
+
+  it('waits 60 s to refresh a 200 response that did not supply an ETag', async () => {
+    await withGithubRunLease([
+      { status: 200, body: { ...nativeRun, status: 'in_progress', conclusion: null } },
+      { status: 200, body: nativeRun },
+    ], async (lease, requests) => {
+      await lease.refresh();
+      expect(lease.getValue()?.state.phase).toBe('running');
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(2);
+      expect(readTriageResponseHeaderV1(requests[1]!.headers, 'if-none-match')).toBeNull();
+      expect(lease.getValue()?.state.phase).toBe('completed');
+    });
+  });
+  it('keeps waiting-only branch badges on the 60 s cadence through an ETag-less 304', async () => {
+    const waiting = { ...nativeRun, status: 'waiting', conclusion: null };
+    await withGithubCiReads('listRuns', [
+      { status: 200, headers: { etag: 'W/"waiting"' }, body: { total_count: 1, workflow_runs: [waiting] } },
+      { status: 304 },
+      { status: 200, headers: { etag: 'W/"running"' }, body: {
+        total_count: 1, workflow_runs: [{ ...waiting, status: 'in_progress' }],
+      } },
+      { status: 304 },
+    ], async (reads, requests) => {
+      const lease = reads.acquireBranchCounts({ repository, filters: { branch: 'topic' } });
+      await lease.refresh();
+      expect(lease.getSnapshot().value?.rows[0]?.state.phase).toBe('waiting');
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(2);
+      expect(readTriageResponseHeaderV1(requests[1]!.headers, 'if-none-match')).toBe('W/"waiting"');
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests).toHaveLength(3);
+      expect(lease.getSnapshot().value?.rows[0]?.state.phase).toBe('running');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests).toHaveLength(4);
+      expect(readTriageResponseHeaderV1(requests[3]!.headers, 'if-none-match')).toBe('W/"running"');
+    });
   });
   it.each(['listRuns', 'approveDeployment', 'rejectDeployment'] as const)('consumes the exact declared credential for %s without falling back to native login', async operation => {
     const credentialRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'selected-source-account' };
@@ -255,20 +330,20 @@ describe('GitHub Actions through generated activation', () => {
   });
 
   it('reads an exact attempt conditionally without YAML, jobs or evidence fanout', async () => {
-    const { result, transport } = await invoke('github/actions/run-read', { repository, runId: '81', attempt: '2', validator: 'etag-1' },
+    const { result, transport } = await invoke('github/actions/run-read', { repository, runId: '81', attempt: '2', validator: 'W/"etag-1"' },
       request => {
         expect(request.url).toBe('https://api.github.com/repos/octo-org/example-app/actions/runs/81/attempts/2');
-        expect(request.headers['If-None-Match']).toBe('etag-1');
-        return { status: 200, headers: { etag: 'etag-2' }, body: nativeRun };
+        expect(request.headers['If-None-Match']).toBe('W/"etag-1"');
+        return { status: 200, headers: { etag: 'W/"etag-2"' }, body: nativeRun };
       });
-    expect(result).toMatchObject({ kind: 'value', validator: 'etag-2', value: { headSha: sha, state: { outcomeBucket: 'failed' } } });
+    expect(result).toMatchObject({ kind: 'value', validator: 'W/"etag-2"', value: { headSha: sha, state: { outcomeBucket: 'failed' } } });
     expect(transport.requests).toHaveLength(1);
   });
 
   it('returns a conditional 304 without decoding an absent body', async () => {
-    const { result, transport } = await invoke('github/actions/run-read', { repository, runId: '81', validator: 'etag-1' },
-      () => ({ status: 304, headers: { etag: 'etag-1' } }));
-    expect(result).toEqual({ kind: 'notModified', validator: 'etag-1', refreshAfterMs: 60_000 });
+    const { result, transport } = await invoke('github/actions/run-read', { repository, runId: '81', validator: 'W/"etag-1"' },
+      () => ({ status: 304, headers: { etag: 'W/"etag-1"' } }));
+    expect(result).toEqual({ kind: 'notModified', validator: 'W/"etag-1"', refreshAfterMs: 60_000 });
     expect(transport.requests).toHaveLength(1);
   });
 

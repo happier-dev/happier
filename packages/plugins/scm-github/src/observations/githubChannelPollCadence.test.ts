@@ -111,16 +111,16 @@ describe('GitHub demanded-read cadence', () => {
     await readWithCadence(client, 164_000, { url });
   });
 
-  it('uses the approved watching fallback and lets explicit server instructions own the delay', async () => {
+  it.each(['channelPoll', 'pullRequestStatus'] as const)('uses the 60 s fallback and recognizes the Events API poll header and retry-after for %s', async (demand) => {
     const response = (headers: Readonly<Record<string, string>>) => ({ ...githubBoundary().client,
-      request: async () => ({ status: 200, headers, body: new TextEncoder().encode('{}') }) });
+      request: async () => ({ status: 200, headers: { etag: 'W/"watching"', ...headers }, body: new TextEncoder().encode('{}') }) });
     for (const [headers, expected] of [
       [{ 'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '1200' }, 60_000],
       [{ 'x-poll-interval': '37', 'Retry-After': '90' }, 90_000],
       [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '600' }, 60_000],
       [{ 'x-poll-interval': '37', 'x-ratelimit-remaining': '10', 'x-ratelimit-reset': '600' }, 37_000],
     ] as const) {
-      await withGithubReadCadence(response(headers), 0, 'channelPoll', async (client, refreshAfterMs) => {
+      await withGithubReadCadence(response(headers), 0, demand, async (client, refreshAfterMs) => {
         await client.request({ url: 'https://api.github.com/repos/o/r/pulls/1' });
         expect(refreshAfterMs()).toBe(expected);
       });

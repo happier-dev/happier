@@ -1,7 +1,8 @@
 import { MAX_CONVERSATION_RETRY_AFTER_MS, type ConversationPollResultV1 } from '@happier-dev/channels-protocol/v1';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { readGithubRetryAfterMs, type GithubApiClientV1 } from './githubApiClient.js';
-import { beginGithubConditionalRead, requestGithubConditionalRead, type GithubReadDemand } from './githubConditionalRead.js';
+import { beginGithubConditionalRead, hadGithubConditionalRunningRead, requestGithubConditionalRead, retainGithubConditionalRunningRead, type GithubReadDemand } from './githubConditionalRead.js';
 
 function integerHeader(headers: Readonly<Record<string, string>>, name: string): number | null {
   const raw = readTriageResponseHeaderV1(headers, name)?.trim();
@@ -10,21 +11,25 @@ function integerHeader(headers: Readonly<Record<string, string>>, name: string):
   return Number.isSafeInteger(value) ? value : null;
 }
 
-/** Provider hints own cadence; the approved headerless fallback is 60 seconds.
- * Each consumer schedules only its own live demand. The account request owner
- * independently retains rate parking and cancellation at HTTP admission.
- */
+type ForgeRunState = Pick<ForgeCiRunV1, 'state'>;
+type ConditionalReadResult = Readonly<{ validator?: string } & (
+  { kind: 'notModified' } | { kind: 'value'; value: ForgeRunState | Readonly<{ rows: readonly ForgeRunState[] }> }
+)>;
+
+/** Each consumer schedules its live demand. HTTP admission owns rate parking and cancellation. */
 export async function withGithubReadCadence<T>(
   client: GithubApiClientV1,
   nowMs: number,
   demand: GithubReadDemand,
-  read: (client: GithubApiClientV1, refreshAfterMs: () => number | undefined) => Promise<T>,
+  read: (client: GithubApiClientV1, refreshAfterMs: (result?: ConditionalReadResult) => number | undefined) => Promise<T>,
 ): Promise<T> {
+  let firstRequest: Parameters<GithubApiClientV1['request']>[0] | undefined;
   let acquired = false;
   let providerDelayMs: number | null = null;
   const cadenceClient: GithubApiClientV1 = {
     ...client,
     async request(request) {
+      firstRequest ??= request;
       const response = await requestGithubConditionalRead(client, request, cadenceClient);
       acquired = true;
       const interval = integerHeader(response.headers, 'x-poll-interval');
@@ -37,7 +42,24 @@ export async function withGithubReadCadence<T>(
     },
   };
   const complete = beginGithubConditionalRead(client, cadenceClient, demand);
-  const result = await read(cadenceClient, () => acquired ? providerDelayMs ?? 60_000 : undefined);
+  const result = await read(cadenceClient, (readResult) => {
+    if (!acquired) return undefined;
+    if (readResult !== undefined && firstRequest !== undefined) {
+      const running = readResult.kind === 'notModified'
+        ? hadGithubConditionalRunningRead(cadenceClient, firstRequest)
+        : 'rows' in readResult.value
+          ? readResult.value.rows.some(row => row.state.phase === 'running')
+          : readResult.value.state.phase === 'running';
+      const validator = readResult.validator ?? (readResult.kind === 'notModified'
+        ? readTriageResponseHeaderV1(firstRequest.headers ?? {}, 'if-none-match') : null);
+      // A 304 proves the exact representation is unchanged. Carry only the
+      // parsed phase witness and let the current response supply any backoff.
+      const phase = running && validator ? { url: firstRequest.url, validator } : undefined;
+      retainGithubConditionalRunningRead(cadenceClient, phase);
+      if (phase) return Math.max(3_000, providerDelayMs ?? 0);
+    }
+    return providerDelayMs ?? 60_000;
+  });
   complete();
   return result;
 }

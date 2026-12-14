@@ -6,10 +6,13 @@ type Representation = Readonly<{ etag: string; response: GithubApiResponseV1 }>;
 export type GithubConditionalChecksEntry = Readonly<{ witnesses: readonly string[]; value: GithubChecksBatchReadV1 }>;
 export type GithubReadDemand = 'channelPoll' | 'pullRequestStatus' | 'listRuns' | 'readRun' | 'listJobs' | 'readJob';
 type ReadRequest = Parameters<GithubApiClientV1['request']>[0];
-type ConditionalState = Readonly<{
-  representations: Map<string, Representation>;
-  checks: Map<string, GithubConditionalChecksEntry>;
-}>;
+type RunningRead = Readonly<{ url: string; validator: string }>;
+type ConditionalState = {
+  readonly representations: Map<string, Representation>;
+  readonly checks: Map<string, GithubConditionalChecksEntry>;
+  // Undefined when this cycle did not perform a Forge cadence decision.
+  runningRead?: RunningRead | null;
+};
 type ConditionalCycle = Readonly<{
   current: ConditionalState;
   previous: ConditionalState | undefined;
@@ -43,6 +46,7 @@ export function clearGithubConditionalReads(lifetime: object): void {
   for (const state of statesByLifetime.get(lifetime)?.values() ?? []) {
     state.representations.clear();
     state.checks.clear();
+    delete state.runningRead;
   }
   statesByLifetime.delete(lifetime);
 }
@@ -64,8 +68,20 @@ export function beginGithubConditionalRead(client: GithubApiClientV1, cycle: Git
   cyclesByClient.set(cycle, scope);
   const retained = latest;
   return () => {
-    if (scope.acquired.size > 0) retained.set(demand, scope.current);
+    if (scope.acquired.size > 0 || scope.current.runningRead !== undefined) retained.set(demand, scope.current);
   };
+}
+
+export function hadGithubConditionalRunningRead(client: GithubApiClientV1, request: ReadRequest): boolean {
+  const previous = cyclesByClient.get(client)?.previous?.runningRead;
+  return previous != null && previous.url === request.url
+    && previous.validator === readTriageResponseHeaderV1(request.headers ?? {}, 'if-none-match');
+}
+
+export function retainGithubConditionalRunningRead(client: GithubApiClientV1, read: RunningRead | undefined): void {
+  const scope = cyclesByClient.get(client);
+  if (!scope) return;
+  scope.current.runningRead = read ?? null;
 }
 
 /** Revalidation still passes current HTTP admission. Cursor-owned validators

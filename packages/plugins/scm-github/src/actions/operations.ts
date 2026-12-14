@@ -29,7 +29,7 @@ export async function executeGithubCiAction<K extends ForgeCiOperationIdV1>(oper
           const result = ForgeCiActionResultSchemasV1[readOperation].parse(
             await readGithubCiOperation(operation, input as Parameters<typeof readGithubCiOperation>[1], admitted));
           if (result.kind === 'unavailable') return result;
-          const refreshAfterMs = readRefreshAfterMs();
+          const refreshAfterMs = readRefreshAfterMs(result);
           return { ...result, ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }) };
         });
       }
