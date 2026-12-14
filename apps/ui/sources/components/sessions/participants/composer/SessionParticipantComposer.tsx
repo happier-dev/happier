@@ -178,6 +178,8 @@ type SessionParticipantComposerProps = Readonly<{
     disabled?: boolean;
     /** Keep authoring available while the host is waiting for a required selection or resource. */
     isSendDisabled?: boolean;
+    /** A detached bounded Run has no exact input ID for a steering Send. */
+    lockSendWhilePending?: boolean;
     recipient: ParticipantRecipientV1 | null;
     executionRunRequestedAction?: PendingRequestedActionV1;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
@@ -457,6 +459,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         },
     });
     const [isUploadingAttachments, setIsUploadingAttachments] = React.useState(false);
+    const [isSending, setIsSending] = React.useState(false);
+    const sendPendingRef = React.useRef(false);
     const activeTransferDraftScopeRef = React.useRef(transferDraftScope);
 
     React.useEffect(() => {
@@ -681,7 +685,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
             return;
         }
-        if (props.disabled || props.isSendDisabled) return;
+        if (props.disabled || props.isSendDisabled || sendPendingRef.current) return;
 
         const currentDocument = readParticipantDocument();
         const liveComposerText = sendOptions?.inputTextOverride ?? currentDocument.text;
@@ -695,8 +699,19 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         const snapshot = readParticipantComposerSnapshot();
         const submittedCurrentness = participantComposerDocumentOwner.captureCurrentness();
         const releaseAttachmentDrafts = transferDraftManager.retainDraftsForSubmit();
-        const submittedTransferDrafts = await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+        if (props.lockSendWhilePending) {
+            sendPendingRef.current = true;
+            setIsSending(true);
+        }
+        const finishSubmission = () => {
+            if (props.lockSendWhilePending) {
+                sendPendingRef.current = false;
+                setIsSending(false);
+            }
             releaseAttachmentDrafts();
+        };
+        const submittedTransferDrafts = await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+            finishSubmission();
             throw error;
         });
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
@@ -936,12 +951,13 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
             }
-        }).finally(releaseAttachmentDrafts), { tag: 'SessionParticipantComposer.sendMessage' });
+        }).finally(finishSubmission), { tag: 'SessionParticipantComposer.sendMessage' });
     }, [
         props.browserContextState,
         props.canSendMessages,
         props.disabled,
         props.isSendDisabled,
+        props.lockSendWhilePending,
         props.executionRunRequestedAction,
         props.recipient,
         props.sessionId,
@@ -1035,7 +1051,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     signal,
                     composerReferenceHost: participantComposerReferenceHost,
                 })}
-                isSendDisabled={!props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
+                isSending={isSending}
+                isSendDisabled={isSending || !props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
                 disabled={!props.canSendMessages || props.disabled || composerInputEffects.composerInputLock?.mode === 'editAndSubmit'}
                 extraActionChips={extraActionChips}
                 statusBadges={statusBadges}

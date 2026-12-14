@@ -1,7 +1,9 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -245,6 +247,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const runAddressKey = JSON.stringify([explicitServerId, props.sessionId === null ? pendingOutboxScope?.accountId : null, props.sessionId,
         props.workspace?.machineId, props.workspace?.cwd, props.runId]);
     const loadedRunAddressRef = React.useRef<string | null>(null);
+    // Keep the composer mounted through a detached Send and any refresh after it fails.
+    const retainedDraftAddressRef = React.useRef<string | null>(null);
     // Request currentness: concurrent loads (route effect, bus notification,
     // interaction, header Refresh) settle in arbitrary order, so only the newest
     // request may write state. Without this an older response overwrites a newer
@@ -296,6 +300,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
         };
         if (loadedRunAddressRef.current !== runAddressKey) {
+            retainedDraftAddressRef.current = null;
+            loadedRunAddressRef.current = null;
             setState({ status: 'loading' });
             setDaemonProcessLine(null);
         }
@@ -316,6 +322,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
             if (props.sessionId === null) {
+                if (retainedDraftAddressRef.current === runAddressKey) return;
                 loadedRunAddressRef.current = null;
                 setState(result.errorCode === 'execution_run_not_found' ? { status: 'gone' }
                     : { status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });
@@ -603,7 +610,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             turnId: state.run.inputTurns.current.turnId,
         }
         : null;
-    const canShowSendComposer = props.showSendComposer !== false && interactionAffordances.canSend;
+    const keepSendDraft = state.status === 'loaded' && retainedDraftAddressRef.current === runAddressKey;
+    const canShowSendComposer = props.showSendComposer !== false && (interactionAffordances.canSend || keepSendDraft);
+    const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;
@@ -842,16 +851,29 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction, props.runId, props.sessionId]);
     const promotedSideQuestion = state.status === 'loaded'
         && state.run.intent === 'side_question' && state.run.promoted === true;
+    const detachedBoundedRun = props.sessionId === null && state.status === 'loaded' && state.run.runClass === 'bounded';
+    const steerDetachedRun = detachedBoundedRun && state.run.turnInFlight === true;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
+        if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
         const result = await executeAction('execution.run.send', { sessionId: props.sessionId, runId: props.runId,
-            message: submission.text, localInputId: submission.localId,
-            ...(promotedSideQuestion ? { resume: true, delivery: 'steer_if_supported' } : {}) }, runOperation);
-        if (!result.ok) throw new Error(result.error ?? t('errors.failedToSendMessage'));
-        if (!actionScopeIsCurrent()) throw new Error(t('common.unavailable'));
+            message: submission.text,
+            ...(steerDetachedRun ? {} : { localInputId: submission.localId }),
+            ...(steerDetachedRun || promotedSideQuestion ? { delivery: 'steer_if_supported' } : {}),
+            ...(promotedSideQuestion ? { resume: true } : {}) }, runOperation);
+        if (!actionScopeIsCurrent() || (props.sessionId === null && loadedRunAddressRef.current !== runAddressKey)) {
+            throw new Error(t('common.unavailable'));
+        }
+        if (!result.ok) {
+            if (props.sessionId === null) void load();
+            throw new Error(isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                ? t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain')
+                : resolveActionExecutionErrorMessage(result, t('errors.failedToSendMessage')));
+        }
+        if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
         void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace]);
+    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, steerDetachedRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -1201,6 +1223,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             workspace={props.workspace}
                             serverId={props.serverId ?? session?.serverId}
                             canSendMessages={props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages}
+                            isSendDisabled={!interactionAffordances.canSend || keptDraftRunFinished}
+                            lockSendWhilePending={detachedBoundedRun}
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
                                 && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
@@ -1212,6 +1236,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             {...(replyPlaceholder ? { placeholder: replyPlaceholder } : {})}
                             fixedEngine={walkthroughEngine}
                         />
+                    ) : null}
+                    {canShowSendComposer && keptDraftRunFinished ? (
+                        <Text style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
+                            {t('sessionWork.notify.runFinished')}
+                        </Text>
                     ) : null}
                     {canShowSendComposer && leadTitle ? (
                         <Text testID="session-run-details-replies-foot" numberOfLines={2} style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
