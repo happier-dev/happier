@@ -20,7 +20,8 @@ const resumeCapabilityOptionsSpy = vi.hoisted(() =>
 );
 const canLaunchExecutionRunsForSessionSpy = vi.hoisted(() => vi.fn());
 const featureScopeSpy = vi.hoisted(() => vi.fn());
-const machineReachabilitySpy = vi.hoisted(() => vi.fn((..._args: unknown[]) => ({ machineReachable: true })));
+const machineReachabilitySpy = vi.hoisted(() => vi.fn((..._args: unknown[]): { machineReachable: boolean; machineReachability: 'reachable' | 'unreachable' | 'unknown' } =>
+    ({ machineReachable: true, machineReachability: 'reachable' })));
 const externalSessionRuntimeSpy = vi.hoisted(() => vi.fn((..._args: unknown[]) => ({
     externalSessionLink: null,
     status: { runnerActive: true },
@@ -119,14 +120,20 @@ describe('useSessionExecutionRunLaunchability', () => {
         await live.unmount();
 
         // An inactive Session whose Machine is unreachable cannot resume, so it cannot start agents.
-        machineReachabilitySpy.mockImplementation(() => ({ machineReachable: false }));
+        machineReachabilitySpy.mockImplementation(() => ({ machineReachable: false, machineReachability: 'unreachable' }));
         sessionState.value = createSessionFixture({ id: 'session-1', active: false, serverId: 'server-explicit', metadata: { path: '/tmp/project', host: 'tester.local', flavor: 'claude' } });
         const offline = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
         expect(offline.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'machineOffline' });
         await offline.unmount();
 
+        // Presence not answered yet is not an offline Machine: only the stopped Session is known.
+        machineReachabilitySpy.mockImplementation(() => ({ machineReachable: false, machineReachability: 'unknown' }));
+        const unobserved = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
+        expect(unobserved.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'sessionInactive' });
+        await unobserved.unmount();
+
         // Reachable but not resumable: the Session itself is what stops it.
-        machineReachabilitySpy.mockImplementation(() => ({ machineReachable: true }));
+        machineReachabilitySpy.mockImplementation(() => ({ machineReachable: true, machineReachability: 'reachable' }));
         const stopped = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));
         expect(stopped.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'sessionInactive' });
         await stopped.unmount();

@@ -137,6 +137,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false });
     const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
+    /** The presence owner's answer. `unknown` is not yet observed, so callers never present it as offline. */
+    const machineReachability = sessionId ? sessionReachability.machineReachability : workspaceMachine.reachability;
     const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
     const detachedProtocol = useDetachedExecutionRunProtocolSupport(
         detachedProtocolRequired && executionRunsEnabled === true && machineReachable ? machineId : null,
@@ -190,7 +192,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, admitExactTarget, prepareStartInput, startAction,
+        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

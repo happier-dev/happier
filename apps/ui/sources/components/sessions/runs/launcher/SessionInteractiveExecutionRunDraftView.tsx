@@ -70,7 +70,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherEngineIds, readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
 import {
@@ -128,7 +128,7 @@ import { ReviewStartBody } from './ReviewStartBody';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/reviews/start/ReviewStartBranchBase';
-import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { compileReviewLauncherInput, readReviewLauncherCostConsents } from './reviewLauncherSelection';
@@ -305,7 +305,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, startAction, detachedProtocol } = launcher;
+        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, detachedProtocol } = launcher;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -324,7 +324,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ? executionRunsEnabled === true && machineReachable && detachedProtocol?.result.ok === true
         : sessionLaunchability.canLaunchExecutionRuns;
     const launchUnavailableReason = runtimeSessionId === null
-        ? executionRunsEnabled !== true ? 'notEnabled' : !machineReachable ? 'machineOffline' : null
+        ? executionRunsEnabled !== true ? 'notEnabled' : machineReachability === 'unreachable' ? 'machineOffline' : null
         : sessionLaunchability.launchUnavailableReason;
     const executionRunsBackends = runtimeSessionId === null
         ? extractExecutionRunsBackendsFromMachineCapabilitiesState(machineCapabilitiesState) ?? {}
@@ -341,10 +341,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved'>('idle');
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error) : null;
-    // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
-    const failureReason = props.sessionId !== null && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
-        ? t('sessionDrafts.executionRunStart.submittedUnknown') : failurePresentation?.reason ?? null;
-    const errorMessage = typeof error === 'string' ? error : failureReason;
     const launcherDraftKey = executionRunLauncherDraftKey({
         intent,
         roleId: props.roleId,
@@ -380,6 +376,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         }),
     });
     const { identity, setIdentity, actionInput, setActionInput: setNormalizedActionInput, setUserActionInput: setActionInput } = launcherDraft;
+    // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
+    // A Review asked only of people starts no Run, so it keeps the shared sentence.
+    const startsRun = intent !== 'review' || reviewReviewerIdsForStartV1({
+        reviewers: readReviewLauncherReviewers(actionInput), steps: [...readReviewLauncherSteps(actionInput)],
+    }).length > 0;
+    const failureReason = props.sessionId !== null && startsRun && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
+        ? t('sessionDrafts.executionRunStart.submittedUnknown') : failurePresentation?.reason ?? null;
+    const errorMessage = typeof error === 'string' ? error : failureReason;
     const reviewInventory = useReviewEngineInventory({
         scope: reviewScopeForInput(actionInput),
         enabled: intent === 'review',
@@ -1116,8 +1120,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         && !(executionRunsBackends && Object.keys(executionRunsBackends).length > 0)
         ? resolveExecutionRunsCapabilityRead(machineCapabilitiesState)
         : 'answered';
-    const checkingCapabilities = capabilityRead === 'reading';
-    const blockedReason = launchUnavailableReason === 'machineOffline'
+    // A Machine its Home reports gone answers no capability read, so the sheet says it is offline, not that it is checking.
+    const machineOffline = launchUnavailableReason === 'machineOffline' || (capabilityRead !== 'answered' && machineReachability === 'unreachable');
+    const checkingCapabilities = !machineOffline && capabilityRead === 'reading';
+    const blockedReason = machineOffline
         ? t('agentStart.offline', { machine: machine.name })
         : launchUnavailableReason !== null
             ? t(UNAVAILABLE_REASON_KEYS[launchUnavailableReason])
@@ -1351,7 +1357,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
-    const footerMachineOffline = launchUnavailableReason === 'machineOffline';
+    const footerMachineOffline = machineOffline;
     const footerMachine = React.useMemo(() => machineInFooter ? <View style={styles.footerWhere}>
         <ContextualStartWhere model={footerWhereModel} presentation="chip" />
         {footerMachineOffline ? <Text testID="review-start-footer-machine-offline" variant="meta" style={styles.footerState}>{t('status.offline')}</Text> : null}
@@ -1430,11 +1436,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                             scopeLabel={reviewScopeLabel} scopeDetail={reviewScopeDetail} /> : null}
                 </ContextualStartLead>
             )}
-            {blockedReason && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === 'machineOffline') ? (
+            {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}
+            {blockedReason && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
                 <SurfaceStateCard
                     testID="execution-run-start-blocked"
                     size="line"
-                    kind={checkingCapabilities ? 'loading' : launchUnavailableReason === 'machineOffline' || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
+                    kind={checkingCapabilities ? 'loading' : machineOffline || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
                     title={blockedReason}
                     diagnosticCode={detachedProtocol?.result.ok === false && !checkingCapabilities ? detachedProtocol.result.errorCode : null}
                 />

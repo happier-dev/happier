@@ -75,7 +75,7 @@ export function useSessionExecutionRunLaunchability(
     );
     const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, options);
     const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId);
-    const { machineReachable } = useSessionMachineReachability(sessionId, sessionTargetServerId);
+    const { machineReachable, machineReachability } = useSessionMachineReachability(sessionId, sessionTargetServerId);
     const machineTarget = useSessionMachineTarget(sessionId, sessionTargetServerId);
     const ownerMetadata = scopedSession ? readSessionOwnerMetadataView(scopedSession) : null;
     const externalSessionRuntime = useSessionExternalSessionRuntime({
@@ -108,8 +108,8 @@ export function useSessionExecutionRunLaunchability(
             return 'notEnabled';
         }
         if (scopedSession?.active === false && allowWhileInactive !== true) {
-            // An inactive Session starts agents by resuming, which needs its Machine.
-            return machineReachable ? 'sessionInactive' : 'machineOffline';
+            // An inactive Session starts agents by resuming, which needs its Machine. Presence not answered yet is not offline.
+            return machineReachability === 'unreachable' ? 'machineOffline' : 'sessionInactive';
         }
         if (externalSessionRuntime.externalSessionLink !== null && externalSessionRuntime.status?.runnerActive !== true) {
             return 'externalRunnerInactive';
@@ -120,7 +120,7 @@ export function useSessionExecutionRunLaunchability(
         externalSessionRuntime.externalSessionLink,
         externalSessionRuntime.status?.runnerActive,
         executionRunsEnabled,
-        machineReachable,
+        machineReachability,
         scopedSession?.active,
     ]);
     const canShowExecutionRunLauncher = launchUnavailableReason === null;

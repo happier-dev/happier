@@ -2621,6 +2621,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         capabilitiesFailure = true;
         await mount({ intent: 'review' });
         await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('agentStart.offline');
+        expect(screen.getTextContent()).not.toContain(t('runPage.launcher.checking'));
         expect(composer().isSendDisabled).toBe(true);
         capabilitiesFailure = false;
         await act(async () => report(true, Date.now() + 2));
@@ -2629,6 +2631,29 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send('Review once it is back');
         expect(relayedReviewStarts).toHaveLength(1);
         expect(relayedReviewStarts[0]!.reviewers).toHaveLength(2);
+    });
+
+    it.each(['Session', 'folder'] as const)('says a retained Machine is being checked until its Home answers, then offline (%s start)', async placement => {
+        // A cold open keeps the Machine's row before its Home has said anything about its presence.
+        const scope = { serverId, accountId: 'account_1' };
+        const retained = createMachineFixture({ id: 'machine_2', activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain' });
+        const before = getStorage().getState();
+        const session = before.sessions.session_1!;
+        getStorage().setState({ machines: { ...before.machines, machine_2: retained },
+            machineListByServerId: { ...before.machineListByServerId, [serverId]: [...(before.machineListByServerId[serverId] ?? []), retained] },
+            sessions: { session_1: { ...session, metadata: { ...session.metadata!, machineId: 'machine_2' } } } });
+        let release!: () => void;
+        capabilitiesGate = new Promise(resolve => { release = resolve; });
+        await mount({ intent: 'review', ...(placement === 'folder' ? { sessionId: null, workspace: { machineId: 'machine_2', cwd: '/repo' } } : {}) });
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('runPage.launcher.checking'));
+        expect(screen.getTextContent()).not.toContain('agentStart.offline');
+        await act(async () => getStorage().getState().applyMachineActivityUpdates(
+            [{ id: 'machine_2', active: false, activeAt: Date.now() + 1 }], { sourceServerId: serverId, sourceAccountId: scope.accountId }));
+        await waitFor(() => expect(screen.getTextContent()).toContain('agentStart.offline'));
+        expect(screen.getTextContent()).not.toContain(t('runPage.launcher.checking'));
+        expect(composer().isSendDisabled).toBe(true);
+        release();
     });
 
     it.each(['codex', 'coderabbit', 'deepsec'] as const)('opens Machine setup from a not-ready Review engine without selecting or starting it (%s)', async engineId => {
@@ -2868,6 +2893,28 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.value).toBe('Keep this review request');
         await settle();
         expect(relayedReviewStarts).toHaveLength(1);
+    });
+    it.each(['Session reviewer', 'Agent in a later step'] as const)('points an unconfirmed Review that starts a Run to Runs (%s)', async roster => {
+        loseReviewStartAcknowledgement = true;
+        const person = { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } as const;
+        const session = { kind: 'session', session: { serverId, sessionId: 'session_1' } } as const;
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', ...(roster === 'Session reviewer' ? { reviewers: [session] }
+            : { reviewers: [person], steps: [{ kind: 'review', reviewers: [person], instructions: '' },
+                { kind: 'verify', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: '' }] }) } });
+        await send('Keep this review request');
+        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(input().props.value).toBe('Keep this review request');
+    });
+    it('keeps the shared unconfirmed sentence for a Review asked only of people', async () => {
+        loseReviewStartAcknowledgement = true;
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
+            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } ] } });
+        await send('Keep this review request');
+        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
+        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(input().props.value).toBe('Keep this review request');
     });
     it('keeps the shared unconfirmed sentence for a Start that has no Session to resume', async () => {
         loseReviewStartAcknowledgement = true;
