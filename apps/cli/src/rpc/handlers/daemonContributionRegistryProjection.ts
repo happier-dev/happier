@@ -127,7 +127,7 @@ import type {
 } from '@/plugins/projection/registry/ui/hostRuntime';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginFinalPolicyCurrentRuntime } from '@/plugins/runtime/policy/facts';
-import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { resolveContainedPluginResourcePath } from '@/plugins/projection/resources/package/resolve';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
 import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
@@ -1949,31 +1949,27 @@ async function describeAutomationEvents(
     eventObservationBindings: boolean,
     signal?: AbortSignal,
 ): Promise<DaemonContributionRegistryProjectionDescribeResponse> {
-    const lease = await timeWebLatencyPhase('pluginProjection.registry', async () => opts?.resolveRuntimeRegistry
-        ? acquireProjectionRuntimeRegistryLease(opts)
-        : tryAcquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir }));
+    const lease = await timeWebLatencyPhase('pluginProjection.registry', () => acquireProjectionRuntimeRegistryLease(opts));
     try {
         const generation = await timeWebLatencyPhase('pluginProjection.generation', () =>
             (opts?.resolveGeneration ?? defaultResolveGeneration)());
         signal?.throwIfAborted();
-        const runtime = lease?.registry;
-        const registry = runtime?.contributes;
-        const pluginIds = new Set((registry?.automationEligibleEvents ?? []).map(entry => entry.event.identity.pluginId));
-        const origins = registry && runtime && eventObservationBindings && pluginIds.size > 0
+        const runtime = lease.registry;
+        const registry = runtime.contributes;
+        const pluginIds = new Set((registry.automationEligibleEvents ?? []).map(entry => entry.event.identity.pluginId));
+        const origins = eventObservationBindings && pluginIds.size > 0
             ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () =>
                 resolvePluginExecutionOriginsForProjection(opts, registry, runtime, pluginIds))
             : {};
         signal?.throwIfAborted();
-        const automationEligibleEvents = registry && runtime
-            ? await timeWebLatencyPhase('pluginProjection.describeEvents', () =>
-                projectAutomationEligibleEvents(registry, runtime, origins, eventObservationBindings))
-            : [];
+        const automationEligibleEvents = await timeWebLatencyPhase('pluginProjection.describeEvents', () =>
+            projectAutomationEligibleEvents(registry, runtime, origins, eventObservationBindings));
         return { protocolVersion: 1, projection: {
             v: 2, generation, familiesById: {}, installedPackagesById: {}, agentsById: {},
             actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
         }, automationEligibleEvents };
     } finally {
-        if (lease) await timeWebLatencyPhase('pluginProjection.registryRelease', lease.release);
+        await timeWebLatencyPhase('pluginProjection.registryRelease', lease.release);
     }
 }
 

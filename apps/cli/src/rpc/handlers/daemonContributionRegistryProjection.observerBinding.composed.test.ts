@@ -12,6 +12,18 @@ afterEach(() => {
     invalidateDaemonContributionRegistryProjectionCache();
 });
 
+it('reports an unavailable daemon plugin runtime when describing eligible Workflow events', async () => {
+    const handlers = new Map<string, RpcHandler>();
+    const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
+    registerDaemonContributionRegistryProjectionHandler(registrar, { resolveGeneration: async () => 1 });
+
+    const describe = handlers.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
+    await expect(describe({ machineId: 'eadc2422-b42b-478d-97b1-af9b530d5f08', automationEventsOnly: true,
+        supportedEventObservationBindingVersions: [1] })).rejects.toMatchObject({
+        code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',
+    });
+});
+
 it('publishes the real machine-services health Event observer assignment from its release-less runtime declaration', async () => {
     // Credential persistence is the system boundary; projection needs no ambient Account credential.
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(null);
