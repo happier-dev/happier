@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { deriveVoiceProviderConversationKey } from "@/app/api/routes/voice/voiceProviderConversationIdentity";
+import { startVoiceProviderIdentityBackfillWorker } from "@/app/voice/providerIdentityBackfill/worker";
 import { db, initDbMysql, isPrismaErrorCode } from "@/storage/db";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "")
     .trim()
@@ -23,6 +25,41 @@ describe.skipIf(provider !== "mysql")("MySQL voice provider conversation identit
     afterAll(async () => {
         if (!dbConnected) return;
         await db.$disconnect();
+    });
+
+    it("backfills a predecessor conversation at startup without a configured worker or full count scan", async () => {
+        const account = await db.account.create({
+            data: { publicKey: `mysql-voice-upgrade-${randomUUID()}` },
+            select: { id: true },
+        });
+        const identity = { providerId: "elevenlabs_agents", providerConversationId: `legacy-${randomUUID()}` };
+        // The released predecessor writes the raw conversation identity without a digest.
+        const legacy = await db.voiceConversation.create({
+            data: { ...identity, accountId: account.id, durationSeconds: 1 },
+            select: { id: true, providerConversationKey: true },
+        });
+        expect(legacy.providerConversationKey).toBeNull();
+        const modelReads: string[] = [];
+        const stopObserver = observePrismaRequests(db, { before: request => {
+            if (request.model === "VoiceConversation" || request.model === "VoiceSessionLease") {
+                modelReads.push(request.action);
+            }
+        } });
+        const startup = startVoiceProviderIdentityBackfillWorker();
+        try {
+            await startup.done;
+            const upgraded = await db.voiceConversation.findUniqueOrThrow({
+                where: { id: legacy.id },
+                select: { providerConversationKey: true },
+            });
+            expect(upgraded.providerConversationKey).toBe(deriveVoiceProviderConversationKey(identity));
+            expect(modelReads.filter(action => action === "aggregate")).toHaveLength(0);
+        } finally {
+            await startup.stop();
+            stopObserver();
+            await db.voiceConversation.delete({ where: { id: legacy.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
     });
 
     it("round-trips the rolling-window MySQL width and enforces digest uniqueness", async () => {

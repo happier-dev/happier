@@ -1,72 +1,45 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VoiceProviderConversationIdentityCollisionError } from "@/app/api/routes/voice/voiceProviderConversationIdentity";
 
-const acquireGlobalLockMock = vi.fn();
-const runVoiceProviderIdentityBackfillMock = vi.fn();
-
-vi.mock("@/storage/globalLock", () => ({
-    acquireGlobalLock: (...args: unknown[]) => acquireGlobalLockMock(...args),
+const { warn, log, runVoiceProviderIdentityBackfillMock } = vi.hoisted(() => ({
+    warn: vi.fn(), log: vi.fn(), runVoiceProviderIdentityBackfillMock: vi.fn(),
 }));
+vi.mock("@/utils/logging/log", () => ({ warn, log }));
 
 vi.mock("./run", () => ({
     runVoiceProviderIdentityBackfill: (...args: unknown[]) => runVoiceProviderIdentityBackfillMock(...args),
 }));
 
-import {
-    assertVoiceProviderIdentityBackfillMonitorSuccess,
-    startVoiceProviderIdentityBackfillWorker,
-} from "./worker";
+import { startVoiceProviderIdentityBackfillWorker } from "./worker";
 
-describe("assertVoiceProviderIdentityBackfillMonitorSuccess", () => {
-    it("turns a handled backfill failure into a bounded monitor failure", () => {
-        expect(() => assertVoiceProviderIdentityBackfillMonitorSuccess({
-            status: "failed",
-            reason: "collision",
-        })).toThrow("voice_provider_identity_backfill_failed:collision");
+afterEach(() => {
+    runVoiceProviderIdentityBackfillMock.mockReset();
+    warn.mockClear();
+    log.mockClear();
+    vi.useRealTimers();
+});
+
+describe("Voice provider identity upgrade reporting", () => {
+    it("reports a bounded collision cause without raw provider data", async () => {
+        runVoiceProviderIdentityBackfillMock.mockRejectedValueOnce(new VoiceProviderConversationIdentityCollisionError());
+        await startVoiceProviderIdentityBackfillWorker().done;
+        expect(warn.mock.calls.map(([fields]) => fields)).toEqual([
+            { module: "voice-provider-identity-backfill", reason: "collision" },
+        ]);
     });
 
-    it("does not fail the monitor for successful, disabled, or contended passes", () => {
-        expect(() => assertVoiceProviderIdentityBackfillMonitorSuccess({
-            status: "disabled",
-        })).not.toThrow();
-        expect(() => assertVoiceProviderIdentityBackfillMonitorSuccess({
-            status: "locked",
-        })).not.toThrow();
-        expect(() => assertVoiceProviderIdentityBackfillMonitorSuccess({
-            status: "completed",
-            result: {
-                stopReason: "zero",
-                batches: 1,
-                conversationsProcessed: 0,
-                leasesProcessed: 0,
-                remainingConversations: 0,
-                remainingLeases: 0,
-            },
-        })).not.toThrow();
+    it("stays quiet on a startup with nothing to backfill", async () => {
+        runVoiceProviderIdentityBackfillMock.mockResolvedValueOnce({ conversationsProcessed: 0, leasesProcessed: 0 });
+        await startVoiceProviderIdentityBackfillWorker().done;
+        expect(warn).not.toHaveBeenCalled();
+        expect(log).not.toHaveBeenCalled();
     });
 });
 
 describe("startVoiceProviderIdentityBackfillWorker", () => {
-    afterEach(() => {
-        acquireGlobalLockMock.mockReset();
-        runVoiceProviderIdentityBackfillMock.mockReset();
-        vi.useRealTimers();
-    });
-
     it("parks with zero timers and zero further polls once stopReason reaches zero", async () => {
         vi.useFakeTimers();
-        acquireGlobalLockMock.mockResolvedValue({
-            renew: vi.fn(async () => true),
-            release: vi.fn(async () => undefined),
-        });
         runVoiceProviderIdentityBackfillMock
-            .mockResolvedValueOnce({
-                stopReason: "time_budget",
-                batches: 1,
-                conversationsProcessed: 100,
-                leasesProcessed: 0,
-                remainingConversations: 25,
-                remainingLeases: 0,
-            })
             .mockResolvedValueOnce({
                 stopReason: "zero",
                 batches: 1,
@@ -76,30 +49,15 @@ describe("startVoiceProviderIdentityBackfillWorker", () => {
                 remainingLeases: 0,
             });
 
-        const worker = startVoiceProviderIdentityBackfillWorker({
-            provider: "sqlite",
-            env: {
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_ENABLED: "true",
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_INTERVAL_MS: "60000",
-            },
-        });
-        expect(worker).not.toBeNull();
-
-        // Startup pass hits time_budget -> must schedule one next pass.
-        await vi.advanceTimersByTimeAsync(0);
-        expect(runVoiceProviderIdentityBackfillMock).toHaveBeenCalledTimes(1);
-        expect(vi.getTimerCount()).toBe(1);
-
-        // Next interval pass drains remaining rows (stopReason === "zero") -> must park with 0 timers.
-        await vi.advanceTimersByTimeAsync(60_000);
-        expect(runVoiceProviderIdentityBackfillMock).toHaveBeenCalledTimes(2);
+        const worker = startVoiceProviderIdentityBackfillWorker();
+        await worker.done;
         expect(vi.getTimerCount()).toBe(0);
 
         // Advancing 10 more minutes must trigger 0 additional polls.
         await vi.advanceTimersByTimeAsync(10 * 60_000);
-        expect(runVoiceProviderIdentityBackfillMock).toHaveBeenCalledTimes(2);
+        expect(runVoiceProviderIdentityBackfillMock).toHaveBeenCalledTimes(1);
         expect(vi.getTimerCount()).toBe(0);
 
-        await worker?.stop();
+        await worker.stop();
     });
 });

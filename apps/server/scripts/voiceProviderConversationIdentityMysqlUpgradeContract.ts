@@ -5,10 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 
-import {
-    backfillVoiceProviderConversationIdentityBatch,
-    countVoiceProviderConversationIdentityBackfillRemaining,
-} from "../sources/app/api/routes/voice/voiceProviderConversationIdentityBackfill";
+import { startVoiceProviderIdentityBackfillWorker } from "../sources/app/voice/providerIdentityBackfill/worker";
 import { deriveVoiceProviderConversationKey } from "../sources/app/api/routes/voice/voiceProviderConversationIdentity";
 import { db, initDbMysql } from "../sources/storage/db";
 
@@ -343,27 +340,6 @@ async function assertRollbackReaderFindsCanonicalFixture(fixture: CanonicalVoice
     assert.deepEqual(rows, [{ id: fixture.id, providerConversationKey: fixture.providerConversationKey }]);
 }
 
-async function runBoundedBackfillToZero(): Promise<void> {
-    let conversationsUpdated = 0;
-    let leasesUpdated = 0;
-    for (let batch = 0; batch < 10; batch += 1) {
-        const result = await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 });
-        conversationsUpdated += result.conversationsUpdated;
-        leasesUpdated += result.leasesUpdated;
-        if (result.conversationsUpdated === 0 && result.leasesUpdated === 0) break;
-    }
-    assert.equal(conversationsUpdated, 2);
-    assert.equal(leasesUpdated, 2);
-    assert.deepEqual(await countVoiceProviderConversationIdentityBackfillRemaining(), {
-        conversations: 0,
-        leases: 0,
-    });
-    assert.deepEqual(await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 }), {
-        conversationsUpdated: 0,
-        leasesUpdated: 0,
-    });
-}
-
 export async function runMysqlVoiceIdentityUpgradeContract(params: Readonly<{
     databaseUrl: string;
     serverRoot: string;
@@ -409,7 +385,7 @@ export async function runMysqlVoiceIdentityUpgradeContract(params: Readonly<{
         const canonical = await seedCanonicalVoiceIdentityFixture();
         await assertRollbackReaderFindsCanonicalFixture(canonical);
 
-        await runBoundedBackfillToZero();
+        await startVoiceProviderIdentityBackfillWorker().done;
         for (const fixture of [beforePrepare, afterPrepare]) {
             await assertLegacyFixtureKey(fixture, deriveVoiceProviderConversationKey(fixture));
         }

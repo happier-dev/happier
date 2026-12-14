@@ -5,9 +5,6 @@ type ServerLightDatabaseTransaction = Readonly<{
 }>;
 
 type ServerLightDatabaseClient = Readonly<{
-  account: Readonly<{
-    findUnique(args: unknown): Promise<unknown>;
-  }>;
   session: Readonly<{
     findUnique(args: unknown): Promise<unknown>;
   }>;
@@ -98,31 +95,6 @@ export async function readServerLightMaterializationRows(params: Readonly<{
       turnCount,
       historicalRows,
     };
-  } finally {
-    await database.$disconnect();
-  }
-}
-
-export async function resolveServerLightAccountId(params: Readonly<{
-  provider: ServerLightQueryableDbProvider;
-  databaseUrl: string;
-  publicKey: string;
-}>): Promise<string> {
-  const database = await createServerLightDatabaseClient(params.provider, params.databaseUrl);
-
-  try {
-    const account = await database.account.findUnique({
-      where: { publicKey: params.publicKey },
-      select: { id: true },
-    });
-    const accountId = typeof account === 'object' && account !== null
-      && typeof (account as { id?: unknown }).id === 'string'
-      ? (account as { id: string }).id
-      : null;
-    if (!accountId) {
-      throw new Error('Expected a persisted Account for the authenticated public key.');
-    }
-    return accountId;
   } finally {
     await database.$disconnect();
   }

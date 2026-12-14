@@ -4,7 +4,7 @@ import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeCon
 
 export { applyEnvValues, restoreEnvValues, snapshotEnvValues, type EnvValues } from './env'
 
-export const startVoiceProviderIdentityBackfillWorkerMock = vi.fn((_params: unknown) => null)
+export const startVoiceProviderIdentityBackfillWorkerMock = vi.fn(() => ({ done: Promise.resolve(), stop: async () => {} }))
 export const startEnterpriseIdentitySyncWorkerMock = vi.fn(
   (_params: unknown): Readonly<{ stop: () => Promise<void>; nudge: () => void }> | null => null,
 )
@@ -62,7 +62,7 @@ vi.mock('@/app/monitoring/instanceHeartbeat', () => ({
 }))
 
 vi.mock('@/app/voice/providerIdentityBackfill/worker', () => ({
-  startVoiceProviderIdentityBackfillWorker: (params: unknown) => startVoiceProviderIdentityBackfillWorkerMock(params),
+  startVoiceProviderIdentityBackfillWorker: () => startVoiceProviderIdentityBackfillWorkerMock(),
 }))
 
 vi.mock('@/app/teams/directory/runtime/worker', () => ({

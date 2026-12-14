@@ -2,151 +2,65 @@ import {
     backfillVoiceProviderConversationIdentityBatch,
     countVoiceProviderConversationIdentityBackfillRemaining,
     type VoiceProviderConversationIdentityBackfillBatchResult,
-    type VoiceProviderConversationIdentityBackfillRemaining,
 } from "@/app/api/routes/voice/voiceProviderConversationIdentityBackfill";
 import { delay } from "@/utils/runtime/delay";
-
-export type VoiceProviderIdentityBackfillStopReason = "zero" | "time_budget" | "aborted";
-
-export interface VoiceProviderIdentityBackfillRunResult {
-    readonly stopReason: VoiceProviderIdentityBackfillStopReason;
-    readonly batches: number;
-    readonly conversationsProcessed: number;
-    readonly leasesProcessed: number;
-    readonly remainingConversations: number;
-    readonly remainingLeases: number;
-}
-
-function toRunResult(params: Readonly<{
-    stopReason: VoiceProviderIdentityBackfillStopReason;
-    batches: number;
-    conversationsProcessed: number;
-    leasesProcessed: number;
-    remaining: VoiceProviderConversationIdentityBackfillRemaining;
-}>): VoiceProviderIdentityBackfillRunResult {
-    return {
-        stopReason: params.stopReason,
-        batches: params.batches,
-        conversationsProcessed: params.conversationsProcessed,
-        leasesProcessed: params.leasesProcessed,
-        remainingConversations: params.remaining.conversations,
-        remainingLeases: params.remaining.leases,
-    };
-}
+import { DEFAULT_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_SIZE } from "./config";
 
 export async function runVoiceProviderIdentityBackfill(params: Readonly<{
-    batchSize: number;
-    timeBudgetMs: number;
-    batchDelayMs: number;
+    batchSize?: number;
     signal?: AbortSignal;
+    timeBudgetMs?: number;
+    batchDelayMs?: number;
     nowMs?: () => number;
     wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
-    onBatchCompleted?: (batch: VoiceProviderConversationIdentityBackfillBatchResult) => Promise<void> | void;
-}>): Promise<VoiceProviderIdentityBackfillRunResult> {
+    onBatchCompleted?: (batch: VoiceProviderConversationIdentityBackfillBatchResult) => void | Promise<void>;
+}> = {}) {
     const nowMs = params.nowMs ?? Date.now;
-    const wait = params.wait ?? delay;
     const startedAt = nowMs();
+    const timeBudgetExpired = () => params.timeBudgetMs !== undefined && nowMs() - startedAt >= params.timeBudgetMs;
     let batches = 0;
     let conversationsProcessed = 0;
     let leasesProcessed = 0;
-
-    while (true) {
-        if (params.signal?.aborted) {
-            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-            return toRunResult({
-                stopReason: "aborted",
-                batches,
-                conversationsProcessed,
-                leasesProcessed,
-                remaining,
-            });
+    const result = (stopReason: "zero" | "aborted" | "time_budget", remaining?: { conversations: number; leases: number }) => ({
+        stopReason, batches, conversationsProcessed, leasesProcessed,
+        remainingConversations: remaining?.conversations,
+        remainingLeases: remaining?.leases,
+    });
+    while (!params.signal?.aborted) {
+        if (batches > 0 && timeBudgetExpired()) {
+            return result("time_budget", await countVoiceProviderConversationIdentityBackfillRemaining());
         }
-        if (batches > 0 && nowMs() - startedAt >= params.timeBudgetMs) {
-            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-            return toRunResult({
-                stopReason: "time_budget",
-                batches,
-                conversationsProcessed,
-                leasesProcessed,
-                remaining,
-            });
-        }
-
-        const batch = await backfillVoiceProviderConversationIdentityBatch({ batchSize: params.batchSize });
+        const batch = await backfillVoiceProviderConversationIdentityBatch({
+            batchSize: params.batchSize ?? DEFAULT_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_SIZE,
+        });
         batches += 1;
         conversationsProcessed += batch.conversationsUpdated;
         leasesProcessed += batch.leasesUpdated;
         await params.onBatchCompleted?.(batch);
-
-        // Full batches still have likely remaining rows; skip the two full-table COUNT(*)
-        // scans until a partial/empty batch or budget stop requires the exact remainder.
-        const batchMayHaveMore = batch.conversationsUpdated >= params.batchSize || batch.leasesUpdated >= params.batchSize;
-        if (!batchMayHaveMore) {
-            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-            if (remaining.conversations === 0 && remaining.leases === 0) {
-                return toRunResult({
-                    stopReason: "zero",
-                    batches,
-                    conversationsProcessed,
-                    leasesProcessed,
-                    remaining,
-                });
+        if (!batch.hasMore) return result("zero", { conversations: 0, leases: 0 });
+        try {
+            if (params.batchDelayMs && !timeBudgetExpired()) {
+                await (params.wait ?? delay)(params.batchDelayMs, params.signal);
+            } else {
+                await new Promise<void>(resolve => setImmediate(resolve));
             }
-            if (nowMs() - startedAt >= params.timeBudgetMs) {
-                return toRunResult({
-                    stopReason: "time_budget",
-                    batches,
-                    conversationsProcessed,
-                    leasesProcessed,
-                    remaining,
-                });
-            }
-        } else if (nowMs() - startedAt >= params.timeBudgetMs) {
-            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-            return toRunResult({
-                stopReason: "time_budget",
-                batches,
-                conversationsProcessed,
-                leasesProcessed,
-                remaining,
-            });
-        }
-        if (params.batchDelayMs > 0) {
-            try {
-                await wait(params.batchDelayMs, params.signal);
-            } catch (error) {
-                if (!params.signal?.aborted) throw error;
-                const abortedRemaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-                return toRunResult({
-                    stopReason: "aborted",
-                    batches,
-                    conversationsProcessed,
-                    leasesProcessed,
-                    remaining: abortedRemaining,
-                });
-            }
+        } catch (error) {
+            if (!params.signal?.aborted) throw error;
         }
     }
+    return result("aborted");
 }
+
+export type VoiceProviderIdentityBackfillRunResult = Awaited<ReturnType<typeof runVoiceProviderIdentityBackfill>>;
 
 export async function verifyVoiceProviderIdentityBackfillZero(params: Readonly<{
     stabilityMs: number;
     signal?: AbortSignal;
     wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
-}>): Promise<Readonly<{
-    stableZero: boolean;
-    first: VoiceProviderConversationIdentityBackfillRemaining;
-    second: VoiceProviderConversationIdentityBackfillRemaining;
-}>> {
+}>) {
     const first = await countVoiceProviderConversationIdentityBackfillRemaining();
-    if (first.conversations !== 0 || first.leases !== 0) {
-        return { stableZero: false, first, second: first };
-    }
-    await (params.wait ?? delay)(Math.max(0, params.stabilityMs), params.signal);
+    if (first.conversations !== 0 || first.leases !== 0) return { stableZero: false, first, second: first };
+    await (params.wait ?? delay)(params.stabilityMs, params.signal);
     const second = await countVoiceProviderConversationIdentityBackfillRemaining();
-    return {
-        stableZero: second.conversations === 0 && second.leases === 0,
-        first,
-        second,
-    };
+    return { stableZero: second.conversations === 0 && second.leases === 0, first, second };
 }

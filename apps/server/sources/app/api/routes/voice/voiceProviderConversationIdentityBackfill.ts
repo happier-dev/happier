@@ -9,6 +9,7 @@ import {
 export type VoiceProviderConversationIdentityBackfillBatchResult = Readonly<{
     conversationsUpdated: number;
     leasesUpdated: number;
+    hasMore: boolean;
 }>;
 
 export type VoiceProviderConversationIdentityBackfillRemaining = Readonly<{
@@ -175,6 +176,6 @@ export async function backfillVoiceProviderConversationIdentityBatch(params: Rea
             leasesUpdated += update.count;
         }
 
-        return { conversationsUpdated, leasesUpdated };
+        return { conversationsUpdated, leasesUpdated, hasMore: conversations.length === batchSize || leases.length === batchSize };
     });
 }

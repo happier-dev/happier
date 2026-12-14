@@ -434,7 +434,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Runs the background backfill of voice provider conversation identities (accepts only true, false, 1 or 0).',
+        description: 'Legacy switch. The server upgrades earlier Voice conversation identities automatically at startup.',
     },
     HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_SIZE: {
         type: 'int',
@@ -445,7 +445,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Rows per voice identity backfill batch; other values stop the server.',
+        description: 'Legacy batch-size setting. The startup upgrade uses the server’s built-in batch size.',
     },
     HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_TIME_BUDGET_MS: {
         type: 'int',
@@ -456,7 +456,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Time one voice identity backfill run may spend, in milliseconds.',
+        description: 'Legacy time budget. The startup upgrade runs until it drains or the server stops.',
     },
     HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_DELAY_MS: {
         type: 'int',
@@ -467,7 +467,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Pause between voice identity backfill batches, in milliseconds.',
+        description: 'Legacy delay between Voice identity upgrade batches.',
     },
     HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_INTERVAL_MS: {
         type: 'int',
@@ -478,7 +478,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Time between voice identity backfill runs, in milliseconds.',
+        description: 'Legacy schedule. The automatic Voice identity upgrade runs once per startup.',
     },
 
     // Connected services and vendor tokens.

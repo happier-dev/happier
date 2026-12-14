@@ -43,8 +43,8 @@ async function main(signal: AbortSignal): Promise<number> {
         : "postgres";
     const provider = resolveVoiceProviderIdentityBackfillOperatorProvider(process.env, fallback);
 
-    // The MySQL migration computes and finalizes identity keys in SQL. Do not even
-    // initialize a host backfill client for that provider.
+    // The automatic startup upgrade handles MySQL data. This legacy command only
+    // runs the manual backfill on the providers it has historically supported.
     if (provider === "mysql") {
         const result = await runVoiceProviderIdentityBackfillOperator({
             ...args,

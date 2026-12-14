@@ -16,14 +16,14 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
         countRemainingMock.mockReset();
     });
 
-    it("skips intermediate full-table remaining counts across 10 full batches and checks once on termination", async () => {
+    it("skips full-table remaining counts through the terminal batch", async () => {
         let remainingConversations = 475;
         let remainingLeases = 0;
 
         backfillBatchMock.mockImplementation(async ({ batchSize }: { batchSize: number }) => {
             const updated = Math.min(batchSize, remainingConversations);
             remainingConversations -= updated;
-            return { conversationsUpdated: updated, leasesUpdated: 0 };
+            return { conversationsUpdated: updated, leasesUpdated: 0, hasMore: updated === batchSize };
         });
         countRemainingMock.mockImplementation(async () => ({
             conversations: remainingConversations,
@@ -44,8 +44,8 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
             remainingConversations: 0,
             remainingLeases: 0,
         });
-        // Cost contract: 9 full batches + 1 partial terminal batch -> 1 remaining count (not 10).
-        expect(countRemainingMock).toHaveBeenCalledTimes(1);
+        // A partial terminal selection exhausts both tables.
+        expect(countRemainingMock).not.toHaveBeenCalled();
     });
 
     it("still reports exact remaining counts when stopping on time_budget after full batches", async () => {
@@ -56,7 +56,7 @@ describe("runVoiceProviderIdentityBackfill cost contract (W29-D)", () => {
             const updated = Math.min(batchSize, remainingConversations);
             remainingConversations -= updated;
             now += 40;
-            return { conversationsUpdated: updated, leasesUpdated: 0 };
+            return { conversationsUpdated: updated, leasesUpdated: 0, hasMore: updated === batchSize };
         });
         countRemainingMock.mockImplementation(async () => ({
             conversations: remainingConversations,

@@ -878,44 +878,30 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             select: { id: true },
         });
         const app = createAuthenticatedTestApp();
-        registerVoiceMintRoute(app, "/v1/voice/lease/mint", undefined, () => true);
+        registerVoiceMintRoute(app, () => true);
+        const mint = () => app.inject({
+            method: "POST",
+            url: "/v1/voice/token",
+            headers: { "x-test-user-id": account.id },
+            payload: {},
+        });
         try {
-            const first = await app.inject({
-                method: "POST",
-                url: "/v1/voice/lease/mint",
-                headers: { "x-test-user-id": account.id },
-                payload: {},
-            });
+            const first = await mint();
             expect(first.statusCode, first.body).toBe(200);
             const lease = await db.voiceSessionLease.findFirstOrThrow({ where: { accountId: account.id } });
             expect(lease.grantedBy).toBe("subscription");
 
-            // Plus allows 2 concurrent sessions -> 2nd succeeds, 3rd returns 429
-            const second = await app.inject({
-                method: "POST",
-                url: "/v1/voice/lease/mint",
-                headers: { "x-test-user-id": account.id },
-                payload: {},
-            });
+            const second = await mint();
             expect(second.statusCode, second.body).toBe(200);
-            const third = await app.inject({
-                method: "POST",
-                url: "/v1/voice/lease/mint",
-                headers: { "x-test-user-id": account.id },
-                payload: {},
-            });
+            const third = await mint();
             expect(third.statusCode).toBe(429);
+            expect(third.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
 
-            // Malformed HAPPIER_PLANS__CONFIG fails closed with 503 misconfigured
             process.env.HAPPIER_PLANS__CONFIG = "{broken";
-            const broken = await app.inject({
-                method: "POST",
-                url: "/v1/voice/lease/mint",
-                headers: { "x-test-user-id": account.id },
-                payload: {},
-            });
+            const broken = await mint();
             expect(broken.statusCode).toBe(503);
             expect(broken.json()).toEqual({ allowed: false, reason: "misconfigured" });
+            expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(2);
         } finally {
             await app.close();
         }

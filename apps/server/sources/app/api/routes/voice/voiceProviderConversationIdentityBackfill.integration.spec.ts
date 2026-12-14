@@ -1,22 +1,16 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { backfillVoiceProviderConversationIdentityBatch } from "./voiceProviderConversationIdentityBackfill";
 import {
     VoiceProviderConversationIdentityCollisionError,
     deriveVoiceProviderConversationKey,
 } from "./voiceProviderConversationIdentity";
-import {
-    runVoiceProviderIdentityBackfill,
-    verifyVoiceProviderIdentityBackfillZero,
-} from "@/app/voice/providerIdentityBackfill/run";
+import { runVoiceProviderIdentityBackfill, verifyVoiceProviderIdentityBackfillZero } from "@/app/voice/providerIdentityBackfill/run";
 import { runVoiceProviderIdentityBackfillOperator } from "@/app/voice/providerIdentityBackfill/operator";
-import {
-    runVoiceProviderIdentityBackfillWorkerPass,
-    startVoiceProviderIdentityBackfillWorker,
-} from "@/app/voice/providerIdentityBackfill/worker";
-import { register } from "@/app/monitoring/metrics/registry";
+import { startVoiceProviderIdentityBackfillWorker } from "@/app/voice/providerIdentityBackfill/worker";
 
 describe("voice provider conversation identity backfill (sqlite)", () => {
     let harness: LightSqliteHarness;
@@ -74,11 +68,6 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         return { account, lease, conversation };
     }
 
-    async function readCounterValue(name: string): Promise<number> {
-        const metric = (await register.getMetricsAsJSON()).find((entry) => entry.name === name);
-        return metric?.values.reduce((total, value) => total + Number(value.value), 0) ?? 0;
-    }
-
     it("backfills legacy conversation and lease rows in bounded idempotent batches", async () => {
         const legacy = await createLegacyIdentity({
             publicKey: "pk-voice-backfill",
@@ -86,7 +75,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         });
 
         const first = await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 });
-        expect(first).toEqual({ conversationsUpdated: 1, leasesUpdated: 1 });
+        expect(first).toEqual({ conversationsUpdated: 1, leasesUpdated: 1, hasMore: true });
         const expectedKey = deriveVoiceProviderConversationKey({
             providerId: "elevenlabs_agents",
             providerConversationId: "conv_backfill",
@@ -101,7 +90,30 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         })).toEqual({ providerConversationKey: expectedKey });
 
         expect(await backfillVoiceProviderConversationIdentityBatch({ batchSize: 1 }))
-            .toEqual({ conversationsUpdated: 0, leasesUpdated: 0 });
+            .toEqual({ conversationsUpdated: 0, leasesUpdated: 0, hasMore: false });
+    });
+
+    it("drains both legacy tables without counting them again after the terminal batch", async () => {
+        const { conversation, lease } = await createLegacyIdentity({
+            publicKey: "pk-voice-backfill-terminal",
+            providerConversationId: "conv_backfill_terminal",
+        });
+        const counts: string[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if ((request.model === "VoiceConversation" || request.model === "VoiceSessionLease")
+                && request.action === "aggregate") counts.push(request.model);
+        } });
+        try {
+            expect(await runVoiceProviderIdentityBackfill({ batchSize: 10 }))
+                .toMatchObject({ stopReason: "zero", conversationsProcessed: 1, leasesProcessed: 1 });
+        } finally { stop(); }
+        const expected = deriveVoiceProviderConversationKey({
+            providerId: "elevenlabs_agents",
+            providerConversationId: "conv_backfill_terminal",
+        });
+        expect((await db.voiceConversation.findUniqueOrThrow({ where: { id: conversation.id } })).providerConversationKey).toBe(expected);
+        expect((await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } })).providerConversationKey).toBe(expected);
+        expect(counts).toEqual([]);
     });
 
     it("fails closed without mutating a legacy row on an exact-identity collision", async () => {
@@ -185,7 +197,7 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             timeBudgetMs: 5,
             batchDelayMs: 0,
             nowMs: (() => {
-                const values = [0, 0, 10];
+                const values = [0, 10];
                 return () => values.shift() ?? 10;
             })(),
             onBatchCompleted: async () => {
@@ -226,6 +238,31 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
             remainingConversations: 0,
             remainingLeases: 0,
         });
+    });
+
+    it("does not start another manual backfill page when pacing consumes the remaining budget", async () => {
+        await createLegacyIdentity({ publicKey: "pk-voice-paced-a", providerConversationId: "conv-paced-a" });
+        await createLegacyIdentity({ publicKey: "pk-voice-paced-b", providerConversationId: "conv-paced-b" });
+
+        let nowMs = 0;
+        const run = await runVoiceProviderIdentityBackfill({
+            batchSize: 1,
+            timeBudgetMs: 5,
+            batchDelayMs: 10,
+            nowMs: () => nowMs,
+            wait: async elapsedMs => { nowMs += elapsedMs; },
+        });
+
+        expect(run).toMatchObject({
+            stopReason: "time_budget",
+            batches: 1,
+            conversationsProcessed: 1,
+            leasesProcessed: 1,
+            remainingConversations: 1,
+            remainingLeases: 1,
+        });
+        expect(await db.voiceConversation.count({ where: { providerConversationKey: null } })).toBe(1);
+        expect(await db.voiceSessionLease.count({ where: { providerConversationKey: null } })).toBe(1);
     });
 
     it("verifies zero twice and fails when a legacy row appears during the stability window", async () => {
@@ -354,119 +391,28 @@ describe("voice provider conversation identity backfill (sqlite)", () => {
         });
     });
 
-    it("allows only one replica to run a backfill pass and releases the lock on completion", async () => {
-        for (let index = 0; index < 3; index += 1) {
-            await createLegacyIdentity({
-                publicKey: `pk-voice-backfill-replica-${index}`,
-                providerConversationId: `conv_replica_${index}`,
-            });
+    it("resumes remaining rows after shutdown interrupts a committed page", async () => {
+        const first = await createLegacyIdentity({ publicKey: "pk-voice-resume-a", providerConversationId: "conv-resume-a" });
+        const second = await createLegacyIdentity({ publicKey: "pk-voice-resume-b", providerConversationId: "conv-resume-b" });
+        const controller = new AbortController();
+        const stopObserving = observeSqliteRequests({ after: request => {
+            if (request.rawSql?.includes('UPDATE "VoiceSessionLease"')
+                || (request.model === "VoiceSessionLease" && request.action === "updateMany")) controller.abort();
+        } });
+        try {
+            await expect(runVoiceProviderIdentityBackfill({ batchSize: 1, signal: controller.signal }))
+                .resolves.toMatchObject({ stopReason: "aborted", conversationsProcessed: 1, leasesProcessed: 1 });
+        } finally {
+            stopObserving();
         }
-        const policy = {
-            enabled: true,
-            batchSize: 1,
-            timeBudgetMs: 5_000,
-            batchDelayMs: 25,
-            intervalMs: 60_000,
-            lockTtlMs: 35_000,
-        } as const;
-
-        const firstPromise = runVoiceProviderIdentityBackfillWorkerPass({
-            provider: "sqlite",
-            policy,
-            reason: "startup",
-        });
-        for (let attempt = 0; attempt < 100; attempt += 1) {
-            if (await db.globalLock.count({
-                where: { key: "server.voice.provider-identity-backfill" },
-            }) === 1) break;
-            await new Promise((resolve) => setTimeout(resolve, 2));
+        expect(await db.voiceConversation.count({ where: { providerConversationKey: null } })).toBe(1);
+        const startup = startVoiceProviderIdentityBackfillWorker();
+        await startup.done;
+        for (const [fixture, providerConversationId] of [[first, "conv-resume-a"], [second, "conv-resume-b"]] as const) {
+            const expected = deriveVoiceProviderConversationKey({ providerId: "elevenlabs_agents", providerConversationId });
+            const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
+            const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
+            expect([conversation.providerConversationKey, lease.providerConversationKey]).toEqual([expected, expected]);
         }
-
-        const second = await runVoiceProviderIdentityBackfillWorkerPass({
-            provider: "sqlite",
-            policy,
-            reason: "interval",
-        });
-        const first = await firstPromise;
-
-        expect(first.status).toBe("completed");
-        expect(second).toEqual({ status: "locked" });
-        expect(await db.globalLock.count({
-            where: { key: "server.voice.provider-identity-backfill" },
-        })).toBe(0);
-        expect(await readCounterValue("voice_provider_identity_backfill_remaining")).toBe(0);
-        expect(await readCounterValue("voice_provider_identity_backfill_processed_total")).toBeGreaterThanOrEqual(2);
-        expect(await readCounterValue("voice_provider_identity_backfill_last_success_unixtime_seconds")).toBeGreaterThan(0);
-    });
-
-    it("starts non-blocking, reaches zero, and awaits shutdown without leaving its lock", async () => {
-        await createLegacyIdentity({
-            publicKey: "pk-voice-backfill-worker-stop",
-            providerConversationId: "conv_worker_stop",
-        });
-
-        const worker = startVoiceProviderIdentityBackfillWorker({
-            provider: "sqlite",
-            env: {
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_ENABLED: "true",
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_SIZE: "1",
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_BATCH_DELAY_MS: "1",
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_INTERVAL_MS: "1000",
-            },
-        });
-        expect(worker).not.toBeNull();
-
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-            const remaining = await db.voiceConversation.count({
-                where: { providerConversationKey: null },
-            });
-            if (remaining === 0) break;
-            await new Promise((resolve) => setTimeout(resolve, 2));
-        }
-        await worker?.stop();
-
-        expect(await db.voiceConversation.count({
-            where: { providerConversationKey: null },
-        })).toBe(0);
-        expect(await db.globalLock.count({
-            where: { key: "server.voice.provider-identity-backfill" },
-        })).toBe(0);
-    });
-
-    it("halts automatic retries after a collision so it cannot loop on the same conflicting batch", async () => {
-        const targetId = "conv_worker_collision_target";
-        const collisionKey = deriveVoiceProviderConversationKey({
-            providerId: "elevenlabs_agents",
-            providerConversationId: targetId,
-        });
-        await createLegacyIdentity({
-            publicKey: "pk-worker-collision-owner",
-            providerConversationId: "conv_worker_collision_other",
-            providerConversationKey: collisionKey,
-        });
-        await createLegacyIdentity({
-            publicKey: "pk-worker-collision-target",
-            providerConversationId: targetId,
-        });
-        const before = await readCounterValue("voice_provider_identity_backfill_collisions_total");
-
-        const worker = startVoiceProviderIdentityBackfillWorker({
-            provider: "sqlite",
-            env: {
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_ENABLED: "true",
-                HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_INTERVAL_MS: "1000",
-            },
-        });
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-            if (await readCounterValue("voice_provider_identity_backfill_collisions_total") > before) break;
-            await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-        const afterFirst = await readCounterValue("voice_provider_identity_backfill_collisions_total");
-        await new Promise((resolve) => setTimeout(resolve, 1_100));
-        const afterInterval = await readCounterValue("voice_provider_identity_backfill_collisions_total");
-        await worker?.stop();
-
-        expect(afterFirst).toBe(before + 1);
-        expect(afterInterval).toBe(afterFirst);
     });
 });

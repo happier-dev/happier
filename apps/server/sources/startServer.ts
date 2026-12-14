@@ -620,15 +620,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                     await enterpriseIdentitySyncWorker.stop();
                 });
             }
-            const voiceProviderIdentityBackfillWorker = startVoiceProviderIdentityBackfillWorker({
-                provider: dbProvider,
-                env: process.env,
-            });
-            if (voiceProviderIdentityBackfillWorker) {
-                onShutdown('voice-provider-identity-backfill-worker', async () => {
-                    await voiceProviderIdentityBackfillWorker.stop();
-                });
-            }
+            const voiceProviderIdentityBackfillWorker = startVoiceProviderIdentityBackfillWorker();
+            onShutdown('voice-provider-identity-backfill-worker', voiceProviderIdentityBackfillWorker.stop);
             const sqliteReclaimClient = sqliteWalCheckpointClient;
             const retentionWorker = startRetentionWorker({
                 readEnv: () => readHomeConfigEnv(process.env),
