@@ -3236,6 +3236,28 @@ describe('createActionExecutor (approvals)', () => {
     }));
   });
 
+  it('leaves private child preferences unread when a signed requester demands no reviewed child', async () => {
+    // bob runs on alice's Machine. His admission already carries his policy, and
+    // the Machine cannot open his private Settings.
+    const actionId = 'session.message.send' as const;
+    const input = { sessionId: 's1', message: 'hello' };
+    const own = sharedRequesterContext(actionId, input);
+    const authorization = own.externalActionExecutionAuthorization!;
+    const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'local-1' }));
+    const readActionsSettings = vi.fn(() => { throw createActionExecuteFailureError({ ok: false,
+      errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' }); });
+    const executor = createExecutor({ sessionSendMessage, readActionsSettings });
+
+    const result = await executor.execute(actionId, input, { ...own, runtimeAccountId: 'bob', actionsSettings: undefined,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        ...authorization, binding: { ...authorization.binding, accountId: 'bob' } }),
+      externalRequesterPolicy: { actionId, requestId: authorization.binding.requestId, approvalRequired: false } });
+
+    expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    expect(sessionSendMessage).toHaveBeenCalledTimes(1);
+    expect(readActionsSettings).not.toHaveBeenCalled();
+  });
+
   it('rejects a policy-created cross-session Agent approval before persistence when its source witness is missing', async () => {
     const approvalsCreate = vi.fn(async () => ({ artifactId: 'must-not-exist' }));
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'local-1' }));
