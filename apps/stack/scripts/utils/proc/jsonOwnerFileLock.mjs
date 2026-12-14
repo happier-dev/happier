@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 
@@ -163,7 +163,13 @@ export function isJsonOwnerFileLockActive(lockPath, options = {}) {
 // unique filenames make departure cleanup safe against replacement races.
 function readExclusiveWaiters(waitersPath) {
   const waiters = [];
-  for (const name of readdirSync(waitersPath)) {
+  let names;
+  try { names = readdirSync(waitersPath); }
+  catch (error) {
+    if (error.code === 'ENOENT') return waiters;
+    throw error;
+  }
+  for (const name of names) {
     const match = /^exclusive-(\d+)-[a-f0-9-]+\.json$/.exec(name);
     if (!match) continue;
     const path = join(waitersPath, name);
@@ -199,7 +205,6 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   let acquired = false;
   let waited = false;
   const waitersPath = `${lockPath}.waiters`;
-  mkdirSync(waitersPath, { recursive: true });
   let ownTicketPath = null;
   let waiters = [];
   let observedOwnerIdentity = null;
@@ -228,10 +233,25 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       options.signal?.throwIfAborted();
       return;
     }
-    const existing = readExclusiveWaiters(waitersPath);
-    const sequence = (existing.at(-1)?.sequence ?? 0n) + 1n;
-    ownTicketPath = join(waitersPath, `exclusive-${sequence}-${randomUUID()}.json`);
-    publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }), { create: true });
+    while (true) {
+      options.signal?.throwIfAborted();
+      // Not recursive: that form reports ENOENT when a departing owner removes
+      // the queue during the call. Here ENOENT means the lock's folder is gone.
+      try { mkdirSync(waitersPath); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const existing = readExclusiveWaiters(waitersPath);
+      const sequence = (existing.at(-1)?.sequence ?? 0n) + 1n;
+      ownTicketPath = join(waitersPath, `exclusive-${sequence}-${randomUUID()}.json`);
+      try {
+        publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }), { create: true });
+        break;
+      } catch (error) {
+        // A departing owner can remove the still-empty queue between mkdir
+        // and publication (macOS reports EINVAL while the removal is running).
+        // A complete ticket prevents all later removal.
+        if (!['ENOENT', 'EINVAL'].includes(error.code) || Date.now() - startedAt > timeoutMs) throw error;
+      }
+    }
     while (true) {
       options.signal?.throwIfAborted();
       const waitSnapshot = observer.capture(readWaitSnapshot);
@@ -314,5 +334,8 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
         if (readJsonOwnerLockRaw(lockPath) === ownLockRaw) unlinkSync(lockPath);
       } catch {}
     }
+    // rmdir preserves other processes' published tickets and pending writes.
+    // The next admission recreates an empty queue at its publication boundary.
+    try { rmdirSync(waitersPath); } catch {}
   }
 }

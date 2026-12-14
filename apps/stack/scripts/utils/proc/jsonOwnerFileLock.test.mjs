@@ -1,5 +1,6 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -13,6 +14,97 @@ import { describeJsonOwnerLockOwner, readJsonOwnerLockSnapshot, withJsonOwnerFil
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
+
+test('completed lock cycles leave no waiter directory and preserve an active queue', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-retirement-' });
+  const before = await readdir(fixture.root);
+  const lockPath = fixture.path('replica.lock');
+  for (let cycle = 0; cycle < 3; cycle++) {
+    let release;
+    const holder = withJsonOwnerFileLock(() => new Promise(resolve => { release = resolve; }), { lockPath });
+    let observed;
+    const waiting = new Promise(resolve => { observed = resolve; });
+    const queued = withJsonOwnerFileLock(() => 'queued', { lockPath, onWait: observed });
+    await waiting;
+    release();
+    await holder;
+    assert.equal(await queued, 'queued');
+    assert.deepEqual(await readdir(fixture.root), before);
+  }
+});
+
+test('ticket publication survives the preceding owner removing an empty waiter directory', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-queue-release-' });
+  const lockPath = fixture.path('replica.lock');
+  const original = fs.writeFileSync;
+  let removed = false;
+  // The filesystem boundary models another process releasing just before this
+  // process publishes its first complete ticket into the previously empty queue.
+  fs.writeFileSync = (path, ...args) => {
+    if (!removed && String(path).startsWith(`${lockPath}.waiters/exclusive-`)) {
+      removed = true;
+      fs.rmdirSync(`${lockPath}.waiters`);
+    }
+    return original(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await withJsonOwnerFileLock(() => 'admitted', { lockPath }), 'admitted');
+    assert.equal(removed, true);
+  } finally {
+    fs.writeFileSync = original;
+    syncBuiltinESMExports();
+  }
+});
+
+test('many processes can take and release one lock while its empty queue comes and goes', { timeout: 60_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-queue-churn-' });
+  const lockPath = fixture.path('replica.lock');
+  // Declining admission still creates and removes the queue, so every cycle
+  // meets the other processes' removals without waiting for a turn.
+  const script = `import { withJsonOwnerFileLock } from ${JSON.stringify(new URL('./jsonOwnerFileLock.mjs', import.meta.url).href)};
+    for (let cycle = 0; cycle < 400; cycle++) {
+      let checks = 0;
+      await withJsonOwnerFileLock(() => {}, { lockPath: ${JSON.stringify(lockPath)}, shouldAcquire: () => checks++ === 0 });
+    }`;
+  const children = Array.from({ length: 8 }, () => spawnTestProcess(process.execPath, ['--input-type=module', '-e', script],
+    { stdio: ['ignore', 'ignore', 'pipe'] }));
+  const results = await Promise.all(children.map(async child => {
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const [code] = await once(child, 'close');
+    return { code, error: /^Error: .*$/m.exec(stderr)?.[0] };
+  }));
+  assert.deepEqual(results, results.map(() => ({ code: 0, error: undefined })));
+});
+
+test('a waiter whose queue did not exist at the start still wakes on a queue change', { timeout: 10_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-queue-wake-' });
+  const lockPath = fixture.path('replica.lock');
+  const earlier = join(`${lockPath}.waiters`, 'exclusive-1-a.json');
+  let checks = 0;
+  // The lock itself stays free, so only the earlier ticket's departure from
+  // the queue can wake this caller before the one-minute catch-up.
+  assert.equal(await withJsonOwnerFileLock(() => 'admitted', { lockPath, watchFallbackMs: 60_000,
+    shouldAcquire: async () => {
+      if (checks++ > 0) return true;
+      await assert.rejects(readdir(`${lockPath}.waiters`), { code: 'ENOENT' });
+      await mkdir(`${lockPath}.waiters`);
+      await writeFile(earlier, JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), updatedAtMs: Date.now() }));
+      return true;
+    },
+    onWait: () => { setTimeout(() => unlinkSync(earlier), 200); } }), 'admitted');
+});
+
+test('a lock whose folder is missing for good fails instead of retrying', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-missing-folder-' });
+  const lockPath = join(fixture.path('folder'), 'replica.lock');
+  let checks = 0;
+  await assert.rejects(withJsonOwnerFileLock(() => 'admitted', { lockPath, shouldAcquire: async () => {
+    if (checks++ === 0) await rm(fixture.path('folder'), { recursive: true });
+    return true;
+  } }), { code: 'ENOENT' });
+});
 
 test('exclusive admission preserves arrival order across release and later arrivals, skipping cancellation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-json-owner-fifo-' });
