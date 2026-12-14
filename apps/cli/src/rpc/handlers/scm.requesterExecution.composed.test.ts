@@ -38,9 +38,24 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
+import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { REVIEW_HUMAN_ACTION_IDS_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewHumanActionStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
+import { ScmCommitPlanAcceptInputSchema, ScmCommitPlanControlInputSchema } from '@happier-dev/protocol/scm/diffSummaryCommitPlan';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import nacl from 'tweetnacl';
@@ -60,13 +75,16 @@ import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, type WorktreeRemovedEventV1 } f
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -80,6 +98,9 @@ import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProc
 import { createBackgroundServiceProcessServiceClient, type BackgroundServiceProcessBridgeValue } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBridge';
 import { logger } from '@/ui/logger';
 import type { WorkspaceEffectServices } from '@/workspaces/activation/workspaceEffectWorker';
+
+const socket = vi.hoisted(() => ({ io: vi.fn() }));
+vi.mock('socket.io-client', () => ({ io: socket.io }));
 
 const os = vi.hoisted(() => ({
   identity: undefined as unknown as import('node:async_hooks').AsyncLocalStorage<'member'>,
@@ -252,6 +273,7 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
   privateHomeRepository?: true;
   /** The hosting provider plugin is installed, and each person's own connected accounts by Account id. */
   hostingAccounts?: ReadonlyMap<string, NonNullable<ReturnType<typeof createConnectedAccountPurposeBindingOwner>>>;
+  actionExecutor?: NonNullable<Parameters<typeof registerScmHandlers>[2]>['actionExecutor'];
   resolveProjectRuntime?: NonNullable<Parameters<typeof registerScmHandlers>[2]>['resolveProjectRuntime'] }> = {}) {
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.scm.backend.git', ...(options.hostingAccounts ? ['happier.scm.forge.github'] : [])] } });
@@ -362,6 +384,7 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
     },
     ...(options.projectCleanupUnavailable ? { resolveProjectRuntime: async () => null } : {}),
     ...(options.resolveProjectRuntime ? { resolveProjectRuntime: options.resolveProjectRuntime } : {}),
+    ...(options.actionExecutor ? { actionExecutor: options.actionExecutor } : {}),
     // The member binding store (native OS state) names the member who owns a member folder.
     nativeOperationRuntime: { prepareNativeOperation, readMemberFolderOwner: async (path: string, ownHomeAccountId?: string) => {
       if (privateRepository && (path === memberHome || path.startsWith(`${memberHome}/`))) {
@@ -531,6 +554,305 @@ const ownFolderCredentialRequests = (folder: string, cwd: string) => [
     cloneUrl: 'https://github.com/member/project.git', visibility: 'private', defaultBranch: 'main' },
   destinationParentPath: folder, destinationDirectoryName: 'clone', protocol: 'https', confirmed: true, authorizationToken: 'clone-repository' }],
 ] as const;
+
+it('uses the admitted Member’s own comparison through detached Review and Workflow Machine dispatch', () =>
+  withConfiguredDaemonTestHome({ prefix: 'detached-review-member-', machineId: 'separate-users-machine',
+    env: { HAPPIER_ACTIVE_SERVER_ID: 'home', HAPPIER_SERVER_URL: 'https://home.example.test' },
+  }, async ({ homeDir }) => {
+    const accountId = 'member-account';
+    const custodianAccountId = 'owner-account';
+    const credentials = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`,
+      encryption: null,
+    });
+    const installed = credentials(custodianAccountId);
+    const member = credentials(accountId);
+    let receiver: ReturnType<typeof createActionExecutor>;
+    let sessionReceiver: ReturnType<typeof createActionExecutor>;
+    const memberSessionId = 'c333333333333333333333333';
+    let memberCanReadSession = true;
+    const sessionReads: unknown[] = [];
+    let memberCanUse = true;
+    const f = await fixture({
+      sourceRuntimeIsolation: 'disabled',
+      admissionCurrent: actorAccountId => actorAccountId !== accountId || memberCanUse,
+      actionExecutor: { execute: (actionId, input, context) =>
+        (context.actionCaller?.kind === 'session' ? sessionReceiver : receiver).execute(actionId, input, context) },
+    });
+    const cwd = f.ownerRepository;
+    const serverId = configuration.activeServerId;
+    const serverUrl = configuration.serverUrl;
+    const target = { kind: 'machine', machineId: f.machineId, project: { machineId: f.machineId, directory: cwd } } as const;
+    const signing = nacl.sign.keyPair();
+    const direct: MachineActionDirectTargetTransport = { machineId: f.machineId, invoke: f.manager.invokeLocal.bind(f.manager) };
+    const deps = (credentials: typeof installed, transport: typeof direct = direct) => createCliActionDeps({
+      token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId, serverIdentityId: f.home, serverHttpBaseUrl: serverUrl,
+      externalActionMachineRequestPrivateKey: signing.secretKey,
+      externalActionMachineInstallationId: f.installationId,
+      machineActionDirectTargetTransport: transport, scmFilesystemAccessPolicy: { kind: 'restrictedRoots', roots: [cwd] },
+    });
+    const records = createInMemoryReviewRecordPortV1();
+    receiver = createActionExecutor({ ...deps(installed), getActionsSettings: () => normalizeActionsSettingsV1(undefined) });
+    sessionReceiver = createActionExecutor({ ...deps(member), getActionsSettings: () => normalizeActionsSettingsV1(undefined) });
+    const reviewExecutor = (transport?: typeof direct) => createActionExecutor({
+      ...deps(member, transport),
+      actionAutomations: createEmptyActionAutomationPort(accountId),
+      getActionsSettings: () => normalizeActionsSettingsV1(undefined),
+      reviewRecords: () => records,
+      homeDomainAction: async ({ actionId, input }) => {
+        expect(actionId).toBe(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers);
+        const { reviewId } = input as { reviewId: string };
+        return ReviewHumanActionStateV1Schema.parse({ reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+          reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+          pendingDecisions: false, canSubmitVerdict: true,
+        } });
+      },
+    });
+    const review = reviewExecutor();
+    bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/project-rows/list' || path === '/v1/account/project-rows/read') {
+        return projectAccountRowsReadHttpResponse([], String(url), body);
+      }
+      throw new Error(`Unexpected Home POST ${path}`);
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${memberSessionId}`) {
+        const auth = request?.headers?.Authorization;
+        sessionReads.push(auth);
+        if (!memberCanReadSession || auth !== `Bearer ${member.token}`) {
+          return { status: 404, data: { error: 'not_found' } };
+        }
+        return { status: 200, data: { session: createSessionRecordFixture({
+          id: memberSessionId, encryptionMode: 'plain', machineId: f.machineId,
+          metadata: JSON.stringify({ path: cwd, machineId: f.machineId }), share: null,
+        }) } };
+      }
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1, updatedAt: 1 }) };
+      }
+      if (path === '/v1/account/encryption') {
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      }
+      if (path === '/v2/account/settings') {
+        return { status: 200, data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 } };
+      }
+      if (path === '/v1/account/profile') {
+        return { status: 200, data: { id: request?.headers?.Authorization === `Bearer ${installed.token}` ? custodianAccountId : accountId } };
+      }
+      throw new Error(`Unexpected Home request ${path}`);
+    });
+    const admitted = async (requestId: string, actorAccountId = accountId) => {
+      const actionId = REVIEW_START_ACTION_ID_V1;
+      const role = actorAccountId === custodianAccountId ? 'manage' : 'use';
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: requestId, binding: {
+          accountId: actorAccountId, custodianAccountId, admittedMachineRole: role, actionId, requestId,
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+          serverIdentityId: f.home, machineId: f.machineId, installationId: f.installationId,
+          requestEnvelopeDigest: 'a'.repeat(43), target,
+        },
+      });
+      const isCurrent = async () => true;
+      const projected = await projectRequesterAccountActionAuthorization({
+        authorization, serverIdentityId: f.home, bootstrap: {
+          credentials: credentials(actorAccountId),
+          attribution: { accountId: actorAccountId, serverId: f.home, machineId: f.machineId, installationId: f.installationId },
+          serverHttpBaseUrl: serverUrl, isCurrent,
+        },
+      });
+      if (!projected) throw new Error('Requester Account projection did not open');
+      const http = await projectExternalActionRequesterHttpAuthorization({
+        authorization: projected, serverId, serverIdentityId: f.home, serverHttpBaseUrl: serverUrl, target,
+        installationId: f.installationId, privateKey: signing.secretKey,
+        rootAdmitted: true, resolvedTargetAdmitted: true, isCurrent,
+      });
+      if (!http) throw new Error('Requester HTTP projection did not open');
+      return {
+        actionRequestId: requestId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: actorAccountId, externalActionTarget: target, serverId, serverIdentityId: f.home,
+        externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization: http, isCurrent }),
+        machineAdmission: { actorAccountId, custodianAccountId, role, encryptionMode: 'plain',
+          machineId: f.machineId, installationId: f.installationId }, verifyMachineAdmissionCurrent: isCurrent,
+      } satisfies ActionExecutorContext;
+    };
+    const source = { kind: 'workingTree', area: 'included' } as const;
+    await writeFile(join(cwd, 'changed.txt'), 'custodian evidence\n');
+    git(cwd, 'add', 'changed.txt');
+    const managerCapture = ScmComparisonCaptureOutputSchema.parse(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source, projection: { kind: 'index' } }, custodianAccountId, 'manage'));
+    if (!managerCapture.success) throw new Error(JSON.stringify(managerCapture));
+    const managerRead = { cwd, comparisonId: managerCapture.comparison.id, projection: { kind: 'index' } } as const;
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, managerRead, custodianAccountId, 'manage'))
+      .toMatchObject({ success: true, comparison: { id: managerCapture.comparison.id } });
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, managerRead, accountId, 'use'))
+      .toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
+    const managerFile = { cwd, captured: { comparisonId: managerCapture.comparison.id, source, path: 'changed.txt' } };
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_FILE, managerFile, custodianAccountId, 'manage'))
+      .toMatchObject({ success: true, diff: expect.stringContaining('+custodian evidence') });
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_FILE, managerFile, accountId, 'use'))
+      .toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED });
+
+    await writeFile(join(cwd, 'changed.txt'), 'member evidence\n');
+    git(cwd, 'add', 'changed.txt');
+    const captured = await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source, projection: { kind: 'index' } }, accountId, 'use');
+    expect(captured, JSON.stringify(captured)).toMatchObject({ success: true,
+      comparison: { inventory: { files: [{ path: 'changed.txt' }] } } });
+    const capture = ScmComparisonCaptureOutputSchema.parse(captured);
+    if (!capture.success) throw new Error('Member capture did not save its comparison');
+    expect(capture.comparison.id).not.toBe(managerCapture.comparison.id);
+    const input = {
+      cwd, target: { kind: 'detached' }, instructions: 'Review the fixture.',
+      reviewers: [{ kind: 'person', principal: { kind: 'account', accountId }, required: true }],
+    } as const;
+    const other = await review.execute(REVIEW_START_ACTION_ID_V1, { ...input, comparisonId: capture.comparison.id },
+      await admitted('read-by-custodian', custodianAccountId));
+    expect(other, JSON.stringify(other)).toMatchObject({
+      ok: false, errorCode: 'DIFF_UNAVAILABLE', failureCause: { errorCode: 'DIFF_UNAVAILABLE' },
+    });
+
+    memberCanUse = false;
+    expect(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {
+      cwd, comparisonId: capture.comparison.id, projection: { kind: 'index' },
+    }, accountId, 'use')).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+    memberCanUse = true;
+
+    const supplied = await review.execute(REVIEW_START_ACTION_ID_V1, { ...input, comparisonId: capture.comparison.id },
+      await admitted('member-supplied'));
+    expect.soft(supplied, JSON.stringify(supplied)).toMatchObject({ ok: true, result: { reviewRound: { reviewId: expect.any(String) } } });
+    if (supplied.ok) {
+      const { reviewRound } = supplied.result as { reviewRound: { reviewId: string } };
+      expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: capture.comparison.id }] });
+    }
+
+    // Without a workspace target, this Session caller cannot read repository-scoped evidence.
+    const sessionRead = await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {
+      cwd, comparisonId: capture.comparison.id, projection: { kind: 'index' },
+    }, accountId, 'use', undefined, {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: memberSessionId,
+      actionCaller: { kind: 'session', sessionId: memberSessionId, starterDepth: 0, turnDepth: 0 },
+    });
+    expect.soft(sessionRead, JSON.stringify(sessionRead)).toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
+
+    // Exercise fresh capture over the authenticated Machine admission as well as a saved id.
+    // The signed-root fixture above models a UI Action already accepted by Home.
+    const { externalActionExecutionAuthorization: _signed, ...machineContext } = await admitted('member-fresh');
+    const fresh = await review.execute(REVIEW_START_ACTION_ID_V1, { ...input, source }, machineContext);
+    expect.soft(fresh, JSON.stringify(fresh)).toMatchObject({ ok: true, result: { reviewRound: { reviewId: expect.any(String) } } });
+    if (fresh.ok) {
+      const { reviewRound } = fresh.result as { reviewRound: { reviewId: string } };
+      expect(await records.read(reviewRound.reviewId)).toMatchObject({ rounds: [{ comparisonId: expect.any(String) }] });
+    }
+
+    const runId = globalThis.crypto.randomUUID();
+    const attribution = { accountId, serverId, machineId: f.machineId, installationId: f.installationId };
+    const machineAdmission = {
+      actorAccountId: accountId, custodianAccountId, machineId: f.machineId,
+      installationId: f.installationId, role: 'use', encryptionMode: 'plain',
+    } as const;
+    const workflow = createWorkflowRunMachineTransport({
+      runId, credentials: member, requesterWorkAttributionV1: attribution, machineAdmission,
+      isCurrent: async () => memberCanUse,
+      boundary: { serverId, serverHttpBaseUrl: serverUrl, happyHomeDir: homeDir, getObservedServerIdentityId: () => f.home },
+      transport: direct, runActionOperation: async operation => operation.execute(operation.context),
+    });
+    try {
+      const savedSecretOperationContext = await workflow.resolveSavedSecretOperationContext();
+      if (!savedSecretOperationContext) throw new Error('Workflow requester Account did not open');
+      const unexpected = async (): Promise<never> => { throw new Error('Unexpected Workflow materialization transport'); };
+      const resolveContext = createWorkflowActionContextResolver(createCredentialedWorkflowMaterializationHostV1({
+        credentials: member, accountId, serverId, serverHttpBaseUrl: serverUrl, savedSecretOperationContext,
+        callMachineAction: unexpected, readWorkflowDefinition: unexpected,
+      }), attribution, workflow.resolveActionRequesterContext);
+      const context = await resolveContext({ runId, workspace: { machineId: f.machineId, directory: cwd }, workDepth: 0,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } });
+      const { reviewRound } = await records.start({
+        reviewId: globalThis.crypto.randomUUID(), title: 'Detached Member Review', sourceKind: 'workflow', subjectKind: 'comparison',
+        comparisonId: capture.comparison.id, reviewerIds: ['codex'], startedAt: 1,
+      });
+      const child = await reviewExecutor(workflow.transport).execute(REVIEW_PREPARE_ROUND_ACTION_ID_V1, {
+        reviewRound, reviewInput: { ...input, comparisonId: capture.comparison.id, source },
+        comparisonCapture: { cwd, comparisonId: capture.comparison.id, source }, previousRoundContext: null,
+      }, context);
+      expect.soft(child, JSON.stringify(child)).toMatchObject({ ok: true, result: {
+        comparisonId: capture.comparison.id, comparison: { inventory: { files: [{ path: 'changed.txt' }] } },
+      } });
+
+      const scoped = await runWithScmAccountScope(accountId, () => captureScmComparison({
+        cwd, sessionId: memberSessionId, source, registry: createTestGitScmBackendRegistry(),
+      }));
+      const readScoped = () => reviewExecutor(workflow.transport).execute(REVIEW_PREPARE_ROUND_ACTION_ID_V1, {
+        reviewRound, reviewInput: { ...input, comparisonId: scoped.comparison.id, source },
+        comparisonCapture: { cwd, sessionId: memberSessionId, comparisonId: scoped.comparison.id, source }, previousRoundContext: null,
+      }, context);
+      expect.soft(await readScoped()).toMatchObject({ ok: true, result: { comparisonId: scoped.comparison.id } });
+      memberCanReadSession = false;
+      sessionReads.length = 0;
+      expect.soft(await readScoped()).toMatchObject({
+        ok: false, errorCode: 'DIFF_UNAVAILABLE', failureCause: { errorCode: 'DIFF_UNAVAILABLE' },
+      });
+      expect.soft(sessionReads).toEqual([`Bearer ${member.token}`]);
+    } finally {
+      await workflow.dispose();
+    }
+
+  }));
+
+it('refuses Use members before the commit-plan writer or recovery backend can run', () =>
+  withConfiguredDaemonTestHome({ prefix: 'detached-use-commit-plan-', machineId: 'separate-users-machine' }, async () => {
+    const member = 'member-account';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.fixture`, encryption: null };
+    let executor: ReturnType<typeof createActionExecutor>;
+    const f = await fixture({ sourceRuntimeIsolation: 'disabled', actionExecutor: { execute: (...args) => executor.execute(...args) } });
+    const cwd = f.ownerRepository;
+    executor = createActionExecutor({
+      ...createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
+        serverId: configuration.activeServerId, serverIdentityId: f.home, serverHttpBaseUrl: configuration.serverUrl,
+        externalActionMachineInstallationId: f.installationId, scmFilesystemAccessPolicy: { kind: 'restrictedRoots', roots: [cwd] },
+      }),
+      getActionsSettings: () => normalizeActionsSettingsV1(undefined),
+    });
+    await writeFile(join(cwd, 'changed.txt'), 'commit candidate\n');
+    git(cwd, 'add', 'changed.txt');
+    const capture = ScmComparisonCaptureOutputSchema.parse(await f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+      { cwd, source: { kind: 'workingTree' } }, member, 'use'));
+    if (!capture.success || !capture.comparison.commitTarget) throw new Error(JSON.stringify(capture));
+    const { comparison, metadata } = capture;
+    const changeRefs = comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id));
+    const plan = { groups: [{ id: 'group', message: 'Apply staged change', rationale: 'Fixture proposal', changeRefs }], leftOutChangeRefs: [] };
+    const saved = await runWithScmAccountScope(member, () => scmDiffSummaryResultStore.create({
+      cwd, output: ScmDiffSummaryGenerateOutputSchema.parse({ success: true, comparison, metadata, sourceKey: comparison.id,
+        requestedOutputs: ['commitPlan'], outputs: { commitPlan: { state: 'complete', value: plan } },
+        analysis: { suppliedChangeRefs: changeRefs, analysedChangeRefs: [], remainingChangeRefs: changeRefs },
+      }),
+    }));
+    const savedInput = { cwd, resultId: saved.resultId };
+    const input = { ...savedInput, expectedRevision: saved.revision };
+    const head = git(cwd, 'rev-parse', 'HEAD').trim();
+    const accept = ScmCommitPlanAcceptInputSchema.parse({ ...input, acceptance: {
+      ...plan, comparisonId: comparison.id, repositoryRootPath: cwd, expectedHeadOid: head,
+      expectedRef: git(cwd, 'symbolic-ref', 'HEAD').trim(),
+    } });
+    const read = () => f.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ, savedInput, member, 'use');
+    const original = await read();
+    expect(original).toMatchObject({ success: true, result: { resultId: saved.resultId, revision: saved.revision } });
+    for (const [actionId, request] of [
+      ['scm.diffSummary.commitPlan.accept', accept],
+      ['scm.diffSummary.commitPlan.recover', ScmCommitPlanControlInputSchema.parse(input)],
+    ] as const) {
+      const response = await f.invoke(actionId, request, member, 'use', undefined, {
+        surface: 'ui', authority: 'present_user', presentUserConfirmation: { actionId },
+      });
+      expect.soft(response, JSON.stringify(response)).toMatchObject({ success: false, errorCode: 'result_unavailable' });
+    }
+    expect(git(cwd, 'rev-parse', 'HEAD').trim()).toBe(head);
+    expect(await read()).toEqual(original);
+  }));
 
 // R126S3 / ISOLATION-REPAIR-1114 / MEMBER-SCM-READ-1114 / SEC-FORKC-1115F on a separate-users Machine.
 describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placement', () => {

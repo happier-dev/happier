@@ -116,7 +116,7 @@ describe('SCM diff-summary RPC admission', () => {
                 const allowedScoped = ['signed-custodian', 'shared-manage', 'session-origin', 'custodian', 'exact-session'].includes(caller);
                 // A Session-origin workspace is bound to its Session before storage
                 // lookup. The existing repository-capture fallback remains available.
-                const allowedStandalone = caller === 'signed-custodian' || caller === 'custodian' || caller === 'session-origin';
+                const allowedStandalone = caller === 'signed-custodian' || caller === 'custodian' || caller === 'session-origin' || caller === 'use-owner';
                 for (const [captured, scope, allowed] of [[scoped, sessionId, allowedScoped], [standalone, undefined, allowedStandalone]] as const) {
                     const index = await invoke('scm.diffSummary.capture', { cwd: workspace, comparisonId: captured.comparison.id,
                         source: captured.comparison.source, ...(scope ? { sessionId: scope } : {}), projection: { kind: 'index' } });
@@ -230,15 +230,18 @@ describe('SCM diff-summary RPC admission', () => {
                 const invoke = (method: string, request: unknown) => handlers.get(method)!(request, ingress);
                 const custodian = caller === 'custodian';
                 const sessionAllowed = custodian || caller === 'exact-session-proof' || caller === 'shared-use-bootstrap';
+                const standaloneAllowed = custodian || isSharedUse;
                 const listed = await invoke('scm.diffSummary.result.list', {});
-                expect.soft(listed).toMatchObject({ success: true, count: custodian ? 2 : sessionAllowed ? 1 : 0 });
+                expect.soft(listed).toMatchObject({ success: true, count: Number(standaloneAllowed) + Number(sessionAllowed) });
                 if (custodian) expect.soft(verifications).toBe(1); // Currentness is per Action, not per saved row.
-                if (!custodian) {
+                if (standaloneAllowed) {
+                    expect.soft(JSON.stringify(listed)).toContain(standalone.resultId);
+                } else {
                     expect.soft(JSON.stringify(listed)).not.toContain(standalone.resultId);
                     expect.soft(JSON.stringify(listed)).not.toContain('Standalone private');
                 }
                 expect.soft(await invoke('scm.diffSummary.result.read', { cwd: home, resultId: standalone.resultId }))
-                    .toMatchObject(custodian ? { success: true, result: { resultId: standalone.resultId } }
+                    .toMatchObject(standaloneAllowed ? { success: true, result: { resultId: standalone.resultId } }
                         : { success: false, errorCode: 'result_unavailable' });
                 expect.soft(await invoke('scm.diffSummary.result.read', { cwd: home, resultId: bound.resultId }))
                     .toMatchObject(sessionAllowed ? { success: true, result: { resultId: bound.resultId } }

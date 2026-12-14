@@ -170,11 +170,10 @@ export function createSessionBoundScmAction(
       // runtime owner's credentials. Ordinary CLI callers prove access at Home.
       if (context.actionCaller?.kind === 'session' && context.actionCaller.sessionId !== sessionId) return false;
       if (context.rpcSessionAuthorization) return context.rpcSessionAuthorization.sessionId === sessionId;
-      // A verified Machine requester can reach its own Account shelf after the
-      // generator Session is gone. Session callers retain their Session ceiling.
-      if (machineRequesterReviewAccess) return true;
-      // Standalone evidence needs an admitted Machine requester.
-      if (!sessionId) return false;
+      // Manage retains its Account shelf access. Use consumes its admitted read
+      // only when the stored scope and the source both have no Session.
+      if (machineRequesterReviewAccess && admission?.role !== 'use') return true;
+      if (!sessionId) return Boolean(machineRequesterReviewAccess);
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
       if (requesterBootstrap) {
         const [{ isAdmittedRequesterSessionBootstrapCurrent }, { isServerProfileHomeIdentity }] = await Promise.all([
@@ -219,8 +218,8 @@ export function createSessionBoundScmAction(
       return result.result;
     });
     const machineInventory = requiresExplicitScmMachineTarget(actionId);
-    // These operations consume protected saved evidence/revisions, not a live
-    // backend. Keep their existing local Home/Session access and currentness owner.
+    // Retained placement also includes mutations. Only declared reads can
+    // consume a Use admission for the requester's own Account evidence.
     const retainedReviewAction = isRetainedScmReviewAction(actionId, inputRecord);
     const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'>;
     const admission = machineContext.machineAdmission;
@@ -233,8 +232,10 @@ export function createSessionBoundScmAction(
       && !context.rpcSessionAuthorization
       && context.actionCaller?.kind !== 'session' && context.externalActionTarget?.kind === 'machine'
       && (admission
-        ? admission.machineId === targetMachineId && admission.role === 'manage'
+        ? admission.machineId === targetMachineId
           && admission.actorAccountId === requesterAccountId
+          && (admission.role === 'manage'
+            || (admission.role === 'use' && (await loadActionSpecAsync(actionId))?.sideEffectClass === 'read'))
           && await machineContext.verifyMachineAdmissionCurrent?.().catch(() => false)
         // Signed public Actions carry their own already-admitted Home witness, not
         // a socket Machine stamp. Consume its private currentness port in place;
