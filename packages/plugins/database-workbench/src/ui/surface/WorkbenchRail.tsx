@@ -7,6 +7,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
+  Button,
   EmptyState,
   ErrorState,
   Icon,
@@ -96,6 +97,11 @@ export function AccessWord(
       sheet={{ title: translate('plugins.database.access.title', 'Database access') }}
     >
       <Stack gap="small">
+        {/* The state leads, as a heading with its mark (lab dbAccess/chip "Read only"); the sentence explains it. */}
+        {unavailable ? null : <Row gap="xsmall" align="center">
+          <Icon name={selected.canWrite ? 'edit' : 'locked'} size="small" tone="secondary" />
+          <Text variant="label" value={word} />
+        </Row>}
         {unavailable ? <ErrorState layout="line" kind="unavailable"
           title={failure?.data.message ?? (failure?.code === 'machine_unavailable' && !environmentTarget
             ? translate('plugins.database.access.machineUnavailable', 'Access is stored on the Machine, which is unavailable.')
@@ -178,10 +184,15 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
         options={(Object.keys(choices) as DatabaseAgentAccessV1[]).map(agentAccess => ({ value: agentAccess, label: choices[agentAccess] }))}
         onChange={value => { const next = (Object.keys(choices) as DatabaseAgentAccessV1[]).find(key => key === value); if (next) setDraft(next); }} />
     </Field>
-    <Action.Control action={setAgentAccess} title={t('plugins.database.access.save', 'Save')}
-      disabled={selected === level || notice?.pending}
-      reviewedInput={input}
-      controller={{ prepare: () => ({ input }), onSettled: settle }} />
+    {/* Save and Cancel appear once a level is chosen: a resting sheet shows no bare disabled button (review D-6b). */}
+    {selected === level && !notice?.pending ? null : <Row gap="small" justify="flex-end">
+      <Button variant="plain" title={t('plugins.database.access.cancel', 'Cancel')} disabled={notice?.pending}
+        onPress={() => setDraft(null)} />
+      <Action.Control action={setAgentAccess} title={t('plugins.database.access.save', 'Save')}
+        disabled={notice?.pending}
+        reviewedInput={input}
+        controller={{ prepare: () => ({ input }), onSettled: settle }} />
+    </Row>}
     {notice?.execution ? <Action.Failure execution={notice.execution} />
       : notice?.error ? <ErrorState layout="line" title={notice.text} />
       : notice ? <Text tone="secondary" variant="meta" value={notice.text} /> : null}
@@ -207,6 +218,17 @@ export function DatabaseIdentity(
 
 /** The identity's layout: the database's mark, then its name, its facts line and (once read) its access. */
 function DatabaseIdentityLines(props: Readonly<{ name: string; facts: string; nameInChrome?: boolean; access?: React.ReactNode }>) {
+  if (props.nameInChrome) {
+    // A phone's bar names the database; the page keeps its mark with the facts and access it leads, never a lone mark
+    // beside an engine line (lab dbBrowse/tablesp "PostgreSQL 16.4 · Read only", review D-2d).
+    return (
+      <Row gap="small" align="center" grow>
+        <Icon name="database" tone="secondary" size="small" />
+        {props.facts ? <Text variant="meta" tone="secondary" value={props.facts} numberOfLines={1} /> : null}
+        {props.access}
+      </Row>
+    );
+  }
   return (
     // It takes the column's width and no more, so a long name or facts line ellipsizes inside the rail.
     <Row gap="small" align="flex-start" grow>

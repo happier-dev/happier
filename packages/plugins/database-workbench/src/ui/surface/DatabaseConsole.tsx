@@ -126,9 +126,18 @@ function ConsoleResult(
   props: Readonly<{
     result: DatabaseOperationResultV1 | undefined;
     translate: PluginTranslate;
+    running?: boolean;
   }>,
 ) {
   const result = props.result;
+  // Before the first run the answer's place says what will fill it (review D-5b), never a blank pane.
+  if (!result && !props.running) {
+    return (
+      <ContentInset>
+        <Text tone="secondary" value={props.translate('plugins.database.console.empty', 'Run a statement to see its rows here.')} />
+      </ContentInset>
+    );
+  }
   if (!result || !result.ok) return null;
   if (result.operation === 'statement.explain') return <ExplainResult result={result} translate={props.translate} />;
   if (result.operation !== 'statement.run') return null;
@@ -494,7 +503,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
         ) : (
-          <ConsoleResult result={sql.result} translate={translate} />
+          <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
         ))}
       </Stack>
       {stacked ? (

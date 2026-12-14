@@ -22,7 +22,7 @@ import {
 import { WorkbenchProvider, useWorkbenchInstance } from '../../hooks.js';
 import { formatCount, formatDuration, formatPercent } from './format.js';
 import { StatementDetail } from './StatementDetail.js';
-import { summarizeChanges, type StatementView } from './statements.js';
+import { summarizeChanges, summarizeTotals, type StatementView } from './statements.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const statementKey = (view: StatementView) => view.row.key;
@@ -83,13 +83,16 @@ const SinceLastLook = React.memo(function SinceLastLook(
   props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
 ) {
   const translate = usePluginTranslation();
-  const summary = React.useMemo(() => summarizeChanges(props.views), [props.views]);
+  const changes = React.useMemo(() => summarizeChanges(props.views), [props.views]);
+  // A first look has no comparison yet: the glance row says the totals shown, so it always leads (review D-7b).
+  const totals = React.useMemo(() => changes ? null : summarizeTotals(props.views), [changes, props.views]);
+  const summary = changes ?? totals;
   const top = props.views[0];
   if (!summary || !top) return null;
-  const scope = translate(
-    'plugins.database.insights.lastLookMatchedStatements',
-    'Statements seen both times',
-  );
+  // The calls figure is what changed since the last look, or (first look) the calls in the statements shown.
+  const scope = changes
+    ? translate('plugins.database.insights.sinceLastLook', 'since your last look')
+    : translate('plugins.database.insights.inStatementsShown', 'in the statements shown');
   return (
     <ContentInset>
       <Row gap="large" wrap>

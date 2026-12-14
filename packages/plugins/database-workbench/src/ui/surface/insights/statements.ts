@@ -73,6 +73,20 @@ export function projectStatements(
 }
 
 /** Totals over what changed since your last look, only from rows the comparison covers (P4 §9: no invented totals). */
+/** The first look's glance: the calls and time in the statements shown, from their cumulative counters. */
+export function summarizeTotals(
+  views: readonly StatementView[],
+): Readonly<{ calls: bigint; timeMs: number; meanMs: number | null }> | null {
+  if (views.length === 0) return null;
+  let calls = 0n;
+  let timeMs = 0;
+  for (const view of views) {
+    calls += BigInt(view.row.calls);
+    timeMs += view.row.totalTimeMs;
+  }
+  return { calls, timeMs, meanMs: calls > 0n ? timeMs / Number(calls) : null };
+}
+
 export function summarizeChanges(
   views: readonly StatementView[],
 ): Readonly<{

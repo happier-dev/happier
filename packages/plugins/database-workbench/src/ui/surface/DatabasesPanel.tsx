@@ -10,6 +10,7 @@ import {
   LoadingState,
   Stack,
   defineUiSurface,
+  useHappierPageChrome,
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
@@ -53,6 +54,8 @@ function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchL
 function targetSubtitle(
   target: WorkbenchTarget,
   translate: PluginTranslate,
+  /** A phone's row keeps the engine and where it was found; the raw address wraps there (lab dbFind/devserversp). */
+  narrow: boolean,
 ): string {
   const origin = target.foundIn !== null
     ? translate('plugins.database.overview.foundIn', '{variable} in {place}', target.foundIn)
@@ -63,7 +66,7 @@ function targetSubtitle(
     );
   // The name is the database's own unless the address carries none; then the subtitle keeps it.
   const databaseName = target.databaseName === target.name ? null : target.databaseName;
-  return [target.engineLabel, databaseName, origin, target.endpointLabel]
+  return [target.engineLabel, databaseName, origin, narrow ? null : target.endpointLabel]
     .filter(Boolean)
     .join(' · ');
 }
@@ -78,6 +81,7 @@ function DatabaseRows(
   }>,
 ) {
   const translate = usePluginTranslation();
+  const narrow = useHappierPageChrome()?.showsTitle === true;
   const { catalogue, connecting, onConnectingChange: setConnecting } = props;
   const { resource, scope, descriptors } = catalogue;
   const { targets, looked, dotenvUnavailable, status, error, refresh } = useTargetCatalogue(resource, scope);
@@ -125,7 +129,7 @@ function DatabaseRows(
           // A database is an identity (its mark), and the row opens its workbench (the navigation chevron).
           icon={<Icon name="database" tone="secondary" />}
           showChevron
-          subtitle={targetSubtitle(target, translate)}
+          subtitle={targetSubtitle(target, translate, narrow)}
           {...(target.relationCount
             ? {
                 detail: translate(

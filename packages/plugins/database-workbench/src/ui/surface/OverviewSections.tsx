@@ -37,7 +37,7 @@ export function OverviewSource(props: Readonly<{ descriptor: DatabaseDescriptorV
 /**
  * Who can change data here and what agents can do (lab dbFind-overview), as facts. They are changed where the access
  * word at the database's name opens them. Access is read on demand only (that word's sheet), so this section shows
- * what is already known: editing from the admitted summary, and the agents' level once the access read has settled.
+ * what is already known, and promises agents only when it can say their level (review D-2c).
  */
 export function OverviewAccess(props: Readonly<{ targetKey: string }>) {
   const t = usePluginTranslation();
@@ -51,7 +51,9 @@ export function OverviewAccess(props: Readonly<{ targetKey: string }>) {
   return (
     <ItemGroup
       title={t('plugins.database.access.section', 'Access')}
-      description={t('plugins.database.access.sectionDescription', 'Who can change data here, and what agents can do.')}
+      description={agents
+        ? t('plugins.database.access.sectionDescription', 'Who can change data here, and what agents can do.')
+        : t('plugins.database.access.sectionDescriptionEditing', 'Who can change data here.')}
     >
       <Item
         title={t('plugins.database.access.editing', 'Editing from Happier')}

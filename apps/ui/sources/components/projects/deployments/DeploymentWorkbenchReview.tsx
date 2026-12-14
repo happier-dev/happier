@@ -70,7 +70,8 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     });
     const { lastGood } = deploymentBackupAttention(backup.facts);
     return <Stack gap="small">
-        {detail?.content ? <Text value={detail.content.name} variant="label" /> : null}
+        {/* The Environment's name heads its backup line; without a backup to offer it would stand alone. */}
+        {detail?.content && input ? <Text value={detail.content.name} variant="label" /> : null}
         {input && operations.run ? <DeploymentBackupSectionActions operations={operations} onRestore={null}
             more={noMoreActions} testID="database-workbench.production-backup" /> : null}
         {input ? <Text tone="secondary" variant="meta" value={lastGood

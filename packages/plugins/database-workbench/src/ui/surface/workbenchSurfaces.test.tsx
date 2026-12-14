@@ -1795,9 +1795,12 @@ describe('Database workbench surfaces', () => {
       expect(agents, 'Expected the Agents field select').toBeDefined();
       expect(agents!.name).toContain('Read and write (asks first)');
       expect(await fixture.queryByText('Agents can read and ask before writing.')).toBeUndefined();
+      // At rest the sheet shows no bare disabled Save; Save and Cancel arrive with a chosen level (review D-6b).
+      expect(await fixture.queryByRole('button', { name: 'Save' })).toBeUndefined();
       await act(async () => fixture.press(agents!));
       await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'None' })));
       expect(write).not.toHaveBeenCalled();
+      expect(await fixture.getByRole('button', { name: 'Cancel' })).toBeTruthy();
       const save = await fixture.getByRole('button', { name: 'Save' });
       let pressing!: ReturnType<typeof fixture.press>;
       await act(async () => { pressing = fixture.press(save); await saveStarted; });
@@ -2547,6 +2550,8 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Where Happier found it')).toBeTruthy();
       expect(await fixture.getByText('DATABASE_URL in web')).toBeTruthy();
       expect(await fixture.getByText('Editing from Happier')).toBeTruthy();
+      // The section promises agents only when it can say their level (review D-2c); before any access read it doesn't.
+      expect(await fixture.getByText('Who can change data here.')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 
@@ -3041,7 +3046,10 @@ describe('Database workbench surfaces', () => {
       const reviewTitle = environment === 'production' ? 'Apply 1 change to Production' : 'Review 1 change';
       expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
       expect(document.body.textContent).toContain(`in ${environmentName}`);
-      if (environment === 'production') expect(document.body.textContent).toContain('on Production');
+      // The title says Production once; the description names the database and Environment without repeating it
+      // ("These changes go to app in Production on Production" read twice on live).
+      expect(document.body.textContent).not.toContain('on Production');
+      expect(document.body.textContent).toContain('apply together, or not at all');
       expect(/triggers.*MyISAM/i.test(document.body.textContent ?? '')).toBe(engine === 'mysql');
       const notice = 'The connection is encrypted, but the provider can’t prove this is your database server.';
       if (showsNotice) expect(await fixture.getByText(notice)).toBeTruthy();
@@ -3743,6 +3751,8 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
+      // Before the first run the answer's place says what fills it, never a blank pane (review D-5b).
+      expect(await fixture.getByText('Run a statement to see its rows here.')).toBeTruthy();
       expect(await fixture.getByRole('textbox', { name: 'Value of $1' })).toBeTruthy();
       expect(await fixture.getByRole('textbox', { name: 'Value of $2' })).toBeTruthy();
       // The type is a quiet word qualifying the value, text until the person picks another.

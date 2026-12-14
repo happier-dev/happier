@@ -626,7 +626,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await summary()).toHaveLength(1);
       expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
-        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*statements seen both times/i)]),
+        expect.arrayContaining([expect.stringMatching(/^Calls: 420.*since your last look/i)]),
       );
       await act(async () => { await page.press(await page.getByRole('button', { name: SLOW })); });
       await settle();
@@ -664,6 +664,10 @@ describe('Database Insights surfaces', () => {
       expect(await page.getByText(SLOW)).toBeTruthy();
       expect(await page.getByText('comparison unavailable for this sample')).toBeTruthy();
       expect(await page.queryByText('statistics restarted since your last look')).toBeUndefined();
+      // Without a comparison the glance row still leads, with the totals shown (review D-7b).
+      expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^Calls: .*in the statements shown/i)]),
+      );
     } finally { await page.dispose(); }
   });
 

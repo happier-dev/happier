@@ -356,53 +356,30 @@ export function StagedReview(
         // The one guarantee the review states (D22): one transaction everywhere; on MySQL, writes that triggers make to
         // non-transactional (MyISAM) tables are the exception, said here rather than in a second note.
         description={
-          production
-            ? environmentName
-              ? engineIsMysql
-                ? translate(
-                    'plugins.database.review.productionInMysql',
-                    'These changes go to {name} in {environment} on Production. They apply together, except writes that triggers make to MyISAM tables.',
-                    { name: descriptor.label, environment: environmentName },
-                  )
-                : translate(
-                    'plugins.database.review.productionIn',
-                    'These changes go to {name} in {environment} on Production.',
-                    { name: descriptor.label, environment: environmentName },
-                  )
-              : engineIsMysql
-                ? translate(
-                    'plugins.database.review.productionMysql',
-                    'These changes go to {name} on Production. They apply together, except writes that triggers make to MyISAM tables.',
-                    { name: descriptor.label },
-                  )
-                : translate(
-                    'plugins.database.review.production',
-                    'These changes go to {name} on Production.',
-                    { name: descriptor.label },
-                  )
-            : environmentName
-              ? engineIsMysql
-                ? translate(
-                    'plugins.database.review.togetherInMysql',
-                    'Changes to {name} in {environment} apply together, or not at all, except writes that triggers make to MyISAM tables.',
-                    { name: descriptor.label, environment: environmentName },
-                  )
-                : translate(
-                    'plugins.database.review.togetherIn',
-                    'Changes to {name} in {environment} apply together, or not at all.',
-                    { name: descriptor.label, environment: environmentName },
-                  )
-              : engineIsMysql
-                ? translate(
-                    'plugins.database.review.togetherToMysql',
-                    'Changes to {name} apply together, or not at all, except writes that triggers make to MyISAM tables.',
-                    { name: descriptor.label },
-                  )
-                : translate(
-                    'plugins.database.review.togetherTo',
-                    'Changes to {name} apply together, or not at all.',
-                    { name: descriptor.label },
-                  )
+          // The title already says Production and the verb; this names the database and states the one guarantee.
+          environmentName
+            ? engineIsMysql
+              ? translate(
+                  'plugins.database.review.togetherInMysql',
+                  'Changes to {name} in {environment} apply together, or not at all, except writes that triggers make to MyISAM tables.',
+                  { name: descriptor.label, environment: environmentName },
+                )
+              : translate(
+                  'plugins.database.review.togetherIn',
+                  'Changes to {name} in {environment} apply together, or not at all.',
+                  { name: descriptor.label, environment: environmentName },
+                )
+            : engineIsMysql
+              ? translate(
+                  'plugins.database.review.togetherToMysql',
+                  'Changes to {name} apply together, or not at all, except writes that triggers make to MyISAM tables.',
+                  { name: descriptor.label },
+                )
+              : translate(
+                  'plugins.database.review.togetherTo',
+                  'Changes to {name} apply together, or not at all.',
+                  { name: descriptor.label },
+                )
         }
       />
       {production && target ? host?.renderProductionBackup?.(target) : null}
