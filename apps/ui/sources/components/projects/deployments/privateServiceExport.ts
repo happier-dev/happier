@@ -19,10 +19,46 @@ export type PrivateServiceExportSelection = Readonly<{
 }>;
 
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
+type ServiceExport = NonNullable<NonNullable<DeploymentEnvironmentContentV1['ownServer']>['serviceExports']>[number];
 
 export type PrivateServiceExportAuthoring =
-  | Readonly<{ kind: 'ready'; machineIds: readonly string[] }>
+  | Readonly<{ kind: 'ready'; source: 'stored'; machineIds: readonly string[] }>
+  | Readonly<{ kind: 'ready'; source: 'repository'; machineIds: readonly string[]; ref: string; composePath: string }>
   | Readonly<{ kind: 'unavailable'; reason: 'platformTarget' | 'readOnly' | 'repository' | 'unsupported' | 'machineMissing' | 'multipleMachines' }>;
+
+export type PrivateServiceExportRepositoryUpdate = Readonly<{
+  ref: string;
+  composePath: string;
+  service: string;
+  containerPort: number;
+  hostAddress: string;
+  hostPort?: number;
+}>;
+
+export type PrivateServiceExportAuthoringResult = Readonly<{
+  patch: ReturnType<typeof DeploymentEnvironmentContentPatchV1Schema.parse>;
+  repositoryUpdate?: PrivateServiceExportRepositoryUpdate;
+}>;
+
+/** Bundled firewall recipe reference used when a Machine's base private-network firewall table is absent. */
+export const FIREWALL_RECIPE_REF_V1 = Object.freeze({
+  pluginId: 'happier.machine.recipes',
+  recipeId: 'firewall',
+  revision: '1',
+} as const);
+
+/** Machine-level base firewall setup changes ONLY when joining a private network on a Machine whose owned firewall table is absent. */
+export function needsPrivateNetworkBaseMachineSetup(
+  reach: PrivateServiceExportReach,
+  reachability: unknown,
+): boolean {
+  if (reach.kind !== 'privateNetwork') return false;
+  if (!reachability || typeof reachability !== 'object') return false;
+  const nativeFirewall = (reachability as { nativeFirewall?: unknown }).nativeFirewall;
+  if (!nativeFirewall || typeof nativeFirewall !== 'object') return false;
+  const fw = nativeFirewall as { status?: unknown; ownedTable?: unknown };
+  return fw.status === 'available' && fw.ownedTable === 'absent';
+}
 
 /** Authoring consumes the caller's edit decision; network observations belong to the editor. */
 export function privateServiceExportAuthoring(
@@ -32,16 +68,32 @@ export function privateServiceExportAuthoring(
   // Private sharing publishes a Compose service from a Machine; a platform Environment has none to share.
   if (detail.runtimeTargetLink?.source.kind === 'plugin') return { kind: 'unavailable', reason: 'platformTarget' };
   if (!canEdit || !detail.content) return { kind: 'unavailable', reason: 'readOnly' };
-  if (detail.content.definition.kind !== 'stored') return { kind: 'unavailable', reason: 'repository' };
   if (detail.content.ownServer?.serviceExports?.some(entry => !isPrivateServiceExport(entry))) {
     return { kind: 'unavailable', reason: 'unsupported' };
   }
   const runtime = detail.runtimeTargetLink;
+  if (detail.content.definition.kind === 'repository') {
+    if (runtime === undefined && detail.environment.runtimeTargetLinkId !== undefined) {
+      return { kind: 'unavailable', reason: 'repository' };
+    }
+    if (runtime?.source.kind !== 'host' || runtime.machines.length === 0) {
+      return { kind: 'unavailable', reason: 'machineMissing' };
+    }
+    if (runtime.machines.length > 1) return { kind: 'unavailable', reason: 'multipleMachines' };
+    return {
+      kind: 'ready',
+      source: 'repository',
+      machineIds: runtime.machines,
+      ref: detail.content.definition.ref ?? 'main',
+      composePath: detail.content.definition.compose?.path ?? 'compose.yaml',
+    };
+  }
+  if (detail.content.definition.kind !== 'stored') return { kind: 'unavailable', reason: 'repository' };
   if (runtime?.source.kind !== 'host' || runtime.machines.length === 0) {
     return { kind: 'unavailable', reason: 'machineMissing' };
   }
   if (runtime.machines.length > 1) return { kind: 'unavailable', reason: 'multipleMachines' };
-  return { kind: 'ready', machineIds: runtime.machines };
+  return { kind: 'ready', source: 'stored', machineIds: runtime.machines };
 }
 
 const invalid = (): never => { throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' }); };
@@ -122,6 +174,16 @@ function privateServiceExportPatch(definition: StoredDefinition, document: strin
   return patch;
 }
 
+function appendPrivateServiceExport(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection): ServiceExport[] {
+  const { reach } = selection;
+  const serviceExports = (content.ownServer?.serviceExports ?? []).filter(entry => entry.key !== selection.key).map(privateExport);
+  const shared = { key: selection.key, service: selection.service, containerPort: selection.containerPort, scheme: selection.scheme };
+  serviceExports.push(reach.kind === 'happierNetwork'
+    ? { ...shared, exposure: 'loopback', transport: { kind: 'iroh' } }
+    : { ...shared, exposure: 'privateNetwork', privateNetwork: reach.privateNetwork });
+  return serviceExports;
+}
+
 /** Author the two existing Environment update content operands together. */
 export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection) {
   const definition = storedDefinition(content);
@@ -146,12 +208,42 @@ export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentCon
     host_ip: reach.kind === 'happierNetwork' ? '127.0.0.1' : reach.hostAddress,
     protocol: 'tcp',
   }]);
-  const serviceExports = (content.ownServer?.serviceExports ?? []).filter(entry => entry.key !== selection.key).map(privateExport);
-  const shared = { key: selection.key, service: selection.service, containerPort: selection.containerPort, scheme: selection.scheme };
-  serviceExports.push(reach.kind === 'happierNetwork'
-    ? { ...shared, exposure: 'loopback', transport: { kind: 'iroh' } }
-    : { ...shared, exposure: 'privateNetwork', privateNetwork: reach.privateNetwork });
+  const serviceExports = appendPrivateServiceExport(content, selection);
   return privateServiceExportPatch(definition, storedComposeDocumentText(document), serviceExports);
+}
+
+/**
+ * Canonical private-export authoring for both stored-Compose and repository-defined Environments:
+ * - stored: updates stored Compose YAML + ownServer.serviceExports together.
+ * - repository: updates ownServer.serviceExports only (never a hidden stored override) and returns the
+ *   reviewed repository Compose port update specification for the Connect Workflow's merge gate.
+ */
+export function buildPrivateServiceExportAuthoring(
+  content: DeploymentEnvironmentContentV1,
+  selection: PrivateServiceExportSelection,
+): PrivateServiceExportAuthoringResult {
+  if (content.definition.kind === 'stored') {
+    return { patch: buildPrivateServiceExportPatch(content, selection) };
+  }
+  if (content.definition.kind !== 'repository') {
+    throw Object.assign(new Error('needs_repository'), { code: 'needs_repository' });
+  }
+  const { hostPort, reach } = selection;
+  if (hostPort === undefined && reach.kind === 'privateNetwork') return invalid();
+  if (hostPort !== undefined) DeploymentServiceExportV1Schema.shape.containerPort.parse(hostPort);
+  const serviceExports = appendPrivateServiceExport(content, selection);
+  const patch = DeploymentEnvironmentContentPatchV1Schema.parse({ ownServer: { serviceExports } });
+  return {
+    patch,
+    repositoryUpdate: {
+      ref: content.definition.ref,
+      composePath: content.definition.compose?.path ?? 'compose.yaml',
+      service: selection.service,
+      containerPort: selection.containerPort,
+      hostAddress: reach.kind === 'happierNetwork' ? '127.0.0.1' : reach.hostAddress,
+      ...(hostPort === undefined ? {} : { hostPort }),
+    },
+  };
 }
 
 /** Stop the saved export with the same Environment update that authored it. */

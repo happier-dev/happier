@@ -12,14 +12,31 @@ function fixture(options: {
   dataDeployOutcome?: 'succeeded' | 'failed' | 'running_unverified';
   consumerDeployOutcome?: 'succeeded' | 'failed' | 'running_unverified';
   withMachineSetup?: boolean;
+  withRepositoryUpdate?: boolean;
   refuseSourceRequester?: boolean;
 } = {}) {
-  const { dataDeployOutcome = 'succeeded', consumerDeployOutcome = 'succeeded', withMachineSetup = false, refuseSourceRequester = false } = options;
+  const {
+    dataDeployOutcome = 'succeeded',
+    consumerDeployOutcome = 'succeeded',
+    withMachineSetup = false,
+    withRepositoryUpdate = false,
+    refuseSourceRequester = false,
+  } = options;
   const calls: { id: string; input: Record<string, unknown> }[] = [];
   const store = createInMemoryWorkflowCoordinatorStore();
   const authored = buildDeploymentConnectWorkflowDefinition({
     serverId: 'home',
     requestId: 'connect-1',
+    ...(withRepositoryUpdate ? {
+      repositoryUpdate: {
+        ref: 'main',
+        composePath: 'compose.yaml',
+        service: 'postgres',
+        containerPort: 5432,
+        hostAddress: '100.81.1.12',
+        hostPort: 15432,
+      },
+    } : {}),
     dataUpdate: {
       serverId: 'home',
       environmentId: 'env-db',
@@ -200,6 +217,30 @@ describe('Cross-Machine Connect composed workflow execution (P45 R26)', () => {
     expect(result.state).not.toBe('succeeded');
     expect(f.calls.map(c => [c.id, c.input.environmentId])).toEqual([
       ['deployments.environments.update', 'env-db'],
+    ]);
+  });
+
+  it('pauses at the reviewed repositoryUpdate merge gate with zero mutations until resumed, then runs dataUpdate -> machineSetup -> bindings -> deploys', async () => {
+    const f = fixture({ withRepositoryUpdate: true, withMachineSetup: true });
+    const paused = await f.run();
+    expect(paused).toMatchObject({ state: 'waiting_for_review' });
+    expect(f.calls).toEqual([]);
+    const waitRecord = f.store.list().find(record => record.blockId === 'repositoryUpdate');
+    expect(waitRecord).toBeDefined();
+    if (!waitRecord) throw new Error('missing_repository_update_wait');
+    f.store.records.set(waitRecord.key, {
+      ...waitRecord,
+      lifecycle: 'completed',
+      result: { decision: 'merged' },
+    });
+    const resumed = await f.run();
+    expect(resumed).toMatchObject({ state: 'succeeded' });
+    expect(f.calls.map(c => c.id)).toEqual([
+      'deployments.environments.update',
+      'machines.setup.apply',
+      'deployments.bindings.set',
+      'deployments.deploy',
+      'deployments.deploy',
     ]);
   });
 });

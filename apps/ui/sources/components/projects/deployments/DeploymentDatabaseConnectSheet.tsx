@@ -11,11 +11,15 @@ import {
   type DeploymentReadControllerV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import type { MachineSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { prepareMachineSetupSoftwareApplyInput } from '@/components/settings/machines/managed/machineSetupSoftware';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
@@ -46,8 +50,10 @@ import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentWorkflow } from './useDeploymentWorkflow';
 import { deploymentBindingSourceTitle } from './deploymentBindingSource';
 import {
-  buildPrivateServiceExportPatch,
+  buildPrivateServiceExportAuthoring,
+  FIREWALL_RECIPE_REF_V1,
   isPrivateServiceExport,
+  needsPrivateNetworkBaseMachineSetup,
   privateServiceExportAuthoring,
   readPrivateServiceSharingScheme,
   type PrivateServiceExportReach,
@@ -94,6 +100,13 @@ const readSourceMachineElevationRequirement = (
   return null;
 };
 const networkReachId = (network: MachinePrivateNetworkObservationV1): string => `network:${network.networkIdentity}`;
+const frontDoor = createFrontDoorActionExecute();
+
+type MachineSetupPrep =
+  | Readonly<{ status: 'idle' }>
+  | Readonly<{ status: 'loading' }>
+  | Readonly<{ status: 'ready'; input: MachineSetupApplyInputV1 }>
+  | Readonly<{ status: 'failed'; code: string }>;
 
 type Detail = DeploymentEnvironmentReadDetailV1;
 type TemplateData = NonNullable<NonNullable<NonNullable<Detail['content']>['template']>['data']>[number];
@@ -282,46 +295,96 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   );
 
   const parsedHostPort = Number(hostPort.trim());
-  const privateSharePatch = React.useMemo(() => {
-    if (!needsShare || sharing.kind !== 'ready' || !sourceContent) return null;
-    const reach: PrivateServiceExportReach | null = happier
+  const selectedReach = React.useMemo<PrivateServiceExportReach | null>(() => {
+    if (!needsShare || sharing.kind !== 'ready') return null;
+    return happier
       ? { kind: 'happierNetwork' }
       : selectedNetwork?.networkIdentity && hostAddress
         ? { kind: 'privateNetwork', privateNetwork: selectedNetwork.networkIdentity, hostAddress }
         : null;
-    if (!reach) return null;
-    if (reach.kind === 'privateNetwork' && (!Number.isInteger(parsedHostPort) || parsedHostPort < 1 || parsedHostPort > 65535)) {
+  }, [needsShare, sharing.kind, happier, selectedNetwork, hostAddress]);
+
+  const privateShareAuthoring = React.useMemo(() => {
+    if (!selectedReach || !sourceContent) return null;
+    if (selectedReach.kind === 'privateNetwork' && (!Number.isInteger(parsedHostPort) || parsedHostPort < 1 || parsedHostPort > 65535)) {
       return null;
     }
     try {
-      return buildPrivateServiceExportPatch(sourceContent, {
+      return buildPrivateServiceExportAuthoring(sourceContent, {
         key: data.service,
         service: data.service,
         containerPort,
         scheme,
-        reach,
-        ...(reach.kind === 'privateNetwork' ? { hostPort: parsedHostPort } : {}),
+        reach: selectedReach,
+        ...(selectedReach.kind === 'privateNetwork' ? { hostPort: parsedHostPort } : {}),
       });
     } catch {
       return null;
     }
-  }, [needsShare, sharing.kind, sourceContent, happier, selectedNetwork, hostAddress, parsedHostPort, data.service, containerPort, scheme]);
+  }, [selectedReach, sourceContent, parsedHostPort, data.service, containerPort, scheme]);
 
-  const canShareOrShared = !needsShare || privateSharePatch !== null;
+  const privateSharePatch = privateShareAuthoring?.patch ?? null;
+  const repositoryUpdate = privateShareAuthoring?.repositoryUpdate ?? null;
+
+  const needsMachineSetup = selectedReach !== null
+    && sourceMachineId !== null
+    && needsPrivateNetworkBaseMachineSetup(selectedReach, rawReachability);
+  const [machineSetupRetry, setMachineSetupRetry] = React.useState(0);
+  const [machineSetupPrep, setMachineSetupPrep] = React.useState<MachineSetupPrep>({ status: 'idle' });
+
+  React.useEffect(() => {
+    if (!needsMachineSetup || !sourceMachineId) {
+      setMachineSetupPrep({ status: 'idle' });
+      return;
+    }
+    const abortController = new AbortController();
+    const homeId = getServerProfileById(serverId)?.serverIdentityId ?? serverId;
+    const isCurrent = () => !abortController.signal.aborted && lifetime.isCurrent();
+    setMachineSetupPrep({ status: 'loading' });
+    void prepareMachineSetupSoftwareApplyInput({
+      executeAction: frontDoor,
+      context: { surface: 'ui', serverId, expectedAccountId: lifetime.scope.accountId, signal: abortController.signal },
+      homeId,
+      machineId: sourceMachineId,
+      targets: [{ homeId, machineId: sourceMachineId }],
+      selectedMachineId: sourceMachineId,
+      setup: {
+        items: [{
+          kind: 'softwareRecipe',
+          selection: { ref: FIREWALL_RECIPE_REF_V1, inputs: { open: { tcp: ['22'] } } },
+        }],
+      },
+      isCurrent,
+    }).then((prepared) => {
+      if (!isCurrent()) return;
+      if (prepared.ok) setMachineSetupPrep({ status: 'ready', input: prepared.input });
+      else setMachineSetupPrep({ status: 'failed', code: prepared.errorCode });
+    }).catch(() => {
+      if (isCurrent()) setMachineSetupPrep({ status: 'failed', code: 'managed_request_failed' });
+    });
+    return () => { abortController.abort(); };
+  }, [needsMachineSetup, sourceMachineId, serverId, lifetime, machineSetupRetry]);
+
+  const preparedMachineSetup = needsMachineSetup && machineSetupPrep.status === 'ready' ? machineSetupPrep.input : null;
+  const machineSetupReady = !needsMachineSetup || preparedMachineSetup !== null;
+
+  const canShareOrShared = !needsShare || privateShareAuthoring !== null;
   const canReview = selectedId !== null
     && destinationRevision !== null
     && VARIABLE_NAME.test(variable)
     && canShareOrShared
+    && machineSetupReady
     && plainPasswordVariable === null
     && controllerMachineId !== null;
   const busy = starting || workflow.pending;
 
   const buildInput = React.useCallback((): Omit<DeploymentConnectWorkflowInputV1, 'requestId'> | null => {
-    if (!selectedId || destinationRevision === null || plainPasswordVariable !== null) return null;
+    if (!selectedId || destinationRevision === null || plainPasswordVariable !== null || !machineSetupReady) return null;
     const dataTargetLinkId = source.runtimeTargetLink?.id;
     const consumerTargetLinkId = destinationDetail?.runtimeTargetLink?.id;
     return {
       serverId,
+      ...(repositoryUpdate ? { repositoryUpdate } : {}),
       ...(privateSharePatch ? {
         dataUpdate: {
           serverId,
@@ -333,6 +396,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
           patch: privateSharePatch,
         },
       } : {}),
+      ...(preparedMachineSetup ? { machineSetupApply: preparedMachineSetup } : {}),
       bindings: {
         serverId,
         environmentId: selectedId,
@@ -355,7 +419,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         },
       } : {}),
     };
-  }, [selectedId, destinationRevision, plainPasswordVariable, source, destinationDetail, serverId, privateSharePatch, consumerBindings]);
+  }, [selectedId, destinationRevision, plainPasswordVariable, machineSetupReady, source, destinationDetail, serverId, repositoryUpdate, privateSharePatch, preparedMachineSetup, consumerBindings]);
 
   const confirm = async () => {
     if (busy || !controllerMachineId) return;
@@ -455,8 +519,11 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
-  const needsPrivateFirewallElevation = sourceMachineId !== null && deploysData && Boolean(
-    privateSharePatch?.ownServer?.serviceExports?.some((entry) => entry.exposure === 'privateNetwork'),
+  const needsPrivateFirewallElevation = sourceMachineId !== null && (
+    preparedMachineSetup !== null
+    || (deploysData && Boolean(privateSharePatch?.ownServer?.serviceExports?.some(
+      (entry) => entry.exposure === 'privateNetwork',
+    )))
   );
   const reviewLeadKey = !deploysConsumer ? 'projects.deployments.databaseConnectReviewLeadSaveAddress'
     : deploysData ? 'projects.deployments.databaseConnectReviewLeadBoth'
@@ -484,12 +551,17 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const bindingLines = React.useMemo<readonly TechnicalDetailsLine[]>(() => [
     { key: 'service', label: t('projects.deployments.settingsSections.privateSharingService'), value: `${data.service}:${containerPort}` },
     { key: 'exportKey', label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey },
+    ...(repositoryUpdate ? [{
+      key: 'repositoryCompose',
+      label: repositoryUpdate.composePath,
+      value: `${repositoryUpdate.ref} · ${repositoryUpdate.hostAddress}${repositoryUpdate.hostPort !== undefined ? `:${repositoryUpdate.hostPort}` : ''} → ${repositoryUpdate.containerPort}/tcp`,
+    }] : []),
     ...referenceBindings.map((binding) => ({
       key: `binding:${binding.name}`,
       label: binding.name,
       value: deploymentBindingSourceTitle(binding, environmentName),
     })),
-  ], [data.service, containerPort, effectiveExportKey, referenceBindings, environmentName]);
+  ], [data.service, containerPort, effectiveExportKey, repositoryUpdate, referenceBindings, environmentName]);
 
   // D4 + r3 N1: Credentials row lists each credential binding (one per line) without the address variable;
   // Saved Secret bindings are named explicitly as Saved Secrets so they never read like literal passwords.
@@ -594,6 +666,36 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                   </FieldLayout>
                 }
               />
+              {repositoryUpdate ? (
+                <Item
+                  testID="project-deployments.connect.review.repositoryUpdate"
+                  mode="info"
+                  showChevron={false}
+                  title={
+                    <FieldLayout label={t('projects.deployments.databaseConnectStepFirst')} columns={!phone}>
+                      <FieldValue
+                        value={`${repositoryUpdate.composePath} (${repositoryUpdate.ref})`}
+                        note={`${repositoryUpdate.service}: ${repositoryUpdate.hostAddress}${repositoryUpdate.hostPort !== undefined ? `:${repositoryUpdate.hostPort}` : ''} → ${repositoryUpdate.containerPort}/tcp`}
+                      />
+                    </FieldLayout>
+                  }
+                />
+              ) : null}
+              {preparedMachineSetup ? (
+                <Item
+                  testID="project-deployments.connect.review.machineSetup"
+                  mode="info"
+                  showChevron={false}
+                  title={
+                    <FieldLayout label={t('projects.deployments.sectionServersBuild')} columns={!phone}>
+                      <FieldValue
+                        value={sourceMachine ?? sourceMachineId ?? ''}
+                        note={t('projects.deployments.settingsSections.privateSharingTitle')}
+                      />
+                    </FieldLayout>
+                  }
+                />
+              ) : null}
               {deploysData ? (
                 <Item
                   testID="project-deployments.connect.review.deployData"
@@ -723,6 +825,19 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                         autoCapitalize="none"
                       />
                     </FieldItem>
+                    {needsMachineSetup && machineSetupPrep.status === 'failed' ? (
+                      <SurfaceStateCard
+                        testID="project-deployments.connect.machineSetupFailed"
+                        size="line"
+                        kind="error"
+                        title={t('projects.deployments.databaseConnectRefused')}
+                        diagnosticCode={machineSetupPrep.code}
+                        action={{
+                          label: t('common.retry'),
+                          onPress: () => setMachineSetupRetry((value) => value + 1),
+                        }}
+                      />
+                    ) : null}
                   </>
                 ) : null}
               </>

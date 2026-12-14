@@ -2,30 +2,36 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { buildPrivateServiceExportPatch, buildStopPrivateServiceExportPatch, privateServiceExportAuthoring } from './privateServiceExport';
+import {
+  buildPrivateServiceExportAuthoring,
+  buildPrivateServiceExportPatch,
+  buildStopPrivateServiceExportPatch,
+  needsPrivateNetworkBaseMachineSetup,
+  privateServiceExportAuthoring,
+} from './privateServiceExport';
 
-function privatePublicationDetail(): DeploymentEnvironmentReadDetailV1 {
+function privatePublicationDetail(): DeploymentEnvironmentReadDetailV1 & Readonly<{ content: NonNullable<DeploymentEnvironmentReadDetailV1['content']> }> {
   const base = createDeploymentEnvironmentDetailV1();
   return { ...base, content: { ...base.content,
     definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`,
       document: 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: [] } },
     runtimeTargetLink: { ...base.targetLinks[0]!.targetLink,
       source: { kind: 'host', id: 'own-server' }, machines: ['machine-a'] },
-    memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+    builtInUrls: null, memberVersions: {}, secretRevisions: [] };
 }
 
 describe('private service export authoring availability', () => {
   it('keeps a native stored service editable before a private network is observed', () => {
     expect(privateServiceExportAuthoring(privatePublicationDetail(), true))
-      .toEqual({ kind: 'ready', machineIds: ['machine-a'] });
+      .toEqual({ kind: 'ready', source: 'stored', machineIds: ['machine-a'] });
   });
 
-  it('consumes the existing edit decision and refuses repository-owned or non-private exports', () => {
+  it('consumes the existing edit decision, admits single-host repository sources, and refuses non-private exports', () => {
     const detail = privatePublicationDetail();
     expect(privateServiceExportAuthoring(detail, false)).toEqual({ kind: 'unavailable', reason: 'readOnly' });
     expect(privateServiceExportAuthoring({ ...detail,
-      content: { ...detail.content, definition: { kind: 'repository', ref: 'main' } } }, true))
-      .toEqual({ kind: 'unavailable', reason: 'repository' });
+      content: { ...detail.content, definition: { kind: 'repository', ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: [] } } } }, true))
+      .toEqual({ kind: 'ready', source: 'repository', machineIds: ['machine-a'], ref: 'main', composePath: 'deploy/compose.yaml' });
     expect(privateServiceExportAuthoring({ ...detail, content: { ...detail.content,
       ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [{ key: 'postgres', service: 'postgres',
         containerPort: 5432, scheme: 'postgres', exposure: 'public' }] } } }, true))
@@ -48,7 +54,7 @@ describe('private service export authoring availability', () => {
     expect(privateServiceExportAuthoring({ ...detail, content: { ...detail.content,
       ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [{ key: 'postgres', service: 'postgres',
         containerPort: 5432, scheme: 'postgres', exposure: 'loopback', transport: { kind: 'iroh' } }] } } }, true))
-      .toEqual({ kind: 'ready', machineIds: ['machine-a'] });
+      .toEqual({ kind: 'ready', source: 'stored', machineIds: ['machine-a'] });
   });
 
   it('refuses to bind one Machine address into Compose shared by several runtime Machines', () => {
@@ -143,5 +149,47 @@ describe('private service export authoring', () => {
     expect(patch.definition.document).not.toMatch(/^"services":/m);
     expect(patch.definition.document).not.toMatch(/^    "image":/m);
     expect(parse(patch.definition.document).services.db.image).toBe('postgres:17');
+  });
+
+  it('authors a serviceExports-only patch plus repositoryUpdate proposal for repository-defined Environments without creating a stored definition override', () => {
+    const base = createDeploymentEnvironmentDetailV1().content;
+    const authored = buildPrivateServiceExportAuthoring(base, {
+      key: 'postgres',
+      service: 'postgres',
+      containerPort: 5432,
+      scheme: 'postgres',
+      hostPort: 15432,
+      reach: { kind: 'privateNetwork', privateNetwork: 'shop-net', hostAddress: '100.81.1.12' },
+    });
+    expect(authored.patch).toEqual({
+      ownServer: {
+        serviceExports: [{
+          key: 'postgres',
+          service: 'postgres',
+          containerPort: 5432,
+          scheme: 'postgres',
+          exposure: 'privateNetwork',
+          privateNetwork: 'shop-net',
+        }],
+      },
+    });
+    expect('definition' in authored.patch).toBe(false);
+    expect(authored.repositoryUpdate).toEqual({
+      ref: 'main',
+      composePath: 'compose.yaml',
+      service: 'postgres',
+      containerPort: 5432,
+      hostAddress: '100.81.1.12',
+      hostPort: 15432,
+    });
+  });
+
+  it('requires base Machine Setup only when joining a private network on a Machine whose owned firewall table is absent', () => {
+    const privateReach = { kind: 'privateNetwork' as const, privateNetwork: 'shop-net', hostAddress: '100.81.1.12' };
+    const happierReach = { kind: 'happierNetwork' as const };
+    expect(needsPrivateNetworkBaseMachineSetup(privateReach, { nativeFirewall: { status: 'available', ownedTable: 'absent' } })).toBe(true);
+    expect(needsPrivateNetworkBaseMachineSetup(privateReach, { nativeFirewall: { status: 'available', ownedTable: 'present' } })).toBe(false);
+    expect(needsPrivateNetworkBaseMachineSetup(privateReach, undefined)).toBe(false);
+    expect(needsPrivateNetworkBaseMachineSetup(happierReach, { nativeFirewall: { status: 'available', ownedTable: 'absent' } })).toBe(false);
   });
 });

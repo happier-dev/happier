@@ -62,8 +62,11 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
   const editing = props.editing;
   const authoring = privateServiceExportAuthoring(props.detail, editing !== null);
   if (authoring.kind === 'unavailable' && authoring.reason === 'platformTarget') return null;
+  const storedReady = authoring.kind === 'ready' && authoring.source === 'stored';
+  const repositoryManaged = (authoring.kind === 'ready' && authoring.source === 'repository')
+    || (authoring.kind === 'unavailable' && authoring.reason === 'repository');
   const open = () => {
-    if (!editing || authoring.kind !== 'ready') return;
+    if (!editing || !storedReady) return;
     showDeploymentSheet({ component: PrivateServiceExportSheet,
       props: { detail: props.detail, editing, machineIds: authoring.machineIds,
         otherEnvironments: Array.from(props.environments ?? [], ([environmentId, entry]) => ({ environmentId, name: entry.name }))
@@ -76,19 +79,19 @@ export function DeploymentPrivateServiceExports(props: Readonly<{
       title: t('projects.deployments.settingsSections.privateSharingDetailTitle', { service: entry.service }), testID: `${id}.detailModal` });
   };
   return <ItemGroup testID={id} title={t('projects.deployments.settingsSections.privateSharingTitle')}
-    surface={exports.length === 0 && authoring.kind === 'ready' ? 'none' : 'sheet'}
+    surface={exports.length === 0 && storedReady ? 'none' : 'sheet'}
     description={t('projects.deployments.settingsSections.privateSharingBody')}
-    action={authoring.kind === 'ready' ? <SectionActionButton testID={`${id}.add`}
+    action={storedReady ? <SectionActionButton testID={`${id}.add`}
       title={t('projects.deployments.settingsSections.privateSharingAdd')} onPress={open} /> : undefined}>
     {/* A share reads as the service and who can reach it; its port and export name are the Advanced details
         (PAGE-ACCEPT-176 R10-D5). */}
     {/* A saved share opens its own sheet: what is shared, who reaches it, and Stop sharing (PAGE-ACCEPT-176 R10-D5). */}
     {exports.map(entry => <Item key={entry.key} testID={`${id}.export:${entry.key}`} title={entry.service}
       subtitle={privateServiceExportReachLabel(entry)}
-      {...(editing && authoring.kind === 'ready' ? { onPress: () => openShare(entry) } : { mode: 'info' as const })} />)}
+      {...(editing && storedReady ? { onPress: () => openShare(entry) } : { mode: 'info' as const })} />)}
     {/* A repository-defined Environment shares a service from its Compose file: the row leads to the agent that edits
         that file (the Environment's own Prepare with an agent), so sharing never ends at a sentence (PAGE-ACCEPT-176 R9-D2). */}
-    {authoring.kind === 'unavailable' && authoring.reason === 'repository' && props.lifetime
+    {repositoryManaged && props.lifetime
       ? <Item testID={`${id}.repository`} title={t('projects.deployments.settingsSections.privateSharingAdd')}
         subtitle={privateServiceExportUnavailableReason('repository')!} subtitleLines={0}
         showChevron={false} rightElement={<DeploymentPreparationEntry lifetime={props.lifetime}

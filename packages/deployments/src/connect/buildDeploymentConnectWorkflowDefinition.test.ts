@@ -86,4 +86,31 @@ describe('Cross-Machine Connect workflow builder', () => {
       bindings: { ...baseInput.bindings, set: [] },
     })).toThrow();
   });
+
+  it('authors the repositoryUpdate wait gate and carries repositoryUpdate in strict JSON when sharing a repository database', () => {
+    const authored = buildDeploymentConnectWorkflowDefinition({
+      ...baseInput,
+      repositoryUpdate: {
+        ref: 'main',
+        composePath: 'deploy/db/compose.yaml',
+        service: 'postgres',
+        containerPort: 5432,
+        hostAddress: '100.81.1.12',
+        hostPort: 15432,
+      },
+    });
+    expect(() => normalizeStrictJsonValue(authored.inputs)).not.toThrow();
+    expect(validateWorkflowDefinition(authored.definition)).toMatchObject({ valid: true, issues: [] });
+    expect(authored.definition.blocks[0]).toMatchObject({ kind: 'wait', id: 'repositoryUpdate' });
+    expect(authored.inputs.connect).toMatchObject({
+      repositoryUpdate: {
+        ref: 'main',
+        composePath: 'deploy/db/compose.yaml',
+        service: 'postgres',
+        containerPort: 5432,
+        hostAddress: '100.81.1.12',
+        hostPort: 15432,
+      },
+    });
+  });
 });

@@ -78,4 +78,24 @@ describe('Cross-Machine Connect workflow authoring (P45 R26)', () => {
       right: { kind: 'literal', value: 'succeeded' },
     });
   });
+
+  it('prepends a reviewed repositoryUpdate wait gate before dataUpdate when connecting an unshared repository database', () => {
+    const definition = createDeploymentConnectWorkflowV1({
+      hasRepositoryUpdate: true,
+      hasDataUpdate: true,
+      hasMachineSetup: true,
+      hasDataDeploy: true,
+      hasConsumerDeploy: true,
+    });
+    expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: true, issues: [] });
+    expect(definition.blocks[0]).toMatchObject({ kind: 'wait', id: 'repositoryUpdate' });
+    const actions = leaves(definition.blocks).filter(block => block.kind === 'action');
+    expect(actions.map(block => [block.id, block.actionId])).toEqual([
+      ['dataUpdate', 'deployments.environments.update'],
+      ['machineSetup', 'machines.setup.apply'],
+      ['bindings', 'deployments.bindings.set'],
+      ['dataDeploy', 'deployments.deploy'],
+      ['consumerDeploy', 'deployments.deploy'],
+    ]);
+  });
 });

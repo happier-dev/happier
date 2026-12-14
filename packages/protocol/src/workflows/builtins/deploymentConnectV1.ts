@@ -19,10 +19,30 @@ import type {
 
 export const MACHINE_SETUP_APPLY_ACTION_ID_V1 = 'machines.setup.apply' as const;
 
+export type DeploymentConnectRepositoryUpdateV1 = Readonly<{
+  /** Branch or git ref tracked by the repository-defined data Environment. */
+  ref: string;
+  /** Compose file path within the repository (e.g. "compose.yaml"). */
+  composePath: string;
+  /** Database service name in Compose. */
+  service: string;
+  /** Target container port exposed by the database service. */
+  containerPort: number;
+  /** Host bind address ("127.0.0.1" for Happier network, or joined private-network address). */
+  hostAddress: string;
+  /** Explicit host port when binding a joined private network. */
+  hostPort?: number;
+}>;
+
 export type DeploymentConnectWorkflowInputV1 = Readonly<{
   serverId: string;
   requestId: string;
-  /** Data-side Compose private-port + serviceExports update; omitted when already shared. */
+  /**
+   * Reviewed repository Compose private-port proposal/merge gate; included ONLY when
+   * sharing an unshared repository-defined database whose Compose file lives in Git.
+   */
+  repositoryUpdate?: DeploymentConnectRepositoryUpdateV1;
+  /** Data-side Compose private-port + serviceExports update (stored) or serviceExports update (repository); omitted when already shared. */
   dataUpdate?: DeploymentEnvironmentUpdateInputV1;
   /** Included ONLY when Machine-level private network / base firewall requirements changed. */
   machineSetupApply?: MachineSetupApplyInputV1;
@@ -35,6 +55,7 @@ export type DeploymentConnectWorkflowInputV1 = Readonly<{
 }>;
 
 export type DeploymentConnectWorkflowShapeV1 = Readonly<{
+  hasRepositoryUpdate?: boolean;
   hasDataUpdate: boolean;
   hasMachineSetup: boolean;
   hasDataDeploy: boolean;
@@ -75,12 +96,14 @@ export function createDeploymentConnectWorkflowV1(
   const reviewed = isReviewedInput(shapeOrReviewed) ? shapeOrReviewed : undefined;
   const shape: DeploymentConnectWorkflowShapeV1 = isReviewedInput(shapeOrReviewed)
     ? {
+        hasRepositoryUpdate: shapeOrReviewed.repositoryUpdate !== undefined,
         hasDataUpdate: shapeOrReviewed.dataUpdate !== undefined,
         hasMachineSetup: shapeOrReviewed.machineSetupApply !== undefined,
         hasDataDeploy: shapeOrReviewed.dataDeploy !== undefined,
         hasConsumerDeploy: shapeOrReviewed.consumerDeploy !== undefined,
       }
     : shapeOrReviewed ?? {
+        hasRepositoryUpdate: false,
         hasDataUpdate: true,
         hasMachineSetup: false,
         hasDataDeploy: true,
@@ -202,6 +225,19 @@ export function createDeploymentConnectWorkflowV1(
     ];
   };
 
+  const repositoryGate: WorkflowBlock[] = shape.hasRepositoryUpdate
+    ? [{
+        kind: 'wait',
+        id: 'repositoryUpdate',
+        name: 'Merge the reviewed Compose private-port update',
+        document: document(
+          reviewed?.repositoryUpdate
+            ? `Merge the reviewed private-port update for service "${reviewed.repositoryUpdate.service}" (${reviewed.repositoryUpdate.hostAddress}${reviewed.repositoryUpdate.hostPort !== undefined ? `:${reviewed.repositoryUpdate.hostPort}` : ''} -> ${reviewed.repositoryUpdate.containerPort}/tcp) in ${reviewed.repositoryUpdate.composePath} on ${reviewed.repositoryUpdate.ref}, then resume to save the export and deploy.`
+            : 'Merge the reviewed Compose private-port update in the repository, then resume to save the export and deploy.',
+        ),
+      }]
+    : [];
+
   const firstId = phases[0]?.id ?? 'bindings';
   return {
     version: 1,
@@ -210,9 +246,9 @@ export function createDeploymentConnectWorkflowV1(
       name: 'connect',
       valueType: 'json',
       required: true,
-      description: 'Reviewed data private-export update, optional Machine setup, consumer reference and credential bindings, and ordered data/app deploys.',
+      description: 'Reviewed repository Compose merge gate, data private-export update, optional Machine setup, consumer reference and credential bindings, and ordered data/app deploys.',
     }],
-    blocks: sequence(phases, 0, {}),
+    blocks: [...repositoryGate, ...sequence(phases, 0, {})],
     onRunFailure: [{
       kind: 'wait',
       id: 'connectRecovery',
