@@ -5,7 +5,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { BOARD_PATH } from '../board/postBoardEntry.mjs';
+import { BOARD_PATH, readBoardEntries } from '../board/postBoardEntry.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES as floor } from './commitGateDiskFloor.mjs';
 import { postCommitGateDiskAdvisory } from './commitGateDiskAdvisory.mjs';
@@ -66,10 +66,47 @@ test('disk advisory measures the configured gate cache on the scratch filesystem
     home: repo,
     env: { TMPDIR: repo, P03_GATE_CACHE: gate },
     observe,
+    writerSampling: { procRoot: repo, pause: async () => {} },
   });
   const result = await readFile(board, 'utf8');
   const bytes = Number(/p03-commit-gate: (\d+) bytes/u.exec(result)?.[1]);
   assert.ok(bytes >= stats.blocks * 512, result);
+  assert.match(result, /source-bundles: unavailable \(ENOENT\)/u);
+});
+
+test('daily disk growth compares measured allocations only on the same device even as headroom increases', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'disk-advisory-growth-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const board = join(repo, BOARD_PATH);
+  await mkdir(dirname(board), { recursive: true });
+  await writeFile(board, '');
+  const report = async (day, device, allocations, gate = 'first') => {
+    await postCommitGateDiskAdvisory({
+      repo, home: repo, env: { TMPDIR: repo, P03_GATE_CACHE: join(repo, gate) },
+      now: new Date(`2026-12-${day}T17:00:00Z`),
+      observe: () => ({ device, availableBytes: floor - 100 + day }),
+      writerSampling: { procRoot: repo, pause: async () => {} },
+      measure: async producer => {
+        if (!(producer in allocations)) throw new Error('test disk scan timeout');
+        return allocations[producer];
+      },
+    });
+    return readBoardEntries(await readFile(board, 'utf8'))[0].body.join('\n');
+  };
+  await report(10, 'first', { dependencies: 500, 'git-packs': 0, 'project-scratch': 10, 'source-bundles': 40 });
+  const next = await report(11, 'first', { dependencies: 400, 'git-packs': 25, 'project-scratch': 80, 'dev-targets': 30 });
+  assert.match(next, /since 2026-12-10 17:00 UTC/u);
+  assert.deepEqual(next.match(/[\w-]+: [+-]\d+ bytes/gu), [
+    'project-scratch: +70 bytes', 'git-packs: +25 bytes', 'dependencies: -100 bytes',
+  ]);
+  assert.match(next, /source-bundles: unavailable/u);
+  const other = await report(12, 'second', { dependencies: 1000, 'p03-commit-gate': 65536 });
+  assert.doesNotMatch(other, /dependencies: [+-]\d+ bytes/u);
+  const switched = await report(13, 'second', { dependencies: 1100, 'p03-commit-gate': 0 }, 'different');
+  assert.match(switched, /dependencies: \+100 bytes/u);
+  assert.doesNotMatch(switched, /p03-commit-gate: [+-]\d+ bytes/u);
 });
 
 test('disk advisory identifies a linked worktree by path and directory age', {
