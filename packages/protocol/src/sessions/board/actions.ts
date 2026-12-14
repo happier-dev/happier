@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z, type core } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../../crypto/pairingProvisioning.js';
 import { areServerProfileIdentifiersEquivalent, type ServerProfileScopeResolver } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
 import {
@@ -589,7 +590,7 @@ const BoardDefiniteFailureCodeV1Schema = lazyZodSchema(() => z.enum([
   'cancelled', 'corrupt_or_unopenable', 'encryption_material_unavailable', 'forbidden',
   'invalid_response', 'locked', 'malformed', 'mode_mismatch', 'not_authenticated',
   'not_found', 'offline', 'protocol_unavailable', 'server_error', 'server_target_mismatch',
-  'session_forbidden', 'unsupported_action', 'unsupported_version',
+  'session_forbidden', 'unsupported_action', 'unsupported_version', PAIRING_CONTENT_RELINK_REQUIRED,
 ]));
 export type SessionBoardDefiniteFailureCodeV1 = z.infer<typeof BoardDefiniteFailureCodeV1Schema>;
 const BoardDefiniteFailureV1Schema = lazyZodSchema(() => z.strictObject({

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { actionSpecToActionDefinitionV1 } from '../../actions/actionCatalog.js';
+import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 import { compileProtocolJsonSchema } from '../../plugins/actions/jsonSchemaCompiler.js';
 import { PLUGIN_INVOCABLE_ACTION_IDS } from '../../actions/pluginActionSurface.js';
 
@@ -211,6 +212,16 @@ describe('Session Board Action contracts', () => {
       expect(failure).toEqual({ ok: false, errorCode, error: errorCode });
       expect(SessionBoardActionFailureV1Schema.safeParse(failure).success).toBe(true);
     }
+  });
+  it('carries a served Session key relink refusal through the Board Action response', () => {
+    const failure = projectSessionBoardAdapterFailureV1(
+      new PairingContentRelinkRequiredError(), 'server_error', 'session.board.get',
+    );
+    expect(parseSessionBoardActionPortResultV1('session.board.get', {}, failure)).toEqual({
+      success: true,
+      kind: 'failure',
+      data: { ok: false, errorCode: 're_link_required', error: 're_link_required' },
+    });
   });
   it('projects readable Board conflict revisions through generic Action failure details', () => {
     expect(projectSessionBoardActionFailureV1({

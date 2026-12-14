@@ -4965,6 +4965,11 @@ optional contextual-safety fact already produced by admission; its adapters
 consume that fact before the declaration defaults activate. No new scope,
 classifier, migration or parallel approval path is introduced.
 
+In unreleased 0.3, the Board Action carries `re_link_required` when the source
+Session key opener returns that refusal. Use matching Board Action emitters and
+strict readers for this response. Session key access and stored record formats
+keep their existing contracts.
+
 The `foreign_session_html` caller class is host-private policy context, not a
 new transport surface or guest-supplied authority. Its deliberate per-target
 choices use the additive `actionsSettingsV1.callerSurfacePolicies` root. Existing
