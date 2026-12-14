@@ -74,6 +74,20 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
 }
 
 export async function withCommitPreparation(options, run) {
+  if (options.scoped) {
+    const dir = commitGateLockPath(options.repo) + '.prepare';
+    mkdirSync(dir, { recursive: true });
+    // Prefer normal render capacity. This is a placement hint only, and the
+    // existing admission lock still enforces the limit for the chosen pool.
+    if (preparationHolders(dir).filter(name => !isQuickPreparation(name)).length >= PREPARATIONS_PER_CLASS) {
+      // Only one borrower joins quick admission. Another cannot occupy the
+      // last quick seat or block its head waiter.
+      const result = await withJsonOwnerFileLock(() => withCommitPreparation(
+        { ...options, render: false, scoped: false }, () => run(true),
+      ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: options.onWait });
+      if (!result?.requiresFullPreparation) return result;
+    }
+  }
   const release = await acquireCommitPreparation(options);
   try {
     return await run();

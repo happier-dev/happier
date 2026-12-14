@@ -1393,17 +1393,23 @@ export function defersSharedBundledPluginRender(paths) {
 
 export const isRollingDeferredPluginOutput = isPluginProductOutput;
 
-export function needsProductPublicationRender({ repo, base, tree, paths }) {
+export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+  if (selected.size === 1 && paths.every(path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path))) {
+    // Ask the renderer's own membership resolver. A retired or unbundled
+    // workspace can fall back to a full projection even with one source edit.
+    const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });
+    if (publication?.outputs.length === selected.size) return 'scoped';
+  }
   if (!defersSharedBundledPluginRender(paths)
-    && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return true;
-  if (runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs: [] })) return true;
+    && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return 'full';
+  if (runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs: [] })) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
-  return dto || protocolExports;
+  return dto || protocolExports ? 'full' : 'none';
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env }) {
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly }) {
   const git = gitAt(repo);
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
@@ -1417,6 +1423,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   }
   const uiEntry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
   if (!has(uiEntry) && !entryPacket) {
+    if (scopedOnly) return { requiresFullPreparation: true };
     if (!has('apps/cli/assets/bundled-plugin-manifests') && !paths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) return;
     const packet = await renderBundledManifestPublication({ repo, base, tree, paths, env, includeOutputChanges: true, selection: plan });
     if (packet) return { ...packet, verified: path => packet.files?.some(([file]) => path === file) };
@@ -1427,6 +1434,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   const publication = plan && !membershipChanged
     ? await planBundledManifestPublication({ repo, base, tree, paths, includeOutputChanges: true, selection: plan }) : undefined;
   const scoped = publication && publication.outputs.length === plan.selected.size;
+  // A new parent can retire the selected workspace while admission waits.
+  if (scopedOnly && !scoped) return { requiresFullPreparation: true };
   const workspaceArgs = scoped
     ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
 

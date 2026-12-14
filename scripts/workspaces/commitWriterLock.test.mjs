@@ -69,6 +69,42 @@ test('two blocked renders leave two preparation seats for packets without a rend
   }
 });
 
+test('one scoped render can progress behind two full renders without blocking a non-render packet', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-scoped-test-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const jobs = [];
+  function launch(render, scoped = false) {
+    const entered = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const run = withCommitPreparation({ repo, render, scoped, onWait: () => waiting.resolve('queued') }, async () => {
+      entered.resolve('entered');
+      await release.promise;
+    });
+    const job = { first: Promise.race([entered.promise, waiting.promise]), entered: entered.promise, release, run };
+    jobs.push(job);
+    return job;
+  }
+  try {
+    await Promise.all([launch(true).entered, launch(true).entered]);
+    const first = launch(true, true);
+    assert.equal(await first.first, 'entered');
+    const next = launch(true, true);
+    assert.equal(await next.first, 'queued');
+    const quick = launch(false);
+    assert.equal(await quick.first, 'entered');
+    assert.equal(await launch(false).first, 'queued');
+    quick.release.resolve();
+    await quick.run;
+    first.release.resolve();
+    await next.entered;
+  } finally {
+    jobs.forEach(job => job.release.resolve());
+    await Promise.all(jobs.map(job => job.run));
+  }
+});
+
 test('legacy render holders cannot occupy reserved seats during upgrade', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-legacy-test-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));

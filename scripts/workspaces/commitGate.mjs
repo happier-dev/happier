@@ -258,23 +258,25 @@ export const supportsRollingGeneratedOutputs = true;
 export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
   const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
   const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
-  const run = () => finalizeAdmittedCommit(options, beforePublish, withPublicationLock);
+  const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly);
   if (target !== 'refs/heads/v0.3') return await run();
   const git = gitIn(repo);
   const base = git(['rev-parse', candidate + '^']).trim();
   const tree = git(['rev-parse', candidate + '^{tree}']).trim();
   const paths = commitChangedPaths({ repo, base, tree }).map(({ path }) => path);
-  const { needsProductPublicationRender } = await import('./commitTreeEntryLoads.mjs');
-  const render = !rollingGeneratedOutputs && needsProductPublicationRender({ repo, base, tree, paths });
-  const admission = { repo, render, onWait: () => {
-    reportCommitPublicationSegment('preparation-queued', { candidate, render });
+  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
+  const scope = rollingGeneratedOutputs ? 'none' : await publicationRenderScope({ repo, base, tree, paths });
+  const render = scope !== 'none';
+  const scoped = scope === 'scoped';
+  const admission = { repo, render, scoped, onWait: () => {
+    reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
   } };
-  if (!publication) return await withCommitPreparation(admission, run);
   // Keep the seat across reloads when its class still matches.
-  if (publication.releasePreparation && (publication.preparationRender ?? true) !== render) {
+  if (publication?.releasePreparation && (scoped || (publication.preparationRender ?? true) !== render)) {
     publication.releasePreparation();
     delete publication.releasePreparation;
   }
+  if (!publication || scoped) return await withCommitPreparation(admission, run);
   publication.preparationRender = render;
   publication.releasePreparation ??= await acquireCommitPreparation(admission);
   return await run();
@@ -283,7 +285,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 async function finalizeAdmittedCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
   rollingGeneratedOutputs = false, rollingGeneratedInputs, publication = {},
-}, beforePublish, withPublicationLock = withCommitLock) {
+}, beforePublish, withPublicationLock = withCommitLock, scopedOnly) {
   const runGit = gitIn(repo);
   let replayDeadline;
   const git = (args, options) => {
@@ -448,7 +450,8 @@ async function finalizeAdmittedCommit({
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
           const bundled = preparedBundle ?? (defersSharedBundledPluginRender(changedPaths)
-            ? undefined : await renderBundledProductOutputs(options));
+            ? undefined : await renderBundledProductOutputs({ ...options, scopedOnly }));
+          if (bundled?.requiresFullPreparation) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
@@ -549,7 +552,7 @@ async function finalizeAdmittedCommit({
     return await prepare(currentHead, retainedOutputs, intervening, runtime);
   };
   const publish = prepared => {
-    if (prepared.gate) return prepared;
+    if (prepared.gate || prepared.requiresFullPreparation) return prepared;
     const { commit, head, tree, importFindings } = prepared;
     if (!dry) {
       reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
@@ -658,6 +661,7 @@ async function finalizeAdmittedCommit({
       }
       const head = readHead();
       const prepared = await prepareHead(head);
+      if (prepared.value?.requiresFullPreparation) return prepared.value;
       let indexInterrupted = false;
       result = await finalize(async () => {
         reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'read current ref' });

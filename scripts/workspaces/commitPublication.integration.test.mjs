@@ -609,10 +609,32 @@ for (const [indirect, staleCopy] of [[false, false], [true, false], [false, true
   });
 }
 
-for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle']) {
+test('only a single bundled plugin source change can share quick preparation capacity', async t => {
+  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
+  const source = 'packages/plugins/design/src/view.ts';
+  const manifest = 'packages/plugins/design/package.json';
+  const { repo, git, base } = fixture(t, {
+    [manifest]: '{"name":"@happier-dev/plugins-design"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'packages/plugins/draft/package.json': JSON.stringify({
+      name: '@happier-dev/plugins-draft', happier: { pluginScaffold: { shipping: 'reservation_only' } },
+    }),
+  });
+  const tree = git('rev-parse', base + '^{tree}');
+  const scope = paths => publicationRenderScope({ repo, base, tree, paths });
+  assert.equal(await scope([source, source.replace('.ts', '.test.ts')]), 'scoped');
+  assert.equal(await scope([source, manifest]), 'full');
+  assert.equal(await scope([source, source.replace('design', 'other')]), 'full');
+  assert.equal(await scope([source, 'packages/protocol/src/index.ts']), 'full');
+  assert.equal(await scope([source.replace('design', 'draft')]), 'full');
+  assert.equal(await scope([source.replace('design', 'retired')]), 'full');
+  assert.equal(await scope(['apps/ui/sources/views/example.ts']), 'none');
+});
+
+for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
-    const retry = scenario === 'reuse bundle' || scenario === 'rerender bundle';
+    const retry = scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const input = 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -649,7 +671,13 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
-        if (!process.argv.includes('--workspace') || !process.argv.includes('plugins-design')) {
+        if (${scenario === 'membership changed'} && !process.argv.includes('--workspace')) {
+          const { readdirSync, readFileSync } = await import('node:fs');
+          const holders = readdirSync(readFileSync(${JSON.stringify(renderLog)} + '.holders', 'utf8'));
+          if (holders.some(name => name.startsWith('active-') && name.endsWith('-0'))) {
+            throw new Error('full publication used a quick seat');
+          }
+        } else if (!process.argv.includes('--workspace') || !process.argv.includes('plugins-design')) {
           throw new Error('plugin declaration producer requires the changed workspace');
         }
         appendFileSync(${JSON.stringify(renderLog)}, 'render\\n');
@@ -676,8 +704,18 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       git('read-tree', base);
       parent = commit(schema, 'new parent');
       if (scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
+      if (scenario === 'membership changed') parent = commit('packages/plugins/design/package.json',
+        '{"name":"@happier-dev/plugins-design","happier":{"pluginScaffold":{"shipping":"reservation_only"}}}');
+    }
+    const releases = [];
+    if (scenario === 'membership changed') {
+      const { acquireCommitPreparation, commitGateLockPath } = await import(lockModule);
+      writeFileSync(renderLog + '.holders', commitGateLockPath(repo) + '.prepare');
+      for (let i = 0; i < 2; i++) releases.push(await acquireCommitPreparation({ repo, render: true }));
+      t.after(() => releases.forEach(release => release()));
     }
     const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+      releases.splice(0).forEach(release => release());
       if (turns++ === 0 && parent) git('update-ref', ref, parent, base);
       return withCommitLock(options, run);
     });
