@@ -26,6 +26,11 @@ import {
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
+// Native list virtualization is the presentation boundary; list rows and policy writes remain real.
+vi.mock('@legendapp/list/react-native', async importOriginal =>
+    (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+    }).module);
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
 import {
@@ -185,6 +190,12 @@ afterEach(async () => {
 // interaction-test deadlines; the page and domain logic remain real.
 await loadSyncSingletonForTests();
 await import('./ActionSettingsDetailView');
+const { ActionsSettingsView } = await import('./ActionsSettingsView');
+const { ActionApprovalLooseningNotice } = await import('./ActionApprovalLooseningNotice');
+const { ActionMachineApprovalSection } = await import('./ActionMachineApprovalSection');
+const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+const { MachineApprovalProfileSection } = await import('@/components/machines/security/MachineApprovalProfileSection');
+const { ApprovalProfileSelect } = await import('@/components/approvals/ApprovalProfileSelect');
 const { Item } = await import("@/components/ui/lists/Item");
 const { CompactSearchField } = await import("@/components/ui/forms/CompactSearchField");
 const { Switch } = await import("@/components/ui/forms/Switch");
@@ -202,6 +213,115 @@ function renderedProps(component: React.ElementType): Array<Record<string, unkno
 
 
 describe('ActionSettingsDetailView', () => {
+    it('reports profile helper refusals once through the real policy writer', async () => {
+        const { useActionPolicyWriter } = await import('./useActionPolicyWriter');
+        const { createApprovalProfileFromStart, renameApprovalProfile, confirmDeleteApprovalProfile,
+            setApprovalProfileMachineDefault } = await import('./approvalProfileWrites');
+        const { Modal } = await import('@/modal');
+        let write!: ReturnType<typeof useActionPolicyWriter>;
+        function WriterBoundary() {
+            write = useActionPolicyWriter();
+            return null;
+        }
+        const writerScreen = await renderScreen(<WriterBoundary />);
+        vi.mocked(Modal.prompt).mockResolvedValue('Profile name');
+        const outcome: { created: Awaited<ReturnType<typeof createApprovalProfileFromStart>> } = { created: null };
+        await React.act(async () => { outcome.created = await createApprovalProfileFromStart(write, null); });
+        expect(outcome.created).not.toBeNull();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const rows = await readApprovalProfileCatalog(await captureLazyActionAccountContext(account.scope.serverId));
+        const row = rows.find(candidate => candidate.id === outcome.created!.id)!;
+        expect(row).toBeDefined();
+        await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+            actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1,
+                actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } } },
+        })); });
+        vi.mocked(Modal.prompt).mockResolvedValue('Refused name');
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        for (const change of [
+            () => createApprovalProfileFromStart(write, null),
+            () => renameApprovalProfile(write, row),
+            () => confirmDeleteApprovalProfile(write, row),
+            () => setApprovalProfileMachineDefault(write, 'shop-prod', row.id),
+        ]) {
+            vi.mocked(Modal.alert).mockClear();
+            await React.act(async () => { await change(); });
+            expect(Modal.alert).toHaveBeenCalledTimes(1);
+        }
+        expect(account.artifacts.readPlainBody(row.id)).toContain('Profile name');
+        expect(account.artifacts.list()).toHaveLength(1);
+
+        await writerScreen.unmount();
+        await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+            actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1, actions: {} },
+        })); });
+        const machineScreen = await renderScreen(<MachineApprovalProfileSection serverId={account.scope.serverId}
+            machineId="shop-prod" machineName="shop-prod" />);
+        const choose = (id: string | null) => {
+            const picker = machineScreen.findAllByType(ApprovalProfileSelect)[0];
+            expect(picker).toBeDefined();
+            (picker.props.onChange as (id: string | null) => void)(id);
+        };
+        await React.act(async () => { choose(row.id); });
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles['shop-prod']).toBe(row.id));
+        await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+            actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1,
+                actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } } },
+        })); });
+        vi.mocked(Modal.alert).mockClear();
+        await React.act(async () => { choose(null); });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles['shop-prod']).toBe(row.id);
+    });
+
+    it.each(['list', 'loosening notice', 'Machine change', 'Machine removal'] as const)(
+        'reports a refused Account policy write once from the %s sibling', async surface => {
+            const { Modal } = await import('@/modal');
+            administrationTargetSelection.controller.setMachines([{ machineId: 'shop-prod', displayName: 'shop-prod' }]);
+            const policy = { ...account.persistedSettings.actionsSettingsV1,
+                scopedApprovalPreferences: [{ actionId: 'session.spawn_new', scope: { kind: 'machine', machineId: 'shop-prod' },
+                    approvalRequiredSurfaces: ['agent'], approvalWaivedSurfaces: [] },
+                    { actionId: 'session.spawn_new', scope: { kind: 'machine', machineId: 'retired-box' },
+                        approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }],
+            };
+            account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: policy }));
+            const screen = await renderScreen(surface === 'list' ? <ActionsSettingsView />
+                : surface === 'loosening notice' ? <ActionApprovalLooseningNotice testID="policy-refusal-notice"
+                    notice={{ keepAskFirst: { actionId: 'session.spawn_new', audience: 'agent', mode: 'ask_first' } }} />
+                    : <ActionMachineApprovalSection actionId="session.spawn_new"
+                        settings={storage.getState().settings.actionsSettingsV1} disabled={false} />);
+            const press = async () => {
+                if (surface === 'list') {
+                    const toggle = renderedProps(Switch).find(props => props.testID === 'settings-actions:action:session.spawn_new:enabled');
+                    expect(toggle).toBeDefined();
+                    (toggle!.onValueChange as (value: boolean) => void)(false);
+                } else if (surface === 'loosening notice') {
+                    const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'policy-refusal-notice');
+                    expect(banner).toBeDefined();
+                    banner!.props.action.onPress();
+                } else {
+                    await screen.pressByTestIdAsync(surface === 'Machine change'
+                        ? 'settings-actions:action:session.spawn_new:machines:machine:shop-prod:mode:allowed'
+                        : 'settings-actions:action:session.spawn_new:machines:machine:retired-box:remove');
+                }
+            };
+            // First prove the same real entry can persist, then disable its Action at admission.
+            await React.act(press);
+            await vi.waitFor(() => expect(account.settingsWrites.length).toBeGreaterThan(0));
+            await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { ...policy, actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } } },
+            })); });
+            const writes = account.settingsWrites.length;
+            const before = account.persistedSettings.actionsSettingsV1;
+            vi.mocked(Modal.alert).mockClear();
+            await React.act(press);
+            expect(Modal.alert).toHaveBeenCalledTimes(1);
+            expect(account.settingsWrites).toHaveLength(writes);
+            expect(account.persistedSettings.actionsSettingsV1).toEqual(before);
+        },
+    );
+
     it('keeps built-in action rows stable when the machine inventory refreshes', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start" />);
@@ -231,6 +351,7 @@ describe('ActionSettingsDetailView', () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const { Modal } = await import('@/modal');
         const confirmation = vi.mocked(Modal.confirm).mockClear();
+        const alerts = vi.mocked(Modal.alert).mockClear();
         const waived = () => account.persistedSettings.actionsSettingsV1.pluginHostCaptureApprovalWaived;
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
             v: 1, actions: { 'actions.policy.set': { disabledSurfaces: ['ui'] } },
@@ -248,6 +369,7 @@ describe('ActionSettingsDetailView', () => {
         await React.act(async () => { choose('allowed'); });
         expect(account.settingsWrites).toEqual([]);
         expect(confirmation).not.toHaveBeenCalled();
+        expect(alerts).toHaveBeenCalledTimes(1);
         const setAdmission = async (ask: boolean) => {
             await React.act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { ...account.persistedSettings.actionsSettingsV1,
@@ -289,7 +411,7 @@ describe('ActionSettingsDetailView', () => {
     it.each([
         { actionId: 'session.user_action.answer', attentionKind: 'decision' },
         { actionId: 'session.permission.respond', attentionKind: 'approval' },
-    ] as const)('stores scoped attention responses for $actionId on the profile only', async ({ actionId, attentionKind }) => {
+    ] as const)('stores scoped attention responses for $actionId on the profile only and shows a refused edit', async ({ actionId, attentionKind }) => {
         const id = 'attention-profile';
         const projectKey = 'approval-project';
         projectRows = [{ id: 'approval-checkout', serverId: account.scope.serverId, machineId: 'approval-machine',
@@ -334,6 +456,36 @@ describe('ActionSettingsDetailView', () => {
             },
         }));
         expect(account.persistedSettings.actionsSettingsV1.actions?.[actionId]).toBeUndefined();
+
+        // A second client wins the Artifact CAS while this screen narrows the bounds.
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const winner = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { ...content.profile, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'],
+                sessionAttention: { allowedAttentionKinds: [], allowedProjectIds: [], allowDanger: false } } } } });
+        account.artifacts.beforeNextUpdate(async () => {
+            const current = account.artifacts.read(id);
+            if (!current) throw new Error('Expected the persisted Attention profile');
+            account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+                id, isDecrypted: true, title: winner.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(winner),
+                body: JSON.stringify(winner), headerVersion: current.headerVersion + 1,
+                bodyVersion: current.bodyVersion! + 1, seq: 1, createdAt: 1, updatedAt: 2,
+            }, account.scope.accountId));
+        });
+        await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([]); });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+        const { t } = await import('@/text');
+        expect(vi.mocked(Modal.alert).mock.lastCall?.[1]).toBe(t('approvals.conflictFailure'));
+        expect(storedRule()?.sessionAttention).toEqual(winner.profile.actions?.[actionId]?.sessionAttention);
+        expect(field('kinds')?.selectedIds).toEqual([]);
+        expect(field('projects')?.selectedIds).toEqual([]);
+        expect(danger()?.value).toBe(false);
+        vi.mocked(Modal.alert).mockClear();
+        await React.act(async () => { await (field('kinds')?.onCommit as (ids: string[]) => Promise<void>)([attentionKind]); });
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(storedRule()?.sessionAttention).toEqual({
+            allowedAttentionKinds: [attentionKind], allowedProjectIds: [], allowDanger: false,
+        });
     });
 
     // QA-B E13: a hookable Action hosts the shared Automations section, its Workflows facts inside it.

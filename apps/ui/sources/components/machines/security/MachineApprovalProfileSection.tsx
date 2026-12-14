@@ -3,6 +3,7 @@ import * as React from 'react';
 import { ApprovalProfileSelect } from '@/components/approvals/ApprovalProfileSelect';
 import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { setApprovalProfileMachineDefault } from '@/components/settings/actions/approvalProfileWrites';
+import { executeActionPolicyWrite } from '@/components/settings/actions/useActionPolicyWriter';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { t } from '@/text';
@@ -24,7 +25,7 @@ export const MachineApprovalProfileSection = React.memo(function MachineApproval
         if (pending !== null || next === stored || !source.binding) return;
         setPending({ binding: source.binding, value: next, run: async execute => {
             try {
-                await setApprovalProfileMachineDefault(input => execute('actions.policy.set', input), props.machineId, next);
+                await setApprovalProfileMachineDefault(input => executeActionPolicyWrite(execute, input), props.machineId, next);
             } finally {
                 setPending(null);
             }

@@ -9,6 +9,8 @@ import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPer
 import type { QuestionSessionSnapshot } from './sessionQuestionManager';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { AgentStateRequestStore } from './agentStateRequestStore';
+import { createDeferred } from '@/testkit/async/deferred';
 
 class QuestionSession {
     sessionId = 'worker';
@@ -17,6 +19,8 @@ class QuestionSession {
     yielded: string[] = [];
     waitingTurnId: string | null = null;
     stoppedQuestionTurnIds: string[] = [];
+    requestStore!: AgentStateRequestStore;
+    bindAgentStateRequestStore(store: AgentStateRequestStore) { this.requestStore = store; }
     private readonly archiveEvents = new EventEmitter();
     private archivedAt: number | null = null;
     getArchivedAtSnapshot() { return this.archivedAt; }
@@ -394,6 +398,68 @@ describe('needs-you at the registered question owner', () => {
                 automationId: 'auto-99',
             },
         });
+    });
+
+    it('refuses an admitted Workflow answer after a pending question is replaced without answering the replacement', async () => {
+        const writing = createDeferred<void>();
+        const release = createDeferred<void>();
+        class ReplacingSession extends QuestionSession {
+            pauseNextWrite = false;
+            override updateAgentState(update: (state: AgentState) => AgentState): void | Promise<void> {
+                if (!this.pauseNextWrite) return super.updateAgentState(update);
+                this.pauseNextWrite = false;
+                writing.resolve();
+                return release.promise.then(() => super.updateAgentState(update));
+            }
+        }
+        const session = new ReplacingSession();
+        new QuestionHandler(session as never);
+        expect(await session.call({ ...form, mode: 'wait' }, origin)).toMatchObject({ ok: true });
+        const requestId = origin.sessionActionOrigin!.requestId;
+        const original = session.requestStore.readOutstandingRequest(requestId)!;
+        const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        const workflowContext: RpcHandlerContext = {
+            signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            localActionContext: {
+                authority: 'account_automation',
+                actionCaller: {
+                    kind: 'workflowRun', runId: 'replacement-workflow-run', workflowId: 'answer-worker',
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                },
+            },
+            authorization: {
+                kind: 'session.permission.respond', sessionId: session.sessionId,
+                actor: { kind: 'accountUser', accountId: 'acct-owner', relationship: 'owner' },
+            },
+        };
+        try {
+            // Hold only the persistence boundary after the real question owner admits the Workflow answer.
+            session.pauseNextWrite = true;
+            const staleAnswer = answer({ id: requestId, turnId: original.turnId,
+                requestCreatedAt: original.createdAt, approved: true, answers: { revision: ['stale'] } }, workflowContext);
+            await writing.promise;
+            await session.requestStore.publishRequestAndWait({ ...original, createdAt: original.createdAt + 1,
+                toolInput: { questions: [{ id: 'revision', question: 'Which replacement revision?', selection: 'text' }] } });
+            const replacement = structuredClone(session.state.requests![requestId]);
+            expect(replacement.createdAt).toBe(original.createdAt + 1);
+            release.resolve();
+            await expect(staleAnswer).resolves.toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId });
+            expect(session.state.requests![requestId]).toEqual(replacement);
+            expect(session.state.completedRequests?.[requestId]).toBeUndefined();
+
+            await expect(answer({ id: requestId, turnId: original.turnId,
+                requestCreatedAt: replacement.createdAt, approved: true, answers: { revision: ['fresh'] } }, workflowContext))
+                .resolves.toBeUndefined();
+            expect(session.state.requests?.[requestId]).toBeUndefined();
+            expect(session.state.completedRequests?.[requestId]).toMatchObject({
+                createdAt: replacement.createdAt, status: 'approved', structuredAnswersV1: { revision: ['fresh'] },
+                answeredBy: { kind: 'automation', workflowRunId: 'replacement-workflow-run' },
+            });
+        } finally {
+            release.resolve();
+            session.requestStore.dispose();
+        }
     });
 
     it('D3-R12-AUTHORITY: does not relabel a present_user answer from untrusted body automationAttribution and blocks Workflow from lasting person-only questions', async () => {

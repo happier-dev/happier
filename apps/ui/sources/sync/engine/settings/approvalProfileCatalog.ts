@@ -289,5 +289,11 @@ export async function executeUiApprovalProfileChange(account: Account, change: A
         delete: account.workflowArtifacts.delete,
     }, change, signal);
     if (result.ok) acknowledgeApprovalProfileChange(account, result.result.profileChange, result.profile);
+    else if (result.errorCode === 'currentness_conflict') {
+        // The losing editor must display the winning row and use its revision on the next save.
+        // Invalidation shares the catalog's existing read and failure presentation lifecycle.
+        try { await loader.invalidate(entryForAccount(account).target); }
+        catch { /* The catalog publishes read failure; preserve the original write refusal. */ }
+    }
     return result;
 }
