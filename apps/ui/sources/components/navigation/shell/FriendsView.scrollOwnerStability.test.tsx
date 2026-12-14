@@ -1,7 +1,7 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,9 +34,6 @@ const feedStore = vi.hoisted(() => {
     };
 });
 
-const sessionState = vi.hoisted(() => ({
-    sessions: [] as Array<{ id: string; serverId?: string; owner?: string; updatedAt?: number; metadata: unknown }>,
-}));
 const navigateToSessionSpy = vi.hoisted(() => vi.fn());
 
 installNavigationShellCommonModuleMocks({
@@ -74,7 +71,6 @@ installNavigationShellCommonModuleMocks({
             ),
             useFeedLoaded: () => true,
             useFriendsLoaded: () => true,
-            useAllSessions: () => sessionState.sessions,
         });
     },
 });
@@ -134,7 +130,6 @@ describe('FriendsView scroll owner stability', () => {
         scrollOwner.unmounts = 0;
         scrollOwner.offset = 0;
         feedStore.state.items = [{ id: 'feed-1' }];
-        sessionState.sessions = [];
         navigateToSessionSpy.mockReset();
     });
 
@@ -169,13 +164,18 @@ describe('FriendsView scroll owner stability', () => {
     });
 
     it('opens a shared Session through the canonical exact-Home navigator', async () => {
-        sessionState.sessions = [{
-            id: 'session:shared',
-            serverId: 'https://home-a.example:8443',
-            owner: 'friend-account',
-            updatedAt: 1,
-            metadata: { name: 'Shared work' },
-        }];
+        storage.setState({
+            isDataReady: true,
+            sessions: {
+                'session:shared': createSessionFixture({
+                    id: 'session:shared',
+                    serverId: 'https://home-a.example:8443',
+                    owner: 'friend-account',
+                    updatedAt: 1,
+                    metadata: { name: 'Shared work', path: '/shared', host: 'tester.local' },
+                }),
+            },
+        });
 
         const tree = (await renderScreen(<FriendsView />)).tree;
         const sharedSession = tree.root.find((node) => (

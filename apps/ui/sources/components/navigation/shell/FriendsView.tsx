@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { shallow } from 'zustand/shallow';
 import {
     useAcceptedFriends,
-    useAllSessions,
     useFeedItems,
     useFeedLoaded,
     useFriendRequests,
@@ -11,6 +11,8 @@ import {
     useRequestedFriends,
 } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import type { StorageState } from '@/sync/store/types';
 import { UserCard } from '@/components/ui/cards/UserCard';
 import { t } from '@/text';
 import { trackFriendsProfileView } from '@/track';
@@ -38,6 +40,44 @@ import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pag
 import { MainScreenHeader } from './MainScreenHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+type SharedSessionRow = Readonly<{
+    id: string;
+    serverId: string | undefined;
+    title: string;
+    username: string | undefined;
+}>;
+
+const EMPTY_SHARED_SESSION_TUPLES: readonly unknown[] = Object.freeze([]);
+const EMPTY_SHARED_SESSION_ROWS: readonly SharedSessionRow[] = Object.freeze([]);
+
+function selectSharedSessionTuples(state: StorageState): readonly unknown[] {
+    const myId = state.profile?.id;
+    if (!state.isDataReady || !myId || !state.sessions) return EMPTY_SHARED_SESSION_TUPLES;
+    let shared: Session[] | null = null;
+    for (const id in state.sessions) {
+        if (!Object.hasOwn(state.sessions, id)) continue;
+        const session = state.sessions[id];
+        if (session && session.owner && session.owner !== myId) {
+            if (shared === null) shared = [session];
+            else shared.push(session);
+        }
+    }
+    if (shared === null) return EMPTY_SHARED_SESSION_TUPLES;
+    if (shared.length > 1) {
+        shared.sort((left, right) => right.updatedAt - left.updatedAt);
+    }
+    const tuples: unknown[] = new Array(shared.length * 4);
+    for (let index = 0; index < shared.length; index += 1) {
+        const session = shared[index]!;
+        const offset = index * 4;
+        tuples[offset] = session.id;
+        tuples[offset + 1] = session.serverId;
+        tuples[offset + 2] = getSessionName(session, session.serverId);
+        tuples[offset + 3] = session.ownerProfile?.username ?? undefined;
+    }
+    return tuples;
+}
+
 /** A friend answers the page's search by their display name or username. */
 function personMatches(query: string, user: UserProfile): boolean {
     return matchesPeopleQuery(query, formatAccountDisplayName(user), user.username);
@@ -61,19 +101,26 @@ export const FriendsView = React.memo(function FriendsView() {
     const friendsLoaded = useFriendsLoaded();
     const friendsIdentityReady = useFriendsIdentityReadiness().isReady;
     const { openSearch } = useFriendsAddAction();
-    const myId = useStorage((state) => state.profile.id);
-    const sessions = useAllSessions();
+    const sharedSessionTuples = useStorage(selectSharedSessionTuples, undefined, shallow);
     const isSessionVisible = useSessionRecordingVisibility();
     const phone = useDeviceType() === 'phone';
     const [query, setQuery] = React.useState('');
     const searching = query.trim().length > 0;
 
-    const sharedSessions = React.useMemo(() => {
-        if (!myId) return [];
-        return sessions.filter((s) => s.owner && s.owner !== myId
-            && isSessionVisible({ sessionId: s.id, serverId: s.serverId })
-            && matchesPeopleQuery(query, getSessionName(s, s.serverId), s.ownerProfile?.username));
-    }, [sessions, myId, isSessionVisible, query]);
+    const sharedSessions = React.useMemo<readonly SharedSessionRow[]>(() => {
+        if (sharedSessionTuples.length === 0) return EMPTY_SHARED_SESSION_ROWS;
+        const rows: SharedSessionRow[] = [];
+        for (let index = 0; index < sharedSessionTuples.length; index += 4) {
+            const id = sharedSessionTuples[index] as string;
+            const serverId = sharedSessionTuples[index + 1] as string | undefined;
+            const title = sharedSessionTuples[index + 2] as string;
+            const username = sharedSessionTuples[index + 3] as string | undefined;
+            if (isSessionVisible({ sessionId: id, serverId }) && matchesPeopleQuery(query, title, username)) {
+                rows.push({ id, serverId, title, username });
+            }
+        }
+        return rows;
+    }, [sharedSessionTuples, isSessionVisible, query]);
     const shownRequests = React.useMemo(() => friendRequests.filter((user) => personMatches(query, user)), [friendRequests, query]);
     const shownFriends = React.useMemo(() => friends.filter((user) => personMatches(query, user)), [friends, query]);
     const shownRequested = React.useMemo(() => requestedFriends.filter((user) => personMatches(query, user)), [requestedFriends, query]);
@@ -161,15 +208,14 @@ export const FriendsView = React.memo(function FriendsView() {
             {sharedSessions.length > 0 && (
                 <ItemGroup title={t('friends.sharedSessions')}>
                     {sharedSessions.map((session) => {
-                        const title = getSessionName(session, session.serverId);
                         // A Session row may predate its Home binding; the id alone still
                         // identifies it, and a bound one keeps the Home-qualified key.
                         const address = normalizeSessionAddress(session.serverId, session.id);
-                        const subtitle = session.ownerProfile?.username ? `@${session.ownerProfile.username}` : undefined;
+                        const subtitle = session.username ? `@${session.username}` : undefined;
                         return (
                             <Item
                                 key={address ? sessionAddressKey(address) : session.id}
-                                title={title}
+                                title={session.title}
                                 subtitle={subtitle}
                                 onPress={() => void navigateToSession(session.id, { serverId: session.serverId })}
                             />
