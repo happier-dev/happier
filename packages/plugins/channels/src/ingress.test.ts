@@ -1372,13 +1372,19 @@ async function settleAcceptedInputReplyProjection(
   })).resolves.toEqual({ kind: 'updated' });
 }
 
-function routerFixture(rows: Map<string, StoredStateRow>, unmatched = false, organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement']): void {
+function routerFixture(
+  rows: Map<string, StoredStateRow>,
+  unmatched = false,
+  organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'],
+  approvalProfiles?: Readonly<{ recipe?: JsonValue; router?: string | null }>,
+): void {
   const binding = channelBinding();
   rows.set(binding.id, stateRow({
     ...binding,
     payload: {
       ...binding.payload,
       inputMode: 'allAllowedMessages',
+      ...(approvalProfiles?.router !== undefined ? { defaultApprovalProfileId: approvalProfiles.router } : {}),
       target: {
         kind: 'threadRouter',
         principalGroups: [
@@ -1390,6 +1396,7 @@ function routerFixture(rows: Map<string, StoredStateRow>, unmatched = false, org
           when: { group: 'sales', forwarded: unmatched ? true : 'any' },
           recipe: {
             ...(organizationPlacement ? { organizationPlacement } : {}),
+            ...(approvalProfiles?.recipe !== undefined ? { approvalProfileId: approvalProfiles.recipe } : {}),
             executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
             directory: { kind: 'path', path: '/workspace/channels' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -1427,6 +1434,38 @@ function threadSpawnBoundary(actionId: string, input: JsonValue): JsonValue {
 }
 
 describe('thread router admission', () => {
+  it.each([
+    { name: 'restricted external default', expected: 'builtin:external_restricted' },
+    { name: 'router profile', router: 'custom:channel-triage', expected: 'custom:channel-triage' },
+    { name: 'router opt-out', router: null, expected: null },
+    { name: 'recipe profile takes precedence', recipe: 'custom:recipe', router: 'custom:channel-triage', expected: 'custom:recipe' },
+    { name: 'recipe opt-out takes precedence', recipe: null, router: 'custom:channel-triage', expected: null },
+  ])('materializes the $name at admitted thread birth', async ({ recipe, router, expected }) => {
+    const harness = createIngressHarness({
+      connection: socketChannelConnection(),
+      availableSessionIds: ['session-2'],
+      execute: threadSpawnWithBirthBoundary,
+    });
+    routerFixture(harness.rows, false, undefined, { recipe, router });
+    await ingestConversationProviderObservationForInvocation(topicObservation('profile-birth'), harness.context);
+    const spawnInputs = harness.execute.mock.calls
+      .filter(([id]) => id === 'session.spawn_new')
+      .map(([, input]) => input);
+    expect(spawnInputs).toEqual([expect.objectContaining({ approvalProfileId: expected })]);
+  });
+
+  it('refuses an invalid recipe approval profile before issuing a spawn Action', async () => {
+    const harness = createIngressHarness({
+      connection: socketChannelConnection(),
+      availableSessionIds: ['session-2'],
+      execute: threadSpawnWithBirthBoundary,
+    });
+    routerFixture(harness.rows, false, undefined, { recipe: { id: 'custom:recipe' }, router: 'custom:channel-triage' });
+    await expect(ingestConversationProviderObservationForInvocation(topicObservation('invalid-profile-birth'), harness.context))
+      .rejects.toThrow();
+    expect(harness.execute.mock.calls.filter(([id]) => id === 'session.spawn_new')).toHaveLength(0);
+  });
+
   it('does not spawn a thread Session for an addressed observation on the router parent itself', async () => {
     const harness = createIngressHarness({ connection: socketChannelConnection(), execute: threadSpawnBoundary });
     routerFixture(harness.rows);
@@ -1978,6 +2017,7 @@ describe('thread router admission', () => {
         // pending, then rejoins its canonical creation key on the next attempt.
         execute: (actionId, input) => {
           if (actionId !== 'session.spawn_new') return threadSpawnWithBirthBoundary(actionId, input);
+          expect(input).toMatchObject({ approvalProfileId: 'builtin:external_restricted' });
           creationKeys.push(record(input).creationKey);
           if (!settled) return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
           const result = threadSpawnWithBirthBoundary(actionId, input);
@@ -2224,6 +2264,7 @@ describe('thread router admission', () => {
     const births = harness.execute.mock.calls.filter(([action]) => action === 'session.spawn_new');
     expect(births).toHaveLength(1);
     expect(births[0]?.[1]).toMatchObject({ title: 'Furniture lead',
+      approvalProfileId: 'builtin:external_restricted',
       organizationPlacement: { sectionId: 'section-1', tagIds: ['tag-1'] },
     });
     expect(record(births[0]?.[1]).organizationPlacement).not.toHaveProperty('folderId');

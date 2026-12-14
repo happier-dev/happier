@@ -1825,14 +1825,22 @@ async function bindingsForThreadObservation(input: Readonly<{
     const threadTitle = threadEndpoint.label?.trim();
     const spawnInput = SessionSpawnNewInputV2Schema.parse({
       ...decision.route.recipe,
-      ...(decision.route.recipe.approvalProfileId === undefined && router.value.payload.defaultApprovalProfileId !== undefined
-        ? { approvalProfileId: router.value.payload.defaultApprovalProfileId } : {}),
       ...(threadTitle ? { title: threadTitle } : {}),
       creationKey: `channel-thread:${router.value.id}:${shell.endpoint.id}`,
       attestedContext: { externalPrincipalId: principalId, sourceMessageId: shell.message.id },
     });
+    const approvalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
+      sourceKind: 'external_channel',
+      defaultApprovalProfileId: spawnInput.approvalProfileId === undefined
+        ? router.value.payload.defaultApprovalProfileId
+        : spawnInput.approvalProfileId,
+    });
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
-    const spawned = await context.services.actions.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(spawnInput), { signal: context.signal });
+    const spawned = await context.services.actions.execute(
+      'session.spawn_new',
+      projectSessionSpawnNewActionInputV2({ ...spawnInput, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) }),
+      { signal: context.signal },
+    );
     assertNotAborted(context.signal);
     if (isPluginActionApprovalRequestCreated(spawned) || spawned.type !== 'success') {
       throw reportChannelSessionSpawnRefusal(context, spawned);
