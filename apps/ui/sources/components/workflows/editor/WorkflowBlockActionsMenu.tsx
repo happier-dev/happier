@@ -17,7 +17,7 @@ import { t } from '@/text';
  */
 
 export type WorkflowBlockAction = Readonly<{
-    id: 'open' | 'rename' | 'duplicate' | 'addBranch' | 'addOtherwise' | 'addFailureSteps' | 'moveUp' | 'moveDown' | 'moveIn' | 'moveOut' | 'history' | 'remove';
+    id: 'open' | 'rename' | 'duplicate' | 'copyYaml' | 'addBranch' | 'addOtherwise' | 'addFailureSteps' | 'moveUp' | 'moveDown' | 'moveIn' | 'moveOut' | 'history' | 'remove';
     label: string;
     /** Preserve an existing action selector when its control moves into the menu. */
     testID?: string;

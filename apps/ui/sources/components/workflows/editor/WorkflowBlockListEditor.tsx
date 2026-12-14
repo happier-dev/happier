@@ -62,6 +62,7 @@ import { WorkflowWaitBlockEditor } from './WorkflowWaitBlockEditor';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import {
+  copyWorkflowBlockYamlAction,
   duplicateWorkflowBlockAction,
   removeWorkflowBlockAction,
   type WorkflowBlockEditActionContext,
@@ -166,6 +167,7 @@ export type WorkflowBlockListEditorProps = Readonly<{
     committed?: boolean,
   ) => void;
   onCommitChange?: () => void;
+  onCopyBlockYaml?: (block: WorkflowBlock) => void;
   onSelect: (blockId: string | null) => void;
   /** Opens a block's Step options hung from the control that asked (`anchorRef`, where focus returns). */
   onCustomize: (
@@ -851,6 +853,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
       onBlockRemoved: (removal) => row.owner.current.onBlockRemoved?.(removal),
     };
     actions.push(duplicateWorkflowBlockAction(editContext, block));
+    const copyBlockYaml = row.owner.current.onCopyBlockYaml;
+    if (copyBlockYaml) actions.push(copyWorkflowBlockYamlAction(copyBlockYaml, block));
     if (index > 0) {
       actions.push({
         id: 'moveUp',

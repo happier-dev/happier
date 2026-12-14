@@ -43,6 +43,13 @@ export function duplicateWorkflowBlockAction(
   };
 }
 
+export function copyWorkflowBlockYamlAction(
+  copy: (block: WorkflowBlock) => void,
+  block: WorkflowBlock,
+): WorkflowBlockAction {
+  return { id: 'copyYaml', label: t('workflows.copyYaml'), onSelect: () => copy(block) };
+}
+
 /** Remove: one labelled draft edit (one Undo), reported to the page's in-place Undo. */
 export function removeWorkflowBlockAction(
   context: WorkflowBlockEditActionContext,

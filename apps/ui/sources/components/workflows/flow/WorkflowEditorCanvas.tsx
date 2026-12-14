@@ -62,6 +62,7 @@ import { useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/Workf
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
+  copyWorkflowBlockYamlAction,
   duplicateWorkflowBlockAction,
   removeWorkflowBlockAction,
   type WorkflowBlockEditActionContext,
@@ -130,6 +131,7 @@ type Props = Readonly<{
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
   /** The editor's Account for entity carries; without it a step moves only through Move. */
   dragScope?: EntityDragScopeV1 | null;
+  onCopyBlockYaml?: (block: WorkflowBlock) => void;
   /** False for a workflow this person cannot change (read-only or built-in): the same map, with nothing that writes. */
   editable?: boolean;
   /** The Agents and models a step's engine line names, as the List's step cards read them. */
@@ -284,7 +286,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     open: openNode,
     rename: renameFromMenu,
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
-  }), [changeFromMenu, openNode, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu]);
+    copyYaml: props.onCopyBlockYaml,
+  }), [changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu]);
   const renderMenu = React.useCallback((node: WorkflowFlowNode) => {
     const block = ownBlock(node);
     return block === null ? null : (
@@ -892,6 +895,7 @@ type WorkflowCanvasCardEdit = Readonly<{
   open: (blockId: string) => void;
   rename: (blockId: string) => void;
   context: WorkflowBlockEditActionContext;
+  copyYaml: ((block: WorkflowBlock) => void) | undefined;
 }>;
 
 /** A card's ⋯ on the editable Canvas; its actions are built when it renders, from the canvas's stable handlers. */
@@ -905,6 +909,7 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
     { id: 'open', label: t('common.open'), onSelect: () => edit.open(block.id) },
     { id: 'rename', label: t('common.rename'), onSelect: () => edit.rename(block.id) },
     duplicateWorkflowBlockAction(edit.context, block),
+    ...(edit.copyYaml ? [copyWorkflowBlockYamlAction(edit.copyYaml, block)] : []),
     removeWorkflowBlockAction(edit.context, block),
   ];
   return <WorkflowBlockActionsMenu blockLabel={workflowBlockReferenceLabel(block)} actions={actions} testID={props.testID} />;

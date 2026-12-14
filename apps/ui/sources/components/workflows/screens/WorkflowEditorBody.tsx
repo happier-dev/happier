@@ -27,6 +27,9 @@ import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
 import type { PaneBuiltinAdapter } from '@/components/appShell/panes/types';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
@@ -1301,6 +1304,23 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const shownView = resolveShownWorkflowEditorView(props.view, phoneNavigation);
     const activeScope = useActiveServerAccountScope();
     const navigationScope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
+    const writeClipboard = useClipboardWrite(navigationScope, { enabled: documentEditable });
+    const copyBlockYaml = useEventCallback(async (block: WorkflowEditorDraft['blocks'][number]) => {
+        const lifetime = props.accountLifetime;
+        let copied = false;
+        try {
+            copied = await writeResolvedClipboardTextFromUi(async () => {
+                const { serializeWorkflowBlockYamlV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+                const yaml = await serializeWorkflowBlockYamlV1(block);
+                return lifetime?.isCurrent() === false ? undefined : yaml;
+            }, writeClipboard);
+        } catch {
+            // A serialization or clipboard refusal is reported at the copy control's notice owner.
+        }
+        if (lifetime?.isCurrent() === false) return;
+        publishPresentationNotice({ key: 'workflow:block-yaml', severity: copied ? 'info' : 'error',
+            message: copied ? t('common.copied') : t('items.failedToCopyToClipboard') });
+    });
     const selectPage = React.useCallback((id: string) => {
         if (id === 'steps' || id === 'flow' || id === 'sentence') props.onChangeView(id);
     }, [props.onChangeView]);
@@ -1586,6 +1606,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     ), [documentEditable, draftStore, onChange, props.resultDecides, testIDPrefix]);
     const revealIssues = !hasPageCommands || issuesRevealed;
     const blockListProps = React.useMemo(() => ({
+            onCopyBlockYaml: copyBlockYaml,
             draftStore,
             readValidation,
             highlightedBlockIds: props.highlightedBlockIds,
@@ -1616,6 +1637,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             testIDPrefix,
     }) satisfies React.ComponentProps<typeof WorkflowEditorBlockList>, [
         composerCustody,
+        copyBlockYaml,
         draftStore,
         editingBlockId,
         onChange,
@@ -1687,6 +1709,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             revealIssues={revealIssues}
             {...(canvasShown ? { canvas: {
                 onChange,
+                onCopyBlockYaml: copyBlockYaml,
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
                 ...(props.composerScope === undefined ? {} : { composerScope: props.composerScope }),
                 ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),

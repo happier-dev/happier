@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import type {
+  WorkflowBlock,
   WorkflowDefinitionV1,
   WorkflowIngressContextV1,
   WorkflowValidationIssue,
@@ -161,8 +162,17 @@ export function serializeWorkflowDocumentJsonV1(document: unknown): string {
   return JSON.stringify(parseWorkflowDocumentV1(document));
 }
 
+async function serializeWorkflowYaml(value: unknown): Promise<string> {
+  const { stringify } = await import('yaml');
+  return stringify(value, { aliasDuplicateObjects: false });
+}
+
 /** Portable YAML is generated from the same validated document as JSON interchange. */
 export async function serializeWorkflowDocumentYamlV1(document: unknown): Promise<string> {
-  const { stringify } = await import('yaml');
-  return stringify(parseWorkflowDocumentV1(document), { aliasDuplicateObjects: false });
+  return serializeWorkflowYaml(parseWorkflowDocumentV1(document));
+}
+
+/** Copy one authored block as it appears in a Workflow's blocks list. */
+export async function serializeWorkflowBlockYamlV1(block: WorkflowBlock): Promise<string> {
+  return serializeWorkflowYaml([block]);
 }

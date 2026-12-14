@@ -761,6 +761,37 @@ it('shows Code and Finish steps in the List and opens each from its own control'
     await screen.unmount();
 });
 
+it.each([
+    ['flow', 'workflow-editor-flow-node-analyze-actions'],
+    ['steps', 'workflow-editor-step-analyze-actions'],
+] as const)('copies only the authored block as YAML from %s without changing the draft', async (view, menuId) => {
+    const harness = await loadHarness();
+    const { WorkflowBlockActionsMenu } = await import('@/components/workflows/editor/WorkflowBlockActionsMenu');
+    const initial = buildDraft(harness, { text: 'Notes: candidate A\nDo not change the heading.' });
+    const draft: WorkflowEditorDraft = { ...initial, blocks: [...initial.blocks, {
+        kind: 'wait', id: 'later', document: { text: 'Review the result', references: [], attachments: [] },
+    }] };
+    const onChange = vi.fn();
+    const screen = await renderBody(harness, { draft, view, onChange, onRunNow: () => {} });
+    const menu = screen.root.findAllByType(WorkflowBlockActionsMenu).find(node => node.props.testID === menuId);
+    expect(menu).toBeDefined();
+    const action = menu?.props.actions.find(item => item.id === 'copyYaml');
+    if (!action) throw new Error('The rendered block menu is missing Copy as YAML');
+    const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+    const { parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+    const write = vi.fn(async (_text: string) => {});
+    installBrowserClipboardBoundary(write);
+    await act(async () => { action.onSelect(); });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const fragment = write.mock.calls[0]![0];
+    const indented = fragment.trimEnd().split('\n').map(line => `    ${line}`).join('\n');
+    const decoded = await parseWorkflowDocumentYamlIngressV1(
+        `kind: happier.workflow\nversion: 1\ndefinition:\n  version: 1\n  defaults: ${JSON.stringify(draft.defaults)}\n  blocks:\n${indented}\n`,
+    );
+    expect(decoded).toMatchObject({ ok: true, document: { definition: { blocks: [draft.blocks[0]] } } });
+    expect(onChange).not.toHaveBeenCalled();
+});
+
 it('shows a read-only workflow on the Canvas, with its Starts card and zoom but nothing that edits (LAB-PARITY D1)', async () => {
     const harness = await loadHarness();
     const change = vi.fn();
