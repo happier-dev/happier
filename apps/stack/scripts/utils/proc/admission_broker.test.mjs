@@ -3891,6 +3891,46 @@ test('discounts only disk blocks already written in the running job scratch', li
   await holder.release();
 });
 
+test('disk waiters share one scratch scan until the next disk retry', { ...linux, timeout: 5000 }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const clock = captureRecoveryClock(t);
+  const bytes = 128 * 1024;
+  const diskBudget = ({ reservations = new Map(), repoDir }) => {
+    const device = String(fs.statSync(repoDir).dev);
+    const admitted = (reservations.get(device) ?? 0) < bytes / 2;
+    return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
+      filesystems: [{ device, path: repoDir }] };
+  };
+  const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget });
+  const scans = join(root, 'disk-scans');
+  const du = join(root, 'du');
+  await writeFile(du, '#!/bin/sh\nprintf "scan\\n" >> "$ADMISSION_TEST_DISK_SCANS"\nexec /usr/bin/du "$@"\n', { mode: 0o700 });
+  const path = process.env.PATH;
+  process.env.PATH = `${root}:${path}`;
+  process.env.ADMISSION_TEST_DISK_SCANS = scans;
+  t.after(() => { process.env.PATH = path; delete process.env.ADMISSION_TEST_DISK_SCANS; });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const holder = await (await acquire(root, 10, t, { diskScratch: scratch })).admit();
+  const waiting = await acquire(root, 10, t);
+  await requestAdmissionSample(root);
+  for (let i = 0; i < 3; i++) {
+    await clock.tick();
+    assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  }
+  assert.equal(await readFile(scans, 'utf8'), 'scan\n',
+    'one waiting job must not walk the same running job every broker tick');
+  await writeFile(join(scratch, 'allocated'), Buffer.alloc(bytes));
+  now += 60_000;
+  await clock.tick();
+  const admitted = await waiting.admit();
+  assert.equal(await readFile(scans, 'utf8'), 'scan\nscan\n',
+    'the ready check reuses the offer measurement and still checks live free space');
+  await admitted.release();
+  await holder.release();
+});
+
 test('a rendered commit worker drops its disk charge and checks capacity before rendering again', linux, async t => {
   const bytes = 128 * 1024;
   const diskBudget = ({ reservations = new Map(), repoDir }) => {

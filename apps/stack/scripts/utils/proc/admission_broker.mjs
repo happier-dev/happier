@@ -22,6 +22,8 @@ export { brokerAddress } from './admission_socket.mjs';
 // (2026-11-13 provenance census; includes preparation/admission). Give backfills
 // this measured opportunity window, then accumulate releases for the old head.
 const HEAD_RESERVATION_DELAY_MS = 1_344_000;
+// Keep recursive scratch accounting off the one-second queue recovery path.
+const DISK_SCRATCH_SCAN_INTERVAL_MS = 60_000;
 const RECENT_JUDGMENT_WINDOW_MS = 15 * 60 * 1000;
 const OVERRUN_P99_MULTIPLIER = 4;
 const STALL_CPU_BUDGET_USEC = STALL_CPU_WINDOW_MS * STALL_CPU_USEC_PER_MS;
@@ -378,6 +380,7 @@ export function createAdmissionBroker({ root,
   const watchers = new Map();
   const pendingResourceChanges = new Set();
   let resourceCatchUp;
+  let nextDiskScratchScanAt = 0;
   let rootWatcher;
   // Backfills admitted since this broker started (published in status).
   let backfillCount = 0;
@@ -1047,14 +1050,15 @@ export function createAdmissionBroker({ root,
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   const memoryWaiting = () => waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
-  const diskWaiting = () => waiting.some(item => !item.slot && item.waitingForDisk);
-  const needsResourceCatchUp = () => waiting.some(item => item.blocked) || diskWaiting() || memoryWaiting() || hasCpuWait() || coherenceRunning();
+  const diskRetryDue = () => Date.now() >= nextDiskScratchScanAt && waiting.some(item => !item.slot && item.waitingForDisk);
+  const needsResourceCatchUp = () => waiting.some(item => item.blocked) || diskRetryDue() || memoryWaiting() || hasCpuWait() || coherenceRunning();
   function refreshResourceCatchUp() {
     // External RAM or CPU recovery, process death and expired leases need not emit
     // filesystem events. Share the lock owner's existing catch-up cadence.
     // Coherence also records its peak on quiet hosts, where a short run
     // can finish before any other resource event triggers a sample.
-    const needed = !closing && (subscribers.size > 0 || needsResourceCatchUp());
+    const needed = !closing && (subscribers.size > 0 || needsResourceCatchUp()
+      || waiting.some(item => !item.slot && item.waitingForDisk));
     if (needed && !resourceCatchUp) {
       // Retain this handle while queued/running. Rearm only after recovery
       // drains, so slow OS observations cannot accumulate ticks or run back-to-back.
@@ -1068,7 +1072,7 @@ export function createAdmissionBroker({ root,
         if (needsResourceCatchUp()) return enqueue(async () => {
           try {
             const before = sampleCount;
-            await resourcesChanged(waiting.filter(item => item.blocked), coherenceRunning() || memoryWaiting(), hasCpuWait() || diskWaiting());
+            await resourcesChanged(waiting.filter(item => item.blocked), coherenceRunning() || memoryWaiting(), hasCpuWait() || diskRetryDue());
             if (subscribers.size && sampleCount === before) ramDisk = readLinuxRamDiskUsage();
           } finally { finish(refreshWatchers); }
         });
@@ -1164,7 +1168,7 @@ export function createAdmissionBroker({ root,
     }
     return true;
   }
-  async function observeDiskAtOffer(item) {
+  async function observeDiskAtOffer(item, scratchObservation = {}) {
     const reservations = new Map();
     const running = new Map();
     let recoveringDisk = false;
@@ -1178,27 +1182,39 @@ export function createAdmissionBroker({ root,
       if ((slot.admitted || slot.recovered) && scratch && !running.has(scratch)) running.set(scratch, slot);
     }
     let disk = await checkDisk({ ...item, reservations });
-    // Avoid walking active scratch trees when the full outstanding charges fit.
     if (disk.waitingForReservations && running.size) {
-      const credits = await Promise.all([...running].map(async ([path, slot]) => {
-        try {
-          const info = privateDiskScratch(path);
-          if (!info) return;
-          const device = String(info.dev);
-          const held = slot.diskReservations.find(reservation => reservation.device === device);
-          if (!held) return;
-          const { stdout } = await execFileAsync('du', ['-skx', '--', path]);
-          const bytes = Number(stdout.split(/\s/u, 1)[0]) * 1024;
-          if (Number.isSafeInteger(bytes) && bytes > 0) return { device, bytes: Math.min(bytes, held.bytes) };
-        } catch (error) {
-          // A disappearing or unreadable scratch directory supplies no credit.
-          if (error.code !== 'ENOENT') recordFailure(error);
+      // Share a fresh scan across this drain and its ready handshakes. Other
+      // decisions use full charges until the next scan can run.
+      if ((scratchObservation.expiresAt ?? 0) <= Date.now() && Date.now() >= nextDiskScratchScanAt) {
+        const credits = new Map();
+        for (const [path, slot] of running) {
+          try {
+            const info = privateDiskScratch(path);
+            if (!info) continue;
+            const device = String(info.dev);
+            const held = slot.diskReservations.find(reservation => reservation.device === device);
+            if (!held) continue;
+            const { stdout } = await execFileAsync('du', ['-skx', '--', path]);
+            const bytes = Number(stdout.split(/\s/u, 1)[0]) * 1024;
+            if (Number.isSafeInteger(bytes) && bytes > 0) credits.set(slot, { device, bytes: Math.min(bytes, held.bytes) });
+          } catch (error) {
+            // A disappearing or unreadable scratch directory supplies no credit.
+            if (error.code !== 'ENOENT') recordFailure(error);
+          }
         }
-      }));
-      for (const credit of credits) {
-        if (credit) reservations.set(credit.device, reservations.get(credit.device) - credit.bytes);
+        nextDiskScratchScanAt = Date.now() + DISK_SCRATCH_SCAN_INTERVAL_MS;
+        Object.assign(scratchObservation, { credits, expiresAt: nextDiskScratchScanAt });
       }
-      if (credits.some(Boolean)) disk = await checkDisk({ ...item, reservations });
+      if (scratchObservation.expiresAt > Date.now()) {
+        let credited = false;
+        for (const slot of running.values()) {
+          const credit = scratchObservation.credits.get(slot);
+          if (!credit) continue;
+          reservations.set(credit.device, reservations.get(credit.device) - credit.bytes);
+          credited = true;
+        }
+        if (credited) disk = await checkDisk({ ...item, reservations });
+      }
     }
     if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
       return { ...disk, admitted: false, waitingForReservations: true, reason: 'recovering live disk reservations' };
@@ -1309,7 +1325,7 @@ export function createAdmissionBroker({ root,
   function hasCpuPressureExemption() {
     return [...slots.values()].some(slot => slot.pressureExempt);
   }
-  async function drain({ memoryObserved = false, newArrival } = {}) {
+  async function drain({ memoryObserved = false, newArrival, scratchObservation = {} } = {}) {
     cpu = readCpuForOffer();
     orderWaiting();
     const initialBudget = slotResourceBudget();
@@ -1393,7 +1409,7 @@ export function createAdmissionBroker({ root,
       }
       // The capacity check can discover a workspace block during this pass.
       // Recompute the service head and gate share before considering later work.
-      if (overdueWaiter?.blocked) return drain({ memoryObserved });
+      if (overdueWaiter?.blocked) return drain({ memoryObserved, scratchObservation });
       if (overdueWaiter && compareArrival(item, overdueWaiter) > 0) {
         if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
         continue;
@@ -1489,10 +1505,10 @@ export function createAdmissionBroker({ root,
       // slot. Re-evaluate the offer from a fresh host observation before charging it.
       if (!memoryObserved) {
         await observe();
-        return drain({ memoryObserved: true });
+        return drain({ memoryObserved: true, scratchObservation });
       }
       let disk;
-      try { disk = await observeDiskAtOffer(item); }
+      try { disk = await observeDiskAtOffer(item, scratchObservation); }
       catch (error) {
         recordFailure(error);
         refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -1537,6 +1553,7 @@ export function createAdmissionBroker({ root,
       availableCpuCores = Math.max(0, availableCpuCores - cpuCores);
       cpuCoresWithoutPressure -= cpuCores;
       item.slot = slot;
+      item.scratchObservation = scratchObservation;
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
@@ -1777,7 +1794,9 @@ export function createAdmissionBroker({ root,
         let disk;
         let hostMemoryFits = true;
         try {
-          disk = await observeDiskAtOffer(item);
+          const scratchObservation = item.scratchObservation;
+          item.scratchObservation = undefined;
+          disk = await observeDiskAtOffer(item, scratchObservation);
           if (disk.admitted && checkHostMemoryFloor) {
             hostMemoryFits = hostMemoryFloorFits(item, readLinuxHostAvailableMemoryKiB());
           }
