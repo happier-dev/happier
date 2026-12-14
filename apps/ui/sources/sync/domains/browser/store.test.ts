@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { createBrowserTargetPermissionsFixture } from "@/dev/testkit/fixtures/browserTargetPermissions";
 import type { BrowserTargetPolicyDecisionV1 } from "@happier-dev/protocol";
 import type { DesktopWebViewNativeAvailability } from "./adapters/desktopWebView";
 
@@ -86,16 +87,7 @@ const allowedExternalPolicy = {
         securityLevel: "secure",
         reasonCodes: [],
     },
-    permissions: {
-        downloads: "deny",
-        uploads: "deny",
-        clipboard: "deny",
-        camera: "deny",
-        microphone: "deny",
-        fileAccess: "deny",
-        popups: "deny",
-        browserUse: "prompt",
-    },
+    permissions: createBrowserTargetPermissionsFixture(),
     disabledReasons: [],
 } satisfies BrowserTargetPolicyDecisionV1;
 

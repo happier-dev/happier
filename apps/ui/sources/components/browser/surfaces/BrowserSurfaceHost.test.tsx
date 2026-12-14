@@ -30,6 +30,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBrowserTargetPermissionsFixture } from '@/dev/testkit/fixtures/browserTargetPermissions';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
@@ -258,16 +259,7 @@ const allowedExternalPolicy = {
         securityLevel: 'secure',
         reasonCodes: [],
     },
-    permissions: {
-        downloads: 'deny',
-        uploads: 'deny',
-        clipboard: 'deny',
-        camera: 'deny',
-        microphone: 'deny',
-        fileAccess: 'deny',
-        popups: 'deny',
-        browserUse: 'prompt',
-    },
+    permissions: createBrowserTargetPermissionsFixture(),
     disabledReasons: [],
 } satisfies BrowserTargetPolicyDecisionV1;
 
