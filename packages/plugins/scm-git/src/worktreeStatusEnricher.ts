@@ -10,6 +10,7 @@ import { detectPatchIdMergedInBase } from './operations/worktreePatchIdMerged.js
 
 export const DEFAULT_WORKTREE_STATUS_CONCURRENCY = 8;
 export const DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS = 1500;
+export type WorktreeStatusEnrichmentDetail = 'summary' | 'full';
 type EnrichmentOptions = Readonly<{
     concurrency?: number;
     perCallTimeoutMs?: number;
@@ -21,7 +22,11 @@ export type EnrichGitWorktreesWithStatusInput = EnrichmentOptions & Readonly<{
 }>;
 export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWithStatusInput): Promise<ScmWorktree[]> {
     if (input.includeWorktreeStatus !== true || !input.worktrees.length) return [...input.worktrees];
-    const entries = await readWorktreeStatusEnrichmentForPaths({ ...input, worktreePaths: input.worktrees.map(w => w.path) });
+    const entries = await readWorktreeStatusEnrichmentForPaths({
+        ...input,
+        worktreePaths: input.worktrees.map(w => w.path),
+        detail: 'summary',
+    });
     const byPath = new Map(entries.map(e => [e.path, e]));
     return input.worktrees.map(w => {
         const facts = byPath.get(w.path);
@@ -29,13 +34,72 @@ export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWith
             ...(facts?.lastActivityAt !== undefined ? { lastActivityAt: facts.lastActivityAt } : {}) };
     });
 }
-export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Readonly<{ worktreePaths: ReadonlyArray<string> }>;
+export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Readonly<{
+    worktreePaths: ReadonlyArray<string>;
+    detail?: WorktreeStatusEnrichmentDetail;
+}>;
 
 type SharedRepoEnrichmentCache = {
     remoteHeads?: Promise<ScmExecResult>;
     localDefaultRef?: Promise<string | null>;
     readonly basePatchIdsCache: Map<string, Set<string>>;
 };
+
+// ASCII bytes for `160000 ` (Git gitlink / submodule mode prefix in `git ls-files --stage -z`).
+const SUBMODULE_STAGE_PREFIX = new Uint8Array([0x31, 0x36, 0x30, 0x30, 0x30, 0x30, 0x20]);
+
+async function readHasSubmodules(path: string, timeoutMs: number): Promise<boolean | undefined> {
+    let foundSubmodule = false;
+    let consumerCalled = false;
+    let matchIndex = 0;
+
+    const scanChunk = (chunk: Uint8Array): 'continue' | 'stop' => {
+        consumerCalled = true;
+        for (let i = 0; i < chunk.length; i += 1) {
+            const byte = chunk[i]!;
+            if (byte === 0) {
+                matchIndex = 0;
+            } else if (matchIndex >= 0) {
+                if (byte === SUBMODULE_STAGE_PREFIX[matchIndex]) {
+                    matchIndex += 1;
+                    if (matchIndex === SUBMODULE_STAGE_PREFIX.length) {
+                        foundSubmodule = true;
+                        return 'stop';
+                    }
+                } else {
+                    matchIndex = -1;
+                }
+            }
+        }
+        return 'continue';
+    };
+
+    const result = await runScmCommand({
+        bin: 'git',
+        cwd: path,
+        args: ['ls-files', '--stage', '-z'],
+        timeoutMs,
+        env: buildScmNonInteractiveEnv(),
+        stdoutConsumer: scanChunk,
+    });
+    if (!result.success) return undefined;
+    if (!foundSubmodule && !consumerCalled && result.stdout.length > 0) {
+        scanChunk(Buffer.from(result.stdout, 'utf8'));
+    }
+    return foundSubmodule;
+}
+
+function resolveLastActivityAt(
+    times: ReadonlyArray<number | undefined>,
+    reflog: ScmExecResult,
+): number | undefined {
+    const knownTimes = times.filter((value): value is number => value !== undefined && Number.isFinite(value));
+    if (reflog.success) {
+        const value = /@\{(\d+)\}/u.exec(reflog.stdout);
+        if (value) knownTimes.push(Number(value[1]) * 1000);
+    }
+    return knownTimes.length ? Math.max(...knownTimes) : undefined;
+}
 
 function parseAheadFromUpstreamTrack(track: string): number | null {
     const aheadMatch = /\bahead (\d+)\b/u.exec(track);
@@ -49,6 +113,7 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
     let next = 0;
     const timeoutMs = Math.max(1, Math.floor(input.perCallTimeoutMs ?? DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS));
     const count = Math.min(input.worktreePaths.length, Math.max(1, Math.floor(input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY)));
+    const detail: WorktreeStatusEnrichmentDetail = input.detail ?? 'full';
     const repoCacheByCommonDir = new Map<string, SharedRepoEnrichmentCache>();
     const getRepoCache = (commonDirPath: string): SharedRepoEnrichmentCache => {
         let entry = repoCacheByCommonDir.get(commonDirPath);
@@ -63,7 +128,7 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
             const index = next++;
             const path = input.worktreePaths[index]!;
             input.onPerWorktreeStart?.(path);
-            try { result[index] = await readFacts(path, timeoutMs, getRepoCache); }
+            try { result[index] = await readFacts(path, timeoutMs, getRepoCache, detail); }
             finally { input.onPerWorktreeFinish?.(path); }
         }
     }));
@@ -73,18 +138,40 @@ async function readFacts(
     path: string,
     timeoutMs: number,
     getRepoCache: (commonDirPath: string) => SharedRepoEnrichmentCache,
+    detail: WorktreeStatusEnrichmentDetail,
 ): Promise<ScmWorktreeEnrichmentEntry> {
     const facts: ScmWorktreeEnrichmentEntry = { path };
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
-    const [status, identity, submodules] = await Promise.all([
-        command(['status', '--porcelain', '-z']), inspectGitCheckoutIdentity({ cwd: path }), command(['ls-files', '--stage', '-z']),
+    const full = detail === 'full';
+    const [status, identity, hasSubmodules] = await Promise.all([
+        command(['status', '--porcelain', '-z']),
+        inspectGitCheckoutIdentity({ cwd: path }),
+        full ? readHasSubmodules(path, timeoutMs) : Promise.resolve(undefined),
     ]);
     if (status.success) facts.changeCount = parseGitStatusPorcelainShortZ(status.stdout).length;
-    if (submodules.success) facts.hasSubmodules = submodules.stdout.split('\0').some(e => e.startsWith('160000 '));
+    if (hasSubmodules !== undefined) facts.hasSubmodules = hasSubmodules;
     if (!identity) return facts;
-    if (identity.headRevision) facts.headOid = identity.headRevision;
+
     const files = readRepositoryFileSystem();
     const addressedGitDirPath = files.commandPaths?.fromCommandPath(identity.gitDirPath) ?? identity.gitDirPath;
+    const readActivityTimes = () => Promise.all(['HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD'].map(async name => {
+        try {
+            const info = await files.stat(join(addressedGitDirPath, name));
+            return typeof info.mtimeMs === 'number' ? Math.floor(info.mtimeMs) : undefined;
+        } catch { return undefined; }
+    }));
+
+    if (!full) {
+        const [times, reflog] = await Promise.all([
+            readActivityTimes(),
+            command(['reflog', '-1', '--date=unix', '--format=%gD']),
+        ]);
+        const lastActivityAt = resolveLastActivityAt(times, reflog);
+        if (lastActivityAt !== undefined) facts.lastActivityAt = lastActivityAt;
+        return facts;
+    }
+
+    if (identity.headRevision) facts.headOid = identity.headRevision;
     const repoCache = getRepoCache(identity.commonDirPath);
     const remoteHeadsPromise = repoCache.remoteHeads ??= command(['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
     const [lockState, times, reflog, upstream, remoteHeads] = await Promise.all([
@@ -94,12 +181,8 @@ async function readFacts(
                 ? { isLocked: false as const }
                 : null),
         ),
-        Promise.all(['HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD'].map(async name => {
-            try {
-                const info = await files.stat(join(addressedGitDirPath, name));
-                return typeof info.mtimeMs === 'number' ? Math.floor(info.mtimeMs) : undefined;
-            } catch { return undefined; }
-        })), command(['reflog', '-1', '--date=unix', '--format=%gD']),
+        readActivityTimes(),
+        command(['reflog', '-1', '--date=unix', '--format=%gD']),
         identity.branchName ? command(['for-each-ref', '--format=%(upstream:short)%00%(upstream:track)', `refs/heads/${identity.branchName}`]) : Promise.resolve(null),
         remoteHeadsPromise,
     ]);
@@ -107,12 +190,8 @@ async function readFacts(
         facts.isLocked = lockState.isLocked;
         if (lockState.isLocked) facts.lockReason = lockState.lockReason;
     }
-    if (reflog.success) {
-        const value = /@\{(\d+)\}/u.exec(reflog.stdout);
-        if (value) times.push(Number(value[1]) * 1000);
-    }
-    const knownTimes = times.filter((value): value is number => value !== undefined && Number.isFinite(value));
-    if (knownTimes.length) facts.lastActivityAt = Math.max(...knownTimes);
+    const lastActivityAt = resolveLastActivityAt(times, reflog);
+    if (lastActivityAt !== undefined) facts.lastActivityAt = lastActivityAt;
 
     let aheadPromise: Promise<void> = Promise.resolve();
     if (upstream?.success || identity.branchName === null) {
