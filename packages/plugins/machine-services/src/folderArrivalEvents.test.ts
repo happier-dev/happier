@@ -5,6 +5,8 @@ import { mkdtemp, readdir, rename, rm, unlink, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import {
     FOLDER_FILE_ARRIVED_EVENT,
     createFolderArrivalEventSourceAdapter,
@@ -44,8 +46,15 @@ function createMemoryStorageContext() {
                         async get(key: string) {
                             return store.get(key) ?? null;
                         },
-                        async set(key: string, value: unknown) {
-                            const nextVersion = (store.get(key)?.version ?? 0) + 1;
+                        async set(...[key, value, options]: Parameters<AccountKvService['set']>) {
+                            const currentVersion = store.get(key)?.version;
+                            if (options.expectedVersion !== (currentVersion ?? 'absent')) {
+                                throw new PluginError({
+                                    code: 'plugin_account_kv_conflict',
+                                    message: 'Folder Watch checkpoint version changed',
+                                });
+                            }
+                            const nextVersion = currentVersion === undefined ? 0 : currentVersion + 1;
                             store.set(key, { version: nextVersion, value });
                             return { version: nextVersion };
                         },

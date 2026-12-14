@@ -600,10 +600,8 @@ export function createFolderArrivalEventSourceAdapter(
                 message: 'Folder arrival checkpoint storage is unavailable',
             }).kv;
             await storage.set(checkpoint.key, checkpoint.value, {
+                expectedVersion: checkpoint.expectedVersion,
                 signal: context.signal,
-                ...(checkpoint.expectedVersion === 'absent'
-                    ? { expectedVersion: 0 }
-                    : { expectedVersion: checkpoint.expectedVersion }),
             });
             if (checkpoint.committedSettled && checkpoint.committedSettled.length > 0) {
                 const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
