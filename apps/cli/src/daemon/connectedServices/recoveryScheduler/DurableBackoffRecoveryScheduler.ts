@@ -304,11 +304,16 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return hydrated;
   }
 
-  async cancel(input: Readonly<{ sessionId: string; matches?: (intent: TIntent) => boolean }>): Promise<TIntent | null> {
+  async cancel(input: Readonly<{
+    sessionId: string;
+    matches?: (intent: TIntent) => boolean;
+    selectIntent?: (current: TIntent | null) => TIntent | null;
+  }>): Promise<TIntent | null> {
+    const selectIntent = input.selectIntent ?? ((current) => current);
     if (this.#store?.transact) {
       let matched = true;
       const cancelled = await this.#store.transact(input.sessionId, (current) => {
-        const intent = current.intent === null ? null : this.#normalizeIntent(current.intent);
+        const intent = selectIntent(this.#normalizeIntent(current.intent));
         if (intent && input.matches && !input.matches(intent)) {
           matched = false;
           return { ...current, result: null };
@@ -332,8 +337,9 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
       return cancelled;
     }
     const current = this.read(input.sessionId);
-    if (!current || (input.matches && !input.matches(current))) return null;
-    const cancelled = this.#markCancelled(current);
+    const intent = selectIntent(current);
+    if (!intent || (input.matches && !input.matches(intent))) return null;
+    const cancelled = this.#markCancelled(intent);
     await this.#write(input.sessionId, cancelled, { expectedCurrent: current });
     this.#clearTimer(input.sessionId);
     return cancelled;

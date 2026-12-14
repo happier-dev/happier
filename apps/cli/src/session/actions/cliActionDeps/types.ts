@@ -56,6 +56,7 @@ export type CancelInactiveSessionUsageLimitRecoveryCheck = (input: Readonly<{
   issueFingerprint: string;
   armedAtMs: number;
   runtimeAuthRecoveryAttemptId?: string;
+  acceptedCancellation?: SessionUsageLimitRecoveryV1;
 }>) => Promise<void> | void;
 
 /**

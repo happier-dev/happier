@@ -1,7 +1,8 @@
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { DaemonSessionGoalClearRequestV1Schema, DaemonSessionGoalGetRequestV1Schema, DaemonSessionGoalSetRequestV1Schema, SessionUsageLimitCheckNowRequestV1Schema, SessionUsageLimitConsumeResetCreditRequestV1Schema, DaemonSessionSkillCatalogListRequestV1Schema, SessionUsageLimitWaitResumeCancelRequestV1Schema, SessionUsageLimitWaitResumeEnableRequestV1Schema, DaemonSessionVendorPluginCatalogListRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryFieldIntoMetadata';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -467,12 +468,19 @@ async function executeUsageLimitControl(params: Readonly<{
     const stageUsageLimitRecoveryMutation = async (mutation: DaemonUsageLimitRecoveryFieldMutation) => {
       await stageDaemonMutation({ mutation, rawSession: custody.rawSession });
     };
+    const acceptedRecovery = params.deps?.readInactiveSessionUsageLimitRecovery?.({ sessionId: resolved.sessionId });
+    const metadata = resolved.metadata && acceptedRecovery
+      ? mergeUsageLimitRecoveryFieldIntoMetadata({
+          latestMetadata: resolved.metadata,
+          candidateMetadata: { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: acceptedRecovery },
+        })
+      : resolved.metadata;
     const commonBase = {
       token: resolved.credentials.token,
       credentials: resolved.credentials,
       sessionId: resolved.sessionId,
       rawSession: resolved.rawSession,
-      metadata: resolved.metadata,
+      metadata,
       currentMachineId: params.deps?.currentMachineId ?? null,
       callLiveSessionRpc: async () => buildUsageLimitRecoveryOperationError({
         errorCode: 'session_usage_limit_recovery_control_active_runner_owned',
@@ -525,10 +533,12 @@ async function executeUsageLimitControl(params: Readonly<{
         && request.issueFingerprint
         && typeof request.armedAtMs === 'number'
       ) {
+        const accepted = SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
         await params.deps?.cancelInactiveSessionUsageLimitRecoveryCheck?.({
           sessionId: resolved.sessionId,
           issueFingerprint: request.issueFingerprint,
           armedAtMs: request.armedAtMs,
+          ...(accepted.success && accepted.data.status === 'cancelled' ? { acceptedCancellation: accepted.data } : {}),
           ...(request.runtimeAuthRecoveryAttemptId
             ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
             : {}),

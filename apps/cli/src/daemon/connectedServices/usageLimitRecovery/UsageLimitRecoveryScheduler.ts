@@ -250,11 +250,17 @@ export class UsageLimitRecoveryScheduler {
     issueFingerprint: string;
     armedAtMs: number;
     runtimeAuthRecoveryAttemptId?: string;
+    acceptedCancellation?: UsageLimitRecoveryIntent;
   }>): Promise<UsageLimitRecoveryCancelExactResult> {
     // The canonical cancellation transaction also retires this exact intent's effect claim.
     let superseded: UsageLimitRecoveryIntent | null = null;
+    const accepted = input.acceptedCancellation;
     const cancelled = await this.scheduler.cancel({
       sessionId: input.sessionId,
+      // A projected wait may have no local intent until its reset deadline.
+      // Keep the accepted cancellation in the existing durable scheduler so
+      // an older Home projection cannot re-arm this attempt after the reply.
+      ...(accepted ? { selectIntent: current => mergeUsageLimitRecoverySchedule(current, accepted) } : {}),
       matches: (current) => {
         if (hasSameUsageLimitRecoveryIdentity(current, input)) return true;
         superseded = current;

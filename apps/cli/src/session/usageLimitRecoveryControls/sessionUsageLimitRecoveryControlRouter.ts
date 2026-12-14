@@ -276,11 +276,14 @@ async function buildEnabledRecoveryIntent(
     typeof params.request.issueFingerprint === 'string' && params.request.issueFingerprint.trim().length > 0
       ? params.request.issueFingerprint.trim()
       : undefined;
-  const base = existing ?? buildRecoveryIntentFromLatestUsageLimitIssue({
-    rawSession: params.rawSession,
-    connectedServices: metadata.connectedServices ?? null,
-    ...(issueFingerprint ? { issueFingerprint } : {}),
-  });
+  const issueIntent = !existing || existing.status === 'cancelled'
+    ? buildRecoveryIntentFromLatestUsageLimitIssue({
+        rawSession: params.rawSession,
+        connectedServices: metadata.connectedServices ?? null,
+        ...(issueFingerprint ? { issueFingerprint } : {}),
+      })
+    : null;
+  const base = existing ?? issueIntent;
   if (!base) return null;
   const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({
     explicit: params.request.resumePromptMode,
@@ -293,7 +296,10 @@ async function buildEnabledRecoveryIntent(
   return {
     ...base,
     status: 'waiting',
-    ...(existing?.status === 'cancelled' ? { attemptCount: 0 } : {}),
+    ...(existing?.status === 'cancelled' ? {
+      attemptCount: 0,
+      nextCheckAtMs: base.resetAtMs ?? issueIntent?.nextCheckAtMs ?? null,
+    } : {}),
     resumePromptMode,
     ...(issueFingerprint ? { issueFingerprint } : {}),
     lastProbeError: null,
@@ -569,7 +575,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   if (!liveProbeResult && !control) {
     return stableError('session_usage_limit_recovery_control_provider_unsupported', params.sessionId);
   }
-  const intendedIntent = parseRecoveryIntent(adapterMetadata);
+  const intendedIntent = parseRecoveryIntent(adapterMetadata, params.rawSession);
   const probeResult = liveProbeResult ?? await control!(buildAdapterParams(
     params, adapterMetadata, context.sessionMachineId, resumePromptMode, requestIssueFingerprint ?? undefined,
   ));
@@ -580,7 +586,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   const normalizedProbe = normalizeUsageLimitRecoveryOperationResult(probeResult, { sessionId: params.sessionId });
   const resultMetadataFromProbe = readMetadataResult(probeResult);
   const probeMetadata = resultMetadataFromProbe ?? adapterMetadata;
-  const probeRecovery = parseRecoveryIntent(probeMetadata) ?? intendedIntent
+  const probeRecovery = parseRecoveryIntent(probeMetadata, params.rawSession) ?? intendedIntent
     ?? buildRecoveryIntentFromLatestUsageLimitIssue({ rawSession: params.rawSession,
       connectedServices: probeMetadata.connectedServices, resumePromptMode });
   const retryAfterMs = normalizedProbe.ok && 'retryAfterMs' in normalizedProbe

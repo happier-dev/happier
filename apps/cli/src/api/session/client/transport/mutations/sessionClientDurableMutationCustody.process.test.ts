@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import {
     discoverDaemonSessionClientDurableMutationJournalSessionIds,
@@ -80,6 +80,38 @@ async function readJson<T>(filePath: string): Promise<T> {
 }
 
 describe('session client durable mutation custody across processes', () => {
+    it('replays an acknowledged exact wait cancel after the daemon dies before Home commits', async () => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-wait-cancel-restart-'));
+        const sessionId = 'c123456789012345678901239';
+        const homeWrite = join(homeDir, 'home-write');
+        const replyPath = join(homeDir, 'cancel-reply.json');
+        const committedPath = join(homeDir, 'committed-wait.json');
+        const stage = startChild({ mode: 'wait-cancel-stage', args: [sessionId, homeWrite, replyPath], homeDir });
+        const stageExit = stage.completion.catch((error: unknown) => error);
+        let restarted: RunningChild | undefined;
+        onTestFinished(async () => {
+            for (const process of [stage, restarted]) {
+                if (!process) continue;
+                if (process.child.exitCode === null && process.child.signalCode === null) process.child.kill('SIGKILL');
+                await process.completion.catch(() => {});
+            }
+            await rm(homeDir, { recursive: true, force: true });
+        });
+
+        await Promise.race([waitForFile(replyPath), stage.completion]);
+        const reply = await readJson<{ result: unknown; expected: { issueFingerprint: string; armedAtMs: number } }>(replyPath);
+        expect(reply.result).toMatchObject({ ok: true, status: 'cancelled' });
+        await Promise.race([waitForFile(homeWrite), stage.completion]);
+        await expect(access(committedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        stage.child.kill('SIGKILL');
+        await stageExit;
+        expect(stage.child.signalCode).toBe('SIGKILL');
+
+        restarted = startChild({ mode: 'wait-cancel-restart', args: [sessionId, homeWrite, committedPath], homeDir });
+        await restarted.completion;
+        expect(await readJson(committedPath)).toMatchObject({ ...reply.expected, status: 'cancelled' });
+    }, 120_000);
+
     it('characterizes legacy stale-snapshot loss then preserves disjoint journals through restart and ACK', async () => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-custody-process-'));
         const controlDir = await mkdtemp(join(tmpdir(), 'happier-custody-control-'));

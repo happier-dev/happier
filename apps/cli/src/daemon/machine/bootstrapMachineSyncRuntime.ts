@@ -1563,12 +1563,14 @@ export async function bootstrapMachineSyncRuntime(
           issueFingerprint,
           armedAtMs,
           runtimeAuthRecoveryAttemptId,
+          acceptedCancellation,
         }) => {
           await inactiveUsageLimitRecoveryCheckOwner.cancelExact({
             sessionId,
             issueFingerprint,
             armedAtMs,
             ...(runtimeAuthRecoveryAttemptId ? { runtimeAuthRecoveryAttemptId } : {}),
+            ...(acceptedCancellation ? { acceptedCancellation } : {}),
             scheduler: inactiveUsageLimitRecoveryScheduler,
           });
         },

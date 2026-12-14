@@ -283,6 +283,7 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
       issueFingerprint: string;
       armedAtMs: number;
       runtimeAuthRecoveryAttemptId?: string;
+      acceptedCancellation?: SessionUsageLimitRecoveryV1;
       scheduler: UsageLimitRecoveryScheduler;
     }>): Promise<UsageLimitRecoveryCancelExactResult> => {
       const result = await input.scheduler.cancelExact(input);
