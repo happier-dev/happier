@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -36,6 +36,7 @@ import {
   DEFAULT_PORTABLE_ARCHIVE_LIMITS,
   PortableArchiveError,
   type PortableArchiveFile,
+  type PortableArchiveLimits,
 } from '../distribution/archive/types';
 import { readGeneratedPluginUiArtifactsManifest } from '../install/ui/generatedArtifacts';
 import { archiveSha256IntegrityFromDigest } from '../distribution/archive/integrity';
@@ -593,14 +594,45 @@ type StagedTreeEntry = Readonly<{
   kind: 'directory' | 'file' | 'symlink' | 'other';
 }>;
 
-async function collectStagedArchiveEntriesAndInventory(
-  stagingDir: string,
-  signal?: AbortSignal,
-): Promise<Readonly<{
+type StagedArchiveEntries = Readonly<{
   archiveEntries: readonly string[];
-  inventory: readonly PortableArchiveFile[];
-  expandedBytes: number;
-}>> {
+  fileRelativePathByArchivePath: ReadonlyMap<string, string>;
+}>;
+
+const EMPTY_FILE_SHA256_DIGEST = `sha256:${createHash('sha256').digest('hex')}` as const;
+
+function isAsyncIterableUint8Array(value: unknown): value is AsyncIterable<Uint8Array> {
+  return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
+}
+
+function isIterableUint8Array(value: unknown): value is Iterable<Uint8Array> {
+  return typeof value === 'object' && value !== null && Symbol.iterator in value;
+}
+
+function assertPortableFileBytesWithinLimit(
+  byteLength: number,
+  relativePath: string,
+  limits: PortableArchiveLimits,
+): void {
+  if (!Number.isSafeInteger(byteLength) || (limits.maxFileBytes !== null && byteLength > limits.maxFileBytes)) {
+    throw new PortableArchiveError('archive_limit_file_bytes', `Archive file exceeds its byte limit: ${relativePath}`);
+  }
+}
+
+function assertPortableExpandedBytesWithinLimit(
+  expandedBytes: number,
+  limits: PortableArchiveLimits,
+): void {
+  if (!Number.isSafeInteger(expandedBytes) || (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes)) {
+    throw new PortableArchiveError('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit');
+  }
+}
+
+async function collectStagedArchiveEntries(
+  stagingDir: string,
+  limits: PortableArchiveLimits,
+  signal?: AbortSignal,
+): Promise<StagedArchiveEntries> {
   const rawEntries: StagedTreeEntry[] = [];
 
   async function visitDirectory(relativePath: string, absolutePath: string): Promise<void> {
@@ -648,9 +680,8 @@ async function collectStagedArchiveEntriesAndInventory(
 
   rawEntries.sort((left, right) => compareCodeUnits(left.archivePath, right.archivePath));
 
-  const limits = DEFAULT_PORTABLE_ARCHIVE_LIMITS;
   const pathRegistry = createPortablePathRegistry();
-  const filesToHash: Array<Readonly<{ relativePath: string; absolutePath: string }>> = [];
+  const fileRelativePathByArchivePath = new Map<string, string>();
   let entryCount = 0;
   let fileCount = 0;
 
@@ -678,37 +709,180 @@ async function collectStagedArchiveEntriesAndInventory(
       if (limits.maxFiles !== null && fileCount > limits.maxFiles) {
         throw new PortableArchiveError('archive_limit_files', 'Archive contains too many files');
       }
-      filesToHash.push({ relativePath: portable.relativePath, absolutePath: entry.absolutePath });
+      fileRelativePathByArchivePath.set(entry.archivePath, portable.relativePath);
     }
   }
 
-  const inventory = await Promise.all(
-    filesToHash.map(async ({ relativePath, absolutePath }): Promise<PortableArchiveFile> => {
-      const bytes = await readFile(absolutePath, { signal });
-      if (!Number.isSafeInteger(bytes.byteLength) || (limits.maxFileBytes !== null && bytes.byteLength > limits.maxFileBytes)) {
-        throw new PortableArchiveError('archive_limit_file_bytes', `Archive file exceeds its byte limit: ${relativePath}`);
-      }
-      return {
-        path: relativePath,
-        byteLength: bytes.byteLength,
-        digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-      };
-    }),
+  return Object.freeze({
+    archiveEntries: Object.freeze(rawEntries.map((entry) => entry.archivePath)),
+    fileRelativePathByArchivePath,
+  });
+}
+
+async function createStagedTarArchiveWithInventory(params: Readonly<{
+  stagingDir: string;
+  archiveOutputPath: string;
+  stagedEntries: StagedArchiveEntries;
+  limits: PortableArchiveLimits;
+  deterministicMtime: boolean;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{
+  inventory: readonly PortableArchiveFile[];
+  expandedBytes: number;
+  archiveSizeBytes: number;
+  archiveDigest: `sha256:${string}`;
+}>> {
+  const { limits, signal, stagedEntries } = params;
+  signal?.throwIfAborted();
+  const tar = await import('tar');
+  const archiveHash = createHash('sha256');
+  const inventory: PortableArchiveFile[] = [];
+  let archiveSizeBytes = 0;
+  let plannedExpandedBytes = 0;
+  let expandedBytes = 0;
+  let filterError: unknown = null;
+
+  const hashTransform = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      archiveSizeBytes += chunk.byteLength;
+      archiveHash.update(chunk);
+      callback(null, chunk);
+    },
+  });
+
+  await pipeline(
+    tar.c({
+      gzip: true,
+      cwd: params.stagingDir,
+      portable: true,
+      noDirRecurse: true,
+      // Publication prepares the reviewed input again at the point of effect.
+      // Filesystem timestamps must not change that candidate's integrity.
+      ...(params.deterministicMtime ? { mtime: new Date(0) } : {}),
+      filter(entryPath, stat) {
+        if (filterError !== null) throw filterError;
+        try {
+          signal?.throwIfAborted();
+          if (!('isFile' in stat) || typeof stat.isFile !== 'function') {
+            throw new PortableArchiveError('archive_entry_type_unsupported', 'Archive entry type is unsupported: Unsupported');
+          }
+          if (stat.isDirectory()) return true;
+          if (!stat.isFile()) {
+            const entryType = stat.isSymbolicLink() ? 'SymbolicLink' : 'Unsupported';
+            throw new PortableArchiveError('archive_entry_type_unsupported', `Archive entry type is unsupported: ${entryType}`);
+          }
+          const relativePath = stagedEntries.fileRelativePathByArchivePath.get(entryPath);
+          if (!relativePath) {
+            throw new PortableArchiveError('archive_path_invalid', `Unexpected archive file entry: ${entryPath}`);
+          }
+          assertPortableFileBytesWithinLimit(stat.size, relativePath, limits);
+          plannedExpandedBytes += stat.size;
+          assertPortableExpandedBytesWithinLimit(plannedExpandedBytes, limits);
+          return true;
+        } catch (error) {
+          filterError = error;
+          throw error;
+        }
+      },
+      onWriteEntry(entry) {
+        signal?.throwIfAborted();
+        if (entry.type === 'Directory') return;
+        if (entry.type !== 'File') {
+          throw new PortableArchiveError('archive_entry_type_unsupported', `Archive entry type is unsupported: ${entry.type}`);
+        }
+        const relativePath = stagedEntries.fileRelativePathByArchivePath.get(entry.path);
+        if (!relativePath) {
+          throw new PortableArchiveError('archive_path_invalid', `Unexpected archive file entry: ${entry.path}`);
+        }
+        const body = entry.body;
+        if (body === undefined) {
+          if (entry.size !== 0) {
+            throw new PortableArchiveError('archive_format_invalid', `Archive file body missing for non-empty entry: ${relativePath}`);
+          }
+          assertPortableFileBytesWithinLimit(0, relativePath, limits);
+          assertPortableExpandedBytesWithinLimit(expandedBytes, limits);
+          inventory.push({
+            path: relativePath,
+            byteLength: 0,
+            digest: EMPTY_FILE_SHA256_DIGEST,
+          });
+          return;
+        }
+        if (body instanceof Uint8Array) {
+          const byteLength = body.byteLength;
+          assertPortableFileBytesWithinLimit(byteLength, relativePath, limits);
+          expandedBytes += byteLength;
+          assertPortableExpandedBytesWithinLimit(expandedBytes, limits);
+          inventory.push({
+            path: relativePath,
+            byteLength,
+            digest: `sha256:${createHash('sha256').update(body).digest('hex')}`,
+          });
+          return;
+        }
+        assertPortableFileBytesWithinLimit(entry.size, relativePath, limits);
+        assertPortableExpandedBytesWithinLimit(expandedBytes + entry.size, limits);
+        if (isAsyncIterableUint8Array(body)) {
+          entry.body = (async function* streamHashAsyncBody(): AsyncGenerator<Uint8Array> {
+            const fileHash = createHash('sha256');
+            let byteLength = 0;
+            for await (const chunk of body) {
+              signal?.throwIfAborted();
+              byteLength += chunk.byteLength;
+              assertPortableFileBytesWithinLimit(byteLength, relativePath, limits);
+              expandedBytes += chunk.byteLength;
+              assertPortableExpandedBytesWithinLimit(expandedBytes, limits);
+              fileHash.update(chunk);
+              yield chunk;
+            }
+            inventory.push({
+              path: relativePath,
+              byteLength,
+              digest: `sha256:${fileHash.digest('hex')}`,
+            });
+          })();
+          return;
+        }
+        if (isIterableUint8Array(body)) {
+          entry.body = (function* streamHashSyncBody(): Generator<Uint8Array> {
+            const fileHash = createHash('sha256');
+            let byteLength = 0;
+            for (const chunk of body) {
+              signal?.throwIfAborted();
+              byteLength += chunk.byteLength;
+              assertPortableFileBytesWithinLimit(byteLength, relativePath, limits);
+              expandedBytes += chunk.byteLength;
+              assertPortableExpandedBytesWithinLimit(expandedBytes, limits);
+              fileHash.update(chunk);
+              yield chunk;
+            }
+            inventory.push({
+              path: relativePath,
+              byteLength,
+              digest: `sha256:${fileHash.digest('hex')}`,
+            });
+          })();
+          return;
+        }
+        throw new PortableArchiveError('archive_format_invalid', `Unsupported archive entry body stream: ${relativePath}`);
+      },
+    }, [...stagedEntries.archiveEntries]),
+    hashTransform,
+    createWriteStream(params.archiveOutputPath),
+    ...(signal ? [{ signal }] : []),
   );
 
-  let expandedBytes = 0;
-  for (const file of inventory) {
-    expandedBytes += file.byteLength;
-    if (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes) {
-      throw new PortableArchiveError('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit');
-    }
+  signal?.throwIfAborted();
+  if (inventory.length !== stagedEntries.fileRelativePathByArchivePath.size) {
+    throw new PortableArchiveError('archive_format_invalid', 'Staged archive files changed while creating archive');
   }
   inventory.sort((left, right) => left.path.localeCompare(right.path));
 
   return Object.freeze({
-    archiveEntries: Object.freeze(rawEntries.map((entry) => entry.archivePath)),
     inventory: Object.freeze(inventory),
     expandedBytes,
+    archiveSizeBytes,
+    archiveDigest: `sha256:${archiveHash.digest('hex')}`,
   });
 }
 
@@ -964,6 +1138,7 @@ export async function packLocalPlugin(params: Readonly<{
   outPath?: string | null;
   sdkRegistryOrigin?: string | null;
   publication?: PackPluginPublicationMetadata;
+  archiveLimits?: Partial<PortableArchiveLimits>;
   signal?: AbortSignal;
 }>): Promise<PackLocalPluginResult> {
   params.signal?.throwIfAborted();
@@ -1199,16 +1374,37 @@ export async function packLocalPlugin(params: Readonly<{
         }
         publicationChecks = { tests: { status: testStatus }, sdkVersion };
       }
-      let stagedEntries: Awaited<ReturnType<typeof collectStagedArchiveEntriesAndInventory>>;
+      const archiveLimits: PortableArchiveLimits = params.archiveLimits
+        ? { ...DEFAULT_PORTABLE_ARCHIVE_LIMITS, ...params.archiveLimits }
+        : DEFAULT_PORTABLE_ARCHIVE_LIMITS;
+      let stagedEntries: StagedArchiveEntries;
       try {
-        stagedEntries = await collectStagedArchiveEntriesAndInventory(stagingDir, params.signal);
+        stagedEntries = await collectStagedArchiveEntries(stagingDir, archiveLimits, params.signal);
       } catch (cause) {
         const rejection = rejectPortableArchiveCause(cause, params.signal);
         throw new Error(`Packed npm candidate rejected (${rejection.code}): ${rejection.message}`);
       }
+      const stagedArchivePath = join(stagingDir, '.archive.tgz');
+      let packedArchive: Awaited<ReturnType<typeof createStagedTarArchiveWithInventory>>;
+      try {
+        packedArchive = await createStagedTarArchiveWithInventory({
+          stagingDir,
+          archiveOutputPath: stagedArchivePath,
+          stagedEntries,
+          limits: archiveLimits,
+          deterministicMtime: Boolean(params.publication),
+          signal: params.signal,
+        });
+      } catch (cause) {
+        if (cause instanceof PortableArchiveError || params.signal?.aborted) {
+          const rejection = rejectPortableArchiveCause(cause, params.signal);
+          throw new Error(`Packed npm candidate rejected (${rejection.code}): ${rejection.message}`);
+        }
+        throw cause;
+      }
       const validated = await validateStagedNpmCompatiblePluginTree({
         rootPath: stagedRoot,
-        inventory: stagedEntries.inventory,
+        inventory: packedArchive.inventory,
         expectedPackage: {
           name: packageContract.name,
           version: packageContract.version,
@@ -1219,35 +1415,11 @@ export async function packLocalPlugin(params: Readonly<{
         throw new Error(`Packed npm candidate rejected (${validated.rejection.code}): ${validated.rejection.message}`);
       }
       params.signal?.throwIfAborted();
-      const tar = await import('tar');
-      const archiveHash = createHash('sha256');
-      archiveSizeBytes = 0;
-      const hashTransform = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          archiveSizeBytes += chunk.byteLength;
-          archiveHash.update(chunk);
-          callback(null, chunk);
-        },
-      });
-      await pipeline(
-        tar.c({
-          gzip: true,
-          cwd: stagingDir,
-          portable: true,
-          noDirRecurse: true,
-          // Publication prepares the reviewed input again at the point of effect.
-          // Filesystem timestamps must not change that candidate's integrity.
-          ...(params.publication ? { mtime: new Date(0) } : {}),
-        }, [...stagedEntries.archiveEntries]),
-        hashTransform,
-        createWriteStream(resolvedArchivePath),
-        ...(params.signal ? [{ signal: params.signal }] : []),
-      );
-      params.signal?.throwIfAborted();
+      archiveSizeBytes = packedArchive.archiveSizeBytes;
       if (
-        DEFAULT_PORTABLE_ARCHIVE_LIMITS.maxCompressionRatio !== null
+        archiveLimits.maxCompressionRatio !== null
         && archiveSizeBytes > 0
-        && stagedEntries.expandedBytes / archiveSizeBytes > DEFAULT_PORTABLE_ARCHIVE_LIMITS.maxCompressionRatio
+        && packedArchive.expandedBytes / archiveSizeBytes > archiveLimits.maxCompressionRatio
       ) {
         const rejection = rejectPortableArchiveCause(
           new PortableArchiveError('archive_limit_compression_ratio', 'Archive exceeds compression-ratio limit'),
@@ -1255,7 +1427,8 @@ export async function packLocalPlugin(params: Readonly<{
         );
         throw new Error(`Packed npm candidate rejected (${rejection.code}): ${rejection.message}`);
       }
-      archiveDigest = `sha256:${archiveHash.digest('hex')}`;
+      await rename(stagedArchivePath, resolvedArchivePath);
+      archiveDigest = packedArchive.archiveDigest;
     } catch (error) {
       await rm(resolvedArchivePath, { force: true }).catch(() => undefined);
       return {
