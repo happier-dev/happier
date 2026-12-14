@@ -2169,6 +2169,23 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 const deduped = stripSeenToolBlocksFromMessage(sdkMessage, seen);
                 if (!deduped) continue;
 
+                // Reopen before publication accounting so the reset clears only the previous turn's evidence.
+                const isLiveOwnedRootToolUseAssistant = isLiveOwnedRootAssistantToolUseMessage(
+                    message,
+                    deduped,
+                    (sessionId) => providerActivityLedger.isOwnedSessionId(sessionId),
+                );
+                if (
+                    isLiveOwnedRootToolUseAssistant
+                    && (
+                        didReleaseTurnForResult
+                        || didFinalizeTurn
+                        || (foregroundTurnInterruptActive && !thinking && !didRequestProviderInterruptThisTurn)
+                    )
+                ) {
+                    await reopenOrRestoreForegroundTurn();
+                }
+
                 let messageToEmit = deduped;
                 if (incomingMessageType === 'assistant' && streamedTranscriptWriter) {
                     const { assistantText, thinkingText } = extractAssistantAndThinkingTextFromAssistantMessage(deduped);
@@ -2198,22 +2215,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         extractAssistantText(deduped),
                         normalizeSidechainIdForStream(deduped),
                     );
-                }
-
-                const isLiveOwnedRootToolUseAssistant = isLiveOwnedRootAssistantToolUseMessage(
-                    message,
-                    messageToEmit,
-                    (sessionId) => providerActivityLedger.isOwnedSessionId(sessionId),
-                );
-                if (
-                    isLiveOwnedRootToolUseAssistant
-                    && (
-                        didReleaseTurnForResult
-                        || didFinalizeTurn
-                        || (foregroundTurnInterruptActive && !thinking && !didRequestProviderInterruptThisTurn)
-                    )
-                ) {
-                    await reopenOrRestoreForegroundTurn();
                 }
 
                 // Pending owns the visible user message; the native acknowledgment can

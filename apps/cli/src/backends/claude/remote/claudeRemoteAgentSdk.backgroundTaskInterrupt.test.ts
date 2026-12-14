@@ -210,7 +210,10 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                     parent_tool_use_id: null,
                     message: {
                         role: 'assistant',
-                        content: [{ type: 'tool_use', id: 'toolu_reaction', name: 'Bash', input: { command: 'echo ok' } }],
+                        content: [
+                            { type: 'text', text: 'Reaction done' },
+                            { type: 'tool_use', id: 'toolu_reaction', name: 'Bash', input: { command: 'echo ok' } },
+                        ],
                     },
                 } as any;
                 await finishAll.promise;
@@ -224,6 +227,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         }));
 
         let sentInitial = false;
+        const emittedMessages: any[] = [];
         const runPromise = claudeRemoteAgentSdk({
             sessionId: null,
             transcriptPath,
@@ -242,7 +246,9 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             },
             onReady: () => {},
             onSessionFound: () => {},
-            onMessage: () => {},
+            onMessage: (msg: any) => {
+                emittedMessages.push(msg);
+            },
             onProviderPromptStarted: () => {
                 promptStarted();
             },
@@ -281,7 +287,13 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
 
         finishAll.resolve(undefined);
         await runPromise;
-        expect(thinkingEvents.at(-1)).toBe(false);
+        // The reopening message's own text counts as published, so the result fallback must not repeat it.
+        const reactionTextEmissions = emittedMessages.filter((msg) =>
+            msg?.type === 'assistant'
+            && Array.isArray(msg.message?.content)
+            && msg.message.content.some((block: any) => block?.type === 'text' && block.text === 'Reaction done'),
+        );
+        expect(reactionTextEmissions).toHaveLength(1);
     });
 
     it('escalates a subsequent interruptTurn() to response.interrupt() if an already-stopped foreground task keeps running', async () => {
