@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText';
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
@@ -450,7 +451,7 @@ test.describe('ui e2e: usage dashboard', () => {
         }
       });
 
-      await test.step('Download the Recap and inspect the capture target for private fields', async () => {
+      await test.step('Inspect the text painted into both downloaded Recap PNGs', async () => {
         await selectView(page, recap);
         const recapBody = `${widget(recap, 'usage_recap')}.body`;
         await page.getByTestId(`${recapBody}.share`).click();
@@ -460,24 +461,9 @@ test.describe('ui e2e: usage dashboard', () => {
         const modelMix = page.getByTestId('usage-recap-field-modelMix.switch');
         await modelMix.click();
         await expect(modelMix).toHaveAttribute('aria-checked', 'true');
-        const captureTexts: string[] = [];
-        await page.exposeFunction('recordUsageRecapCapture', (text: string) => captureTexts.push(text));
+        const readPaintedText = await recordCanvasPngText(page);
         const save = page.getByTestId('usage-recap-composer.save');
         const saveImage = async () => {
-          // Observe the card mounted for PNG capture. It receives the export model independently of the preview.
-          await page.evaluate(() => {
-            const record = (window as Window & { recordUsageRecapCapture?: (text: string) => void }).recordUsageRecapCapture;
-            if (!record) throw new Error('Recap capture observer is unavailable');
-            const observer = new MutationObserver(() => {
-              const card = document.querySelector('[data-testid="usage-recap-image.card"]');
-              if (card?.textContent) {
-                record(card.textContent);
-                observer.disconnect();
-              }
-            });
-            observer.observe(document.body, { childList: true, subtree: true });
-          });
-          const captureIndex = captureTexts.length;
           const [download] = await Promise.all([
             page.waitForEvent('download'),
             save.click(),
@@ -487,10 +473,10 @@ test.describe('ui e2e: usage dashboard', () => {
           if (!imagePath) throw new Error('Recap download has no local PNG');
           const png = await readFile(imagePath);
           expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-          await expect.poll(() => captureTexts.length).toBe(captureIndex + 1);
+          const text = await readPaintedText(png);
           await expect(page.getByTestId('usage-recap-image.modal')).toHaveCount(0);
           await expect(save).toBeEnabled();
-          return { png, text: captureTexts[captureIndex] };
+          return { png, text };
         };
         const privateRecap = await saveImage();
         expect(privateRecap.text).not.toContain(privateModel);
