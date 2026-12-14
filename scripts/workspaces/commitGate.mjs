@@ -121,8 +121,19 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   const paths = commitChangedPaths({ repo, base, tree });
   if (replay) delete replay.failedImports;
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
-  const manifests = intervening ? [] : await changedBundledManifestFindings({ repo, tree, paths });
-  if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
+  const previous = !intervening && replay?.checked;
+  const parentChanges = previous ? commitChangedPaths({ repo, base: previous.base, tree: base }) : [];
+  const treeChanges = previous ? commitChangedPaths({ repo, base: previous.tree, tree }) : [];
+  const moved = [...parentChanges, ...treeChanges];
+  const sameSlice = test => Boolean(previous)
+    && JSON.stringify(paths.filter(({ path }) => test(path)))
+      === JSON.stringify(previous.paths.filter(({ path }) => test(path)));
+  const manifestInputsMoved = treeChanges.some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)
+    || path === 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  if (!intervening && (!sameSlice(path => BUNDLED_MANIFEST_ASSET.test(path)) || manifestInputsMoved)) {
+    const manifests = await changedBundledManifestFindings({ repo, tree, paths });
+    if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
+  }
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
@@ -135,51 +146,69 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
         importFindings.push(...prior.importFindings);
       }
       importFindings?.push(...findings);
-    } else if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
-      && recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, prior, base, tree })) {
-      onCheck?.('reused syntax and local import closure', 0);
-      importFindings?.push(...prior.importFindings);
     } else {
-      const syntaxStarted = performance.now();
-      const syntax = await commitSourceSyntax({ repo, base, tree });
-      onCheck?.('syntax', Math.round(performance.now() - syntaxStarted));
-      if (syntax.findings.length) return refusal('syntax', syntax.findings);
-      const observe = replay && { files: new Set(sources.map(({ path }) => path)), missingDirectories: new Set(),
-        reverseTerms: new Set(), workingSources: new Map() };
-      const importsStarted = performance.now();
-      const imports = commitLocalImportClosure({ repo, base, tree, observe });
-      onCheck?.('local import closure', Math.round(performance.now() - importsStarted));
-      if (imports.findings.length && !importFindings) {
-        if (replay) replay.failedImports = observe;
-        return refusal('local import closure', imports.findings);
+      const sourcePaths = new Set(sources.map(({ path }) => path));
+      const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
+      const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
+      if (!sameSyntax) {
+        const started = performance.now();
+        const syntax = await commitSourceSyntax({ repo, base, tree });
+        onCheck?.('syntax', Math.round(performance.now() - started));
+        if (syntax.findings.length) return refusal('syntax', syntax.findings);
       }
-      importFindings?.push(...imports.findings);
-      const missingNamesStarted = performance.now();
-      const missingNames = await commitMissingNames({ repo, base, tree, paths: sources });
-      onCheck?.('missing names', Math.round(performance.now() - missingNamesStarted));
-      if (missingNames.length) return refusal('missing names', missingNames);
-      if (replay) replay.passed = { base, tree, sources, observe, importFindings: imports.findings };
+      let observe = prior?.observe;
+      let findings = prior?.importFindings;
+      if (sameSourceSlice && prior
+        && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree, moved })) {
+        onCheck?.('reused local import closure', 0);
+      } else {
+        observe = replay && { files: sourcePaths, missingDirectories: new Set(),
+          reverseTerms: new Set(), workingSources: new Map() };
+        const started = performance.now();
+        ({ findings } = commitLocalImportClosure({ repo, base, tree, observe }));
+        onCheck?.('local import closure', Math.round(performance.now() - started));
+      }
+      if (findings.length && !importFindings) {
+        if (replay) replay.failedImports = observe;
+        return refusal('local import closure', findings);
+      }
+      importFindings?.push(...findings);
+      if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
+        const started = performance.now();
+        const missingNames = await commitMissingNames({ repo, base, tree, paths: sources });
+        onCheck?.('missing names', Math.round(performance.now() - started));
+        if (missingNames.length) return refusal('missing names', missingNames);
+      }
+      if (replay) replay.passed = { base, tree, sources, observe, importFindings: findings };
     }
   }
-  if (!intervening && paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
+  if (!intervening && paths.some(row => DEPENDENCY_INPUT.test(row.path))
+    && (!sameSlice(path => DEPENDENCY_INPUT.test(path))
+      || moved.some(({ path }) => DEPENDENCY_INPUT.test(path) || /(?:^|\/)\.gitattributes$/u.test(path)))) {
     const lockfile = commitLockfile({ repo, base, tree });
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
   // Path status uses --no-renames, so a rename is a deletion and an addition.
   if (!intervening && changesProtocolSourceShape(paths)) {
-    const { checkCommitGeneratedOutputFreshness } = await import('./commitTreeEntryLoads.mjs');
-    const inputs = new Set();
-    const findings = await checkCommitGeneratedOutputFreshness({
-      repo, tree, protocolOnly: true, paths: ['packages/protocol'],
-      env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
-      recordInputs: captured => captured.forEach(path => inputs.add(path)),
-    });
-    if (replay) replay.protocolInputs = [...inputs];
-    if (findings.length) return refusal('Protocol exports', [
-      ...findings,
-      'Regenerate with pnpm --filter @happier-dev/protocol generate:exports and include the generated files in the packet.',
-    ]);
+    const { checkCommitGeneratedOutputFreshness, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+    if (!sameSlice(path => path.startsWith('packages/protocol/src/')) || !replay?.protocolInputs
+      || recordedGeneratedInputsChanged(replay.protocolInputs, treeChanges.map(({ path }) => path))) {
+      const inputs = new Set();
+      const findings = await checkCommitGeneratedOutputFreshness({
+        repo, tree, protocolOnly: true, paths: ['packages/protocol'],
+        env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
+        recordInputs: captured => captured.forEach(path => inputs.add(path)),
+      });
+      if (findings.length) return refusal('Protocol exports', [
+        ...findings,
+        'Regenerate with pnpm --filter @happier-dev/protocol generate:exports and include the generated files in the packet.',
+      ]);
+      if (replay) replay.protocolInputs = [...inputs];
+    }
+  } else if (replay && !intervening) {
+    delete replay.protocolInputs;
   }
+  if (replay && !intervening) replay.checked = { base, tree, paths };
   return pass;
 }
 
@@ -543,9 +572,21 @@ async function finalizeAdmittedCommit({
         return run();
       });
     };
+    let previous;
     do {
       const head = readHead();
-      const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
+      let runtime;
+      if (previous?.runtime) {
+        const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
+        if (!runtimeGeneratedInputsChanged({
+          repo, base: previous.head, tree: head, paths: moved, inputs: previous.runtime.inputs,
+        })) {
+          runtime = previous.runtime;
+          reportCommitPublicationSegment('runtime-generated-reused', { candidate, head, checkedHead: previous.head });
+        }
+      }
+      const prepared = await prepare(head, [], undefined, runtime).then(value => ({ value }), error => ({ error }));
+      if (prepared.value?.commit) previous = prepared.value;
       result = await finalize(async () => {
         const currentHead = readHead();
         if (currentHead !== head) {

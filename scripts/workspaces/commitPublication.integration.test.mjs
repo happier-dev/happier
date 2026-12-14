@@ -185,7 +185,7 @@ test('SDK projections follow source publication without a publication worker', a
 });
 
 
-for (const outcome of ['passes', 'generator fails', 'publishing is interrupted']) {
+for (const outcome of ['passes', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
   test('local runtime projections when ' + outcome, async t => {
     allowFixtureCapture(t);
     const policy = 'packages/protocol/src/actions/actionSpecs.ts';
@@ -276,9 +276,33 @@ for (const outcome of ['passes', 'generator fails', 'publishing is interrupted']
       await assert.rejects(publish, /fixture publication interrupted/u);
       assert.equal(git('rev-parse', ref), base);
     }
-    const result = await finalizeFrozenCommit({ repo, candidate, ref });
+    let expectedParent = base;
+    let turns = 0;
+    const log = t.mock.method(console, 'error');
+    if (outcome === 'unrelated parent change' || outcome === 'renderer input change') {
+      git('read-tree', base);
+      expectedParent = outcome === 'unrelated parent change'
+        ? commit('unrelated/tsconfig.json', '{"compilerOptions":{"strict":true}}')
+        : commit('packages/protocol/scripts/generate-embedded-feature-policies.mjs', 'export function writeEmbeddedFeaturePolicies() { return; }');
+    }
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+      if (++turns === 1 && expectedParent !== base) git('update-ref', ref, expectedParent, base);
+      return await run();
+    });
     assert.ok(result.commit, JSON.stringify(result));
-    assert.equal(git('rev-parse', ref + '^'), base);
+    assert.equal(git('rev-parse', ref + '^'), expectedParent);
+    if (expectedParent !== base) {
+      const segments = log.mock.calls.map(({ arguments: [line] }) => String(line))
+        .filter(line => line.startsWith('HAPPIER_COMMIT_PUBLICATION_SEGMENT'))
+        .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)));
+      assert.equal(turns, 2, 'new compiler config requires an outside replay');
+      assert.equal(segments.filter(row => row.segment === 'runtime-generated').length,
+        outcome === 'unrelated parent change' ? 1 : 2);
+      assert.equal(segments.filter(row => row.check === 'local import closure').length,
+        outcome === 'unrelated parent change' ? 2 : 1);
+      assert.equal(segments.filter(row => row.check === 'syntax').length, 1);
+      assert.equal(segments.filter(row => row.check === 'missing names').length, 1);
+    }
     assert.equal(git('show', ref + ':' + approval), 'export const autoApprovedNames = [];');
     for (const path of actionFamiliesOutputs) {
       assert.equal(git('show', ref + ':' + path), 'export const actionId = "fixture.added";');

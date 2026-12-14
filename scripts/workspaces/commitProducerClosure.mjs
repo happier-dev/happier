@@ -914,12 +914,27 @@ const observedRevisionInput = (observe, { path, status }) => observe.files.has(p
   || /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u.test(path)
   || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
 
-export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree, intervening }) {
+function changedSourcesMayImportRemovedExports(git, tree, terms, changed) {
+  if (!terms.size) return false;
+  const paths = [...new Set(changed.filter(({ path, status }) => status !== 'D'
+    && SOURCE_GLOBS.some(glob => path.endsWith(glob.slice(1)))).map(({ path }) => path))];
+  if (!paths.length) return false;
+  const patterns = [...terms].flatMap(term => ['-e', term]);
+  try {
+    git(['--literal-pathspecs', 'grep', '--threads=1', '-q', '-I', '-F', ...patterns, tree, '--', ...paths]);
+    return true;
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    return false;
+  }
+}
+
+export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree, intervening, moved = intervening }) {
   if (observe.unstable) return false;
-  const moved = intervening ?? [...commitChangedPaths({ repo, base: prior.base, tree: base }),
+  moved ??= [...commitChangedPaths({ repo, base: prior.base, tree: base }),
     ...commitChangedPaths({ repo, base: prior.tree, tree })];
-  if (moved.some(row => observedRevisionInput(observe, row)
-    || (!intervening && observe.reverseTerms.size && COMMIT_SOURCE_PATH.test(row.path)))) return false;
+  if (moved.some(row => observedRevisionInput(observe, row))) return false;
+  if (!intervening && changedSourcesMayImportRemovedExports(gitIn(repo), tree, observe.reverseTerms, moved)) return false;
   // The fast writer turn judges the new committed tree. Dirty producer reads
   // already guarded the initial preflight and cannot invalidate its Git inputs.
   if (intervening) return true;
