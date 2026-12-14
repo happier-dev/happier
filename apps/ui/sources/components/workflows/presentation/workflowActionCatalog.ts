@@ -11,7 +11,7 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import { resolvePluginProjectedActionPresentation, type ResolvedPluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { resolveWorkflowActionDescription, resolveWorkflowActionTitle } from '@/sync/domains/workflows/workflowActionPresentation';
+import { resolveHostActionIcon, resolveWorkflowActionDescription, resolveWorkflowActionTitle } from '@/sync/domains/workflows/workflowActionPresentation';
 import { t } from '@/text';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -158,11 +158,8 @@ export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | nu
 }
 
 function resolveHostActionPickerPresentation(id: string): Pick<WorkflowActionSpec, 'icon' | 'sourceLabel'> {
-    if (id === 'notifications.notify_me') return { icon: 'bell', sourceLabel: t('workflows.page.blocks.actionSourcePhone') };
-    if (id.startsWith('review.')) return { icon: 'shield-check', sourceLabel: t('workflows.page.blocks.actionSourceReview') };
-    if (id.startsWith('session.') || id.startsWith('sessions.')) return { icon: 'chat-circle' };
-    if (id.startsWith('project.') || id.startsWith('workspace.')) return { icon: 'folder' };
-    if (id.startsWith('settings.')) return { icon: 'gear' };
-    if (id.startsWith('artifacts.') || id.startsWith('prompt_doc.')) return { icon: 'file-text' };
-    return { icon: 'lightning' };
+    const icon = resolveHostActionIcon(id);
+    if (id === 'notifications.notify_me') return { icon, sourceLabel: t('workflows.page.blocks.actionSourcePhone') };
+    if (id.startsWith('review.')) return { icon, sourceLabel: t('workflows.page.blocks.actionSourceReview') };
+    return { icon };
 }
