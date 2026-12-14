@@ -298,6 +298,7 @@ async function openPiExecutionRunConversation(
         providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
         unsetEnvKeys: prepared.launchEnvironment.unset,
         permissionMode,
+        workspaceWrites: request.configuration?.workspaceWrites,
         resumeSessionSelector: request.kind === 'resume' ? request.checkpointId : null,
         resumeProviderSessionId: request.kind === 'resume' ? request.checkpointId : null,
         ...(context.executionRun.services.nativeLaunch ? { nativeLaunch: context.executionRun.services.nativeLaunch } : {}),

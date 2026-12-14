@@ -17,6 +17,8 @@ export type MuseMspProcessScenario = 'approval-abort' | 'approval-late-child' | 
 
 export async function createMuseMspProcessFixture(options?: Readonly<{
     schema?: JsonValue;
+    /** Add the sessionMcp grant observed in mcp.json to other recordings when requested. */
+    grantSessionMcp?: boolean;
     startupEvent?: boolean;
     /** Recorded native startup refusal when neither data root nor home is supplied. */
     requireDataDirectory?: boolean;
@@ -83,6 +85,7 @@ export async function createMuseMspProcessFixture(options?: Readonly<{
             ...(options?.permissionProfileResult ? { MUSE_TEST_PROFILE_RESULT: JSON.stringify(options.permissionProfileResult) } : {}),
             MUSE_TEST_PROFILE_REFUSAL: options?.permissionProfileRefusal ? '1' : '0',
             MUSE_TEST_SCHEMA: JSON.stringify(options?.schema ?? {}),
+            ...(options?.grantSessionMcp ? { MUSE_TEST_GRANT_SESSION_MCP: '1' } : {}),
             ...(options?.turnFailure ? { MUSE_TEST_TURN_FAILURE: options.turnFailure } : {}),
             ...(options?.readinessGuard ? { MUSE_TEST_READINESS_GUARD: '1' } : {}),
             MUSE_TEST_STARTUP_EVENT: options?.startupEvent ? '1' : '0',
@@ -290,6 +293,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         initializeParams = message.params;
         const result = resultFor('initialize');
         result.schema = { ...result.schema, ...JSON.parse(process.env.MUSE_TEST_SCHEMA || '{}') };
+        if (process.env.MUSE_TEST_GRANT_SESSION_MCP === '1' && message.params?.capabilities?.requestedCapabilities?.includes('sessionMcp')) {
+            result.grantedCapabilities = [...new Set([...(result.grantedCapabilities ?? []), 'sessionMcp'])];
+        }
         if (process.env.MUSE_TEST_STARTUP_EVENT === '1') {
             send({ jsonrpc: '2.0', method: 'fixture/startup', params: { stage: 'initialize', pid: process.pid } });
         }

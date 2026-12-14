@@ -344,6 +344,29 @@ function configuration(options: Readonly<Record<string, string>>): AgentSessionC
 }
 
 describe('createPiRuntimeOperations', () => {
+  it('refuses a kept Pi input whose admitted policy needs a different native launch', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiExecutionRunConversation({ ...createRuntimeContext(capture),
+      cwd: '/tmp/pi-workspace', env: {}, permissionMode: 'safe-yolo', initialSessionId: 'native-pi' });
+    const signal = new AbortController().signal;
+    const sendWithPermission = (id: string, permissionIntent: 'safe-yolo' | 'read-only') => {
+      const options = { signal, permissionIntent };
+      return runtime.send({ inputIds: [id], input: { text: id }, delivery: { kind: 'newTurn', turnId: id } }, options);
+    };
+    try {
+      const first = sendWithPermission('first', 'safe-yolo');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await expect(first).resolves.toMatchObject({ status: 'admitted' });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+
+      capture.promptWriteError = new Error('Unexpected follow-up prompt reached native Pi');
+      const result = await sendWithPermission('narrowed', 'read-only');
+      expect(capture.written.filter(record => isRecord(record) && record.type === 'prompt')).toHaveLength(1);
+      expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'pi_permission_change_requires_restart' } });
+    } finally { await runtime.dispose(); }
+  });
+
   it.each([
     ['session', 'session'], ['executionRun', 'session'], ['session', 'action'], ['executionRun', 'action'], ['session', 'raw'], ['executionRun', 'raw'],
   ] as const)('preserves typed prompt transport failures through the %s rejection (%s cause)', async (kind, causeKind) => {

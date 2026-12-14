@@ -11,6 +11,7 @@ import { buildPiModelDiscoveryExtensionSource, parsePiModelDiscoveryRecord } fro
 import { parsePiModelId } from '../../models/catalog.js';
 
 import type {
+  AgentExecutionRunConversationSendOptionsV1,
   AgentSessionCompactRequest,
   AgentSessionConfigurationSnapshot,
   AgentSessionInputFilesService,
@@ -217,6 +218,7 @@ type PiRuntimeOperationsParams = Readonly<{
   providerModelAcceptsImageInput?: boolean;
   unsetEnvKeys?: readonly string[];
   permissionMode?: PiPermissionMode;
+  workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
   initialSessionId?: string | null;
   /** The host's `adoptsHeldAgent`: this runner adopts a held Pi that may be mid-turn. */
   adoptsHeldAgent?: boolean;
@@ -1363,8 +1365,9 @@ export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, '
 
 export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
-  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource'
+  'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource'
 > & Readonly<{
+  send(request: AgentSessionSendRequest, options?: AgentExecutionRunConversationSendOptionsV1): ReturnType<AgentSessionRuntime['send']>;
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
 
@@ -1373,6 +1376,7 @@ function createPiConversationRuntime(params: Readonly<{
   inputFiles?: AgentSessionInputFilesService;
   providerModelAcceptsImageInput?: boolean;
   permissionMode?: PiPermissionMode;
+  workspaceWrites?: PiRuntimeOperationsParams['workspaceWrites'];
   logger: PluginLoggerService;
   resumeSessionSelector: string | null;
   resumeProviderSessionId: string | null;
@@ -1380,6 +1384,12 @@ function createPiConversationRuntime(params: Readonly<{
   reportStartupExit(error: unknown): Promise<void>;
 }>): PiConversationRuntime {
   const launchPermissionPolicy = resolvePiEffectiveLaunchPermissionPolicy(params.permissionMode);
+  const readPermissionChangeRefusal = (configuration: NonNullable<Parameters<typeof resolvePiConfiguredPermissionMode>[0]>) => {
+    if (resolvePiEffectiveLaunchPermissionPolicy(resolvePiConfiguredPermissionMode(configuration)) === launchPermissionPolicy) {
+      return undefined;
+    }
+    return diagnostic('pi_permission_change_requires_restart', 'Pi permission changes require restarting the native runtime');
+  };
   let disposed = false;
   let activeCompaction: Pick<AgentSessionCompactRequest, 'compactionId' | 'trigger'> | null = null;
   function settleActiveCompaction(phase: 'cancelled' | 'failed'): void {
@@ -1419,6 +1429,16 @@ function createPiConversationRuntime(params: Readonly<{
         const reason = diagnostic('pi_input_aborted', 'Pi runtime input was aborted before delivery');
         publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
         return { status: 'rejected', diagnostic: reason, retryable: false };
+      }
+      if (options?.permissionIntent !== undefined) {
+        const refusal = readPermissionChangeRefusal({
+          permissionIntent: { value: options.permissionIntent, updatedAtMs: 0 },
+          workspaceWrites: params.workspaceWrites,
+        });
+        if (refusal) {
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: refusal, retryable: false }, publishCustody);
+          return { status: 'unsupported', diagnostic: refusal, retryable: false };
+        }
       }
       let accepted = false;
       try {
@@ -1521,12 +1541,8 @@ function createPiConversationRuntime(params: Readonly<{
       }
       // Native tool restrictions are launch-only. Refuse the whole snapshot
       // before model/thinking effects so the host cannot retain unapplied intent.
-      if (resolvePiEffectiveLaunchPermissionPolicy(resolvePiConfiguredPermissionMode(update)) !== launchPermissionPolicy) {
-        return {
-          status: 'unsupported',
-          diagnostic: diagnostic('pi_permission_change_requires_restart', 'Pi permission changes require restarting the native runtime'),
-        };
-      }
+      const permissionRefusal = readPermissionChangeRefusal(update);
+      if (permissionRefusal) return { status: 'unsupported', diagnostic: permissionRefusal };
       try {
         return { status: 'applied', changed: await params.operations.updateSessionRuntimeConfig(update) };
       } catch (error) {
@@ -2061,6 +2077,7 @@ async function createPiConversationRuntimeOperations(
     inputFiles: params.inputFiles,
     providerModelAcceptsImageInput: params.providerModelAcceptsImageInput,
     permissionMode: params.permissionMode,
+    workspaceWrites: params.workspaceWrites,
     logger: params.logger,
     reportStartupExit,
     resumeSessionSelector: readString(params.resumeSessionSelector),

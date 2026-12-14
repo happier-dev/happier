@@ -1,7 +1,7 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
-import type { AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
+import type { AgentExecutionRunConversationSendOptionsV1, AgentPermissionIntent, AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
   AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
@@ -368,6 +368,11 @@ async function openMuseConversation<SessionId extends string | undefined>(
             ...(failure.kind === 'rejected_before_effect' ? { details: { ...failure.details, ...(reason ? { reason } : {}) } } : {}) } };
       }
     };
+    const applyInputPermissionIntent = (intent: AgentPermissionIntent, options?: { signal?: AbortSignal }) =>
+      applyPermissions({
+        permissionIntent: { value: intent, updatedAtMs: 0 },
+        workspaceWrites: request.configuration?.workspaceWrites,
+      }, options);
     if (request.kind !== 'create' && explicitPermissions && request.configuration) {
       const result = await applyPermissions(request.configuration, { signal: context.signal });
       if (result.status !== 'applied') throw new PluginError({ code: result.diagnostic.code, retryable: false,
@@ -406,8 +411,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
       canSteer: () => projection.readOwningTurn() !== undefined,
       onPromptQueued() {},
       async applyPermissionIntentDuringTurn(intent) {
-        const result = await applyPermissions({ permissionIntent: { value: intent, updatedAtMs: 0 },
-          ...(request.configuration?.workspaceWrites ? { workspaceWrites: request.configuration.workspaceWrites } : {}) });
+        const result = await applyInputPermissionIntent(intent);
         return result.status === 'applied' ? { status: 'applied' }
           : { status: 'failed', reason: result.diagnostic.message ?? result.diagnostic.code };
       },
@@ -523,7 +527,11 @@ async function openMuseConversation<SessionId extends string | undefined>(
         ...(request.kind === 'fork' && native.forkedFrom ? { forkedFrom: native.forkedFrom } : {}) } },
       watch: projection.watch,
       updateConfiguration,
-      async send(input, options) {
+      async send(input, options?: AgentExecutionRunConversationSendOptionsV1) {
+        if (options?.permissionIntent !== undefined) {
+          const result = await applyInputPermissionIntent(options.permissionIntent, options);
+          if (result.status !== 'applied') return { ...result, retryable: false };
+        }
         let nativeInput: Awaited<ReturnType<typeof resolveMuseTurnInput>>;
         try {
           nativeInput = await resolveMuseTurnInput(input.input, { msp, nativeSessionId,

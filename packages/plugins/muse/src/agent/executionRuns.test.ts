@@ -102,11 +102,17 @@ async function withDetachedRun(
     });
     const runtime = await leaf.factory({ plugin: { id: 'happier.agent.muse', version: registered.pluginVersion },
       agent: { id: 'muse' }, signal: controller.signal });
-    const native = await createMuseMspProcessFixture({ ...nativeOptions, auditPath, cwd });
+    const native = await createMuseMspProcessFixture({ grantSessionMcp: true, ...nativeOptions, auditPath, cwd });
     let launched = 0;
     // Only executable/path resolution is replaced at the OS boundary; the qualified SDK Exec stays real.
     const exec = createStablePluginExecService({ ...native, environment, signal: controller.signal,
       isOccurrenceCurrent: registered.isCurrent,
+      agentIsolation: {
+        requesterIdentity: { kind: 'isolated', separationRequired: false,
+          requester: { serverId: configuration.activeServerId, accountId: 'muse-detached-owner',
+            machineId: 'muse-detached-fixture', installationId: 'muse-detached-installation' } },
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+      },
       async resolveExecutable() { launched++; return native.resolveExecutable(); },
       async prepareAgentNativeLaunch(signal, cwd, environment) {
         const prepared = await prepareProjectAgentLaunch({ cwd: cwd ?? process.cwd(),
@@ -347,6 +353,33 @@ it('opens no input, watches before sends, and keeps three retained host turns in
     expect(observed.methods.filter(method => method === 'session/start')).toHaveLength(1);
     expect(observed.methods.filter(method => method === 'turn/start')).toHaveLength(3);
   });
+});
+
+it.each([false, true])('uses the admitted permission for a retained Muse follow-up (refusal=%s)', async refusal => {
+  await withDetachedRun('retained', async ({ host, runId, close, audit }) => {
+    await host.provisionRuntime();
+    await expect(host.deliverInput(runId, { text: 'First native input' }, { localId: 'first' }))
+      .resolves.toMatchObject({ status: 'admitted' });
+    await host.waitForTurnCompletion?.();
+
+    const result = await host.deliverInput(runId, { text: 'Narrowed native input' }, { localId: 'narrowed',
+      effectiveCallerPermissionMode: 'read-only',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    });
+    if (result.status === 'admitted') await host.waitForTurnCompletion?.();
+    await close();
+    const commands = (await audit()).commandTargets.filter(({ method }) =>
+      ['session/start', 'turn/start', 'session/setPermissionProfile', 'session/setApprovalMode'].includes(method));
+    const initial = [{ method: 'session/start', permissionProfile: ':ask-me', approvalMode: 'onRequest' },
+      { method: 'turn/start' }, { method: 'session/setPermissionProfile', profileId: ':read-only' }];
+    if (refusal) {
+      expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'provider_request_rejected' } });
+      expect(commands).toMatchObject(initial);
+    } else {
+      expect(result).toMatchObject({ status: 'admitted' });
+      expect(commands).toMatchObject([...initial, { method: 'session/setApprovalMode', mode: 'promptUnmatched' }, { method: 'turn/start' }]);
+    }
+  }, { ...threeTurns, permissionProfileRefusal: refusal }, { permissionMode: 'workspace_write' });
 });
 
 it('fails a finite helper requiring human interaction instead of approving it or claiming completion', async () => {
