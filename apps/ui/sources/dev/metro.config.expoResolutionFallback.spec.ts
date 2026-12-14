@@ -185,6 +185,8 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
         expect(isBlocked(path.resolve(__dirname, '../../../../packages/agents/src/models.ts'))).toBe(false);
 
         for (const transientFilePath of [
+            '/workspace/packages/protocol/.backup.1796854443375.3499495.8bd7ea8f4427b8/account/settings/index.js',
+            String.raw`C:\workspace\packages\protocol\.backup.1796854443375.3499495.8bd7ea8f4427b8\account\settings\index.js`,
             '/workspace/.tmp.4182/apps/ui/sources/index.ts',
             String.raw`C:\workspace\.tmp.4182\apps\ui\sources\index.ts`,
             '/workspace/packages/agents/dist.__finalize_backup__.4182/index.js',
@@ -194,6 +196,8 @@ describe('apps/ui/metro.config.js (Expo resolution fallbacks)', () => {
         }
 
         for (const sourceFilePath of [
+            '/workspace/packages/protocol/backup/src/index.ts',
+            String.raw`C:\workspace\packages\protocol\backup\src\index.ts`,
             '/workspace/packages/agents/src/index.ts',
             String.raw`C:\workspace\packages\agents\src\index.ts`,
         ]) {

@@ -34,7 +34,7 @@ test('unsigned desktop preparation overlaps source validation while each channel
     const channel = jobs.release_channels;
     assert.ok(channel.needs.includes('source_validation'));
     assert.ok(channel.needs.includes(`prepare_desktop_${environment}`));
-    const channelNeeds = Object.fromEntries(Object.keys(jobs).map(id => [id, { result: ['schedule_admission', 'prepare_release_candidate', 'plan_dev', 'verify_source_ci', 'prepare_ui_mobile'].includes(id) || id.endsWith('_dev') ? 'skipped' : 'success' }]));
+    const channelNeeds = Object.fromEntries(Object.keys(jobs).map(id => [id, { result: ['prepare_release_candidate', 'plan_dev', 'verify_source_ci', 'prepare_ui_mobile'].includes(id) || id.endsWith('_dev') ? 'skipped' : 'success' }]));
     assert.equal(evaluate(channel.with.shared_desktop_prepared, inputs, channelNeeds, {}, {}, {}, { channel: environment }), true);
     const preparationAdmitted = needs => evaluate(channel.with.shared_preparation_success, inputs, needs, {}, {}, {}, { channel: environment });
     assert.equal(evaluate(channel.if, inputs, channelNeeds), true);
@@ -147,7 +147,7 @@ test('one source validation and existing preparation calls consume the admitted 
   const needs = {
     release_preflight: { result: 'skipped', outputs: {} },
     prepare_release_candidate: { result: 'success', outputs: { source_sha: sha, ci_run_id: '123', release_needed: 'true' } },
-    plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '' }) } },
+    plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '', resume_cli_version: '', resume_stack_version: '', resume_server_version: '', resume_ui_web_version: '' }) } },
     plan_production: { result: 'skipped', outputs: {} },
   };
   const github = { event_name: 'schedule' };
@@ -258,7 +258,7 @@ test('one publisher phase admission rejects mixed unsigned, prepared, retry and 
     assert.ok(steps.findIndex(step => step.uses?.startsWith('actions/setup-node@')) < guardIndex);
     assert.ok(guardIndex < steps.findIndex(step => step.name === 'Authorize release actor'));
     for (const [id, job] of Object.entries(jobs).filter(([id]) => id.startsWith('promote_existing'))) {
-      assert.equal(evaluate(job.if, { retry_version: '0.2.0', resume_version: '' }, { prepare: { result: 'failure' } }), false, `${file}/${id} cannot publish after rejected preparation`);
+      assert.equal(evaluate(job.if, { retry_version: '0.2.0', resume_version: '' }, { trusted_ref_guard: { result: 'failure' }, prepare: { result: 'failure' }, promote_existing: { result: 'failure', outputs: {} } }), false, `${file}/${id} cannot publish after rejected admission`);
     }
   }
 });

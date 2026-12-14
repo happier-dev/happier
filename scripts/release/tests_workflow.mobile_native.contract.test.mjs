@@ -143,3 +143,17 @@ for (const [file, jobId] of [
     assertReclaimBeforeCompilation(job.steps);
   });
 }
+
+test('the Android CI compile reads the release build\'s native cache without owning a second one', () => {
+  // Without it every native change downloads the whole Maven dependency graph, which Maven Central rate limits.
+  const releaseBuild = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
+  const owner = Object.values(releaseBuild.jobs).flatMap(job => job.steps ?? []).find(step => step.id === 'android_native_cache');
+  const steps = workflow.jobs['pre-release-mobile-native'].steps;
+  const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === owner.with.key);
+  assert.ok(restoreIndex >= 0, 'restore the entry the release build saves');
+  assert.equal(steps[restoreIndex].with.path, owner.with.path, 'GitHub matches cache entries by path as well as key');
+  assert.equal(steps[restoreIndex].with['restore-keys'], owner.with['restore-keys']);
+  assert.match(steps[restoreIndex].if, /matrix\.platform == 'android'/);
+  assert.ok(restoreIndex < steps.findIndex(step => /gradlew/.test(step.run ?? '')));
+  assert.ok(!steps.some(step => /^actions\/cache(\/save)?@/.test(step.uses ?? '')));
+});

@@ -9810,12 +9810,6 @@ settingsSession: {
         restartNow: 'Reinicia ara',
     },
 
-    connectButton: {
-        authenticate: 'Autentica el terminal',
-        authenticateWithUrlPaste: 'Autentica el terminal amb enganxat d\'URL',
-        pasteAuthUrl: 'Enganxa l\'URL d\'autenticació del teu terminal',
-    },
-
     updates: {
         title: 'Actualitzacions',
         thisAppTitle: 'Happier',

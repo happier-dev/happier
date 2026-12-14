@@ -11,22 +11,27 @@ export type ClaudeNativeQuestionPresentation = Readonly<{
   tabs: readonly Readonly<{ header: string; answered: boolean }>[] | null;
   question: string | null;
   multiSelect: boolean;
-  nextFocused: boolean;
+  advance: Readonly<{ kind: 'next' | 'submit'; focused: boolean }> | null;
   /** Preview choices have annotations instead of an inline freeform answer. */
   freeformIndex: number | null;
   notes: 'none' | 'draft' | 'editing';
   options: readonly Readonly<{ label: string; focused: boolean; checked: boolean | null; continuationLines?: readonly string[] }>[];
   /** The review heading and earlier answers are above the viewport. */
   reviewClipped: boolean;
-  reviewAnswers: readonly Readonly<{ question: string; answer: string }>[];
+  reviewAnswers: readonly ClaudeNativeQuestionReviewAnswer[];
 }>;
+
+type ClaudeNativeQuestionReviewAnswer = Readonly<({ question: string } | { header: string }) & { answer: string }>;
 
 const FOCUS = '[>›❯]';
 const ROW = new RegExp(`^\\s*(${FOCUS})?\\s*(\\d+)\\.(?:\\s+(.+?))?\\s*$`, 'u');
+const ADVANCE_ROW = new RegExp(`^\\s*(${FOCUS})?\\s+(Next|Submit)$`, 'u');
 const REVIEW_SUBMIT_ROW = new RegExp(`^\\s*${FOCUS}?\\s*1\\. Submit answers$`, 'u');
 const RULE = /^[\s─━]+$/u;
 const HEADER = /^\s*(?:←\s+)?[☐☒]\s+.+?\s*$/u;
 const HINT = /^Enter to select · (?:↑\/↓ to navigate|Tab\/Arrow keys to navigate)(?: · n to add notes)?(?: · Tab to switch questions)?(?: · ctrl\+g to edit in .+)? · Esc to cancel$/u;
+const COMPACT_HEADER = /^\s*Ask(?: · | {2,})(\S.*)$/u;
+const COMPACT_HINT = /^↑\/↓ to navigate · (?:←\/→ to switch · )?(?:enter to (?:select|confirm)|space to toggle)(?: · ctrl\+g to edit in .+)? · esc to cancel$/iu;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -80,12 +85,18 @@ function matchesQuestionHeading(presentation: ClaudeNativeQuestionPresentation, 
   return false;
 }
 
-/** Native question forms characterized against real Claude Code 2.1.304, 309, 310 and 316 tmux captures. */
+/** Native question forms characterized against real Claude Code tmux captures, including the compact Ask layout from 2.1.339. */
 export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQuestionPresentation | null {
   let lines = readClaudeNativeDialogScreenLines(rawText);
+  let compactHintStart = lines.length - 1;
+  while (compactHintStart >= 0 && !lines[compactHintStart]!.trimStart().startsWith('↑/↓ to navigate')) {
+    compactHintStart -= 1;
+  }
+  const compactFooter = compactHintStart >= 0
+    && COMPACT_HINT.test(lines.slice(compactHintStart).map((line) => line.trim()).filter(Boolean).join(' '));
   let headerIndex = -1;
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    if (HEADER.test(lines[index]!)) { headerIndex = index; break; }
+    if (compactFooter ? COMPACT_HEADER.test(lines[index]!) : HEADER.test(lines[index]!)) { headerIndex = index; break; }
   }
   const boundary = /^([─━]+)(?:\s.*)?$/u.exec(lines[headerIndex - 1] ?? '')
     ?? lines.map((line) => /^([─━]+)(?:\s.*)?$/u.exec(line)).reverse().find((match) => match !== null);
@@ -102,15 +113,22 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
     while (bodyStart < lines.length && lines[bodyStart]!.trim()) bodyStart += 1;
   }
   const reviewHeading = lines.slice(bodyStart).find((line) => line.trim().length > 0)?.trim() === 'Review your answers';
-  const tail = lines.filter((line) => line.trim().length > 0).slice(-2);
-  const reviewClipped = headerIndex < 0 && !reviewHeading
-    && REVIEW_SUBMIT_ROW.test(tail[0] ?? '')
-    && /^\s*[>›❯]?\s*2\. Cancel$/u.test(tail[1] ?? '');
-  const review = reviewHeading || reviewClipped;
-  if (!boundary && !review) return null;
+  const contentEnd = compactFooter ? compactHintStart : lines.length;
+  const tail = lines.slice(0, contentEnd).filter((line) => line.trim().length > 0).slice(-2);
+  const reviewControls = REVIEW_SUBMIT_ROW.test(tail[0] ?? '') && /^\s*[>›❯]?\s*2\. Cancel$/u.test(tail[1] ?? '');
+  const reviewClipped = headerIndex < 0 && !reviewHeading && reviewControls;
+  const review = reviewHeading || (compactFooter && reviewControls) || reviewClipped;
+  if (!boundary && !review && !compactFooter) return null;
   const header = lines[headerIndex] ?? '';
   let tabs: ClaudeNativeQuestionPresentation['tabs'] = null;
-  if (multiple) {
+  const compactHeader = compactFooter ? COMPACT_HEADER.exec(header)?.[1] : undefined;
+  if (compactHeader !== undefined) {
+    const single = header.trimStart().startsWith('Ask · ');
+    const captions = single ? [compactHeader] : compactHeader.split(/ {3,}/u);
+    if (!single && captions.pop() !== 'Submit') return null;
+    tabs = captions.map((caption) => ({ header: caption.replace(/ ✔$/u, ''), answered: caption.endsWith(' ✔') }));
+    if (tabs.length === 0) return null;
+  } else if (multiple) {
     if (!/→\s*$/u.test(header)) return null;
     const markers = [...header.matchAll(/[☐☒✔]/gu)];
     if (markers.length < 2 || markers.at(-1)?.[0] !== '✔' || markers.slice(0, -1).some((match) => match[0] === '✔')) return null;
@@ -126,8 +144,9 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
     tabs = [...header.matchAll(/([☐☒])\s+([^☐☒]+?)(?=\s+[☐☒]|$)/gu)]
       .map((match) => ({ header: match[2]!.trim(), answered: match[1] === '☒' }));
   }
-  if (tabs && (tabs.length === 0 || (!multiple && tabs.length !== 1))) return null;
-  const body = lines.slice(bodyStart);
+  if (!compactFooter && tabs && (tabs.length === 0 || (!multiple && tabs.length !== 1))) return null;
+  const body = lines.slice(bodyStart, contentEnd);
+  while (compactFooter && body.at(-1)?.trim() === '') body.pop();
   // Review answers are arbitrary text and may themselves contain numbered controls.
   const first = review
     ? body.reduce((last, line, index) => REVIEW_SUBMIT_ROW.test(line) ? index : last, -1)
@@ -149,10 +168,12 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
     for (let index = first; index < end; index += 1) body[index] = clipDialogLine(body[index]!, previewColumn).trimEnd();
   }
 
-  const heading = body.slice(0, first).map((line) => line.replace(/^( ?)│/u, '$1 ')).filter((line) => line.trim().length > 0);
+  // The compact prompt indents its decoration by two spaces. Review answers can contain a literal gutter character.
+  const headingGutter = compactFooter && !review ? /^( {0,2})│/u : /^( ?)│/u;
+  const heading = body.slice(0, first).map((line) => line.replace(headingGutter, '$1 ')).filter((line) => line.trim().length > 0);
   const options: { label: string; focused: boolean; checked: boolean | null; continuationLines: string[] }[] = [];
   let labelColumn = 0;
-  let nextFocused = false;
+  let advance: ClaudeNativeQuestionPresentation['advance'] = null;
   let multiSelect = false;
   let lastNumber = 0;
   let optionsEnd = first;
@@ -170,6 +191,7 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
       continue;
     }
     const match = ROW.exec(line);
+    const advanceRow = !review && multiSelect ? ADVANCE_ROW.exec(line) : null;
     if (match) {
       if (Number(match[2]) !== lastNumber + 1) return null;
       lastNumber += 1;
@@ -188,18 +210,33 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
       }
       if (previewColumn !== null) labelColumn -= 1;
       options.push({ label, focused: Boolean(match[1]), checked, continuationLines: [] });
-    } else if (new RegExp(`^\\s*(${FOCUS})?\\s+Next$`, 'u').test(line)) {
-      nextFocused = new RegExp(`^\\s*${FOCUS}`, 'u').test(line);
+    } else if (advanceRow && (advanceRow[2] === 'Next' || compactFooter)) {
+      if (advance) return null;
+      advance = { kind: advanceRow[2] === 'Submit' ? 'submit' : 'next', focused: Boolean(advanceRow[1]) };
     } else if (!/^\s+\S/u.test(line) || new RegExp(`^\\s*${FOCUS}`, 'u').test(line)) {
       return null;
     }
     optionsEnd = index + 1;
   }
-  if (options.filter((option) => option.focused).length + Number(nextFocused) !== 1) return null;
-  const reviewAnswers: { question: string; answer: string }[] = [];
-  if (review) {
-    if ((tabs && !multiple) || options.length !== 2 || options[0]?.label !== 'Submit answers' || options[1]?.label !== 'Cancel') return null;
-    if (body.slice(optionsEnd).some((line) => line.trim().length > 0)) return null;
+  if (options.filter((option) => option.focused).length + Number(advance?.focused ?? false) !== 1) return null;
+  const reviewAnswers: ClaudeNativeQuestionReviewAnswer[] = [];
+  if (review && (options.length !== 2 || options[0]?.label !== 'Submit answers' || options[1]?.label !== 'Cancel'
+      || body.slice(optionsEnd).some((line) => line.trim()))) return null;
+  if (review && compactFooter) {
+    if (tabs?.length === 1) return null;
+    for (const line of heading) {
+      const entry = /^\s*(.+?): {2,}(\S.*)$/u.exec(line);
+      if (entry) {
+        reviewAnswers.push({ header: entry[1]!, answer: entry[2]! });
+      } else {
+        const previous = reviewAnswers.at(-1);
+        if (!previous || !/^\s{3,}\S/u.test(line)) return null;
+        reviewAnswers[reviewAnswers.length - 1] = { ...previous, answer: `${previous.answer}\n${line.trim()}` };
+      }
+    }
+    if (reviewAnswers.length === 0) return null;
+  } else if (review) {
+    if (tabs && !multiple) return null;
     const firstEntry = reviewClipped ? heading.findIndex((line) => /^\s*●\s+/u.test(line)) : 1;
     // Only the top viewport fragment may be missing. Never skip an entry in the middle.
     if (reviewClipped && (firstEntry < 0 || heading.slice(0, firstEntry).some((line) => !/^\s{3,}\S/u.test(line)))) return null;
@@ -234,11 +271,15 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
   } else {
     if ((heading.length === 0 && tabs !== null) || options.length === 0) return null;
     const footer = body.slice(optionsEnd).filter((line) => line.trim().length > 0);
-    const hintStart = isClaudeNativeDialogScrollIndicator(footer[2]) ? 3 : 2;
-    const hint = footer.slice(hintStart).map((line) => line.trim()).join(' ');
-    if (footer.length < 3 || !RULE.test(footer[0]!) || !(previewColumn !== null ? /^\s+Chat about this$/u : /^\s*\d+\. Chat about this$/u).test(footer[1]!) || !HINT.test(hint)) return null;
-    // The editor owns navigation even when its text equals the idle notes hint.
-    if (previewColumn !== null && hint.includes(' · ctrl+g to edit in ')) notes = 'editing';
+    if (compactFooter) {
+      if (footer.length > 0 || previewColumn !== null) return null;
+    } else {
+      const hintStart = isClaudeNativeDialogScrollIndicator(footer[2]) ? 3 : 2;
+      const hint = footer.slice(hintStart).map((line) => line.trim()).join(' ');
+      if (footer.length < 3 || !RULE.test(footer[0]!) || !(previewColumn !== null ? /^\s+Chat about this$/u : /^\s*\d+\. Chat about this$/u).test(footer[1]!) || !HINT.test(hint)) return null;
+      // The editor owns navigation even when its text equals the idle notes hint.
+      if (previewColumn !== null && hint.includes(' · ctrl+g to edit in ')) notes = 'editing';
+    }
     if (multiSelect && options.some((option) => option.checked === null)) return null;
     if (previewColumn === null) {
       const freeform = options.at(-1)!;
@@ -246,7 +287,7 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
       if (continuation.length > 0) freeform.label = [freeform.label, ...continuation].join('\n');
     }
   }
-  return { kind: review ? 'review' : 'question', tabs, question: review || heading.length === 0 ? null : heading.map((line) => line.trim()).join('\n'), multiSelect, nextFocused, freeformIndex: review || previewColumn !== null ? null : options.length - 1, notes, options, reviewClipped, reviewAnswers };
+  return { kind: review ? 'review' : 'question', tabs, question: review || heading.length === 0 ? null : heading.map((line) => line.trim()).join('\n'), multiSelect, advance, freeformIndex: review || previewColumn !== null ? null : options.length - 1, notes, options, reviewClipped, reviewAnswers };
 }
 
 /** One page identity for publication and navigation, independent of selection progress. */
@@ -267,10 +308,17 @@ export function resolveClaudeNativeQuestionScreen(
       || caption.endsWith('…') && normalized(header).startsWith(normalized(caption.slice(0, -1)));
   }))) return null;
   if (presentation.kind === 'review') {
-    const answered = tabs ? result.questions.filter((_, index) => tabs[index]!.answered) : result.questions;
-    const offset = presentation.reviewClipped ? answered.length - presentation.reviewAnswers.length : 0;
-    const matches = offset >= 0 && presentation.reviewAnswers.length === answered.length - offset
-      && answered.slice(offset).every((question, index) => matchesClaudeNativeQuestionText(presentation.reviewAnswers[index]?.question ?? '', question.question ?? ''));
+    const usesHeaders = presentation.reviewAnswers.some((entry) => 'header' in entry);
+    // Compact reviews list every question by header, including unanswered questions.
+    const reviewed = tabs && !usesHeaders ? result.questions.filter((_, index) => tabs[index]!.answered) : result.questions;
+    const offset = presentation.reviewClipped ? reviewed.length - presentation.reviewAnswers.length : 0;
+    const matches = offset >= 0 && presentation.reviewAnswers.length === reviewed.length - offset
+      && reviewed.slice(offset).every((question, index) => {
+        const entry = presentation.reviewAnswers[index]!;
+        return 'header' in entry
+          ? matchesClaudeNativeQuestionText(entry.header, question.header ?? '')
+          : matchesClaudeNativeQuestionText(entry.question, question.question ?? '');
+      });
     return matches ? { kind: 'review' } : null;
   }
   const matches = result.questions.flatMap((question, questionIndex) => {

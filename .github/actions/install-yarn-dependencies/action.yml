@@ -21,12 +21,19 @@ runs:
         path: ${{ steps.downloads.outputs.path }}
         # Downloaded packages contain no runner-built native addons or workspace outputs.
         # Version-only workspace manifest changes do not change these downloads.
-        key: yarn-downloads-v1-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
+        key: yarn-downloads-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
     - name: Install dependencies with retry
       shell: bash
       run: |
         set -euo pipefail
         bash scripts/ci/yarn-install-with-retry.sh ${{ inputs.args }} --network-timeout 600000 --prefer-offline --non-interactive
+    - name: Drop duplicate package tarballs
+      # Yarn installs from the extracted copy; the original tarballs only double the saved cache.
+      if: ${{ steps.dependencies.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && env.HAPPIER_INSTALL_SCOPE == '' }}
+      shell: bash
+      env:
+        YARN_DOWNLOADS: ${{ steps.downloads.outputs.path }}
+      run: find "$YARN_DOWNLOADS" -type f -name .yarn-tarball.tgz -delete
     - name: Save dependency downloads
       # Scoped tooling installs consume the shared downloads without creating more entries.
       if: ${{ steps.dependencies.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && env.HAPPIER_INSTALL_SCOPE == '' }}

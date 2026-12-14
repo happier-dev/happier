@@ -154,7 +154,7 @@ test('workflow serializes each called-repository channel and keeps automatic tok
 
 test('first secret-free guard rejects every noncanonical workflow channel alias before serialization', async () => {
   const workflow = YAML.parse(await loadWorkflow('publish-server-runtime.yml'));
-  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate publisher inputs');
+  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
   assert.equal(step.env.CHANNEL, '${{ inputs.channel }}');
 
   const baseEnv = {

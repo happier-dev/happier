@@ -18,7 +18,7 @@ test('dependency cache retains downloads rather than installed native trees and 
   const steps = loadInstallActionSteps();
   const cache = steps.find((step) => step.id === 'dependencies');
   assert.equal(cache.with.path, '${{ steps.downloads.outputs.path }}');
-  assert.match(cache.with.key, /yarn-downloads-v1/);
+  assert.match(cache.with.key, /yarn-downloads-v2/);
   assert.match(cache.with.key, /yarn.lock/);
   assert.doesNotMatch(cache.with.key, /package\.json|runtime.outputs|inputs.args/);
   const locate = steps.find((step) => step.id === 'downloads');
@@ -27,6 +27,24 @@ test('dependency cache retains downloads rather than installed native trees and 
   assert.ok(install);
   assert.equal(install.if, undefined, 'frozen install runs on both cache hits and misses');
   assert.doesNotMatch(JSON.stringify(steps), /node_modules|--offline/);
+});
+
+test('the saved download cache drops the tarballs Yarn never reads back', () => {
+  // Yarn 1 stores each package extracted and again as its original tarball. Installs read only the
+  // extracted copy, so saving both doubles every restore and crowds the native build caches out of
+  // the repository's 10 GB quota.
+  const steps = loadInstallActionSteps();
+  const saveIndex = steps.findIndex((step) => /^actions\/cache\/save@/.test(step.uses ?? ''));
+  const pruneIndex = steps.findIndex((step) => /find .*-name \.yarn-tarball\.tgz .*-delete/.test(step.run ?? ''));
+  const installIndex = steps.findIndex((step) => /yarn-install-with-retry/.test(step.run ?? ''));
+  assert.ok(installIndex < pruneIndex && pruneIndex < saveIndex, 'prune after the install and before the save');
+  assert.equal(steps[pruneIndex].if, steps[saveIndex].if, 'prune exactly when the cache is saved');
+
+  const restoreKey = steps.find((step) => step.id === 'dependencies').with.key;
+  const release = YAML.parse(readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
+  const hotfixRestore = release.jobs.release_preflight.steps
+    .find((step) => step.name === 'Restore native comparison dependency downloads');
+  assert.equal(hotfixRestore.with.key, restoreKey, 'the hotfix comparison reuses the same cache entry');
 });
 
 test('jobs restoring the installed-modules cache do not also restore the Yarn download cache', () => {

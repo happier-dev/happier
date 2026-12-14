@@ -10430,12 +10430,6 @@ settingsSession: {
     restartNow: "Uruchom ponownie",
   },
 
-  connectButton: {
-    authenticate: "Uwierzytelnij terminal",
-    authenticateWithUrlPaste: "Uwierzytelnij terminal poprzez wklejenie URL",
-    pasteAuthUrl: "Wklej URL uwierzytelnienia z terminala",
-  },
-
   updates: {
     title: "Aktualizacje",
     thisAppTitle: "Happier",

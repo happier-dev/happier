@@ -36,4 +36,24 @@ describe('buildFeatureAnalyticsSnapshot', () => {
         expect(snapshot.properties).toHaveProperty('feature_effective__voice.happierVoice');
         expect(snapshot.properties).not.toHaveProperty('feature_pref__voice.happierVoice');
     });
+
+    it('leaves effective state out while it is not known yet', () => {
+        const loading = buildFeatureAnalyticsSnapshot({
+            settings: settingsDefaults,
+            mainSelectionSnapshot: { status: 'loading', serverIds: ['server-a'], snapshotsByServerId: {} },
+        });
+        const probeFailed = buildFeatureAnalyticsSnapshot({
+            settings: settingsDefaults,
+            mainSelectionSnapshot: {
+                status: 'ready',
+                serverIds: ['server-a'],
+                snapshotsByServerId: { 'server-a': { status: 'error', reason: 'network' } },
+            },
+        });
+
+        for (const snapshot of [loading, probeFailed]) {
+            expect(snapshot.properties).not.toHaveProperty('feature_effective__voice.happierVoice');
+            expect(snapshot.properties).toHaveProperty('feature_pref__voice');
+        }
+    });
 });

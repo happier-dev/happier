@@ -20,7 +20,8 @@ let sharedExportPromise: Promise<string> | null = null;
 let sharedExportDir: string | null = null;
 let sharedExportCacheKey: string | null = null;
 const UI_WEB_EXPORT_MANIFEST_VERSION = 1;
-const UI_WEB_EXPORT_SOURCE_FINGERPRINT_VERSION = 1;
+// Invalidate exports produced before environment changes cleared Metro transforms.
+const UI_WEB_EXPORT_SOURCE_FINGERPRINT_VERSION = 2;
 
 type UiWebRuntimeConfig = Readonly<{
   serverUrl: string;
@@ -302,8 +303,6 @@ function canReusePersistedUiWebExport(
 
 async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.ProcessEnv }): Promise<string> {
   const cacheKey = buildUiWebExportCacheKey(params.env);
-  const clearRaw = (params.env.HAPPIER_E2E_EXPO_CLEAR ?? '').toString().trim().toLowerCase();
-  const clearCache = clearRaw === '1' || clearRaw === 'true' || clearRaw === 'yes' || clearRaw === 'y';
   const exportedDistParent = resolveUiWebExportRootDir(params.env);
   const exportedDistDir = resolvePath(exportedDistParent, 'dist');
   const exportedDistLockPath = resolvePath(exportedDistParent, 'build.lock');
@@ -353,7 +352,8 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
           'web',
 	          '--output-dir',
 	          stagingDir,
-	          ...(clearCache ? ['--clear'] : []),
+	          // The embedded Expo manifest depends on export environment values.
+	          '--clear',
 	        ],
 	        cwd: resolvePath(repoRootDir(), 'apps', 'ui'),
 	        env: pinnedExportEnv,

@@ -21,6 +21,7 @@ vi.mock('posthog-react-native', () => ({
         reset() { posthog.optedOut = true; }
         register() {}
         flush() {}
+        getDistinctId() { return 'generated-anonymous-id'; }
         identify(...args: unknown[]) { if (!posthog.optedOut) posthog.sent.push(['identify', ...args]); }
         group(...args: unknown[]) { if (!posthog.optedOut) posthog.sent.push(['group', ...args]); }
         capture(...args: unknown[]) { if (!posthog.optedOut) posthog.sent.push(['capture', ...args]); }

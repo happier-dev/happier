@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -161,7 +162,13 @@ test('stable unit checks fail closed on admission failures and selected matrix s
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github/workflows/tests.yml'), 'utf8'));
   const job = workflow.jobs['unit-summary'];
   assert.ok(job, 'required unit checks need an always-emitted matrix result owner');
-  assert.equal(job.if, 'always()');
+  // Push and pull-request CI always emit the required checks; an explicit selection without
+  // either unit lane (release verification) has nothing to assert and queues no runner.
+  const emits = inputs => evaluate(job.if, { select_jobs_explicitly: false, run_cli: false, run_ui: false, ...inputs });
+  assert.equal(emits({}), true);
+  assert.equal(emits({ select_jobs_explicitly: true }), false);
+  assert.equal(emits({ select_jobs_explicitly: true, run_cli: true }), true);
+  assert.equal(emits({ select_jobs_explicitly: true, run_ui: true }), true);
   assert.equal(job.name, '${{ matrix.name }}');
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix.include, [

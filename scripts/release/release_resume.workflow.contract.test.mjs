@@ -163,7 +163,7 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   const channel = workflow('release-channel.yml');
   const plan = workflow('release-channel-plan.yml').jobs.plan;
   assert.ok(parsed.on.workflow_dispatch.inputs.resume_run_id);
-  const inlineResume = parsed.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  const inlineResume = parsed.jobs.prepare_release_candidate.steps.find(step => step.id === 'resolve');
   assert.equal(inlineResume.uses, './.github/actions/resolve-release-resume');
   assert.equal(inlineResume.with.expected_workflow, '.github/workflows/release.yml');
   assert.equal(inlineResume.with.expected_channel, 'dev');
@@ -174,10 +174,10 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   };
   assert.equal(evaluate(plan.steps.find(step => step.id === 'dev_risk').if, { inputs: { environment: 'dev' }, steps }), false);
   assert.equal(evaluate(plan.outputs.verification_risks_json, { steps }), admittedRisks);
-  assert.ok(needs(parsed.jobs.prepare_release_candidate).includes('schedule_admission'));
-  const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));
+  const identity = parsed.jobs.prepare_release_candidate.steps.find((step) => step.id === 'identity');
   const sourceSha = 'a'.repeat(40);
-  assert.equal(evaluate(checkout.with.ref, { needs: { schedule_admission: { outputs: { source_sha: sourceSha } } } }), sourceSha);
+  assert.equal(evaluate(identity.env.SOURCE, { inputs: {}, steps: { resolve: { outputs: { source_sha: sourceSha } } } }), sourceSha);
+  assert.equal(evaluate(identity.env.SOURCE, { inputs: {}, steps: { resolve: { outputs: {} } } }), 'heads/dev');
   assert.equal(parsed.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
   const statusProjection = channel.jobs.release_status.steps.find(step => step.env?.RELEASE_RUN);
   assert.match(statusProjection.run, /project-release-status\.mjs[\s\S]*--mode standard/);
@@ -402,4 +402,34 @@ test('a resumed release still deploys the server when an earlier attempt already
   context.needs.verify_candidates = { result: 'success', outputs: { server_verified: 'true' } };
   assert.equal(evaluate(deployServer.if, context), true, 'a newly verified immutable runtime can deploy independently of rolling promotion');
   assert.equal(evaluate(deployServer.with.server_version, context), '1.2.3');
+});
+
+test('a resumed dev release rebuilds only the candidates its origin run did not finish', async () => {
+  // The publishers reject a resumed version together with a prepared one, so rebuilding a resumed
+  // product makes every dev resume fail.
+  const { validatePublisherPhaseInputs } = await import('../pipeline/release/lib/release-arguments.mjs');
+  const { jobs } = workflow('release.yml');
+  const channelJobs = workflow('release-channel.yml').jobs;
+  const products = {
+    cli: 'publish_cli_binaries_needed', stack: 'publish_stack', server: 'publish_server_runtime_needed', ui_web: 'publish_ui_web_needed',
+  };
+  const github = { event_name: 'workflow_dispatch' };
+  const inputs = { channel: 'dev', resume_run_id: '123', dry_run: false };
+  for (const resumed of Object.keys(products)) {
+    const plan = { reuse_ui_web_version: '' };
+    for (const [product, selected] of Object.entries(products)) {
+      plan[selected] = 'true';
+      plan[`resume_${product}_version`] = product === resumed ? '0.2.1-dev.1' : '';
+    }
+    const jobNeeds = { plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } };
+    for (const product of Object.keys(products)) {
+      const prepared = evaluate(jobs[`prepare_${product}_production`].if, { inputs, github, needs: jobNeeds });
+      assert.equal(Boolean(prepared), product !== resumed, `${product} while ${resumed} is resumed`);
+      const publisher = Object.values(channelJobs).find(job => job.with?.prepared_version === `\${{ inputs.shared_prepared_${product}_version }}`);
+      const resumeVersion = evaluate(publisher.with.resume_version, { needs: { plan: { outputs: { value: JSON.stringify(plan) } } } });
+      assert.doesNotThrow(() => validatePublisherPhaseInputs({
+        preparedVersion: prepared ? '0.2.1-dev.2' : '', resumeVersion, authorizedSha: 'a'.repeat(40), channel: 'dev',
+      }));
+    }
+  }
 });

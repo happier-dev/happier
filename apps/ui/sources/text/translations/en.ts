@@ -9905,12 +9905,6 @@ settingsSession: {
         restartNow: 'Restart Now',
     },
 
-    connectButton: {
-        authenticate: 'Authenticate Terminal',
-        authenticateWithUrlPaste: 'Authenticate Terminal with URL paste',
-        pasteAuthUrl: 'Paste the auth URL from your terminal',
-    },
-
     updates: {
         title: 'Updates',
         thisAppTitle: 'Happier',

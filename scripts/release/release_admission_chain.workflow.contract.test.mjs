@@ -18,7 +18,7 @@ test('root performs ref, control SHA, dispatch, source and actor admission in on
   }
   assert.ok(admission.steps.some(step => step.id === 'source'), 'exact release source remains bound');
   const ancestors = id => [jobs[id].needs ?? []].flat().flatMap(parent => [parent, ...ancestors(parent)]);
-  for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) assert.ok(ancestors(id).some(parent => ['release_preflight', 'schedule_admission'].includes(parent)), id);
+  for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) assert.ok(ancestors(id).some(parent => ['release_preflight', 'prepare_release_candidate'].includes(parent)), id);
 });
 test('channel has one preparation runner and preserves source, notes, risk admission, resume and deploy decisions', () => {
   const { jobs } = workflow('release-channel.yml');

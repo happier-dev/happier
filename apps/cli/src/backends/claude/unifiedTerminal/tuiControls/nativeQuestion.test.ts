@@ -35,6 +35,90 @@ const fruitAnswers = { 'Which probe fruits?': ['Apple', 'Pear'], 'Which probe si
 const focus = (screen: string, from: string, to: string) => screen.replace(`❯ ${from}`, `  ${from}`).replace(`  ${to}`, `❯ ${to}`);
 const controls = { isCurrent: () => true, wait: async () => undefined, settleMs: 0, verifyPollIntervalMs: 1, verifyPollTimeoutMs: 2 };
 
+const compactAsk = (header: string, rows: string[], hint: string) => [
+  '─'.repeat(80),
+  `  Ask${header}`,
+  '',
+  ...rows,
+  '',
+  `  ↑/↓ to navigate · ${hint} · esc to cancel`,
+].join('\n');
+
+it('matches a compact Ask form to its hook payload', () => {
+  const prompt = compactAsk(' · Header Color', [
+    '  │ Which probe color?',
+    '  ❯ 1. Amber',
+    '       Warm amber probe color.',
+    '    2. Blue',
+    '       Cool blue probe color.',
+    '    3. Type something else',
+  ], 'enter to select');
+  const screen = parseClaudeScreenState(prompt);
+  expect(screen.unrecognizedConfirmationDialogVisible).toBe(false);
+  expect(screen.nativeQuestionPresentation).not.toBeNull();
+  expect(matchesClaudeNativeQuestionScreen(screen.nativeQuestionPresentation!, questions)).toBe(true);
+  expect(matchesClaudeNativeQuestionScreen(screen.nativeQuestionPresentation!, [
+    { ...questions[0]!, question: 'Which different color?' },
+  ])).toBe(false);
+  const clipped = parseClaudeScreenState(prompt.slice(prompt.indexOf('  │ Which')));
+  expect(clipped.nativeQuestionPresentation).toMatchObject({ kind: 'question', tabs: null });
+  expect(matchesClaudeNativeQuestionScreen(clipped.nativeQuestionPresentation!, questions)).toBe(true);
+});
+
+it('submits a single compact multi-select question through its inline Submit row', async () => {
+  const prompt = compactAsk(' · Header Color', [
+    '  Which probe color?',
+    '  ❯ 1. [ ] Amber',
+    '    2. [ ] Blue',
+    '    3. [ ] Type something else',
+    '       Submit',
+  ], 'space to toggle');
+  const chosen = prompt.replace('[ ] Amber', '[✔] Amber');
+  const submit = chosen.replace('❯ 1.', '  1.').replace('       Submit', '  ❯    Submit')
+    .replace('space to toggle', 'enter to confirm');
+  const port = createFakeControlPort({ captures: [prompt, chosen, submit, idle] });
+  await expect(answerClaudeNativeQuestion({
+    ...controls, port, questions: [{ ...questions[0]!, multiSelect: true }],
+    answers: { 'Which probe color?': ['Amber'] },
+  })).resolves.toEqual({ status: 'answered' });
+  expect(port.sentKeys).toEqual(['Enter', 'Tab', 'Enter']);
+});
+
+it('checks compact review answers by tab header before submitting a multi-question form', async () => {
+  const prompt = compactAsk('  Header Color   Size   Submit', [
+    '  Which probe color?',
+    '  ❯ 1. Amber',
+    '    2. Blue',
+    '    3. Type something else',
+  ], '←/→ to switch · enter to select');
+  const sizePage = compactAsk('  Header Color ✔   Size   Submit', [
+    '  Which probe size?',
+    '  ❯ 1. Small',
+    '    2. Large',
+    '    3. Type something else',
+  ], '←/→ to switch · enter to select');
+  const summary = compactAsk('  Header Color ✔   Size ✔   Submit', [
+    '  Header Color:  Amber',
+    '  Size:  Small',
+    '',
+    '  ❯ 1. Submit answers',
+    '    2. Cancel',
+  ], '←/→ to switch · enter to select');
+  const inputs = [questions[0]!, multipleQuestions[1]!];
+  const answers = { 'Which probe color?': ['Amber'], 'Which probe size?': ['Small'] };
+  const unansweredReview = summary.replace('Header Color ✔   Size ✔', 'Header Color   Size')
+    .replace('Color:  Amber', 'Color:  Not answered').replace('Size:  Small', 'Size:  Not answered');
+  const port = createFakeControlPort({ captures: [unansweredReview, sizePage, prompt, sizePage, summary, idle] });
+  await expect(answerClaudeNativeQuestion({ ...controls, port, questions: inputs, answers })).resolves.toEqual({ status: 'answered' });
+  expect(port.sentKeys).toEqual(['ShiftTab', 'ShiftTab', 'Enter', 'Enter', 'Enter']);
+
+  const changed = createFakeControlPort({ captures: [prompt, sizePage, summary.replace('Size:  Small', 'Size:  Large')] });
+  await expect(answerClaudeNativeQuestion({ ...controls, port: changed, questions: inputs, answers })).resolves.toEqual({
+    status: 'failed', reason: 'native_review_answers_mismatch',
+  });
+  expect(changed.sentKeys).toEqual(['Enter', 'Enter']);
+});
+
 describe('native Claude AskUserQuestion (2.1.304 captures)', () => {
 
   it('answers the sole current question when its heading is above the terminal viewport', async () => {

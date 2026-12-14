@@ -9,7 +9,7 @@ name: NIGHTLY — v0.3 journey and unit suites
 # grant only `actions: read` reject any nested job requesting `actions: write`.
 on:
   schedule:
-    - cron: "43 1 * * *"
+    - cron: "43 4 * * *"
   workflow_dispatch:
 
 permissions:

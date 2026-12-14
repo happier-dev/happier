@@ -111,7 +111,7 @@ Browser-driven end-to-end tests against the Expo web UI, using the same server-l
 yarn test:e2e:ui
 ```
 
-The command above runs the full browser suite. In the current `dev` CI configuration, ordinary push/PR browser checks select self-contained `@smoke` journeys. The nightly Extended DB workflow and explicitly selected UI E2E in manual/release validation run the full suite unless specific spec paths are supplied.
+The command above runs the full browser suite. In the current `dev` CI configuration, ordinary push/PR browser checks select self-contained `@smoke` journeys. The nightly `CI — Tests` schedule and explicitly selected UI E2E in manual/release validation run the full suite unless specific spec paths are supplied.
 
 Notes:
 - These tests run Playwright against `expo start --web` and require Playwright browsers to be installed (see Playwright install docs).
@@ -406,11 +406,15 @@ Workflow: `CI — Provider Contracts` (`.github/workflows/providers-contracts.ym
 
 Workflow: `CI — Stress Tests` (`.github/workflows/stress-tests.yml`)
 
-### Nightly full E2E and extended DB
+### Nightly full E2E
 
-Workflow: `Nightly — full E2E + extended DB` (`.github/workflows/extended-db-tests.yml`)
+Workflow: `CI — Tests` (`.github/workflows/tests.yml`)
 
-Its current `dev` schedule also runs the full UI E2E suite across 12 shards.
+Its current `dev` schedule runs every lane, including the full UI E2E suite across 12 shards. It starts after the nightly dev release, because all workflows share one pool of hosted runners.
+
+### Nightly extended DB
+
+Workflow: `Nightly — extended DB` (`.github/workflows/extended-db-tests.yml`)
 
 ## Contributor guidance
 

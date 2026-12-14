@@ -44,10 +44,10 @@ We use PostHog, in its **EU region**, to understand how the app is used. You can
 
 **What is sent.**
 
-- **App events.** Things like: an account was created or restored, a message was sent (not its content), a permission request was answered yes or no, a screen was opened (the screen's name, with any IDs removed), a setting was changed, purchase steps, and whether a source-control action succeeded or failed (a fixed error code such as `COMMAND_FAILED`, never the error text, file paths or branch names).
+- **App events.** Things like: the app was opened, an account was created or restored, a message was sent (not its content), a permission request was answered yes or no, a screen was opened (the screen's name, with any IDs removed, once per visit), a setting was changed, and whether a source-control action succeeded or failed (a fixed error code such as `COMMAND_FAILED`, never the error text, file paths or branch names).
 - **Settings, as coarse values.** The app sends the state of your settings so we can see which features people use. Values are reduced to on/off, a choice from a fixed list, a range, a count, or "set / not set". Text you type, paths, URLs, API keys and other secrets are never sent, only whether they are set.
 - **Server kind.** Every event carries a `server_kind` property saying whether the app is connected to Happier Cloud or to a self-hosted server: just `cloud` or `self_hosted`. Never the server's address.
-- **Device and app information** that PostHog collects by default: app version, device type and model, operating system and version, language, time zone and screen size.
+- **Device and app information:** which Happier app sent the event (desktop, web, iOS or Android), and what PostHog collects by default: app version, device type and model, operating system and version, language, time zone and screen size.
 - **Location.** PostHog uses the IP address your app connects from to derive an approximate location (country, region, city), then discards the IP address. It is never stored.
 
 **What is not sent.** Message content, code, file names and paths, prompts, session titles, server addresses, links you open the app with, or the error messages your tools produce.

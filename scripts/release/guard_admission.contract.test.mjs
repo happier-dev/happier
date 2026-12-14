@@ -33,8 +33,8 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
 test('scheduled release root admits trusted dev control and its actor before reusable work', () => {
-  assert.equal(admitted('release.yml', 'schedule_admission', new Set(), false), true);
-  const steps = workflows['release.yml'].jobs.schedule_admission.steps;
+  assert.equal(admitted('release.yml', 'prepare_release_candidate', new Set(), false), true);
+  const steps = workflows['release.yml'].jobs.prepare_release_candidate.steps;
   const control = steps.find(step => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}' && step.run);
   const actor = steps.find(step => step.uses === './.github/actions/release-actor-guard');
   assert.ok(control);

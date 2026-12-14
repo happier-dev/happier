@@ -9874,12 +9874,6 @@ settingsSession: {
         restartNow: 'Jetzt neu starten',
     },
 
-    connectButton: {
-        authenticate: 'Terminal authentifizieren',
-        authenticateWithUrlPaste: 'Terminal per eingefügter URL authentifizieren',
-        pasteAuthUrl: 'Füg die Auth-URL aus deinem Terminal ein',
-    },
-
     updates: {
         title: 'Updates',
         thisAppTitle: 'Happier',

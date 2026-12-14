@@ -82,7 +82,7 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
         ownedDraftLength: ownDrafts.get(questionIndex)?.length ?? null,
         screen: presentation ? {
           kind: presentation.kind, answeredTabs: presentation.tabs?.map((tab) => tab.answered) ?? null,
-          questionVisible: presentation.question !== null, notes: presentation.notes, nextFocused: presentation.nextFocused,
+          questionVisible: presentation.question !== null, notes: presentation.notes, nextFocused: presentation.advance?.focused ?? false,
           options: presentation.options.map(({ focused, checked }) => ({ focused, checked })),
           freeform: draft ? textShape(draft.label) : null,
           reviewAnswers: presentation.reviewAnswers.map((answer) => textShape(answer.answer)),
@@ -110,8 +110,9 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
   });
   // Inline native text entry has one row. A placeholder-shaped value cannot be distinguished
   // from that empty row in a plain capture, and Enter on the empty row declines the whole tool.
+  const isFreeformPlaceholder = (text: string): boolean => /^Type something(?: else)?\.?$/u.test(text);
   const unrepresentable = desired.some((answer) => answer.freeform.length > 1 || answer.freeform.some((text) => (
-    !text.trim() || /^Type something\.?$/u.test(text) || hasUnsupportedClaudeNativeTextControls(text)
+    !text.trim() || isFreeformPlaceholder(text) || hasUnsupportedClaudeNativeTextControls(text)
   )));
   if (unrepresentable) return failed('native_freeform_unrepresentable');
 
@@ -193,6 +194,7 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
   const read = (): ClaudeNativeQuestionPresentation => presentation!;
   const reviewMatches = (screen: ClaudeNativeQuestionPresentation): boolean => (
     screen.kind === 'review'
+    && !screen.tabs?.some((tab) => !tab.answered)
     && (screen.reviewClipped ? seenPages.size === questions.length : screen.reviewAnswers.length === questions.length)
     && screen.reviewAnswers.every((answer, visibleIndex) => {
       const index = questions.length - screen.reviewAnswers.length + visibleIndex;
@@ -208,21 +210,22 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
     const target = desired[index]!;
     const question = questions[index]!;
     const draft = screen.freeformIndex === null ? null : screen.options[screen.freeformIndex]!;
-    const draftText = !draft || /^Type something\.?$/u.test(draft.label) ? '' : draft.label;
+    const draftText = !draft || isFreeformPlaceholder(draft.label) ? '' : draft.label;
     if (screen.options.slice(0, question.options.length).some((option, optionIndex) => option.checked === true && !target.selected.includes(optionIndex))) return 'local_selection_conflict';
     return draftText && !draftMatches(index, draftText, target.freeform[0] ?? '') ? 'local_freeform_conflict' : null;
   };
+  const focusedRow = (): number => read().advance?.focused ? read().options.length : read().options.findIndex((option) => option.focused);
   const moveTo = async (target: number, index: number): Promise<boolean> => {
-    // The bound is the exact visible row count, including native multi-select's Next row.
-    const steps = read().options.length + Number(read().multiSelect);
+    // The bound is the exact visible row count, including the advance control.
+    const steps = read().options.length + Number(read().advance !== null);
     for (let step = 0; step <= steps; step += 1) {
       if (read().kind !== 'question' || questionIndex !== index) { captureReason = 'native_question_navigation_changed'; return false; }
       const reason = conflict(index);
       if (reason) { captureReason = reason; return false; }
-      const current = read().nextFocused ? read().options.length : read().options.findIndex((option) => option.focused);
+      const current = focusedRow();
       if (current === target) return true;
       if (!await send(target > current ? 'ArrowDown' : 'ArrowUp') || !await refresh(() =>
-        read().nextFocused ? current !== read().options.length : read().options.findIndex((option) => option.focused) !== current,
+        focusedRow() !== current,
       'selection_did_not_move')) return false;
     }
     captureReason = 'selection_target_unreachable'; return false;
@@ -291,12 +294,20 @@ export async function answerClaudeNativeQuestion(params: Readonly<{
       }
     }
     if (question.multiSelect || read().kind === 'question' && questionIndex === index) {
-      if (!await send('Tab') || !await refresh(() => read().kind === 'review' || questionIndex !== index || read().nextFocused, 'native_question_navigation_stalled')) return failed(captureReason!);
-      // In Claude's multiline editor Tab first leaves text entry for the same page's Next row.
-      if (read().kind === 'question' && questionIndex === index && read().nextFocused) {
+      if (!read().advance?.focused && (!await send('Tab') || !await refresh(
+        () => read().kind === 'review' || questionIndex !== index || read().advance?.focused === true,
+        'native_question_navigation_stalled',
+      ))) return failed(captureReason!);
+      if (read().kind === 'question' && questionIndex === index && read().advance?.focused) {
         const reason = conflict(index);
         if (reason) return failed(reason);
-        if (!await send('Enter') || !await refresh(() => read().kind === 'review' || questionIndex !== index, 'native_question_navigation_stalled')) return failed(captureReason!);
+        const finalSubmit = read().advance?.kind === 'submit';
+        if (!await send('Enter')) return failed(captureReason!);
+        if (finalSubmit) {
+          submitted = true;
+        } else if (!await refresh(() => read().kind === 'review' || questionIndex !== index, 'native_question_navigation_stalled')) {
+          return failed(captureReason!);
+        }
       }
     }
   }

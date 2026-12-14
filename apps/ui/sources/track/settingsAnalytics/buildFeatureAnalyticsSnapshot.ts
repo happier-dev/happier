@@ -40,7 +40,10 @@ export function buildFeatureAnalyticsSnapshot(params: {
             settings: params.settings,
             snapshot: params.mainSelectionSnapshot,
         });
-        properties[`feature_effective__${featureId}`] = decision?.state === 'enabled';
+        // Not known yet (server features still loading, or the probe failed): leave it out rather
+        // than send false now and true once they load. PostHog keeps the last value sent.
+        if (!decision || decision.state === 'unknown') continue;
+        properties[`feature_effective__${featureId}`] = decision.state === 'enabled';
     }
 
     return { properties };
