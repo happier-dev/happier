@@ -45,7 +45,28 @@ import {
     selectWorkflowRunFailureInvocation,
     formatWorkflowRunFailureCauseLine,
     selectWorkflowRunApprovalPresentation,
+    readQuietWorkflowRunRowSubtitle,
 } from './workflowRunDetailPresentation';
+
+it.each([
+    { sessionPlacement: undefined, suffix: '' },
+    { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'check-machine' } }, suffix: ' · Runs on Check laptop' },
+    { sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'sandbox' }, suffix: ' · Uses sandbox compute' },
+    { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'check-machine' }, configuredSandbox: {
+        kind: 'sandbox', configuredSandboxId: 'configured', presetId: 'sandbox', lifecycle: 'fresh',
+        provisioner: { pluginId: 'example.sandboxes', localId: 'sandbox' },
+    } }, suffix: ' · Uses sandbox compute' },
+    { sessionPlacement: { kind: 'managed' }, suffix: '' },
+] as const)('keeps quiet History placement honest from the opened Run target ($sessionPlacement.kind)', ({ sessionPlacement, suffix }) => {
+    const summary = createWorkflowRunSummaryFixture({ state: 'skipped', skippedReason: 'no_work', machineId: 'check-machine',
+        where: { machineId: 'check-machine', directory: '/repo', sessionPlacement } });
+    expect(readQuietWorkflowRunRowSubtitle(summary, 'Check laptop')).toBe(`Nothing to do${suffix}`);
+    if (sessionPlacement?.kind === 'machine' && !('configuredSandbox' in sessionPlacement)) {
+        expect(readQuietWorkflowRunRowSubtitle(summary)).toBe('Nothing to do');
+    }
+    expect(readQuietWorkflowRunRowSubtitle({ ...summary, where: null })).toBe('Nothing to do');
+    expect(readQuietWorkflowRunRowSubtitle({ ...summary, state: 'running' })).toBeNull();
+});
 
 it.each(['discussion.invite', 'plugin:external/check'])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
     const waiting = ['first', 'second'].map(id => createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_approval' }));

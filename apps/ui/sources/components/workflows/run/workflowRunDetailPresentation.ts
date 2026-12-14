@@ -13,6 +13,7 @@ import type {
 
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
+import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1015,9 +1016,10 @@ export function isObservedCompletionTransition(params: Readonly<{
 }
 
 /** Use the Run summary to present a quiet outcome before its detail is opened. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary'> | null | undefined): string | null {
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
     return summary?.state === 'skipped' && summary.skippedReason != null
-        ? formatQuietSkippedRunRowSubtitle(summary)
+        ? formatQuietSkippedRunRowSubtitle({ ...summary,
+            sessionPlacement: summary.where?.sessionPlacement, machineLabel })
         : null;
 }
 
@@ -1025,14 +1027,24 @@ export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummary
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
     skippedSummary?: string | null;
+    sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
+    machineLabel?: string | null;
 }>): string {
+    let outcome: string;
     switch (params.skippedReason) {
-        case 'unchanged': return 'Unchanged since last run';
-        case 'overlap_coalesced': return 'Coalesced while previous run was active';
-        case 'stale': return 'Already answered';
-        case 'abstain': return 'Abstained · left open for you';
-        case 'source_unavailable': return 'Source unavailable · check connection';
+        case 'unchanged': outcome = 'Unchanged since last run'; break;
+        case 'overlap_coalesced': outcome = 'Coalesced while previous run was active'; break;
+        case 'stale': outcome = 'Already answered'; break;
+        case 'abstain': outcome = 'Abstained · left open for you'; break;
+        case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;
         case 'no_work':
-        default: return params.skippedSummary?.trim() || 'Nothing to do';
+        default: outcome = params.skippedSummary?.trim() || 'Nothing to do';
     }
+    if (isWorkflowSandboxSessionPlacement(params.sessionPlacement ?? undefined)) {
+        return `${outcome.replace(/\.\s*$/u, '')} · ${t('workflows.run.stepIo.codeSandboxNote').replace(/\.\s*$/u, '')}`;
+    }
+    const machine = params.machineLabel?.trim();
+    // Missing placement follows Machine policy; a host id alone does not say where compute ran.
+    return params.sessionPlacement?.kind === 'machine' && machine
+        ? `${outcome} · ${t('workflows.triggers.editor.runsOn')} ${machine}` : outcome;
 }

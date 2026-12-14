@@ -21718,6 +21718,8 @@ const zhHans: WorkflowEditorPageTranslations = {
         choose: '选择运行位置',
     },
     sections: {
+        observationFingerprint: "未变化时跳过",
+        observationFingerprintNote: "当此值与上次相同时，将跳过自动运行。",
         whereTitle: '运行位置',
         machineAndProject: '机器和项目',
         eachStepRunsIn: '每个步骤运行于',

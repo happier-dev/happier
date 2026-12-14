@@ -1214,7 +1214,8 @@ describe('WorkflowsColumn', () => {
 
     it('presents the quiet Run reason from its summary without opening Run detail', async () => {
         const quiet = createWorkflowRunSummaryFixture({ id: 'run-quiet', state: 'skipped', skippedReason: 'no_work',
-            skippedSummary: 'No repeated flaky tests', ownerAccountId: 'account-a' });
+            skippedSummary: 'No repeated flaky tests', ownerAccountId: 'account-a',
+            where: { machineId: 'unknown-quiet-machine', directory: '/repo', sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'unknown-quiet-machine' } } } });
         answerLists(quiet);
         routeState.pathname = '/workflows/runs';
         const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
@@ -1229,6 +1230,7 @@ describe('WorkflowsColumn', () => {
         const result = anatomy.fields?.find(field => field.key === 'result');
         const cell = await renderScreen(<>{result?.render(row)}</>, { wrapper: TestAuth });
         expect(cell.getTextContent()).toContain('No repeated flaky tests');
+        expect(cell.getTextContent()).not.toContain('unknown-quiet-machine');
         const lead = await renderScreen(<>{anatomy.bylineLead?.(row)}</>, { wrapper: TestAuth });
         expect(lead.getTextContent()).toContain('No repeated flaky tests');
         expect(executeMock.mock.calls.some(([id]) => id === 'workflow.run.get')).toBe(false);

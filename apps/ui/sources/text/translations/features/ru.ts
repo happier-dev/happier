@@ -21881,6 +21881,8 @@ const ru: WorkflowEditorPageTranslations = {
         choose: 'Выберите, где выполнять',
     },
     sections: {
+        observationFingerprint: "Пропускать, если нет изменений",
+        observationFingerprintNote: "Автоматические запуски пропускаются, если это значение совпадает с прошлым разом.",
         whereTitle: 'Где выполняется',
         machineAndProject: 'Машина и проект',
         eachStepRunsIn: 'Каждый шаг выполняется в',

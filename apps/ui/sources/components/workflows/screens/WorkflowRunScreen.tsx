@@ -2519,6 +2519,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         serverId={activeAccountScope.serverId} /> : undefined}
                 run={summary}
                 machineName={runMachineName}
+                sessionPlacement={visibleAcceptedContext?.workspaceTarget.sessionPlacement}
                 machineNamePending={runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}
                 machineStatus={runMachineStatus}

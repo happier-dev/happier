@@ -21780,6 +21780,8 @@ const es: WorkflowEditorPageTranslations = {
         choose: 'Elige dónde se ejecuta',
     },
     sections: {
+        observationFingerprint: "Omitir si no ha cambiado",
+        observationFingerprintNote: "Las ejecuciones automáticas se omiten cuando este valor es el mismo que la última vez.",
         whereTitle: 'Dónde se ejecuta',
         machineAndProject: 'Máquina y proyecto',
         eachStepRunsIn: 'Cada paso se ejecuta en',

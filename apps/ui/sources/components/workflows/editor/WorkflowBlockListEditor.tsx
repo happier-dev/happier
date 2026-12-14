@@ -54,7 +54,7 @@ import {
   WorkflowAddBlockMenu,
   type WorkflowAddBlockRequest,
 } from './WorkflowAddBlockMenu';
-import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
+import { buildCheckFirstSugar } from './checkFirstSugar';
 import { WorkflowActionBlockEditor } from './WorkflowActionBlockEditor';
 import { WorkflowCodeFinishBlockEditor } from './WorkflowCodeFinishBlockEditor';
 import { WorkflowNestedWorkflowBlockEditor } from './WorkflowNestedWorkflowBlockEditor';
@@ -256,7 +256,8 @@ export function addWorkflowEditorBlock(params: Readonly<{
   requestPromptFocus?: (blockId: string) => void;
 }>): void {
   if (params.request.kind === 'check_first') {
-    const sugarBlocks = buildCheckFirstSugarBlocks(collectWorkflowBlockIds(params.draft));
+    const sugar = buildCheckFirstSugar(collectWorkflowBlockIds(params.draft));
+    const sugarBlocks = sugar.blocks;
     let nextDraft = params.draft;
     let previousId = params.afterBlockId;
     for (let i = 0; i < sugarBlocks.length; i += 1) {
@@ -271,6 +272,10 @@ export function addWorkflowEditorBlock(params: Readonly<{
         block,
       });
       previousId = block.id;
+    }
+    // The coordinator observes root producers; nested sugar remains ordinary blocks.
+    if (params.list.kind === 'root' && nextDraft.observationFingerprint === undefined) {
+      nextDraft = { ...nextDraft, observationFingerprint: sugar.observationFingerprint };
     }
     params.onChange(nextDraft);
     params.onSelect(sugarBlocks[0]?.id ?? null);

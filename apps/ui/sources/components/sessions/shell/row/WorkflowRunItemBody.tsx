@@ -210,7 +210,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const machinePresence = useMachinePresenceSummary(props.serverId, dataActive ? summary?.machineId ?? '' : '', props.accountLifetime);
     const machineReachable = machinePresence.reachability === 'unknown' ? undefined : machinePresence.reachability === 'reachable';
     const machineName = machinePresence.name;
-    const quietOutcome = readQuietWorkflowRunRowSubtitle(summary);
+    const quietOutcome = readQuietWorkflowRunRowSubtitle(summary, machineName);
     const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
         && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;
     const result = useOpenedWorkflowRunResult({ runId: props.runId, scopeKey, enabled: resultEnabled, row, accountLifetime: props.accountLifetime });

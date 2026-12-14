@@ -303,6 +303,13 @@ continues to an Agent. Replace the sample Code with your check. Return
 `outcome: "no_work"` when there is nothing to act on, or
 `outcome: "continue"` to take the Agent branch.
 
+Check first uses the check's returned `fingerprint` to skip automatic runs when
+nothing has changed. Return this as text that changes whenever the work changes;
+the sample derives it from the current findings and requires you to configure a
+real check first. To choose another value, open **How and where it runs →
+More settings → Skip when unchanged**. You can replace or clear the selection;
+save the Workflow to apply your changes.
+
 Open the Code step to see where it runs and to set its time limit. Code runs on
 the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available

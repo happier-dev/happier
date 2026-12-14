@@ -94,6 +94,13 @@ function retainKeyedAddresses<T extends Readonly<{ key: string }>>(
 /** Both Runs surfaces project the same Account window and admitted display facts. */
 export function useWorkflowRunCollection(focused: boolean) {
     const runs = useWorkflowRunWindow('all', { demanded: focused });
+    const focusEligible = usePluginSurfaceFocusEligibility();
+    const quietMachineIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
+    const quietMachineIds = React.useMemo(() => {
+        const ids = focused ? [...new Set(runs.rows.flatMap(row => [row.summary?.machineId, row.summary?.where?.machineId].filter((id): id is string => Boolean(id))))] : EMPTY_STRING_IDS;
+        return quietMachineIdsRef.current = retainStringList(quietMachineIdsRef.current, ids);
+    }, [focused, runs.rows]);
+    const quietMachineNames = useMachineDisplayNamesById(quietMachineIds, { serverId: runs.serverId ?? undefined, presented: focused && focusEligible });
     const binding = useCollectionSpaceFilter('workflowRun', { lifetime: runs.accountLifetime, draft: runDraft,
         defaultName: t('workflows.destination.allRuns'), defaultFilter: DEFAULT_WORKFLOW_RUN_LIST_FILTER_V1 });
     const display = useWorkflowRunDisplayOptions();
@@ -238,7 +245,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`
                     : t('workflows.destination.display.noWorkflow')) },
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
-                quietOutcome: readQuietWorkflowRunRowSubtitle(summary),
+                quietOutcome: readQuietWorkflowRunRowSubtitle(summary, summary?.where?.machineId ? quietMachineNames[summary.where.machineId] : undefined),
                 status: summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null,
                 startedBy: startedByLabel,
                 setUpBy: resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId, viewerOwnSave: 'omit', wording: 'setUp',
@@ -257,7 +264,7 @@ export function useWorkflowRunCollection(focused: boolean) {
         const retained = retainKeyedRows(previousRowsRef.current, next, row => row.key);
         previousRowsRef.current = retained;
         return retained;
-    }, [census?.sessionProjectKeyResolver, discussions, focused, inlineWorkflowTitles, language, profiles, projectDisplay, runs.rows,
+    }, [census?.sessionProjectKeyResolver, discussions, focused, inlineWorkflowTitles, language, profiles, projectDisplay, quietMachineNames, runs.rows,
         runs.serverId, savedWorkflowTitle, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);
     const needle = binding.searchQuery.trim().toLocaleLowerCase();
@@ -340,8 +347,8 @@ export function useWorkflowRunCollection(focused: boolean) {
     const readPluginDetail = React.useCallback((row: WorkflowRunCollectionRow, slot: 'context' | 'mark') =>
         readCollectionPluginDetails(extensions.details, display.details, row, slot), [display.details, extensions.details]);
     return React.useMemo(
-        () => ({ rows, groups, filter, filterResult, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail }),
-        [binding, display, extensions, filter, filterResult, focused, groups, readPluginDetail, rows, runs, selectNavigation, setSearchQuery, window],
+        () => ({ rows, machineNames: quietMachineNames, groups, filter, filterResult, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail }),
+        [binding, display, extensions, filter, filterResult, focused, groups, quietMachineNames, readPluginDetail, rows, runs, selectNavigation, setSearchQuery, window],
     );
 }
 
@@ -351,19 +358,7 @@ export type WorkflowRunNavigationFacet = 'workflows' | 'machineId';
 
 export function useWorkflowRunCollectionHeader(model: WorkflowRunCollection, testIDPrefix: string, titleScale?: 'page' | 'section') {
     const focusEligible = usePluginSurfaceFocusEligibility();
-    const machineIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
-    const machineIds = React.useMemo(() => {
-        const seen = new Set<string>();
-        const next: string[] = [];
-        for (const row of model.rows) {
-            const id = row.facts.machineId;
-            if (id && !seen.has(id)) { seen.add(id); next.push(id); }
-        }
-        return machineIdsRef.current = retainStringList(machineIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
-    }, [model.rows]);
-    const machineNames = useMachineDisplayNamesById(machineIds, {
-        serverId: model.runs.serverId ?? undefined, presented: model.focused && focusEligible,
-    });
+    const machineNames = model.machineNames;
     const bindings = React.useMemo((): CollectionConditionBindings => {
         const workflows = new Map<string, string>();
         const results = new Map<string, string>();

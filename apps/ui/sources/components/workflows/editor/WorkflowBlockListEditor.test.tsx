@@ -2498,3 +2498,39 @@ describe('document anatomy (DESIGN-4)', () => {
         }
     });
 });
+
+
+describe('Check first observation binding', () => {
+    it('saves the generated root Check fingerprint despite id collisions and preserves it on another insertion', async () => {
+        const harness = await loadHarness();
+        const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
+        let draft = buildDraft(harness, [{ kind: 'code', id: 'check-1', code: 'return {};', input: [], output: { kind: 'json', schema: { type: 'object' } } }]);
+        const add = () => addWorkflowEditorBlock({ draft, list: { kind: 'root' }, request: { kind: 'check_first' },
+            onChange: next => { draft = next; }, onSelect: () => {} });
+        add();
+        const check = draft.blocks.find(block => block.kind === 'code' && block.id !== 'check-1')!;
+        const expected = { kind: 'result', producer: { blockId: check.id, scope: { kind: 'current' } }, path: ['fingerprint'] };
+        expect(draft.observationFingerprint).toEqual(expected);
+        const validation = harness.validateWorkflowEditorDraft(draft);
+        expect(validation.issues).toEqual([]);
+        expect(validation.normalizedDefinition?.observationFingerprint).toEqual(expected);
+        add();
+        expect(draft.observationFingerprint).toEqual(expected);
+    });
+
+    it('preserves a custom binding and leaves nested Check first blocks without a root binding', async () => {
+        const harness = await loadHarness();
+        const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
+        const custom = { kind: 'literal' as const, value: 'custom-observation' };
+        const draft = { ...buildDraft(harness, []), observationFingerprint: custom };
+        addWorkflowEditorBlock({ draft, list: { kind: 'root' }, request: { kind: 'check_first' },
+            onChange: next => { expect(next.observationFingerprint).toBe(custom); }, onSelect: () => {} });
+        const nested = buildDraft(harness, [{ kind: 'group', id: 'group', body: [] }]);
+        addWorkflowEditorBlock({ draft: nested, list: { kind: 'groupBody', groupId: 'group' }, request: { kind: 'check_first' },
+            onChange: next => {
+                expect(next.observationFingerprint).toBeUndefined();
+                const group = next.blocks[0];
+                expect(group?.kind === 'group' ? group.body.map(block => block.kind) : []).toEqual(['code', 'if']);
+            }, onSelect: () => {} });
+    });
+});

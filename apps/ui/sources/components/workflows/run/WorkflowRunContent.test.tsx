@@ -6334,7 +6334,11 @@ describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
 });
 
 describe('WorkflowRunContent quiet skipped summary fallback (Plan D.1 FD1-4)', () => {
-  it('reads E2EE root invocation reasonMessage when run.skippedSummary is undefined', async () => {
+  it.each([
+    { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'check-machine' } }, suffix: ' · workflows.triggers.editor.runsOn Check laptop' },
+    { sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'sandbox' }, suffix: ' · workflows.run.stepIo.codeSandboxNote' },
+    { sessionPlacement: undefined, suffix: '' },
+  ] as const)('reads E2EE root invocation reasonMessage with honest $sessionPlacement.kind placement', async ({ sessionPlacement, suffix }) => {
     const rootInvocation = createWorkflowInvocationIndexFixture({
       id: 'inv-root',
       sequence: '0',
@@ -6357,9 +6361,11 @@ describe('WorkflowRunContent quiet skipped summary fallback (Plan D.1 FD1-4)', (
       }),
       invocations: [rootInvocation],
       invocationProgressById: new Map([[rootInvocation.id, rootProgress]]),
+      machineName: 'Check laptop',
+      sessionPlacement,
     });
     const summaryText = screen.findByTestId('workflow-run-quiet-skipped-summary')?.props.children;
-    expect(String(summaryText)).toContain('No new PRs since last check');
+    expect(String(summaryText)).toBe(`No new PRs since last check${suffix}`);
     await screen.unmount();
   });
 });

@@ -22,6 +22,11 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+// Test Renderer has no native recycler viewport; keep the real picker and menu logic beneath it.
+vi.mock('@legendapp/list/react-native', async () => {
+  const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+  return createLegendListModuleMock({ renderItems: true });
+});
 // Native/web portals are a platform boundary; the real menu and row logic stay.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
   const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
@@ -268,6 +273,51 @@ describe('More settings', () => {
     await screen.update(render());
     await screen.pressByTestIdAsync('wf-gh-more-settings-toggle');
     expect(screen.getTextContent()).toContain(t('workflows.page.sections.postSummarySummaryOn'));
+    await screen.unmount();
+  });
+});
+
+
+describe('Workflow observation fingerprint authoring', () => {
+  it('keeps an imported binding visible without rewriting it and makes read-only definitions noninteractive', async () => {
+    const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+    const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
+    const reference = { kind: 'literal' as const, value: 'imported-check' };
+    const initial = { ...createWorkflowEditorDraft({ draftId: 'imported', blocks: [] }), observationFingerprint: reference };
+    const store = createWorkflowEditorReadable(initial);
+    const screen = await renderScreen(<WorkflowMoreSettings draftStore={store} onChange={next => store.set(next)}
+      documentEditable={false} authoringFacts={undefined} testIDPrefix="wf" />);
+    await screen.pressByTestIdAsync('wf-more-settings-toggle');
+    expect(screen.getTextContent()).toContain('imported-check');
+    expect(screen.findByTestId('wf-more-settings-observation-trigger')).toBeNull();
+    expect(screen.findByTestId('wf-more-settings-observation-clear')).toBeNull();
+    expect(store.get()).toBe(initial);
+    await screen.unmount();
+  });
+
+  it('chooses, replaces and clears a typed binding through the definition draft owner', async () => {
+    const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
+    const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
+    const store = createWorkflowEditorReadable({ ...createWorkflowEditorDraft({ draftId: 'fingerprint', blocks: [] }), inputs: [
+      { name: 'revision', valueType: 'string' as const, required: true },
+      { name: 'head', valueType: 'string' as const, required: true },
+    ] });
+    const screen = await renderScreen(<WorkflowMoreSettings draftStore={store} onChange={next => store.set(next)}
+      documentEditable authoringFacts={undefined} testIDPrefix="wf" />);
+    await screen.pressByTestIdAsync('wf-more-settings-toggle');
+    const choose = async (name: string) => {
+      await screen.pressByTestIdAsync('wf-more-settings-observation-trigger');
+      const optionId = 'wf-more-settings-observation-option-' + JSON.stringify({ kind: 'input', name });
+      await vi.waitFor(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+      await screen.pressByTestIdAsync(optionId);
+      await vi.waitFor(() => expect(store.get().observationFingerprint).toEqual({ kind: 'input', name }));
+    };
+    await choose('revision');
+    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'revision' });
+    await choose('head');
+    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'head' });
+    await screen.pressByTestIdAsync('wf-more-settings-observation-clear');
+    expect(Object.hasOwn(store.get(), 'observationFingerprint')).toBe(false);
     await screen.unmount();
   });
 });

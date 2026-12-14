@@ -193,6 +193,8 @@ export type WorkflowRunContentProps = Readonly<{
     /** The frozen Machine's display name, as the machine owner resolves it; absent keeps the exact id. */
     machineName?: string | null;
     machineNamePending?: boolean;
+    /** Frozen placement opened by the Run read owner; absence makes no compute-placement claim. */
+    sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
     /**
      * Whether the machine owner currently sees that Machine online. Absent
      * means not known here, which states nothing about contact.
@@ -1631,6 +1633,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: resolvedSkippedSummary,
+                                sessionPlacement: props.sessionPlacement,
+                                machineLabel: props.machineName,
                             })}
                         </Text>
                         {props.onRunAgainAnyway ? (

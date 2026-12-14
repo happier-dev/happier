@@ -10,6 +10,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
 import { t } from '@/text';
 
 import type { WorkflowConditionValueFacts } from '../presentation/workflowConditionRules';
@@ -71,7 +72,7 @@ export function WorkflowReferenceRawPathInput<Reference extends Extract<Workflow
  */
 export function WorkflowValuePicker(props: Readonly<{
     draft: WorkflowEditorDraft;
-    consumerBlockId: string;
+    consumerBlockId: WorkflowReferenceConsumerTarget;
     continuation?: boolean;
     /** `null`: nothing is chosen yet. */
     reference: WorkflowValueReference | null;

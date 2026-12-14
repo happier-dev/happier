@@ -221,3 +221,17 @@ it.each(['list', 'work'] as const)('uses the originating Bot face for a %s Run r
     await screen.update(rows());
     expect(screen.findAllByType(SessionBotFace)[0]?.props.facts.face?.seed).toBe('updated-bot-face');
 });
+
+
+it('keeps quiet placement unnamed without exposing a Machine id or opening a body', async () => {
+    const run = createWorkflowRunSummaryFixture({ id: 'quiet-unnamed', state: 'skipped', skippedReason: 'no_work',
+        machineId: 'unknown-quiet-machine', where: { machineId: 'unknown-quiet-machine', directory: '/repo',
+            sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'unknown-quiet-machine' } } } });
+    storage.setState({ profileScope: RUN_SCOPE });
+    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
+        { kind: 'available', value: { title: 'Quiet check' } })], RUN_SCOPE);
+    const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" />);
+    expect(screen.getTextContent()).toContain('Nothing to do');
+    expect(screen.getTextContent()).not.toContain('unknown-quiet-machine');
+    expect(storage.getState().workflowRunsById[workflowRunStoreKey(run.id, RUN_SCOPE)]?.detail).toBeUndefined();
+});

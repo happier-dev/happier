@@ -21,7 +21,7 @@ import { isSpentOnceSchedule, presentSpentOnceSchedule, type OnceScheduleSource 
 
 import { useReportTriggerHistoryRuns } from './SessionTriggerHistoryScope';
 import { AutomationHistoryGapRecoveryAction } from '@/components/automations/screens/AutomationHistoryGapRecoveryAction';
-import { useAutomation } from '@/sync/domains/state/storage';
+import { useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -46,10 +46,11 @@ function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
 }
 
-function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1): string | undefined {
+function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined, machineLabel?: string): string | undefined {
     if (entry.disposition !== 'no_matching_event' || !entry.runId) return undefined;
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
-    if (reason.success) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data });
+    if (reason.success) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
+        sessionPlacement: run?.where?.sessionPlacement, machineLabel });
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */
@@ -479,6 +480,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     read: WorkflowRunWindow;
 }>) {
     const { read } = props;
+    const runSummariesById = React.useMemo(() => new Map(read.rows.map(row => [row.id, row.summary])), [read.rows]);
     const { theme } = useUnistyles();
     const width = useWindowWidth();
     const isWide = width >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
@@ -494,6 +496,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     });
 
     const sourceHomeId = read.accountLifetime?.scope.serverId ?? props.accountLifetime?.scope.serverId;
+    const machineIds = React.useMemo(() => [...new Set(read.rows.flatMap(row => row.summary?.where?.machineId ? [row.summary.where.machineId] : []))], [read.rows]);
+    const machineNames = useMachineDisplayNamesById(machineIds, { serverId: sourceHomeId });
     const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
     const observationWarning = formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
@@ -530,7 +534,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const emptyWithNext = empty && read.status !== 'loading' && nextRunAt !== null && nextRunAt > nowMs;
     // Use the same admitted Run as the history row when it has loaded since the trigger snapshot.
     const heldRunId = props.hold && 'runId' in props.hold ? props.hold.runId : undefined;
-    const holdingRun = heldRunId === undefined ? undefined : read.rows.find(row => row.id === heldRunId)?.summary;
+    const holdingRun = heldRunId === undefined ? undefined : runSummariesById.get(heldRunId);
     const holdPresentation = presentScheduleHold(props.hold, holdingRun);
     const held = holdPresentation !== null && (nextRunAt === null || nextRunAt <= nowMs) ? holdPresentation : null;
     const router = useRouter();
@@ -625,7 +629,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
 
                 <View style={dispositionStyles.listSheet}>
                     {filteredDispositions.map((entry, index) => {
-                        const quietOutcome = formatQuietDisposition(entry);
+                        const linkedSummary = entry.runId ? runSummariesById.get(entry.runId) ?? undefined : undefined;
+                        const quietOutcome = formatQuietDisposition(entry, linkedSummary, linkedSummary?.where?.machineId ? machineNames[linkedSummary.where.machineId] : undefined);
                         const outcomeTitle = quietOutcome ?? formatTriggerDispositionTitle(entry);
                         const excerpt = splitDispositionExcerpt(entry);
                         const timeLabel = entry.observedAt > 0 ? formatMoment(entry.observedAt, nowMs) : null;
@@ -648,7 +653,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                         const linkedRunId = entry.runId;
                         const open = openOverrides.get(entry.id) ?? entry.disposition === 'failed';
                         const failedRun = open && entry.disposition === 'failed' && linkedRunId
-                            ? read.rows.find((row) => row.id === linkedRunId)?.summary ?? null
+                            ? runSummariesById.get(linkedRunId) ?? null
                             : null;
 
                         return (

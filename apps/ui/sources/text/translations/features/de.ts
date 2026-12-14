@@ -21344,6 +21344,8 @@ const de: WorkflowEditorPageTranslations = {
         choose: 'Wähle, wo er läuft',
     },
     sections: {
+        observationFingerprint: "Bei unverändertem Wert überspringen",
+        observationFingerprintNote: "Automatische Ausführungen werden übersprungen, wenn dieser Wert gleich wie beim letzten Mal ist.",
         whereTitle: 'Wo er läuft',
         machineAndProject: 'Gerät und Projekt',
         eachStepRunsIn: 'Jeder Schritt läuft in',

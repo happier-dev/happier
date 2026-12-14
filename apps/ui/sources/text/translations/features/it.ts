@@ -21842,6 +21842,8 @@ const it: WorkflowEditorPageTranslations = {
         choose: 'Scegli dove viene eseguito',
     },
     sections: {
+        observationFingerprint: "Salta se invariato",
+        observationFingerprintNote: "Le esecuzioni automatiche vengono saltate quando questo valore è uguale a quello precedente.",
         whereTitle: 'Dove viene eseguito',
         machineAndProject: 'Macchina e progetto',
         eachStepRunsIn: 'Ogni passaggio viene eseguito in',

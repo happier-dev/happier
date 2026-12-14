@@ -15,7 +15,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
 
-import { listWorkflowProducerOptions, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowProducerOptions, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
@@ -235,7 +235,7 @@ const ITERATION_FIELDS = ['index', 'position', 'count', 'stopReason'] as const;
  */
 export function listWorkflowConditionValueOptions(
   draft: WorkflowEditorDraft,
-  consumerBlockId: string,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
   presentation?: Readonly<{ includeUnavailable?: boolean }> & WorkflowValueContext,
 ): readonly WorkflowConditionValueOption[] {
@@ -370,6 +370,18 @@ export function listWorkflowConditionValueOptions(
       { kind: 'input', name: input.name },
       factsForInput(input),
     );
+  }
+  // Non-result observations resolve before the body, so producer workspaces and invocation-local facts are unavailable.
+  if (typeof consumerBlockId !== 'string') {
+    // The automatic-run owner compares text only. Structured values remain reachable through an explicit path.
+    return [...inputs, ...events, ...results].flatMap((option): WorkflowConditionValueOption[] => {
+      if (option.opensPath === true || option.facts.type === 'text'
+        || (option.facts.type === 'choice' && option.facts.choices.length > 0)) return [option];
+      if (option.facts.type !== 'unknown') return [];
+      if (option.reference.kind === 'input') return [{ ...option, opensPath: true }];
+      return (option.reference.kind === 'result' || option.reference.kind === 'trigger_event')
+        && option.reference.path.length > 0 ? [option] : [];
+    });
   }
   const scope = resolveWorkflowReferenceScopeFacts(
     draft,

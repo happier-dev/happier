@@ -140,6 +140,8 @@ export const en = {
         choose: 'Choose where it runs',
     },
     sections: {
+        observationFingerprint: "Skip when unchanged",
+        observationFingerprintNote: "Automatic runs are skipped when this value is the same as last time.",
         whereTitle: 'Where it runs',
         machineAndProject: 'Machine and project',
         eachStepRunsIn: 'Each step runs in',

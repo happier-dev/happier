@@ -3788,6 +3788,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
               const project = accepted.workspaceTarget.project;
               where = { machineId: project.machineId, directory: project.directory,
+                ...(accepted.workspaceTarget.sessionPlacement === undefined ? {} : { sessionPlacement: accepted.workspaceTarget.sessionPlacement }),
                 ...(project.workspaceRefId ? { workspaceRefId: project.workspaceRefId } : {}) };
               // Names come from this already-opened snapshot, never a mutable
               // definition lookup. Unnamed Runs use the frozen authored step.

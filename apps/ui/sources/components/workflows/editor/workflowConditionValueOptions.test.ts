@@ -175,3 +175,70 @@ describe('workflow prompt reference scope', () => {
         })).toEqual({ type: 'choice', choices: ['no_work', 'continue'] });
     });
 });
+
+
+describe('Workflow observation reference scope', () => {
+    it('offers text values and explicit paths without numeric, boolean, list or whole JSON selections', () => {
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'text-observation', blocks: [
+            { kind: 'code', id: 'check', input: [], code: 'return {};', output: buildWorkflowResultFieldsContract([
+                { name: 'revision', type: 'text', required: true },
+                { name: 'state', type: 'choice', choices: ['open', 'closed'], required: true },
+                { name: 'count', type: 'number', required: true },
+                { name: 'ready', type: 'boolean', required: true },
+                { name: 'labels', type: 'list', itemType: 'text', required: true },
+            ]) },
+            { kind: 'code', id: 'untyped', input: [], code: 'return {};', output: { kind: 'json', schema: {} } },
+            step('text-result'),
+        ] }), inputs: [
+            { name: 'revision', valueType: 'string' as const, required: true },
+            { name: 'attempt', valueType: 'number' as const, enum: [1, 2], required: true },
+            { name: 'enabled', valueType: 'boolean' as const, required: true },
+            { name: 'payload', valueType: 'json' as const, required: true },
+        ] };
+        const event = { pluginId: 'example.events', localId: 'changed' };
+        const options = listWorkflowConditionValueOptions(draft, { kind: 'workflow_observation' }, undefined, {
+            triggerEvents: [{ event, payloadSchema: { type: 'object', properties: {
+                revision: { type: 'string' }, attempt: { type: 'integer' }, ready: { type: 'boolean' },
+            } } }],
+        });
+        const direct = options.filter(option => option.opensPath !== true).map(option => option.reference);
+        expect(direct).toEqual([
+            { kind: 'input', name: 'revision' },
+            { kind: 'trigger_event', event, path: ['revision'] },
+            { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['revision'] },
+            { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['state'] },
+            { kind: 'result', producer: { blockId: 'text-result', scope: { kind: 'current' } }, path: [] },
+        ]);
+        expect(options.filter(option => option.opensPath === true).map(option => option.reference)).toEqual([
+            { kind: 'input', name: 'payload' },
+            { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+            { kind: 'result', producer: { blockId: 'untyped', scope: { kind: 'current' } }, path: [] },
+        ]);
+        // Ordinary condition operands still include all supported scalar/list kinds.
+        const ordinary = listWorkflowConditionValueOptions(draft, 'text-result');
+        expect(ordinary.some(option => option.facts.type === 'number')).toBe(true);
+        expect(ordinary.some(option => option.facts.type === 'boolean')).toBe(true);
+        expect(ordinary.some(option => option.facts.type === 'list')).toBe(true);
+    });
+
+    it('offers root results and declared inputs without nested or iteration-scoped producers', () => {
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'observation', blocks: [
+            { kind: 'code', id: 'check', input: [], code: 'return { fingerprint: "head" };', output: { kind: 'json', schema: {
+                type: 'object', properties: { fingerprint: { type: 'string' } },
+            } } },
+            { kind: 'group', id: 'group', body: [step('nested')] },
+            { kind: 'parallel', id: 'parallel', failurePolicy: 'fail_stop', branches: [
+                { id: 'branch', blocks: [step('branch-step')] },
+            ] },
+        ] }), inputs: [{ name: 'revision', valueType: 'string' as const, required: true }] };
+        const options = listWorkflowConditionValueOptions(draft, { kind: 'workflow_observation' });
+        expect(options.map(option => option.reference)).toContainEqual({ kind: 'result',
+            producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['fingerprint'] });
+        expect(options.map(option => option.reference)).toContainEqual({ kind: 'input', name: 'revision' });
+        expect(options.filter(option => option.reference.kind === 'result')
+            .some(option => option.reference.kind === 'result' && option.reference.producer.blockId === 'nested')).toBe(false);
+        expect(options.filter(option => option.reference.kind === 'result')
+            .some(option => option.reference.kind === 'result' && ['branch', 'branch-step'].includes(option.reference.producer.blockId))).toBe(false);
+        expect(options.some(option => ['item', 'iteration', 'step_failure', 'workspace'].includes(option.reference.kind))).toBe(false);
+    });
+});

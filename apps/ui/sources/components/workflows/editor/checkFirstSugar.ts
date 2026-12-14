@@ -1,6 +1,7 @@
 import {
     createWorkflowBlockId,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 /**
@@ -10,9 +11,9 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
  * Produces zero special runtime block kinds: once inserted, the author can inspect,
  * edit, or replace any block in the ordinary Canvas, List, or Step I/O overlay.
  */
-export function buildCheckFirstSugarBlocks(
+export function buildCheckFirstSugar(
     takenIds: ReadonlySet<string>,
-): readonly WorkflowBlock[] {
+): Readonly<{ blocks: readonly WorkflowBlock[]; observationFingerprint: WorkflowAuthoredResultReference }> {
     const assigned = new Set(takenIds);
     const nextId = (prefix: string): string => {
         const id = createWorkflowBlockId(prefix, assigned);
@@ -25,19 +26,26 @@ export function buildCheckFirstSugarBlocks(
     const finishId = nextId('finish');
     const agentId = nextId('agent');
 
-    return [
+    const blocks: readonly WorkflowBlock[] = [
         {
             kind: 'code',
             id: checkId,
             name: 'Check for work',
-            code: 'return { outcome: "no_work", fingerprint: "ok", summary: "Nothing to do" };',
+            code: `// Replace null with your real check, or with input when one findings-list input is selected.
+const findings = null;
+if (!Array.isArray(findings)) {
+  throw Object.assign(new Error("Configure a check that returns the current findings"), { code: "source_unavailable" });
+}
+const fingerprint = JSON.stringify(findings);
+return { outcome: findings.length ? "continue" : "no_work", fingerprint,
+  summary: findings.length ? findings.length + " finding(s)" : "Nothing to do" };`,
             timeoutMs: 30_000,
             input: [],
             output: {
                 kind: 'json',
                 schema: {
                     type: 'object',
-                    required: ['outcome'],
+                    required: ['outcome', 'fingerprint', 'summary'],
                     additionalProperties: true,
                     properties: {
                         outcome: { type: 'string', enum: ['no_work', 'continue'] },
@@ -92,4 +100,8 @@ export function buildCheckFirstSugarBlocks(
             ],
         },
     ];
+    return {
+        blocks,
+        observationFingerprint: { kind: 'result', producer: { blockId: checkId, scope: { kind: 'current' } }, path: ['fingerprint'] },
+    };
 }

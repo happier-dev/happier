@@ -129,6 +129,34 @@ describe('occurrence-seeded workflow execution', () => {
     expect(target.store.list()).toEqual([]);
   });
 
+  it.each(['result', 'input'] as const)('runs only the selected Test Step without publishing the workflow %s observation fingerprint', async (kind) => {
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([step('first'), step('second')]),
+      inputs: [{ name: 'snapshot', valueType: 'string', required: true }],
+      observationFingerprint: kind === 'result' ? previous : { kind: 'input', name: 'snapshot' },
+    };
+    const inputs = { snapshot: 'observed-snapshot' };
+    const control = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      return { kind: 'completed', result: step.id };
+    });
+    await expect(control.run({ runId: sourceRunId, definition: workflow, inputs })).resolves.toEqual({
+      state: 'succeeded', observationFingerprint: kind === 'result' ? 'first' : inputs.snapshot,
+    });
+
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs,
+      executionSeed: { kind: 'test_step', fromOccurrencePath: secondPath },
+    })).resolves.toEqual({ state: 'succeeded' });
+    expect(calls).toEqual(['second']);
+    expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['second']);
+  });
+
   it('refuses a Test Step in a failure handler before admitting the failed leaf', async () => {
     const workflow = definition([{ ...step('first'), onFailure: { then: 'continue', steps: [step('handler')] } }]);
     const calls: string[] = [];

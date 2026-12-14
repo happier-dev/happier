@@ -247,12 +247,15 @@ type ConsumerScopeLevel = Readonly<{
  * body member complete; everything else resolves where the block sits.
  */
 export type WorkflowReferenceConsumer = Readonly<{ continuation?: boolean }>;
+/** A definition observation reads a root producer after it completes, outside any nested invocation. */
+export type WorkflowReferenceConsumerTarget = string | Readonly<{ kind: 'workflow_observation' }>;
 
 function locateWorkflowConsumerLevels(
   draft: WorkflowEditorDraft,
-  consumerBlockId: string,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},
 ): readonly ConsumerScopeLevel[] | null {
+  if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length, loop: null }];
   const locate = (
     blocks: readonly WorkflowBlock[],
     loop: ConsumerScopeLevel['loop'],
@@ -322,7 +325,7 @@ export type WorkflowReferenceScopeFacts = Readonly<{
  */
 export function resolveWorkflowReferenceScopeFacts(
   draft: WorkflowEditorDraft,
-  consumerBlockId: string,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
 ): WorkflowReferenceScopeFacts {
   const levels = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer) ?? [];
@@ -336,7 +339,7 @@ export function resolveWorkflowReferenceScopeFacts(
 
 export function listWorkflowProducerOptions(
   draft: WorkflowEditorDraft,
-  consumerBlockId: string,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
   presentation?: Readonly<{ includeUnavailable?: boolean }>,
 ): readonly WorkflowProducerOption[] {
@@ -349,7 +352,7 @@ export function listWorkflowProducerOptions(
   const appendCandidates = (level: Level, scope: WorkflowReferenceScope, limit: number): void => {
     for (const block of level.blocks.slice(0, limit)) {
       options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope, isBranch: false });
-      if (block.kind === 'parallel') {
+      if (block.kind === 'parallel' && typeof consumerBlockId === 'string') {
         for (const branch of block.branches) {
           options.push({ blockId: branch.id, label: branch.id, scope, isBranch: true });
         }
@@ -374,7 +377,7 @@ export function listWorkflowProducerOptions(
       );
     }
   }
-  if (presentation?.includeUnavailable === true) {
+  if (presentation?.includeUnavailable === true && typeof consumerBlockId === 'string') {
     const represented = new Set(options.map(option => option.blockId));
     const enclosing = new Set(levels.flatMap(level => {
       const block = level.blocks[level.position];

@@ -21738,6 +21738,8 @@ const zhHant: WorkflowEditorPageTranslations = {
         choose: '選擇執行位置',
     },
     sections: {
+        observationFingerprint: "未變更時略過",
+        observationFingerprintNote: "當此值與上次相同時，將略過自動執行。",
         whereTitle: '執行位置',
         machineAndProject: '機器和專案',
         eachStepRunsIn: '每個步驟執行於',

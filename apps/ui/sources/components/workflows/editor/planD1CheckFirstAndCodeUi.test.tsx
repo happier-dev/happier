@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
+import { buildCheckFirstSugar } from './checkFirstSugar';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { extractUiCodeStepToolReferences } from './stepIo/WorkflowStepIoCodeTab';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
@@ -11,14 +11,40 @@ import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdit
 import { projectWorkflowStepRowPresentation } from './workflowActionRowPresentation';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
+    it('requires a fingerprint and summary from the generated Check output', () => {
+        const check = buildCheckFirstSugar(new Set()).blocks[0];
+        if (check?.kind !== 'code' || check.output?.kind !== 'json') throw new Error('Expected the generated Code output');
+        expect(check.output.schema.required).toEqual(expect.arrayContaining(['outcome', 'fingerprint', 'summary']));
+    });
+
+    it('derives the generated Check sample outcome and fingerprint from the observed findings', () => {
+        const check = buildCheckFirstSugar(new Set()).blocks[0];
+        if (check?.kind !== 'code') throw new Error('Expected the generated Code');
+        // Execute the authored JavaScript, the same external input boundary as a configured Code step.
+        const unconfigured = new Function('input', check.code);
+        expect(() => unconfigured([])).toThrow();
+        const configured = check.code.replace('const findings = null;', 'const findings = input;');
+        const run = new Function('input', configured);
+        const first = run([{ id: 'issue-1', revision: 'a' }]);
+        const repeated = run([{ id: 'issue-1', revision: 'a' }]);
+        const changed = run([{ id: 'issue-1', revision: 'b' }]);
+        const clear = run([]);
+        expect(first.outcome).toBe('continue');
+        expect(first.fingerprint).toBe(repeated.fingerprint);
+        expect(first.fingerprint).not.toBe(changed.fingerprint);
+        expect(clear.outcome).toBe('no_work');
+        expect(clear.fingerprint).not.toBe(first.fingerprint);
+    });
+
     it('renders the Check first condition on the draft canvas before Save', () => {
-        const blocks = buildCheckFirstSugarBlocks(new Set());
+        const { blocks, observationFingerprint } = buildCheckFirstSugar(new Set());
         expect(blocks.map((b) => b.kind)).toEqual(['code', 'if']);
         const definition: WorkflowDefinitionV1 = {
             version: 1,
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
             inputs: [],
             blocks,
+            observationFingerprint,
         };
         const canvas = projectWorkflowFlow(definition);
         expect(canvas.nodesById.get('if-work-1')?.labelDetail).toMatch(/Check for work.*no work/);
@@ -30,7 +56,7 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
     it('reads the generated Agent input as the whole Check result in the draft List', () => {
         const draft = createWorkflowEditorDraft({
             draftId: 'check-first',
-            blocks: buildCheckFirstSugarBlocks(new Set()),
+            blocks: buildCheckFirstSugar(new Set()).blocks,
         });
         const condition = draft.blocks[1];
         const agent = condition?.kind === 'if' ? condition.otherwise?.[0] : undefined;

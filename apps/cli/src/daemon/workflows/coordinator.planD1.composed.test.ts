@@ -11,11 +11,49 @@ import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflow
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
+import { buildCheckFirstSugar } from '../../../../ui/sources/components/workflows/editor/checkFirstSugar';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes)', () => {
+  it.each([
+    { label: 'findings', findings: [{ id: 'issue-1', revision: 'a' }], expectedState: 'succeeded', agentCalls: 1 },
+    { label: 'empty', findings: [], expectedState: 'skipped', agentCalls: 0 },
+  ] as const)('D1-SUGAR-SINGLE-INPUT: runs the configured Check first sample with one $label list', async ({ findings, expectedState, agentCalls }) => {
+    const sugar = buildCheckFirstSugar(new Set());
+    const check = sugar.blocks[0];
+    if (check?.kind !== 'code') throw new Error('Expected the generated Code check');
+    // Configure only the documented placeholder. An old input[0] expression must remain broken in RED.
+    const configuredCheck = { ...check, code: check.code.replace('const findings = null;', 'const findings = input;'),
+      input: [{ kind: 'input' as const, name: 'findings' }] };
+    const definition = { version: 1, defaults: { agentTarget },
+      inputs: [{ name: 'findings', valueType: 'json', required: true }],
+      blocks: [configuredCheck, ...sugar.blocks.slice(1)], observationFingerprint: sugar.observationFingerprint,
+    } satisfies WorkflowDefinitionV1;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executedInputs: unknown[] = [];
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        executedInputs.push(params.input.values);
+        return { kind: 'completed', result: 'investigated' };
+      },
+    });
+    const outcome = await coordinator.run({ runId: `d1-sugar-single-${expectedState}`, definition,
+      inputs: { findings: [...findings] }, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+    });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ state: expectedState,
+      ...(expectedState === 'skipped' ? { skippedReason: 'no_work' } : {}) });
+    expect(executedInputs).toHaveLength(agentCalls);
+    expect(store.list().find(row => row.blockId === check.id)).toMatchObject({ lifecycle: 'completed',
+      result: { outcome: findings.length ? 'continue' : 'no_work', fingerprint: JSON.stringify(findings) } });
+  });
+
   it.each([
     { state: 'passed', complete: true, expected: 'skipped' },
     { state: 'failed', complete: true, expected: 'succeeded' },

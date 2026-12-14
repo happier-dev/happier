@@ -21870,6 +21870,8 @@ const pl: WorkflowEditorPageTranslations = {
         choose: 'Wybierz, gdzie działa',
     },
     sections: {
+        observationFingerprint: "Pomiń, gdy bez zmian",
+        observationFingerprintNote: "Automatyczne uruchomienia są pomijane, gdy ta wartość jest taka sama jak ostatnio.",
         whereTitle: 'Gdzie działa',
         machineAndProject: 'Maszyna i projekt',
         eachStepRunsIn: 'Każdy krok działa w',

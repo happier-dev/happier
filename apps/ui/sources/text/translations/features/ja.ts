@@ -21778,6 +21778,8 @@ const ja: WorkflowEditorPageTranslations = {
         choose: '実行場所を選択',
     },
     sections: {
+        observationFingerprint: "変更がない場合はスキップ",
+        observationFingerprintNote: "この値が前回と同じ場合、自動実行はスキップされます。",
         whereTitle: '実行場所',
         machineAndProject: 'マシンとプロジェクト',
         eachStepRunsIn: '各ステップの実行先',

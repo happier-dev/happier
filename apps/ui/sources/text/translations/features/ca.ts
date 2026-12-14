@@ -21858,6 +21858,8 @@ const ca: WorkflowEditorPageTranslations = {
         choose: 'Tria on s’executa',
     },
     sections: {
+        observationFingerprint: "Omet si no ha canviat",
+        observationFingerprintNote: "Les execucions automàtiques s’ometen quan aquest valor és igual que l’última vegada.",
         whereTitle: 'On s’executa',
         machineAndProject: 'Màquina i projecte',
         eachStepRunsIn: 'Cada pas s’executa en',

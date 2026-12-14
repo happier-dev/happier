@@ -5614,8 +5614,19 @@ describe('shared Account workflow run owner', () => {
     ]);
   });
 
-  it('opens the same authored progress in direct Run detail and the lean list', async () => {
+  it.each([
+    undefined,
+    { kind: 'preset', homeId: 'home', presetId: 'sandbox' },
+    { kind: 'machine', target: { serverId: 'home', machineId: 'machine-a' } },
+  ] as const)('opens the same authored progress and accepted placement in direct Run detail and the lean list (%j)', async sessionPlacement => {
     const snapshot = runSnapshot();
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot,
+        workspaceTarget: { ...acceptedSnapshotResult.snapshot.workspaceTarget,
+          ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } },
+    }));
     const unreadableId = '22222222-2222-4222-8222-222222222222';
     const rootId = 'root-list-progress';
     const index = { id: rootId, runId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
@@ -5641,7 +5652,8 @@ describe('shared Account workflow run owner', () => {
     } }));
     const result = await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} });
     expect(result).toMatchObject({ runs: [{ id: runId,
-      where: { machineId: 'machine-a', directory: '/repo' }, startedBy: 'user',
+      where: { machineId: 'machine-a', directory: '/repo',
+        ...(sessionPlacement === undefined ? {} : { sessionPlacement }) }, startedBy: 'user',
       stepProgressCurrentness: { recordId: rootId, attempt: '0', contentRevision: '4' },
       stepProgress: { completed: 1, total: 3, currentLoop: { completed: 1, total: 4 } } },
       { id: unreadableId, where: null, startedBy: null, stepProgress: null, stepProgressCurrentness: null }],
