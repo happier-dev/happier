@@ -9,6 +9,8 @@ import {
   AgentSessionStartupInstructionsV1Schema,
 } from '../../runtime/agentSessionStartupInstructionsV1.js';
 import {
+  countSessionStructuredInputAttachmentsV1,
+  hasSessionInputContentV1,
   PluginSessionInputAttachmentsV1Schema,
   requireSessionInputContent,
 } from '../messages/sessionInputAuthoringV1.js';
@@ -24,6 +26,7 @@ import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
+import { readFirstMessageTitle } from '../metadata/sessionTitle.js';
 import { TranscriptToolCallsSchema } from '../metadata/transcriptToolCalls.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
@@ -260,7 +263,8 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
 export const SessionSpawnNewActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
-  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn),
+  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
+  z.superRefine((input, context) => refineCloudSessionSpawn(applyFirstMessageTitle(input), context)),
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
 
@@ -296,9 +300,31 @@ export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organiz
 /** Voice preserves authoring omissions for the canonical creation preparation owner. */
 export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewActionInputV2Schema = SessionSpawnNewActionInputV2Schema;
 
+function applyFirstMessageTitle(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewActionAuthoringInputV2 {
+  const initialInput = input.initialInput;
+  if (!initialInput?.text) return input;
+  const directive = readFirstMessageTitle(initialInput.text);
+  if (!directive) return input;
+  const review = initialInput.reviewComments;
+  const reviewText = review ? readFirstMessageTitle(review.displayText)?.body ?? review.displayText : '';
+  const text = directive.body || reviewText;
+  const attachmentCount = (initialInput.attachments?.length ?? 0)
+    + countSessionStructuredInputAttachmentsV1(initialInput.structuredInput);
+  const hasContent = hasSessionInputContentV1({ text, attachmentCount });
+  return {
+    ...input,
+    title: input.title ?? directive.title,
+    initialInput: hasContent ? {
+      ...initialInput,
+      text,
+      ...(review ? { reviewComments: { ...review, displayText: reviewText || text } } : {}),
+    } : undefined,
+  };
+}
+
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,
-    connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName, ...selection } = input;
+    connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName, ...selection } = applyFirstMessageTitle(input);
   return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     folderId: organizationPlacement.sectionId, tagIds: organizationPlacement.tagIds,
   } } : {}) };

@@ -1383,7 +1383,7 @@ type SessionSpawnNewInputFromAuthoringParams = Readonly<
 
 function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAuthoringParams) {
     const creationKey = SessionCreationKeyV1Schema.parse(params.creationKey);
-    const normalizedInitialMessage = normalizeOptionalString(params.initialMessage);
+    const normalizedInitialMessage = params.initialMessage?.trimEnd();
     const structuredInput = params.initialStructuredInput
         ? RawIngressStructuredInputV1Schema.parse(params.initialStructuredInput)
         : null;

@@ -19,3 +19,13 @@ export function readSessionTitleInMetadata(sessionMetadata: unknown): string | n
 export function hasSessionTitleInMetadata(sessionMetadata: unknown): boolean {
   return readSessionTitleInMetadata(sessionMetadata) !== null;
 }
+
+/** Read a literal title directive from the first line of new Session input. */
+export function readFirstMessageTitle(text: string): { title: string; body: string } | null {
+  const newline = text.indexOf('\n');
+  const line = newline < 0 ? text : text.slice(0, newline);
+  const title = /^TITLE:[ \t]+(.*)$/.exec(line.trimEnd())?.[1]?.trim();
+  if (!title) return null;
+  const body = newline < 0 ? '' : text.slice(newline + 1);
+  return { title, body: body.trim() ? body : '' };
+}

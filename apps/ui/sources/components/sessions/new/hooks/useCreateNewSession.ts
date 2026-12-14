@@ -70,6 +70,7 @@ import {
     type WindowsRemoteSessionLaunchMode,
 } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -2014,8 +2015,13 @@ export function useCreateNewSession(params: Readonly<{
                     serverId: resolvedInitialMessage.targetServerId ?? invocationScope?.serverId,
                 });
             } else if (resolvedInitialMessage?.kind === 'send') {
-                initialMessageText = resolvedInitialMessage.text.trim();
+                initialMessageText = resolvedInitialMessage.text.trimEnd();
             }
+            const displayedInitialInput = opts?.initialInputReviewComments?.displayText ?? initialMessageText;
+            const titleDirective = readFirstMessageTitle(initialMessageText);
+            const firstTurnPresentationText = titleDirective
+                ? (readFirstMessageTitle(displayedInitialInput)?.body ?? displayedInitialInput) || titleDirective.body
+                : displayedInitialInput;
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
                 if (!agentTarget && !poolSuppliesLaunchRoute) {
@@ -2085,8 +2091,7 @@ export function useCreateNewSession(params: Readonly<{
                     // Creation now belongs to the committed Session. Route unmount
                     // retires the launcher, while its Account still owns settlement.
                     launchAbortRef.current = null;
-                    const firstTurnText = spawnInput.initialInput
-                        ? opts?.initialInputReviewComments?.displayText ?? initialMessageText : '';
+                    const firstTurnText = spawnInput.initialInput ? firstTurnPresentationText : '';
                     const firstTurnLocalId = firstTurnText ? receipt.firstTurnLocalId ?? null : null;
                     const href = buildScopedSessionRouteHref({ sessionId: receipt.sessionId, serverId: resolvedTargetServerId });
                     const presentation = await presentCreatedNewSession({
@@ -2700,13 +2705,13 @@ export function useCreateNewSession(params: Readonly<{
                 });
 
                 const projectCreatedSessionFirstTurnForRoute = (): void => {
-                    if (!initialMessageText || !initialInputLocalId) {
+                    if (!firstTurnPresentationText || !initialInputLocalId) {
                         return;
                     }
                     projectAcceptedNewSessionFirstTurn({
                         sessionId: createdSessionId,
                         localId: initialInputLocalId,
-                        text: opts?.initialInputReviewComments?.displayText ?? initialMessageText,
+                        text: firstTurnPresentationText,
                         fallbackAgentId: current.agentType,
                         fallbackPermissionMode: current.permissionMode,
                         fallbackModelMode: current.modelMode,

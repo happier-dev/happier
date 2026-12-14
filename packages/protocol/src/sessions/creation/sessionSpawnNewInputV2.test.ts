@@ -22,6 +22,22 @@ const input = {
 } as const;
 
 describe('SessionSpawnNewInputV2Schema', () => {
+  it('admits a first-line title as Session metadata and submits only the remaining input', () => {
+    const admit = (text: string, title?: string) => sessionSpawnInput.admitSessionSpawnNewActionInputV2(
+      sessionSpawnInput.SessionSpawnNewActionInputV2Schema.parse({ ...input, title, initialInput: { text } }),
+    );
+    expect(admit('TITLE: Fix checkout\r\nInvestigate the timeout')).toMatchObject({
+      title: 'Fix checkout', initialInput: { text: 'Investigate the timeout' },
+    });
+    expect(admit('TITLE: Fix checkout').initialInput).toBeUndefined();
+    expect(admit('TITLE: Discard this label\nInvestigate', 'Chosen name')).toMatchObject({
+      title: 'Chosen name', initialInput: { text: 'Investigate' },
+    });
+    expect(admit('Example\nTITLE: Leave this alone').initialInput?.text).toBe('Example\nTITLE: Leave this alone');
+    expect(admit('\nTITLE: Leave this alone').title).toBeUndefined();
+    expect(admit('TITLE: Outer\nTITLE: Body').initialInput?.text).toBe('TITLE: Body');
+  });
+
   const cloudController = {
     ...input,
     directory: { kind: 'managed' },
@@ -64,6 +80,19 @@ describe('SessionSpawnNewInputV2Schema', () => {
         kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'old-environment-shape',
       } },
     }).success).toBe(false);
+  });
+
+  it('requires task text after a title directive when starting a Cloud Session', () => {
+    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment } };
+    expect(sessionSpawnInput.SessionSpawnNewActionInputV2Schema.safeParse({
+      ...cloud, initialInput: { text: 'TITLE: Review' },
+    }).success).toBe(false);
+    const action = sessionSpawnInput.SessionSpawnNewActionInputV2Schema.parse({
+      ...cloud, initialInput: { text: 'TITLE: Review\nWrite a short README' },
+    });
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(action)).toMatchObject({
+      title: 'Review', initialInput: { text: 'Write a short README' },
+    });
   });
 
   it('keeps explicit plugin environment data in a managed directory without copying Project files', () => {
@@ -461,6 +490,13 @@ describe('SessionSpawnNewInputV2Schema', () => {
 
     expect(SessionSpawnNewInputV2Schema.parse({ ...input, initialInput }).initialInput)
       .toEqual(initialInput);
+    const withTitle = sessionSpawnInput.SessionSpawnNewActionInputV2Schema.parse({
+      ...input, initialInput: { ...initialInput, text: 'TITLE: Pull request review' },
+    });
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(withTitle)).toMatchObject({
+      title: 'Pull request review',
+      initialInput: { text: '', attachments: initialInput.attachments },
+    });
     expect(SessionSpawnNewInputV2Schema.safeParse({
       ...input,
       initialMessage: initialInput.text,
