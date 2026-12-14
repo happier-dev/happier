@@ -461,7 +461,8 @@ function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): b
 
 /** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
-  return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes' && cell !== undefined && cell.type !== 'partial';
+  return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes'
+    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
 }
 
 function RowField(
@@ -569,10 +570,17 @@ function RowField(
       />
     );
   }
-  const textual = props.column.kind === 'text';
+  // SQLite can store a non-text value in a column displayed as text.
+  const loaded = props.cell;
+  const textColumnValue = props.column.kind === 'text' && loaded !== undefined && loaded.type !== 'null' && loaded.type !== 'partial'
+    ? loaded : undefined;
+  const textual = props.column.kind === 'text' && (textColumnValue === undefined || textColumnValue.type === 'text');
   const commit = (draft: string) => {
     const next: DatabaseValueV1 | undefined = textual ? { type: 'text', value: draft }
-      : readColumnValue({ nativeType: props.column.typeLabel, semanticType: props.column.semanticType }, draft.trim());
+      : readColumnValue({
+        nativeType: textColumnValue?.type === 'temporal' ? textColumnValue.nativeType : props.column.typeLabel,
+        semanticType: textColumnValue?.type ?? props.column.semanticType,
+      }, draft.trim());
     setRefused(next === undefined);
     if (next !== undefined) stage(next);
   };
