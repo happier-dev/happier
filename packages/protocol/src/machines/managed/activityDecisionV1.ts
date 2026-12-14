@@ -1,9 +1,14 @@
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 
+const maintenanceReasons = ['session', 'finite', 'terminal', 'service', 'transfer',
+  'handoff', 'sync', 'setup', 'input', 'execution_run', 'workflow_run', 'agents', 'attention', 'coverage_unknown'] as const;
+
+export const MachineMaintenanceReasonV1Schema = lazyDefinition(() => z.enum(maintenanceReasons));
+export type MachineMaintenanceReasonV1 = z.infer<typeof MachineMaintenanceReasonV1Schema>;
+
 /** Content-free projection; live inventory and owner references stay host-internal. */
-export const ManagedActivityReasonV1Schema = lazyDefinition(() => z.enum(['session', 'finite', 'terminal', 'service', 'transfer',
-  'handoff', 'sync', 'setup', 'input', 'execution_run', 'workflow_run', 'agents', 'attention', 'coverage_unknown']));
+export const ManagedActivityReasonV1Schema = lazyDefinition(() => z.enum([...maintenanceReasons, 'automation_assignment']));
 export type ManagedActivityReasonV1 = z.infer<typeof ManagedActivityReasonV1Schema>;
 export const ActivityDecisionV1Schema = lazyDefinition(() => {
   const reasons = z.array(ManagedActivityReasonV1Schema);

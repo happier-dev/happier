@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createServer, type ServerResponse } from 'node:http';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -117,6 +118,20 @@ describe('managed activity inventory', () => {
             expect(facts).toBe(2);
         } finally { unsubscribe(); unsubscribeFacts(); inventory.dispose(); }
     });
+    it('keeps a scheduled assignment awake without blocking maintenance or expanding reboot receipts', async () => {
+        const source = producer();
+        const inventory = createManagedActivityInventory({ producers: [source.source] });
+        try {
+            source.change([{ category: 'automation_assignment', ownerRef: 'assignment',
+                attribution: { kind: 'unknown' }, state: 'active' }]);
+            expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['automation_assignment'] });
+            expect(await readMachineMaintenanceAdmission(inventory)).toEqual({ kind: 'eligible' });
+            const reboot = getActionSpec('machines.reboot').outputSchema;
+            expect(reboot?.safeParse({ kind: 'blocked', reasons: ['automation_assignment'] }).success).toBe(false);
+            expect(reboot?.safeParse({ kind: 'blocked', reasons: ['service'] }).success).toBe(true);
+        } finally { inventory.dispose(); }
+    });
+
     it('keeps resident services busy for retention while maintenance reads fresh facts and excludes only its Action', async () => {
         const service: LiveWorkItemV1 = { category: 'service', ownerRef: 'deployed-db', attribution: { kind: 'unknown' },
             state: 'active', lifecyclePurpose: 'deployment', serviceActivity: 'residency' };

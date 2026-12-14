@@ -12,6 +12,10 @@ export type ReportsActionInputById = {
         machineId?: string | undefined;
         channels?: string[] | undefined;
         channelDestinations?: ActionDtoShape_72c108cd08944e69;
+        widgets?: undefined | {
+            widgetId: string;
+            excludeFields?: string[][] | undefined;
+        }[];
         discloseSnapshotToHomeForRender?: boolean | undefined;
     };
 };

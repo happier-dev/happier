@@ -80,6 +80,7 @@ export type ExecutionRunControlActionInputById = {
         message: string;
         localInputId?: string | undefined;
         resultContract?: ActionDtoShape_aa94b4f75d0b16d6;
+        structuredInput?: ActionDtoShape_75f77336f401f549;
         resume?: boolean | undefined;
         delivery?: 'interrupt' | 'prompt' | 'steer_if_supported' | undefined;
     };

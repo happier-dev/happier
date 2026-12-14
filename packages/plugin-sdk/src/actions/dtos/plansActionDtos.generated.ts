@@ -432,10 +432,14 @@ export type PlansActionResultById = {
         opened: true;
     };
     readonly "billing.restore": {
+        restored: false;
+        supporterCodeStatus: 'pending' | 'revoked';
+    } | {
         restored: true;
     };
     readonly "billing.refresh": {
         ok: true;
+        supporterCodeStatus?: 'applied' | 'pending' | 'revoked' | undefined;
         voiceBalance?: undefined | {
             remainingSeconds: number;
             monthlyIncludedSeconds: number;
@@ -495,7 +499,9 @@ export type PlansActionResultById = {
             locked: boolean;
         }[];
     };
-    readonly "app.icon.set": void;
+    readonly "app.icon.set": {
+        iconId: string;
+    };
     readonly "session.retention.leaving.list": {
         count: number;
         sessions: {

@@ -61,13 +61,7 @@ function toWorkerAssignmentResponseFromV3(
   response: AutomationV3WorkerAssignmentsResponse,
 ): AutomationWorkerAssignmentsResponse {
   return {
-    assignments: response.assignments.map((assignment) => ({
-      machineId: assignment.machineId,
-      automationId: assignment.automationId,
-      nextClaimAt: assignment.nextClaimAt,
-      ...(assignment.executionRecipeVersion === undefined ? {} : { executionRecipeVersion: assignment.executionRecipeVersion }),
-      ...(assignment.hasBackupFreshnessTrigger === undefined ? {} : { hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger }),
-    })),
+    assignments: response.assignments,
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
     ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
@@ -184,7 +178,7 @@ export function createAutomationClaimClient(params: {
     return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
       headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'read-assignments',
         callSite: 'daemon/automation/automationClaimClient.ts#readAssignments' }) },
-      params: query, signal, timeout: 15_000,
+      params: { ...query, includeAssignmentResidency: true }, signal, timeout: 15_000,
     });
   }
 

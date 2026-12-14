@@ -1,7 +1,7 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
-import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { beforeAccountChangePublication, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { db } from "@/storage/db";
 import type { Prisma } from "@prisma/client";
 
@@ -26,6 +26,8 @@ import { readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaim
 import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionsFromFactsInTx } from '@/app/machines/machineAccess';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { runnableAutomationScheduleWhere } from './automationSchedulingService';
+import { emitAutomationAssignmentUpdated } from './automationChangePublisher';
 
 type AutomationAssignmentWakeRun = Readonly<{
     triggerId: string | null;
@@ -394,6 +396,36 @@ export async function replaceAutomationAssignmentsTx(params: {
     return { assignments: await readAssignments(), changed: true };
 }
 
+/** Only the final remaining schedule changes this Automation's Machine residency. */
+export async function publishSpentScheduleAssignmentChangesInTx(
+    tx: Tx,
+    automationIds: ReadonlySet<string>,
+    updatedAt: Date,
+): Promise<void> {
+    const chunks = portableQueryChunks({ values: [...automationIds], bindingsPerValue: 1, fixedBindings: 9 });
+    const batches = await Promise.all(chunks.map(ids => tx.automation.findMany({
+        where: { id: { in: [...ids] }, enabled: true, deletedAt: null,
+            triggers: { none: runnableAutomationScheduleWhere }, assignments: { some: { enabled: true } } },
+        select: { id: true, accountId: true, assignments: { where: { enabled: true }, select: { machineId: true } } },
+    })));
+    const spent = new Map(batches.flat().map(automation => [automation.id, automation]));
+    if (spent.size === 0) return;
+
+    const sortedIds = [...spent.keys()].sort();
+    const cursors = await markAccountProjectionChanges(tx, "automation", new Map(
+        sortedIds.map(id => [id, [spent.get(id)!.accountId]]),
+    ));
+    afterTx(tx, () => {
+        sortedIds.forEach((automationId, index) => {
+            const { accountId, assignments } = spent.get(automationId)!;
+            const cursor = cursors[index]!.resolveCursor();
+            for (const { machineId } of assignments) {
+                emitAutomationAssignmentUpdated({ accountId, machineId, automationId, enabled: true, cursor, updatedAt });
+            }
+        });
+    });
+}
+
 export async function listDaemonAssignments(params: {
     accountId: string;
     machineId: string;
@@ -401,7 +433,7 @@ export async function listDaemonAssignments(params: {
     expectedTriggerKind?: AutomationTriggerKind;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
-
+    includeAssignmentResidency?: boolean;
 }) {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const claimEligibility = await readAutomationRunClaimEligibilityWhereInTx(db, { ...params, recipeFeaturePolicy });
@@ -435,7 +467,9 @@ export async function listDaemonAssignments(params: {
                 priority: true,
                 updatedAt: true,
                 automation: {
-                    select: automationDaemonWakeAutomationScalarSelect,
+                    select: { ...automationDaemonWakeAutomationScalarSelect,
+                        ...(params.includeAssignmentResidency ? { triggers: { where: runnableAutomationScheduleWhere,
+                            take: 1, select: { id: true } } } : {}) },
                 },
             },
             orderBy: [{ priority: "desc" }, { updatedAt: "desc" }],
@@ -485,10 +519,11 @@ export async function listDaemonAssignments(params: {
         );
     }
 
-    const activeAssignments = rows.map((row) => ({
-        ...row,
-        nextClaimAt: nextClaimAtByAutomationId.get(row.automation.id) ?? null,
-    }));
+    const activeAssignments = rows.map((row) => {
+        const { triggers, ...automation } = row.automation;
+        return { ...row, automation, nextClaimAt: nextClaimAtByAutomationId.get(automation.id) ?? null,
+            keepsMachineInUse: params.includeAssignmentResidency ? (triggers?.length ?? 0) > 0 : undefined };
+    });
 
     const activeDefinitionIds = new Set(activeAssignments.map((row) => row.automation.id));
     const frozenAutomationIds = [...eligibleRunAutomationIds].filter((id) => !activeDefinitionIds.has(id));
@@ -550,6 +585,7 @@ export async function listDaemonAssignments(params: {
             updatedAt: representative.run.updatedAt,
             automation,
             nextClaimAt: nextClaimAtByAutomationId.get(automation.id) ?? null,
+            keepsMachineInUse: params.includeAssignmentResidency ? false : undefined,
         });
     }
 

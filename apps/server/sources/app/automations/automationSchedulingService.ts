@@ -1,5 +1,16 @@
+import type { Prisma } from "@prisma/client";
 import type { AutomationScheduleKind } from "./automationTypes";
 import { CronExpressionParser } from "cron-parser";
+
+export const runnableAutomationScheduleWhere = {
+    kind: "schedule",
+    enabled: true,
+    deletedAt: null,
+    OR: [
+        { scheduleKind: { in: ["cron", "interval"] } },
+        { scheduleKind: "once", remainingOccurrences: 1 },
+    ],
+} satisfies Prisma.AutomationTriggerWhereInput;
 
 export function computeNextDueAtForAutomation(params: {
     now: Date;

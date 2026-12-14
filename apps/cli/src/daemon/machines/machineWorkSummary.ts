@@ -7,7 +7,7 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 const countColumn = {
     session: 'sessions', finite: 'tasks', terminal: 'terminals',
     execution_run: 'tasks', workflow_run: 'tasks',
-    service: null, transfer: null, handoff: null, sync: null, setup: null, input: null,
+    service: null, transfer: null, handoff: null, sync: null, setup: null, input: null, automation_assignment: null,
     // These are work facts for the same hosted Session, already counted above.
     agents: null, attention: null,
 } as const satisfies Record<LiveWorkCategoryV1, 'sessions' | 'tasks' | 'terminals' | null>;

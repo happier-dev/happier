@@ -97,15 +97,7 @@ export type AutomationWorkerAssignmentsResponse = Readonly<{
   runLifecycleSources?: ReadonlyArray<Extract<AutomationRunLifecycleSource, { kind: 'execution_run' }>>;
   /** Omission is unknown deadline evidence from an older V3 server. */
   directRunClaimDeadlines?: AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines'];
-  assignments: Array<{
-    machineId: string;
-    automationId: string;
-    nextClaimAt: number | null;
-    /** Null/omission is unclassified, not a claim that the stored recipe is legacy. */
-    executionRecipeVersion?: 2 | null;
-    /** False skips startup/reconnect backup-freshness probes when no enabled schedule trigger exists. */
-    hasBackupFreshnessTrigger?: boolean;
-  }>;
+  assignments: AutomationV3WorkerAssignmentsResponse['assignments'];
   /** Current server-owned execution capacity. */
   settings: Readonly<{
     maxActiveRunsPerMachine: number;

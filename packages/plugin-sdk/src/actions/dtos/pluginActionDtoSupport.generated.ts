@@ -119,11 +119,11 @@ export type SessionServerStartSpawnDraftV1 = {
     identity?: ActionDtoShape_74faeb0eb8dcfca5;
     directory: ActionDtoShape_57f4261280d9de66;
     configuration?: ActionDtoShape_0149612b5ad87200;
+    terminal?: ActionDtoShape_f5d883072f32068b;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
-    terminal?: ActionDtoShape_f5d883072f32068b;
     primaryTeamId?: null | string | undefined;
     memoryEnabled?: boolean | undefined;
     approvalProfileId?: null | string | undefined;

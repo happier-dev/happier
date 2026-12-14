@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { ManagedActivityReasonV1Schema } from '../../../machines/managed/activityDecisionV1.js';
+import { MachineMaintenanceReasonV1Schema } from '../../../machines/managed/activityDecisionV1.js';
 import { ActionOperationIdentifierV1Schema } from '../../operations/identifierV1.js';
 import { MachineElevatedResultV1Schema } from '../../../machines/adminAccessV1.js';
 import { MachineVitalsHostFactsV1Schema } from '../../../machines/vitals/machineVitalsSampleV1.js';
@@ -19,7 +19,7 @@ export type MachineRebootInputV1 = z.infer<typeof MachineRebootInputV1Schema>;
 /** Domain receipt only. Existing Action operations own acceptance and settlement. */
 export const MachineRebootResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('blocked'),
-    reasons: z.array(ManagedActivityReasonV1Schema).check(z.minLength(1)) }),
+    reasons: z.array(MachineMaintenanceReasonV1Schema).check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('accepted'), operation, bootedAt: MachineVitalsHostFactsV1Schema.def.shape.bootedAt }),
   z.strictObject({ kind: z.literal('failed'), reasonCode: MachineElevatedResultV1Schema.def.options[1].def.shape.reasonCode }),
   z.strictObject({ kind: z.literal('unavailable'), reason: z.enum(['admission_unavailable', 'required_fact_unavailable',

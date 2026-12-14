@@ -1,11 +1,10 @@
 import type { RequesterWorkAttributionV1 } from './requesterWorkAttribution';
 import type { MachineServiceIdentityV1 } from '@happier-dev/protocol';
-import type { ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { ActivityDecisionV1, MachineMaintenanceReasonV1, ManagedActivityReasonV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 
 /** Private composition of incumbent work owners; never a persisted liveness store. */
-export type LiveWorkCategoryV1 = 'session' | 'finite' | 'terminal' | 'service'
-    | 'transfer' | 'handoff' | 'sync' | 'setup' | 'input' | 'execution_run' | 'workflow_run' | 'agents' | 'attention';
+export type LiveWorkCategoryV1 = Exclude<ManagedActivityReasonV1, 'coverage_unknown'>;
 
 export type LiveWorkItemV1 = Readonly<{
     category: LiveWorkCategoryV1;
@@ -72,8 +71,8 @@ export type ManagedActivityInventory = Readonly<{
 
 export type MachineMaintenanceAdmission =
     | Readonly<{ kind: 'eligible' }>
-    | Readonly<{ kind: 'blocked'; reasons: readonly LiveWorkCategoryV1[] }>
-    | Readonly<{ kind: 'unknown'; reasons: readonly (LiveWorkCategoryV1 | 'coverage_unknown')[] }>;
+    | Readonly<{ kind: 'blocked'; reasons: readonly Exclude<MachineMaintenanceReasonV1, 'coverage_unknown'>[] }>
+    | Readonly<{ kind: 'unknown'; reasons: readonly MachineMaintenanceReasonV1[] }>;
 
 /** Fresh all-owner confirmation; residency and retention remain facts of the same inventory. */
 export async function readMachineMaintenanceAdmission(
@@ -81,7 +80,8 @@ export async function readMachineMaintenanceAdmission(
     options?: Readonly<{ excludeOperationId?: string; excludeWorkflowRunId?: string }>,
 ): Promise<MachineMaintenanceAdmission> {
     const current = await inventory.read();
-    const items = current.items.filter(item => item.state !== 'settled'
+    const items = current.items.filter((item): item is LiveWorkItemV1 & { category: Exclude<MachineMaintenanceReasonV1, 'coverage_unknown'> } =>
+        item.state !== 'settled' && item.category !== 'automation_assignment'
         && !(options?.excludeOperationId !== undefined && item.actionOperationId === options.excludeOperationId)
         && !(item.category === 'workflow_run' && options?.excludeWorkflowRunId !== undefined
             && item.ownerRef === options.excludeWorkflowRunId)
@@ -89,7 +89,7 @@ export async function readMachineMaintenanceAdmission(
             && item.lifecyclePurpose !== undefined && item.serviceActivity === 'residency'));
     const active = [...new Set(items.filter(item => item.state === 'active').map(item => item.category))];
     if (active.length) return { kind: 'blocked', reasons: active };
-    const unknown: Array<LiveWorkCategoryV1 | 'coverage_unknown'> = [...new Set(items
+    const unknown: MachineMaintenanceReasonV1[] = [...new Set(items
         .filter(item => item.state === 'unknown').map(item => item.category))];
     if (current.coverage === 'unknown') unknown.push('coverage_unknown');
     return unknown.length ? { kind: 'unknown', reasons: unknown } : { kind: 'eligible' };

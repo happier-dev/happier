@@ -899,6 +899,7 @@ export function registerAutomationV3Routes(
                 machineId: z.string().check(z.trim(), z.minLength(1)),
                 automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
                 includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
+                includeAssignmentResidency: z.optional(z.literal("true")),
             }),
         },
     }, async (request, reply) => {
@@ -916,12 +917,14 @@ export function registerAutomationV3Routes(
             machineId,
             automationId,
             recipeFeaturePolicy,
+            includeAssignmentResidency: request.query.includeAssignmentResidency === "true",
         }).then(assignments => assignments.map(assignment => ({
             machineId: assignment.machineId,
             automationId: assignment.automation.id,
             nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
             executionRecipeVersion: assignment.executionRecipeVersion,
             hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger,
+            ...(assignment.keepsMachineInUse === undefined ? {} : { keepsMachineInUse: assignment.keepsMachineInUse }),
         })));
         if (automationId !== undefined) {
             return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;

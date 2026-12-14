@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type ServerResponse } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate, setTimeout as pause } from 'node:timers/promises';
@@ -20,10 +20,11 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { fixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import { requesterSessionCredentialDirectory } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { prepareManagedRetentionPolicy } from '@/machines/managed/managedIntentReconciler';
 import { createActionOperationStore } from '../actionOperations/actionOperationStore';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
-import { createLiveWorkProducerGroup, createManagedActivityInventory } from '../lifecycle/managedActivity';
+import { createLiveWorkProducerGroup, createManagedActivityInventory, readMachineMaintenanceAdmission } from '../lifecycle/managedActivity';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { startAutomationWorker } from './automationWorker';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -40,7 +41,8 @@ async function waitForClaim(check: () => boolean) {
     }
 }
 
-async function harness(withSession = false, failedInitialAssignments = false, initialAssignments: unknown[] = []) {
+async function harness(withSession = false, failedInitialAssignments = false, initialAssignments: unknown[] = [],
+    unavailableRequesterCustody = false) {
     const directory = await mkdtemp(join(tmpdir(), 'qb64-idle-'));
     const claims: ServerResponse[] = [];
     let holdClaims = false;
@@ -84,14 +86,22 @@ async function harness(withSession = false, failedInitialAssignments = false, in
     vi.stubEnv('HAPPIER_SERVER_URL', origin);
     vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
     reloadConfiguration();
-    // The clock is the only mocked boundary. Assignment/claim traffic uses real
-    // HTTP, temporary local configuration and the production strict readers.
+    const requesterWorkAttributionV1 = unavailableRequesterCustody ? {
+        serverId: 'home', accountId: 'owner', machineId: 'guest', installationId: 'installation',
+    } : undefined;
+    if (requesterWorkAttributionV1) {
+        const custody = requesterSessionCredentialDirectory({ happyHomeDir: directory, attribution: requesterWorkAttributionV1 });
+        await mkdir(join(custody, '..'), { recursive: true });
+        await writeFile(custody, 'This local state path is a file.');
+    }
+    // Assignment/claim traffic uses real HTTP and the production readers.
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(1_790_000_000_000);
     const since = Date.now();
     const drain = createDaemonAdmissionDrain();
     const worker = startAutomationWorker({ token: 'disposable-harness',
-        credentials: { token: 'disposable-harness', encryption: null }, machineId: 'guest', admissionDrain: drain });
+        credentials: { token: 'disposable-harness', encryption: null }, machineId: 'guest', admissionDrain: drain,
+        requesterWorkAttributionV1 });
     const automation = createLiveWorkProducerGroup(() => [worker.liveWorkProducer]);
     const tracked = { trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'daemon' as const, happySessionId: 'retained-session' };
     const sessions = createSessionLiveWorkProducer({ readSessions: () => withSession ? [tracked] : [],
@@ -102,7 +112,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
         { read: operations.readLiveWork, subscribe: operations.subscribe }] });
     const publications: unknown[] = [];
     const unsubscribe = inventory.subscribe(decision => { publications.push(decision); });
-    await worker.refreshAssignments();
+    if (!unavailableRequesterCustody) await worker.refreshAssignments();
     return { since, origin, directory, worker, inventory, drain, claims, publications, operations, sessionReads, assignmentReads,
         replaceAssignments(rows: unknown[]) { assignmentRows = rows; },
         holdClaims() { holdClaims = true; },
@@ -126,6 +136,40 @@ async function harness(withSession = false, failedInitialAssignments = false, in
 }
 
 describe('Automation observation and managed unused retention', () => {
+
+    it('observes installed assignments at startup when requester custody is unavailable', async () => {
+        const owner = await harness(false, false,
+            [{ machineId: 'guest', automationId: 'active-schedule', nextClaimAt: null, keepsMachineInUse: true }], true);
+        try {
+            expect(await owner.inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['automation_assignment'] });
+            expect(await readMachineMaintenanceAdmission(owner.inventory)).toEqual({ kind: 'eligible' });
+        } finally { await owner.close(); }
+    });
+
+    it('keeps an assigned Machine in use between runs without blocking maintenance', async () => {
+        const assignment = { machineId: 'guest', automationId: 'active-schedule', nextClaimAt: null, keepsMachineInUse: true };
+        const frozenRunWake = { machineId: 'guest', automationId: 'frozen', nextClaimAt: null, keepsMachineInUse: false };
+        const owner = await harness(false, false, [assignment, frozenRunWake]);
+        try {
+            expect(await owner.inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['automation_assignment'] });
+            expect(await readMachineMaintenanceAdmission(owner.inventory)).toEqual({ kind: 'eligible' });
+            expect(owner.claims).toHaveLength(0);
+
+            const nextIdle = createDeferred<void>();
+            const unsubscribe = owner.inventory.subscribe(decision => {
+                if (decision.kind === 'idle') nextIdle.resolve();
+            });
+            try {
+                owner.replaceAssignments([frozenRunWake]);
+                owner.worker.handleServerUpdate({ id: 'withdraw-schedule', seq: 1, createdAt: Date.now(), body: {
+                    t: 'automation-assignment-updated', machineId: 'guest', automationId: assignment.automationId,
+                    enabled: false, reconcile: 'automation', updatedAt: Date.now(),
+                } });
+                await nextIdle.promise;
+                expect(owner.inventory.getCurrentDecision()).toEqual({ kind: 'idle', since: Date.now() });
+            } finally { unsubscribe(); }
+        } finally { await owner.close(); }
+    });
 
     it('keeps failed assignment-read coverage unknown until a successful read proves idle', async () => {
         const owner = await harness(false, true);

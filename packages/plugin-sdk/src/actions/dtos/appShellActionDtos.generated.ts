@@ -327,6 +327,7 @@ export type AppShellActionResultById = {
                     address: ActionDtoShape_b380b9a7967adb10;
                 };
                 assumption?: string | undefined;
+                recommendation?: string | undefined;
                 type?: 'blocked' | 'decision' | undefined;
                 reason?: string | undefined;
             };

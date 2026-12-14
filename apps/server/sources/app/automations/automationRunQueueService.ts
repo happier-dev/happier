@@ -20,6 +20,7 @@ import {
     toPreloadedAdmissionTrigger,
 } from "./automationRunAdmissionService";
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
+import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
@@ -392,6 +393,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     }
     if (shouldEmitScheduleWake) afterTx(params.tx, emitAutomationScheduleWake);
     const advancedAutomationIds: string[] = [];
+    const spentScheduleAutomationIds = new Set<string>();
     if (onceTriggersToTombstone.length > 0) {
         for (const chunk of portableQueryChunks({ values: onceTriggersToTombstone, bindingsPerValue: 4, fixedBindings: 2 })) {
             const updated = await params.tx.automationTrigger.updateMany({
@@ -406,7 +408,10 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 data: { nextRunAt: null, remainingOccurrences: 0 },
             });
             if (updated.count > 0) {
-                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+                for (const trigger of chunk) {
+                    advancedAutomationIds.push(trigger.automationId);
+                    spentScheduleAutomationIds.add(trigger.automationId);
+                }
             }
         }
     }
@@ -452,6 +457,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
     if (advancedAutomationIds.length > 0) {
         await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
     }
+    await publishSpentScheduleAssignmentChangesInTx(params.tx, spentScheduleAutomationIds, params.now);
     return admitted;
 }
 
@@ -596,6 +602,7 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
     }
 
     const advancedAutomationIds: string[] = [];
+    const spentScheduleAutomationIds = new Set<string>();
     if (onceTriggers.length > 0) {
         for (const chunk of portableQueryChunks({ values: onceTriggers, bindingsPerValue: 4, fixedBindings: 2 })) {
             const updated = await params.tx.automationTrigger.updateMany({
@@ -610,7 +617,10 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
                 data: { nextRunAt: null, remainingOccurrences: 0 },
             });
             if (updated.count > 0) {
-                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+                for (const trigger of chunk) {
+                    advancedAutomationIds.push(trigger.automationId);
+                    spentScheduleAutomationIds.add(trigger.automationId);
+                }
             }
         }
     }
@@ -635,6 +645,7 @@ export async function advanceAutomationScheduleCursorsAfterTerminalRunsTx(params
     if (advancedAutomationIds.length > 0) {
         await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
     }
+    await publishSpentScheduleAssignmentChangesInTx(params.tx, spentScheduleAutomationIds, params.now);
 }
 
 /** Scoped admission and unscoped terminal settlement share the exact cursor CAS. */
@@ -688,5 +699,10 @@ async function advanceAutomationScheduleCursorTx(params: Readonly<{
         },
         data: { nextRunAt, ...(trigger.scheduleKind === "once" ? { remainingOccurrences: 0 } : {}) },
     });
-    if (updated.count > 0) await markSharedWorkflowTriggerSummaryChangedInTx(params.tx, trigger.automationId);
+    if (updated.count > 0) {
+        await markSharedWorkflowTriggerSummaryChangedInTx(params.tx, trigger.automationId);
+        if (trigger.scheduleKind === "once") {
+            await publishSpentScheduleAssignmentChangesInTx(params.tx, new Set([trigger.automationId]), params.now);
+        }
+    }
 }

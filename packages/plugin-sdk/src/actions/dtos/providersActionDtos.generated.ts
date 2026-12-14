@@ -298,6 +298,7 @@ export type ProvidersActionInputById = {
             bindingSecurityFingerprint: string;
             displaySnapshot: ActionDtoShape_a05a37902c7d74cf;
             model?: ActionDtoShape_69560f8b377b0754;
+            modelSettings?: undefined | ActionDtoShape_4a95f1a3d7d7acd2;
             managedPurposeBindings?: unknown;
             adapterBindingKey?: string | undefined;
             runtimeBindingBasis?: undefined | {

@@ -384,7 +384,7 @@ describe("automationClaimService (integration)", () => {
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
         if (!installationId) throw new Error('Expected installed Machine');
         const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Exact claim wake' });
-        await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Unrelated assignment' });
+        const activeAssignment = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Active assignment with no Runs' });
         const dueAt = new Date();
         const run = await db.automationRun.create({
             data: {
@@ -403,19 +403,28 @@ describe("automationClaimService (integration)", () => {
                 }),
             }),
             async app => {
-                const readExactWake = async () => {
+                const readExactWake = async (automationId = automation.id, includeAssignmentResidency = false) => {
                     const response = await app.inject({
                         method: 'GET', url: '/v3/automations/worker/assignments',
-                        query: { machineId, automationId: automation.id }, headers: { 'x-test-user-id': accountId },
+                        query: { machineId, automationId, ...(includeAssignmentResidency ? { includeAssignmentResidency: 'true' } : {}) },
+                        headers: { 'x-test-user-id': accountId },
                     });
                     expect(response.statusCode).toBe(200);
                     return response.json();
                 };
                 const payload = await readExactWake();
-                expect(payload).toEqual({ assignments: [
+                expect(payload).toMatchObject({ assignments: [
                     { automationId: automation.id, machineId, nextClaimAt: dueAt.getTime(), executionRecipeVersion: null },
                 ] });
+                expect(payload.assignments[0]).not.toHaveProperty('keepsMachineInUse');
                 AutomationV3WorkerExactAssignmentsResponseSchema.parse(payload);
+
+                expect.soft(await readExactWake(activeAssignment.id, true)).toMatchObject({ assignments: [
+                    { automationId: activeAssignment.id, machineId, nextClaimAt: null, executionRecipeVersion: null, hasBackupFreshnessTrigger: false, keepsMachineInUse: true },
+                ] });
+                expect(await readExactWake(automation.id, true)).toMatchObject({ assignments: [
+                    { automationId: automation.id, machineId, nextClaimAt: dueAt.getTime(), executionRecipeVersion: null, hasBackupFreshnessTrigger: false, keepsMachineInUse: false },
+                ] });
 
                 await cancelAutomationRun({ accountId, runId: run.id });
                 expect(await readExactWake()).toEqual({ assignments: [] });

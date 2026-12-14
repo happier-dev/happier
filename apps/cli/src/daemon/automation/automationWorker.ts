@@ -192,7 +192,12 @@ export function startAutomationWorker(params: {
       // its completion so an empty claim observation cannot reset aggregate idle,
       // and a drain cannot prove absence while a claim may still acquire work.
       if (claimInFlight) await claimInFlight;
+      if (assignmentReadInFlight) await assignmentReadInFlight;
       const items: LiveWorkItemV1[] = [];
+      const residency = assignments.readResidency();
+      if (residency !== 'settled') {
+        items.push({ category: 'automation_assignment', ownerRef: assignments, attribution, state: residency });
+      }
       // An unreadable claim may have acquired a Run. The existing retry owner
       // clears this marker only after a valid authoritative claim response.
       let coverage: 'complete' | 'unknown' = claimReadFailed || assignmentReadFailed ? 'unknown' : 'complete';
@@ -622,6 +627,7 @@ export function startAutomationWorker(params: {
       assignmentReadCancellation = cancellation;
       assignmentReadInFlight = (async () => {
         const previousMaxActiveRunsPerMachine = maxActiveRunsPerMachine;
+        const previousResidency = assignments.readResidency();
         try {
           let fullRead = demand !== 'exact' || assignmentReadFailed;
           do {
@@ -730,6 +736,7 @@ export function startAutomationWorker(params: {
             assignmentReadInFlight = null;
             assignmentReadCancellation = null;
             assignmentRefreshPending = false;
+            if (previousResidency !== assignments.readResidency()) publishActivity();
           }
         }
       })();
@@ -1082,7 +1089,7 @@ export function startAutomationWorker(params: {
   const catchUp = async (
     changedRunIds?: readonly string[],
     changes?: AutomationAssignmentChanges,
-    resumedAssignments?: Promise<void>,
+    assignmentRead?: Promise<void>,
   ): Promise<void> => {
     if (stopped) return;
     if (changes) await reconcileAssignments(changes.automationIds, changes.definitionIds);
@@ -1112,11 +1119,11 @@ export function startAutomationWorker(params: {
       hasUnknownQueueDepth = true;
     }
     pendingQueuedWake = true;
-    // Resume already started the assignment read on this connection. Exact
+    // Startup and resume already start the installed assignment read. Exact
     // feed changes likewise reconcile their own rows. Other recovery edges
     // supersede an earlier read with a fresh snapshot.
-    if (resumedAssignments) {
-      await resumedAssignments;
+    if (assignmentRead) {
+      await assignmentRead;
     } else if (!changes || assignmentReadFailed) {
       await refreshAssignments('work-catch-up', 'supersede');
     }
@@ -1127,7 +1134,8 @@ export function startAutomationWorker(params: {
   // A failed authoritative read arms recovery through the incumbent claim timer;
   // a successful empty snapshot stays idle until push or connection catch-up.
   observeRequesterCustody();
-  void (params.requesterWorkAttributionV1 ? catchUp() : refreshAssignments('worker-start')).catch((error) => {
+  const initialAssignments = refreshAssignments('worker-start');
+  void (params.requesterWorkAttributionV1 ? catchUp(undefined, undefined, initialAssignments) : initialAssignments).catch((error) => {
     logAutomationWarn('Failed to refresh automation assignments on worker start', error, {
       machineId: params.machineId,
     });

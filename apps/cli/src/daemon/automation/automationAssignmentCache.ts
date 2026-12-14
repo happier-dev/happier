@@ -26,5 +26,14 @@ export function createAutomationAssignmentCache() {
     getAll(): Iterable<Assignment> {
       return assignments.values();
     },
+
+    readResidency(): 'active' | 'settled' | 'unknown' {
+      let unknown = false;
+      for (const assignment of assignments.values()) {
+        if (assignment.keepsMachineInUse === true) return 'active';
+        if (assignment.keepsMachineInUse === undefined) unknown = true;
+      }
+      return unknown ? 'unknown' : 'settled';
+    },
   };
 }

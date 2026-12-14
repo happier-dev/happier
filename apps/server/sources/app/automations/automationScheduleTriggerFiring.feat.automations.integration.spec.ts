@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { eventRouter } from "@/app/events/eventRouter";
 import { retainMachinePresenceTransitionInTx } from "@/app/presence/machinePresenceTransitions";
 import { cancelWorkflowRunTx } from "@/app/workflows/workflowRunService";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -15,6 +16,7 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { claimAutomationRun } from "./automationClaimService";
+import { listDaemonAssignments } from "./automationAssignmentService";
 import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
@@ -217,6 +219,26 @@ describe("Automation schedule trigger firing (integration)", () => {
         await inTx(tx => ensureAutomationScheduleCursorsTx({ tx, automationId, now: new Date(dueAt.getTime() + 120_000) }));
         await runAutomationScheduleWorkerPass({ now: new Date(dueAt.getTime() + 120_000) });
         await expect(readRuns()).resolves.toHaveLength(1);
+    });
+
+    it("withdraws Machine retention residency once the one-time schedule has fired", async () => {
+        await seedOnce();
+        const readAssignments = () => listDaemonAssignments({ accountId, machineId: MACHINE_ID,
+            includeAssignmentResidency: true });
+        await expect(readAssignments()).resolves.toMatchObject([{ keepsMachineInUse: true }]);
+
+        const emit = vi.fn();
+        eventRouter.setIo({ to: vi.fn().mockReturnValue({ emit }) } as never);
+        try {
+            await runAutomationScheduleWorkerPass({ now: dueAt });
+            await expect(readRuns()).resolves.toMatchObject([{ state: "queued" }]);
+            await expect(readAssignments()).resolves.toMatchObject([{ keepsMachineInUse: false }]);
+            expect(emit).toHaveBeenCalledWith("update", expect.objectContaining({ body: expect.objectContaining({
+                t: "automation-assignment-updated", machineId: MACHINE_ID, automationId, reconcile: "automation",
+            }) }));
+        } finally {
+            eventRouter.clearIo();
+        }
     });
 
     it('schedules a preset sandbox on its controller while the original laptop is offline', async () => {
