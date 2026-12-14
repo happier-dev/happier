@@ -352,7 +352,12 @@ export async function prepareScopedAutomationArmingGrant(
         } });
     }).catch(error => {
         const code = readRpcErrorCode(error);
-        if (code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return null;
+        // The Home answers for a controller that is not connected; the person can bring it online and retry.
+        if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === 'target_unavailable') {
+            throw Object.assign(new Error('automation_controller_online_required', { cause: error }),
+                { code: 'automation_controller_online_required' });
+        }
+        if (code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return null;
         throw error;
     });
 }

@@ -22720,6 +22720,10 @@ const es: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Acceso desatendido",
         armedState: "Se ejecuta hasta que lo desactives o lo cambies",
+        offState: "Desactivado",
+        offStateDescription: "Nada conserva el acceso de este workflow mientras sus disparadores están desactivados, así que no se ejecuta solo. Activa un disparador y guarda para volver a configurarlo.",
+        hostedUnavailable: "No disponible en esta Home",
+        hostedUnavailableDescription: "Esta Home no puede guardar workflows cifrados mientras tus ordenadores están sin conexión. Elige un preajuste gestionado desde uno de tus ordenadores.",
         ownComputers: "Tus propios ordenadores",
         ownComputersDescription: "Se ejecuta en un ordenador que elijas. No necesita tu clave de recuperación, y Happier no puede leerlo.",
         teamComputer: "El ordenador de tu equipo",
@@ -22764,6 +22768,7 @@ const es: WorkflowTriggersCopy = {
             controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
             hostedEscrowNotEnabled: "Tu cuenta no permite que este Home guarde flujos de trabajo cifrados, así que este no puede ejecutarse mientras no estás. No se ha enviado nada. Permítelo en Flujos de trabajo > Ajustes de ejecución.",
             hostedEscrowUnavailable: "Happier no ha podido comprobar si tu cuenta permite que este Home guarde flujos de trabajo cifrados. No se ha enviado nada. Inténtalo de nuevo.",
+            hostedEscrowNotSupported: "Esta Home no puede guardar workflows cifrados, así que este no puede ejecutarse aquí mientras no estás. No se guardó nada. Elige un preajuste gestionado desde uno de tus ordenadores.",
         },
     },
     editor: {

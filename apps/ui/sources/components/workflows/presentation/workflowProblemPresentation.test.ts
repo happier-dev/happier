@@ -63,6 +63,7 @@ describe('workflowProblemPresentation', () => {
         // Saving again cannot turn the Account's setting on.
         ['automation_hosted_escrow_not_enabled', 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', 'none'],
         ['automation_hosted_escrow_unavailable', 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', 'retry'],
+        ['automation_hosted_escrow_not_supported', 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', 'none'],
     ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey, repair) => {
         const error = new WorkflowActionError({ message: errorCode, rawCode: errorCode });
         const presentation = resolveWorkflowProblemPresentation(error);

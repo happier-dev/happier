@@ -12,6 +12,9 @@ import { randomUUID } from '@/platform/randomUUID';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
@@ -21,7 +24,8 @@ import type { LazyActionAccountContext } from './actionAccountContext';
 
 type PrepareArm = NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>;
 
-function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable', cause?: unknown): never {
+function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable'
+    | 'automation_hosted_escrow_not_supported' | 'storage_unavailable', cause?: unknown): never {
     throw Object.assign(new Error(code, { cause }), { code });
 }
 
@@ -31,6 +35,12 @@ function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hoste
  * must hold. The Home checks its own setting again when it stores the arm.
  */
 async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
+    // A Home without a storage keyring publishes `workflows.hostedEscrow` off; nothing is read or sent to it.
+    const [snapshot, settings] = await Promise.all([getServerFeaturesSnapshot({ serverId: account.serverId }), account.readSettings()]);
+    account.assertCurrent();
+    const hostedEscrow = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'workflows.hostedEscrow', settings, snapshot });
+    if (hostedEscrow?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) refuse('storage_unavailable');
+    if (hostedEscrow?.state !== 'enabled') refuse('automation_hosted_escrow_not_supported');
     const choice = await readHostedWorkflowCustody(account, signal).catch((error: unknown) => {
         signal?.throwIfAborted();
         account.assertCurrent();

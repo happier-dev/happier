@@ -22808,6 +22808,10 @@ const pl: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Dostęp bez nadzoru",
         armedState: "Działa, dopóki go nie wyłączysz lub nie zmienisz",
+        offState: "Wyłączone",
+        offStateDescription: "Gdy wyzwalacze są wyłączone, nic nie przechowuje dostępu tego workflow, więc nie uruchamia się sam. Włącz wyzwalacz i zapisz, aby skonfigurować go ponownie.",
+        hostedUnavailable: "Niedostępne w tym Home",
+        hostedUnavailableDescription: "Ten Home nie może przechowywać zaszyfrowanych workflow, gdy twoje komputery są offline. Wybierz preset zarządzany z jednego z twoich komputerów.",
         ownComputers: "Twoje komputery",
         ownComputersDescription: "Działa na wybranym przez Ciebie komputerze. Nie potrzebuje Twojego klucza odzyskiwania, a Happier nie może go odczytać.",
         teamComputer: "Komputer Twojego zespołu",
@@ -22852,6 +22856,7 @@ const pl: WorkflowTriggersCopy = {
             controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
             hostedEscrowNotEnabled: "Twoje konto nie pozwala temu Home przechowywać zaszyfrowanych przepływów pracy, więc ten nie może działać pod twoją nieobecność. Nic nie wysłano. Zezwól na to w Przepływy pracy > Ustawienia uruchomień.",
             hostedEscrowUnavailable: "Happier nie mógł sprawdzić, czy twoje konto pozwala temu Home przechowywać zaszyfrowane przepływy pracy. Nic nie wysłano. Spróbuj ponownie.",
+            hostedEscrowNotSupported: "Ten Home nie może przechowywać zaszyfrowanych workflow, więc ten nie może działać tutaj pod twoją nieobecność. Nic nie zostało zachowane. Wybierz preset zarządzany z jednego z twoich komputerów.",
         },
     },
     editor: {

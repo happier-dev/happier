@@ -69,7 +69,10 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     .object({
       enabled: z.boolean(),
     })), { enabled: false }),
-  workflows: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  workflows: z.catch(z._default(z.optional(z.extend(FeatureGateSchema, {
+    // Absent on a Home that does not publish it: read as disabled.
+    hostedEscrow: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), { enabled: false, hostedEscrow: DEFAULT_GATE_DISABLED }), { enabled: false, hostedEscrow: DEFAULT_GATE_DISABLED }),
   deployments: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   bots: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   connectedServices: z._default(z.optional(z

@@ -4,20 +4,30 @@ import { resolveWorkflowsFeature } from './workflowsFeature';
 
 describe('resolveWorkflowsFeature', () => {
     it('advertises approved Workflow activation by default', () => {
-        expect(resolveWorkflowsFeature({} as NodeJS.ProcessEnv).features?.workflows).toEqual({ enabled: true });
+        expect(resolveWorkflowsFeature({} as NodeJS.ProcessEnv).features?.workflows).toEqual({ enabled: true, hostedEscrow: { enabled: false } });
     });
 
     it('supports an explicit operator opt-out', () => {
         expect(resolveWorkflowsFeature({ HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' } as NodeJS.ProcessEnv).features?.workflows)
-            .toEqual({ enabled: false });
+            .toEqual({ enabled: false, hostedEscrow: { enabled: false } });
     });
 
     it('accepts the released Automations env alias only when the canonical value is unset', () => {
         expect(resolveWorkflowsFeature({ HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '0' }).features?.workflows)
-            .toEqual({ enabled: false });
+            .toMatchObject({ enabled: false });
         expect(resolveWorkflowsFeature({
             HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '0',
-        }).features?.workflows).toEqual({ enabled: true });
+        }).features?.workflows).toMatchObject({ enabled: true });
+    });
+
+    it('says this Home can hold encrypted Workflows only while it has a storage sealing keyring', () => {
+        const keyring = JSON.stringify({ active: { id: 'storage-fixture', secret: 'test-only-storage-secret' }, previous: [] });
+        expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring }).features?.workflows?.hostedEscrow)
+            .toEqual({ enabled: true });
+        expect(resolveWorkflowsFeature({}).features?.workflows?.hostedEscrow).toEqual({ enabled: false });
+        // Workflows switched off holds nothing either.
+        expect(resolveWorkflowsFeature({ HAPPIER_SERVER_STORAGE_KEYRING: keyring, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '0' })
+            .features?.workflows?.hostedEscrow).toEqual({ enabled: false });
     });
 });

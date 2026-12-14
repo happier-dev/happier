@@ -22282,6 +22282,10 @@ const de: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Unbeaufsichtigter Zugriff",
         armedState: "Läuft, bis du es ausschaltest oder änderst",
+        offState: "Aus",
+        offStateDescription: "Solange die Auslöser aus sind, verwahrt nichts den Zugriff dieses Workflows, also läuft er nicht von selbst. Schalte einen Auslöser ein und speichere, um ihn wieder einzurichten.",
+        hostedUnavailable: "Auf diesem Home nicht verfügbar",
+        hostedUnavailableDescription: "Dieses Home kann keine verschlüsselten Workflows verwahren, während deine Computer offline sind. Wähle eine Vorlage, die von einem deiner Computer verwaltet wird.",
         ownComputers: "Deine eigenen Computer",
         ownComputersDescription: "Läuft auf einem Computer deiner Wahl. Dein Wiederherstellungsschlüssel wird nicht gebraucht, und Happier kann es nicht lesen.",
         teamComputer: "Der Computer deines Teams",
@@ -22326,6 +22330,7 @@ const de: WorkflowTriggersCopy = {
             controllerOnlineRequired: "Der Computer, der diesen Workflow ausführt, muss online sein, um unbeaufsichtigte Läufe einzurichten. Öffne dort Happier und speichere erneut.",
             hostedEscrowNotEnabled: "Dein Konto erlaubt diesem Home nicht, verschlüsselte Workflows zu verwahren. Deshalb kann dieser Workflow nicht laufen, während du weg bist. Es wurde nichts gesendet. Erlaube es unter Workflows > Lauf-Einstellungen.",
             hostedEscrowUnavailable: "Happier konnte nicht prüfen, ob dein Konto diesem Home erlaubt, verschlüsselte Workflows zu verwahren. Es wurde nichts gesendet. Versuche es erneut.",
+            hostedEscrowNotSupported: "Dieses Home kann keine verschlüsselten Workflows verwahren, daher kann dieser hier nicht laufen, während du weg bist. Es wurde nichts behalten. Wähle eine Vorlage, die von einem deiner Computer verwaltet wird.",
         },
     },
     editor: {

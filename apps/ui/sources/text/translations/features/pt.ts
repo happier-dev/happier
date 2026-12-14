@@ -22766,6 +22766,10 @@ const pt: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Acesso sem supervisão",
         armedState: "É executado até você desativá-lo ou alterá-lo",
+        offState: "Desativado",
+        offStateDescription: "Nada guarda o acesso deste workflow enquanto os gatilhos estão desativados, por isso ele não é executado sozinho. Ative um gatilho e salve para configurá-lo de novo.",
+        hostedUnavailable: "Indisponível neste Home",
+        hostedUnavailableDescription: "Este Home não pode guardar workflows criptografados enquanto seus computadores estão offline. Escolha uma predefinição gerenciada a partir de um dos seus computadores.",
         ownComputers: "Os seus computadores",
         ownComputersDescription: "É executado num computador à tua escolha. Não precisa da tua chave de recuperação, e a Happier não consegue lê-lo.",
         teamComputer: "O computador da sua equipa",
@@ -22810,6 +22814,7 @@ const pt: WorkflowTriggersCopy = {
             controllerOnlineRequired: "O computador que executa este fluxo de trabalho tem de estar online para configurar execuções sem supervisão. Abra a Happier nele e guarde novamente.",
             hostedEscrowNotEnabled: "A sua conta não permite que este Home guarde fluxos de trabalho encriptados, por isso este não pode ser executado enquanto está ausente. Nada foi enviado. Permita-o em Fluxos de trabalho > Configurações de execução.",
             hostedEscrowUnavailable: "A Happier não conseguiu verificar se a sua conta permite que este Home guarde fluxos de trabalho encriptados. Nada foi enviado. Tente novamente.",
+            hostedEscrowNotSupported: "Este Home não pode guardar workflows criptografados, então este não pode ser executado aqui enquanto você está fora. Nada foi guardado. Escolha uma predefinição gerenciada a partir de um dos seus computadores.",
         },
     },
     editor: {

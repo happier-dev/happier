@@ -11,6 +11,7 @@ import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automatio
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -46,6 +47,12 @@ const HELD_BY_HAPPIER = {
 const HELD_BY_THIS_HOME = {
   value: 'workflows.triggers.custody.heldByThisHome',
   description: 'workflows.triggers.custody.heldByThisHomeDescription',
+} as const satisfies CustodyCopy;
+
+/** A Home without a storage keyring (`workflows.hostedEscrow` off) holds nothing, so there is no choice to offer. */
+const HOSTED_UNAVAILABLE = {
+  value: 'workflows.triggers.custody.hostedUnavailable',
+  description: 'workflows.triggers.custody.hostedUnavailableDescription',
 } as const satisfies CustodyCopy;
 
 /** Before the save, a controller's custody is unknown: the captured Account decides own or Team when it verifies it. */
@@ -104,10 +111,13 @@ function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl:
  * The custody step of saving an enabled unattended trigger: who keeps what the workflow needs while the
  * person is away. The saving Home's service decides who holds a hosted arm. A set with no arm kind has none.
  */
-function useTriggerCustody(kind: ArmKind | 'device' | null, homeServerUrl: string, hostedWorkflowCustody: HostedWorkflowCustody, saved: boolean): TriggerCustody | null {
+function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | null, homeServerUrl: string, hostedWorkflowCustody: HostedWorkflowCustody, saved: boolean, off = false): TriggerCustody | null {
   // A choice made here came before any save, so nothing is armed yet.
   const [allowedHere, setAllowedHere] = React.useState(false);
   if (kind === null) return null;
+  // Turning the set off withdraws its arm, so nothing keeps access and nothing runs on its own.
+  if (off) return { value: t('workflows.triggers.custody.offState'), description: t('workflows.triggers.custody.offStateDescription'), action: null };
+  if (kind === 'hosted-unavailable') return { value: t(HOSTED_UNAVAILABLE.value), description: t(HOSTED_UNAVAILABLE.description), action: null };
   const asks = kind === 'hosted-workflow' && !saved;
   if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl, () => setAllowedHere(true));
   const copy = readCustodyCopy(kind, homeServerUrl);
@@ -179,6 +189,8 @@ export function useTriggerPresetCustody(props: Readonly<{
   accountLifetime?: ServerAccountScopeLifetime | null;
   /** The saved set's arm, when the shown target is the saved one. */
   arming?: AutomationArmingReadbackV1;
+  /** Every trigger in the set is off, so a save withdraws the arm instead of requesting one. */
+  off?: boolean;
 }>): TriggerCustody | null {
   const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
   const activeScope = useActiveServerAccountScope();
@@ -188,11 +200,18 @@ export function useTriggerPresetCustody(props: Readonly<{
   const presetId = placement?.kind === 'preset' && placement.homeId === profile?.serverIdentityId ? placement.presetId : '';
   const { state: { value: preset } } = useMachinePreset(scope?.serverId ?? '', presetId);
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
-  const kind = !armPlacement || !profile ? null : props.arming ? readSavedArmKind(props.arming) : readPlacementKind(armPlacement);
+  const savedArm = props.arming && !props.off ? props.arming : undefined;
+  const requested = !armPlacement || !profile ? null : readPlacementKind(armPlacement);
+  // Whether this Home can hold a Workflow is its own published fact; nothing is offered while it is still being read.
+  const hostedEscrow = useFeatureDecision(!savedArm && requested === 'hosted-workflow' ? 'workflows.hostedEscrow' : null,
+    { scopeKind: 'spawn', serverId: scope?.serverId });
+  const kind = !requested ? null : savedArm ? readSavedArmKind(savedArm)
+    : requested !== 'hosted-workflow' || hostedEscrow?.state === 'enabled' ? requested
+      : hostedEscrow === null || hostedEscrow.state === 'unknown' ? null : 'hosted-unavailable';
   // Only a Workflow this Home would hold needs the choice, so nothing else reads it.
   const homeServerUrl = profile?.serverUrl ?? '';
-  const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming ? scope : null, homeServerUrl);
-  return useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined);
+  const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming && !props.off ? scope : null, homeServerUrl);
+  return useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
 }
 
 /** The custody row for a trigger set that runs on a preset. */

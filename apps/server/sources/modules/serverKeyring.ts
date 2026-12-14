@@ -36,6 +36,11 @@ export function readServerKeyring(raw: string | undefined): ServerKeyring | unde
     return raw ? parseServerKeyring(JSON.parse(raw) as unknown) : undefined;
 }
 
+/** Whether this Home seals storage with its own keyring (`initEncrypt` reads the same variable at startup). */
+export function hasServerStorageKeyring(env: NodeJS.ProcessEnv): boolean {
+    return readServerKeyring(env.HAPPIER_SERVER_STORAGE_KEYRING) !== undefined;
+}
+
 function assertIndependentServerKeyrings(
     signing: ServerKeyring | undefined, sealing: ServerKeyring | undefined, legacySecret: string,
 ): void {

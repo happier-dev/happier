@@ -22676,6 +22676,10 @@ const zhHant: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "無人值守存取",
         armedState: "會一直執行，直到你關閉或變更它",
+        offState: "已關閉",
+        offStateDescription: "觸發器關閉期間，沒有任何地方保管此工作流程的存取權限，因此它不會自行執行。開啟一個觸發器並儲存即可重新設定。",
+        hostedUnavailable: "此 Home 無法使用",
+        hostedUnavailableDescription: "你的電腦離線時，此 Home 無法保管加密的工作流程。請選擇由你的某台電腦管理的預設。",
         ownComputers: "你自己的電腦",
         ownComputersDescription: "在你選擇的電腦上執行。不需要你的復原金鑰，Happier 也無法讀取。",
         teamComputer: "你團隊的電腦",
@@ -22720,6 +22724,7 @@ const zhHant: WorkflowTriggersCopy = {
             controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
             hostedEscrowNotEnabled: "你的帳戶不允許此 Home 保管加密的工作流程，因此你離開時無法執行此工作流程。未傳送任何內容。可在「工作流程」>「執行設定」中允許。",
             hostedEscrowUnavailable: "Happier 無法確認你的帳戶是否允許此 Home 保管加密的工作流程。未傳送任何內容。請重試。",
+            hostedEscrowNotSupported: "此 Home 無法保管加密的工作流程，因此你不在時它無法在這裡執行。沒有保留任何內容。請選擇由你的某台電腦管理的預設。",
         },
     },
     editor: {

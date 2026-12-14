@@ -211,6 +211,7 @@ behaviour but still needs the server to advertise the capability.
 | `updates.ota` | Expo over-the-air update checks and apply flows. | server | — | `HAPPIER_FEATURE_UPDATES_OTA__ENABLED` |
 | `usage.compactBatch` | Compact Usage batch delivery and grouped client-side pricing operands. | server | — | — |
 | `voice.happierVoice` | Happier-hosted voice backend availability (server-configured voice). | server | `voice` | — |
+| `workflows.hostedEscrow` | This Home can hold encrypted Workflows for an Account while its computers are offline (it has a storage sealing keyring). | server | `workflows` | — |
 
 Where a feature depends on another, both must be enabled — enabling the
 dependant alone does nothing.

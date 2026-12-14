@@ -22860,6 +22860,10 @@ const fr: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Accès sans surveillance",
         armedState: "S’exécute jusqu’à ce que vous le désactiviez ou le modifiiez",
+        offState: "Désactivé",
+        offStateDescription: "Rien ne conserve l’accès de ce workflow tant que ses déclencheurs sont désactivés, il ne s’exécute donc pas seul. Activez un déclencheur et enregistrez pour le reconfigurer.",
+        hostedUnavailable: "Indisponible sur ce Home",
+        hostedUnavailableDescription: "Ce Home ne peut pas conserver de workflows chiffrés pendant que vos ordinateurs sont hors ligne. Choisissez un préréglage géré depuis l’un de vos ordinateurs.",
         ownComputers: "Vos propres ordinateurs",
         ownComputersDescription: "S’exécute sur un ordinateur de votre choix. Votre clé de récupération n’est pas nécessaire, et Happier ne peut pas le lire.",
         teamComputer: "L’ordinateur de votre équipe",
@@ -22904,6 +22908,7 @@ const fr: WorkflowTriggersCopy = {
             controllerOnlineRequired: "L’ordinateur qui exécute ce workflow doit être en ligne pour configurer les exécutions sans surveillance. Ouvrez-y Happier, puis enregistrez de nouveau.",
             hostedEscrowNotEnabled: "Votre compte n’autorise pas ce Home à conserver des workflows chiffrés. Celui-ci ne peut donc pas s’exécuter en votre absence. Rien n’a été envoyé. Autorisez-le dans Workflows > Réglages d’exécution.",
             hostedEscrowUnavailable: "Happier n’a pas pu vérifier si votre compte autorise ce Home à conserver des workflows chiffrés. Rien n’a été envoyé. Réessayez.",
+            hostedEscrowNotSupported: "Ce Home ne peut pas conserver de workflows chiffrés, celui-ci ne peut donc pas s’exécuter ici en votre absence. Rien n’a été conservé. Choisissez un préréglage géré depuis l’un de vos ordinateurs.",
         },
     },
     editor: {

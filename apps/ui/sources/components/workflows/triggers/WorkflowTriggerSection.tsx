@@ -538,8 +538,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const custodyProps: WorkflowTriggerCustodyProps = {
         testIDPrefix: props.testIDPrefix,
         accountLifetime: props.accountLifetime,
-        // A save arms only a set that is on.
-        target: props.set?.enabled !== false && rows.some(row => row.enabled) ? runsOn : null,
+        target: rows.length > 0 ? runsOn : null,
+        // A save arms only a set that is on; a set that is off says nothing keeps its access.
+        off: props.set?.enabled === false || !rows.some(row => row.enabled),
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
     };
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
@@ -833,6 +834,7 @@ type WorkflowTriggerCustodyProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     target: WorkflowProjectTargetV1 | null;
     arming?: AutomationArmingReadbackV1;
+    off: boolean;
 }>;
 
 /**

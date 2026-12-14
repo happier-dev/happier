@@ -1039,6 +1039,8 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_rearm_required', 'automation_controller_online_required',
   // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
+  // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
+  'automation_hosted_escrow_not_supported',
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'recipient_key_unavailable',
   'access_denied',
   'source_unavailable',
@@ -1116,6 +1118,7 @@ const workflowProblemCopy = {
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
   hostedEscrowUnavailable: { key: 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', text: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again." },
+  hostedEscrowNotSupported: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', text: "This Home can’t hold encrypted workflows, so this one can’t run here while you’re away. Nothing was kept. Choose a preset that’s managed from one of your computers." },
 } as const;
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
@@ -1181,6 +1184,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_controller_online_required: workflowProblemCopy.armControllerOnlineRequired,
   automation_hosted_escrow_not_enabled: workflowProblemCopy.hostedEscrowNotEnabled,
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,
+  automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1, details?: unknown) {

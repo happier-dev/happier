@@ -22798,6 +22798,10 @@ const ca: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Accés desatès",
         armedState: "S’executa fins que el desactivis o el canviïs",
+        offState: "Desactivat",
+        offStateDescription: "Res no conserva l’accés d’aquest workflow mentre els seus activadors estan desactivats, així que no s’executa sol. Activa un activador i desa per tornar-lo a configurar.",
+        hostedUnavailable: "No disponible en aquesta Home",
+        hostedUnavailableDescription: "Aquesta Home no pot guardar workflows xifrats mentre els teus ordinadors estan fora de línia. Tria un preajust gestionat des d’un dels teus ordinadors.",
         ownComputers: "Els teus ordinadors",
         ownComputersDescription: "S’executa en un ordinador que triïs. No necessita la teva clau de recuperació, i Happier no la pot llegir.",
         teamComputer: "L’ordinador del teu equip",
@@ -22842,6 +22846,7 @@ const ca: WorkflowTriggersCopy = {
             controllerOnlineRequired: "L’ordinador que executa aquest flux de treball ha d’estar connectat per configurar execucions desateses. Obre-hi Happier i torna a desar.",
             hostedEscrowNotEnabled: "El teu compte no permet que aquest Home guardi fluxos de treball xifrats, així que aquest no es pot executar mentre no hi ets. No s’ha enviat res. Permet-ho a Fluxos de treball > Configuració d’execució.",
             hostedEscrowUnavailable: "Happier no ha pogut comprovar si el teu compte permet que aquest Home guardi fluxos de treball xifrats. No s’ha enviat res. Torna-ho a provar.",
+            hostedEscrowNotSupported: "Aquesta Home no pot guardar workflows xifrats, així que aquest no es pot executar aquí mentre no hi ets. No s’ha guardat res. Tria un preajust gestionat des d’un dels teus ordinadors.",
         },
     },
     editor: {

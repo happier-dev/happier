@@ -141,6 +141,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_hosted_escrow_not_enabled: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_hosted_escrow_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
+    automation_hosted_escrow_not_supported: { repair: 'none', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },
     session_already_started: { repair: 'none', accessibilitySemantics: 'alert' },

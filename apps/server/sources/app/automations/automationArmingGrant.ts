@@ -573,6 +573,10 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     retainedGrant?: unknown;
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
+    // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
+    if (grant.issuerMode === 'hosted_escrow' && !hasActiveServerSealingKey()) {
+        throw new AutomationValidationError('automation_hosted_escrow_not_supported');
+    }
     const delivery = grant.issuerMode === 'hosted_escrow' ? grant.hostedDelivery : undefined;
     const recipe = delivery ? null : parseAutomationStoredWorkflowDefinitionRecipeV2(input.templateCiphertext);
     const preset = recipe?.kind === 'available' ? recipe.recipe.presetTarget : undefined;
@@ -628,9 +632,6 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     }
 
     if (grant.issuerMode === 'hosted_escrow') {
-        if (!hasActiveServerSealingKey()) {
-            throw new AutomationValidationError('automation_rearm_required');
-        }
         let deliveryIntent: 'alert' | 'digest' | undefined;
         if (delivery) {
             const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin: delivery, resources: grant.resources });

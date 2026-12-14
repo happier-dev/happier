@@ -60,6 +60,10 @@ export const UI_FEATURE_REGISTRY = {
             subtitleKey: 'settingsFeatures.expAutomationsSubtitle',
         },
     },
+    // A Home fact (its storage keyring), not a preference.
+    'workflows.hostedEscrow': {
+        settingsToggle: undefined,
+    },
     'execution.runs': {
         settingsToggle: {
             showInSettings: true,

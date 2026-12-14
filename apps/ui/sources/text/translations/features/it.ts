@@ -22773,6 +22773,10 @@ const it: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "Accesso non presidiato",
         armedState: "Viene eseguito finché non lo disattivi o lo modifichi",
+        offState: "Disattivato",
+        offStateDescription: "Niente conserva l’accesso di questo workflow mentre i suoi trigger sono disattivati, quindi non viene eseguito da solo. Attiva un trigger e salva per configurarlo di nuovo.",
+        hostedUnavailable: "Non disponibile su questa Home",
+        hostedUnavailableDescription: "Questa Home non può custodire workflow cifrati mentre i tuoi computer sono offline. Scegli un preset gestito da uno dei tuoi computer.",
         ownComputers: "I tuoi computer",
         ownComputersDescription: "Viene eseguito su un computer a tua scelta. Non serve la tua chiave di recupero, e Happier non può leggerlo.",
         teamComputer: "Il computer del tuo team",
@@ -22817,6 +22821,7 @@ const it: WorkflowTriggersCopy = {
             controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
             hostedEscrowNotEnabled: "Il tuo account non consente a questo Home di custodire workflow crittografati, quindi questo non può essere eseguito mentre non ci sei. Non è stato inviato nulla. Consentilo in Workflow > Impostazioni di esecuzione.",
             hostedEscrowUnavailable: "Happier non è riuscito a verificare se il tuo account consente a questo Home di custodire workflow crittografati. Non è stato inviato nulla. Riprova.",
+            hostedEscrowNotSupported: "Questa Home non può custodire workflow cifrati, quindi questo non può essere eseguito qui mentre sei via. Non è stato conservato nulla. Scegli un preset gestito da uno dei tuoi computer.",
         },
     },
     editor: {

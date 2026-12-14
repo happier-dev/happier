@@ -275,6 +275,8 @@ export type AddHomeOptions = Readonly<{
     localServicesEnabled?: boolean;
     /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
     followingEnabled?: boolean;
+    /** Seeds `workflows.hostedEscrow` (this Home has a storage keyring); omission models a Home that publishes no such bit. */
+    hostedEscrowEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
     active?: boolean;
     /**
@@ -515,7 +517,8 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.plansEnabled !== undefined
                 || options.paidPlansEnabled !== undefined
                 || options.localServicesEnabled !== undefined
-                || options.followingEnabled !== undefined) {
+                || options.followingEnabled !== undefined
+                || options.hostedEscrowEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
                     && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
                         || !tryWriteServerEnabledBitInPlace(features, 'voice.happierVoice', options.hostedVoiceEnabled))) {
@@ -528,6 +531,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.followingEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'sessions.following', options.followingEnabled)) {
                     throw new Error('The sessions.following feature bit could not be written by its own writer');
+                }
+                // A Home that publishes this bit runs Workflows; the root-layout fixture has no Workflows gate to overwrite.
+                if (options.hostedEscrowEnabled !== undefined) {
+                    Reflect.set(features.features, 'workflows', { enabled: true, hostedEscrow: { enabled: options.hostedEscrowEnabled } });
                 }
                 if (options.botsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'bots', options.botsEnabled)) {

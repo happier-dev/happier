@@ -6352,6 +6352,11 @@ describe('WorkflowEditorHostScreen composition', () => {
             // "Workflow saved · Triggers not updated", with the pending trigger still in the draft.
             expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed' });
             expect((readBodyProps()?.triggersSection as React.ReactElement<{ draft: { adds: unknown[] } }>).props.draft.adds).toHaveLength(1);
+            // Try again writes the trigger for the definition that saved; it creates no second definition.
+            await saveDirectlyFromUi();
+            expect(order).toEqual(['definition', 'trigger', 'trigger']);
+            expect(definitionActions.create).toHaveBeenCalledTimes(1);
+            expect(editorAutomations.creates.at(-1)).toMatchObject({ workflowDefinitionId: createdDefinitionId() });
             // A partial write did not authorize Save's route continuation. Opening
             // that saved definition separately must hydrate its persisted content.
             definitionActions.get.mockResolvedValueOnce({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,

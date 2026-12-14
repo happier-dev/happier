@@ -487,6 +487,10 @@ export const en = {
     custody: {
         rowTitle: "Unattended access",
         armedState: "Runs until you turn it off or change it",
+        offState: "Off",
+        offStateDescription: "Nothing keeps this workflow’s access while its triggers are off, so it doesn’t run on its own. Turn a trigger on and save to set it up again.",
+        hostedUnavailable: "Not available on this Home",
+        hostedUnavailableDescription: "This Home can’t hold encrypted workflows while your computers are offline. Choose a preset that’s managed from one of your computers.",
         ownComputers: "Your own computers",
         ownComputersDescription: "Runs on a computer you choose. It doesn’t need your recovery key, and Happier can’t read it.",
         teamComputer: "Your Team’s computer",
@@ -531,6 +535,7 @@ export const en = {
             controllerOnlineRequired: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again.",
             hostedEscrowNotEnabled: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent. Allow it in Workflows > Run settings.",
             hostedEscrowUnavailable: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again.",
+            hostedEscrowNotSupported: "This Home can’t hold encrypted workflows, so this one can’t run here while you’re away. Nothing was kept. Choose a preset that’s managed from one of your computers.",
         },
     },
     editor: {

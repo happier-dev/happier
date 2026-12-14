@@ -320,6 +320,14 @@ A transient failed or missing live observation refuses execution with `storage_u
 In 0.3 development, the CLI's Workflow Action cause identifies `workflow.feature.availability`
 and carries the observation reason and HTTP status, when available. Permanent probe refusals and
 settled disabled/unsupported decisions still fail closed without a storage-retry claim.
+
+`workflows.hostedEscrow` (depends on `workflows`) says whether this Home can hold an encrypted
+Workflow for an Account while its computers are offline. `resolveWorkflowsFeature` publishes it on
+only while `HAPPIER_SERVER_STORAGE_KEYRING` is configured, the same keyring `initEncrypt` seals with.
+The trigger custody row offers "Held by this Home" only while it is on and otherwise says the Home
+cannot hold the Workflow; the save refuses before reading the Account's opt-in. The server keeps its
+own check at the point of effect: a hosted arm on a Home with no active sealing key refuses with
+`automation_hosted_escrow_not_supported` before any database read.
 Currentness HTTP failures likewise retain their host-local cause for the
 Workflow failure classifier; invalid content and unavailable encryption material remain separate.
 

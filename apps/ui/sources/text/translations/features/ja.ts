@@ -22716,6 +22716,10 @@ const ja: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "無人実行のアクセス",
         armedState: "オフにするか変更するまで実行されます",
+        offState: "オフ",
+        offStateDescription: "トリガーがオフの間は、このワークフローのアクセスを保管するものはないため、自動では実行されません。もう一度設定するには、トリガーをオンにして保存してください。",
+        hostedUnavailable: "この Home では利用できません",
+        hostedUnavailableDescription: "この Home は、コンピューターがオフラインの間、暗号化されたワークフローを保管できません。自分のコンピューターから管理されているプリセットを選んでください。",
         ownComputers: "自分のコンピューター",
         ownComputersDescription: "選んだコンピューターで実行されます。復旧キーは不要で、Happier は内容を読めません。",
         teamComputer: "チームのコンピューター",
@@ -22760,6 +22764,7 @@ const ja: WorkflowTriggersCopy = {
             controllerOnlineRequired: "無人実行を設定するには、このワークフローを実行するコンピューターがオンラインである必要があります。そのコンピューターで Happier を開いてから、もう一度保存してください。",
             hostedEscrowNotEnabled: "このアカウントでは、この Home が暗号化されたワークフローを保持することを許可していないため、不在中にこのワークフローを実行できません。何も送信されていません。「ワークフロー」>「実行の設定」で許可できます。",
             hostedEscrowUnavailable: "この Home が暗号化されたワークフローを保持することをアカウントが許可しているか確認できませんでした。何も送信されていません。もう一度お試しください。",
+            hostedEscrowNotSupported: "この Home は暗号化されたワークフローを保管できないため、不在の間ここでは実行できません。何も保管されていません。自分のコンピューターから管理されているプリセットを選んでください。",
         },
     },
     editor: {

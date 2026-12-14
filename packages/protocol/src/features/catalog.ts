@@ -52,6 +52,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'workflows.hostedEscrow': {
+    description: 'This Home can hold encrypted Workflows for an Account while its computers are offline (it has a storage sealing keyring).',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['workflows'],
+    representation: 'server',
+  },
   deployments: {
     description: 'Deployment preparation, publishing, and new deployment work.',
     defaultFailMode: 'fail_closed',

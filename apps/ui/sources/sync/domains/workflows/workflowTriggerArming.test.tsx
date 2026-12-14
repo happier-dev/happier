@@ -12,6 +12,7 @@ import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { attestTeamControllerArmingKeyV1, type TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errorIdentity';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -99,7 +100,7 @@ afterEach(async () => {
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
     controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
-    serverUrl = 'https://hosted-trigger-arm.example') {
+    serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -107,7 +108,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         secret: encodeBase64(recoverySecret, 'base64url'),
     };
     const serverId = await harness.addHome({
-        name: 'Hosted trigger Home', serverUrl,
+        name: 'Hosted trigger Home', serverUrl, hostedEscrowEnabled,
         accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode,
         // A plain Account holds no key material on this device.
         credentials: accountEncryptionMode === 'plain' ? { token: credentials.token } : credentials,
@@ -280,6 +281,25 @@ function SentenceWithTriggers(props: Readonly<{
 describe('letting this Home read and keep encrypted Workflows', () => {
     const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
     const optIn = (key: string) => t(`workflows.triggers.custody.optIn.${key}` as 'workflows.triggers.custody.optIn.off');
+
+    it('offers nothing to allow on a Home that cannot hold encrypted Workflows, and its save refuses with that cause', async () => {
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, false);
+        storeHostedEscrow(home.serverId, false);
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(t('workflows.triggers.custody.hostedUnavailableDescription')));
+            expect(row.findByTestId('custody-allow')).toBeNull();
+            expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.heldByThisHome'));
+            const failure = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expect(failure).toMatchObject({ rawCode: 'automation_hosted_escrow_not_supported' });
+            expect(home.writes).toEqual([]);
+            expectNoMaterialSent();
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
 
     it('asks before the save, stores nothing when the person cancels, and lets the save arm once they allow it', async () => {
         const home = await createArmingHome();
@@ -661,9 +681,33 @@ describe('saving an unattended trigger held by Happier', () => {
             await states(unchanged, 'teamComputer');
             // A pending Runs on change asks for a new arm, so the saved one no longer speaks for the set.
             await states({ ...unchanged, context: { project } }, 'presetComputer');
-            // Nothing keeps custody for a set that is off.
+            // A set that is off says that nothing keeps its access and nothing runs on its own.
             const off = await openEditor({ ...unchanged, updates: { [added.set.triggers[0]!.id]: { enabled: false } } });
-            expect(off.findByTestId('editor-trigger-custody')).toBeNull();
+            await waitForTestEvent(off.subscribe, () =>
+                expect(off.getTextContent()).toContain(t('workflows.triggers.custody.offStateDescription')));
+            expect(off.getTextContent()).not.toContain(t('workflows.triggers.custody.presetComputer'));
+        } finally {
+            socket.dispose();
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('says the preset\'s computer must be online when it cannot be reached, and saves nothing', async () => {
+        const controller = { machineId: 'offline-computer', installationId: 'offline-installation' };
+        const home = await createArmingHome('e2ee', controller);
+        // The Home answers for a Machine with no connected daemon exactly as it does live.
+        const socket = installDisconnectedServerSocketBoundary(peer => {
+            configureConnectedServerSocketBoundary(peer);
+            peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event) => event !== SOCKET_RPC_EVENTS.CALL ? {}
+                : { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        }, { serverUrl: 'https://hosted-trigger-arm.example', token: home.credentials.token });
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_controller_online_required');
+            expect(home.writes).toEqual([]);
         } finally {
             socket.dispose();
             home.encryption.retireAccountMaterial();

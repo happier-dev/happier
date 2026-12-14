@@ -22656,6 +22656,10 @@ const zhHans: WorkflowTriggersCopy = {
     custody: {
         rowTitle: "无人值守访问",
         armedState: "会一直运行，直到你关闭或更改它",
+        offState: "已关闭",
+        offStateDescription: "触发器关闭期间，没有任何地方保管此工作流的访问权限，因此它不会自行运行。打开一个触发器并保存即可重新设置。",
+        hostedUnavailable: "此 Home 不可用",
+        hostedUnavailableDescription: "你的电脑离线时，此 Home 无法保管加密的工作流。请选择由你的某台电脑管理的预设。",
         ownComputers: "你自己的电脑",
         ownComputersDescription: "在你选择的电脑上运行。不需要你的恢复密钥，Happier 也无法读取。",
         teamComputer: "你团队的电脑",
@@ -22700,6 +22704,7 @@ const zhHans: WorkflowTriggersCopy = {
             controllerOnlineRequired: "要设置无人值守运行，运行此工作流的电脑必须在线。请在那台电脑上打开 Happier，然后再次保存。",
             hostedEscrowNotEnabled: "你的账户不允许此 Home 保管加密的工作流，因此你离开时无法运行此工作流。未发送任何内容。可在“工作流”>“运行设置”中允许。",
             hostedEscrowUnavailable: "Happier 无法确认你的账户是否允许此 Home 保管加密的工作流。未发送任何内容。请重试。",
+            hostedEscrowNotSupported: "此 Home 无法保管加密的工作流，因此你不在时它无法在这里运行。没有保留任何内容。请选择由你的某台电脑管理的预设。",
         },
     },
     editor: {
