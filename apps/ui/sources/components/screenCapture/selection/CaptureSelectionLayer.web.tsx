@@ -15,6 +15,7 @@ import {
     resolveSelectionLabelPosition,
     type SelectionPoint,
     type SelectionRect,
+    type SelectionSize,
 } from './captureSelectionGeometry';
 import { CaptureSelectionHint } from './CaptureSelectionHint';
 import type { CaptureSelectionLayerProps, CaptureSelectionWindow } from './CaptureSelectionLayer';
@@ -25,6 +26,7 @@ const LABEL_WINDOW_INSET_PT = 12;
 const HINT_EDGE_PT = 24;
 const CROSS_SIZE_PT = 22;
 const EMPTY_RECT: SelectionRect = { x: 0, y: 0, width: 0, height: 0 };
+const EMPTY_SIZE: SelectionSize = { width: 0, height: 0 };
 
 type Gesture =
     | Readonly<{ phase: 'trace' }>
@@ -74,10 +76,16 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
     const hovered = React.useRef<CaptureSelectionWindow | null>(null);
     const hit = React.useRef<{ pending: SelectionPoint | null; running: Promise<void> | null }>({ pending: null, running: null });
     const hintEdgeRef = React.useRef<'top' | 'bottom'>('top');
+    const rootBoundsRef = React.useRef<{ left: number; top: number } | null>(null);
+    const hintRectRef = React.useRef<SelectionRect | null>(null);
+    const cachedLabelSizeRef = React.useRef<SelectionSize | null>(null);
+    const lastLabelShapeRef = React.useRef<string | null>(null);
+    const hasLabelResizeObserverRef = React.useRef(false);
     const [dragging, setDragging] = React.useState(false);
     const [hintEdge, setHintEdge] = React.useState<'top' | 'bottom'>('top');
     const [keyboardStage, setKeyboardStage] = React.useState<'position' | 'region' | undefined>();
 
+    const hintTop = Math.max(props.safeAreaTop + theme.space.s8, HINT_EDGE_PT);
     const motion = motionTokens.durationMs.fast;
     const curve = motionTokens.easingCss.standard;
     const edgeColor = theme.colors.overlay.foreground;
@@ -95,8 +103,21 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
     const showLabel = (name: string | null, rect: SelectionRect, position: SelectionPoint | null) => {
         const label = labelRef.current;
         if (!label || !labelNameRef.current || !labelSizeRef.current) return;
-        labelNameRef.current.textContent = name ? `${name} · ` : '';
-        labelSizeRef.current.textContent = sizeText(rect);
+        const nameText = name ? `${name} · ` : '';
+        const sizeStr = sizeText(rect);
+        if (labelNameRef.current.textContent !== nameText) {
+            labelNameRef.current.textContent = nameText;
+        }
+        if (labelSizeRef.current.textContent !== sizeStr) {
+            labelSizeRef.current.textContent = sizeStr;
+        }
+        const nextShape = `${nameText.length}:${nameText}:${sizeStr.length}`;
+        if (nextShape !== lastLabelShapeRef.current) {
+            lastLabelShapeRef.current = nextShape;
+            if (!hasLabelResizeObserverRef.current) {
+                cachedLabelSizeRef.current = null;
+            }
+        }
         label.style.opacity = position === null ? '0' : '1';
         if (position) {
             label.style.left = `${position.x}px`;
@@ -164,6 +185,66 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
 
     React.useEffect(() => () => { gesture.current = { phase: 'done' }; }, []);
 
+    React.useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const invalidateOnResize = () => {
+            rootBoundsRef.current = null;
+            hintRectRef.current = null;
+            cachedLabelSizeRef.current = null;
+        };
+        window.addEventListener('resize', invalidateOnResize, { passive: true });
+        return () => {
+            window.removeEventListener('resize', invalidateOnResize);
+            rootBoundsRef.current = null;
+            hintRectRef.current = null;
+            cachedLabelSizeRef.current = null;
+        };
+    }, []);
+
+    React.useLayoutEffect(() => {
+        rootBoundsRef.current = null;
+    }, [display.width, display.height]);
+
+    React.useLayoutEffect(() => {
+        hintRectRef.current = null;
+    }, [dragging, keyboardStage, props.mode, props.shortcutLabel, hintTop, display.width, display.height]);
+
+    React.useLayoutEffect(() => {
+        const label = labelRef.current;
+        const hint = hintRef.current;
+        if (typeof ResizeObserver === 'undefined' || (!label && !hint)) {
+            hasLabelResizeObserverRef.current = false;
+            return;
+        }
+        hasLabelResizeObserverRef.current = Boolean(label);
+        const observer = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                const box = entry.borderBoxSize?.[0];
+                if (entry.target === label) {
+                    cachedLabelSizeRef.current = box
+                        ? { width: box.inlineSize, height: box.blockSize }
+                        : null;
+                } else if (entry.target === hint) {
+                    const current = hintRectRef.current;
+                    if (!current) continue;
+                    if (box) {
+                        if (box.inlineSize !== current.width || box.blockSize !== current.height) {
+                            hintRectRef.current = { ...current, width: box.inlineSize, height: box.blockSize };
+                        }
+                    } else {
+                        hintRectRef.current = null;
+                    }
+                }
+            }
+        });
+        if (label) observer.observe(label);
+        if (hint) observer.observe(hint);
+        return () => {
+            hasLabelResizeObserverRef.current = false;
+            observer.disconnect();
+        };
+    }, []);
+
     const leave = React.useCallback(() => {
         if (gesture.current.phase === 'done') return;
         const current = gesture.current;
@@ -198,35 +279,75 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
         onCommit({ kind: 'window', window });
     };
 
-    const pointOf = (event: React.PointerEvent) => {
+    const readRootBounds = () => {
+        const cached = rootBoundsRef.current;
+        if (cached) return cached;
         const bounds = rootRef.current!.getBoundingClientRect();
+        const next = { left: bounds.left, top: bounds.top };
+        rootBoundsRef.current = next;
+        return next;
+    };
+
+    const pointOf = (event: React.PointerEvent) => {
+        const bounds = readRootBounds();
         return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
     };
 
-    const updateHintEdge = (area: SelectionRect | null) => {
+    const readLabelSize = (): SelectionSize => {
+        const cached = cachedLabelSizeRef.current;
+        if (cached) return cached;
+        const label = labelRef.current;
+        if (!label) return EMPTY_SIZE;
+        const measured: SelectionSize = { width: label.offsetWidth, height: label.offsetHeight };
+        cachedLabelSizeRef.current = measured;
+        return measured;
+    };
+
+    const readHintRect = (): SelectionRect | null => {
+        const cached = hintRectRef.current;
+        if (cached) return cached;
         const hint = hintRef.current;
-        if (!hint) return;
-        const next = resolveSelectionHintEdge(area, {
+        if (!hint) return null;
+        const measured: SelectionRect = {
             x: hint.offsetLeft, y: hint.offsetTop, width: hint.offsetWidth, height: hint.offsetHeight,
-        });
+        };
+        hintRectRef.current = measured;
+        return measured;
+    };
+
+    const commitHintEdge = (next: 'top' | 'bottom') => {
         if (next !== hintEdgeRef.current) {
             hintEdgeRef.current = next;
             setHintEdge(next);
         }
     };
 
+    const updateHintEdge = (area: SelectionRect | null) => {
+        if (area === null) {
+            commitHintEdge('top');
+            return;
+        }
+        const hintRect = readHintRect();
+        if (!hintRect) return;
+        commitHintEdge(resolveSelectionHintEdge(area, hintRect));
+    };
+
     const paintArea = (start: SelectionPoint, point: SelectionPoint, under: CaptureSelectionWindow | null) => {
+        const area = dragRectWithinDisplay(start, point, display);
+        const corner = clampSelectionPoint(point, display);
+        const label = labelRef.current;
+        const labelPosition = label
+            ? resolveSelectionLabelPosition(area, corner, readLabelSize(), display, LABEL_EDGE_PT)
+            : null;
+        const hintRect = readHintRect();
+        const nextHintEdge = hintRect ? resolveSelectionHintEdge(area, hintRect) : null;
+
         retargets(false);
         if (cutRef.current) cutRef.current.style.borderRadius = '0px';
         if (edgeRef.current) edgeRef.current.style.opacity = '1';
-        const area = dragRectWithinDisplay(start, point, display);
         place(cutRef.current, area);
-        const corner = clampSelectionPoint(point, display);
-        const label = labelRef.current;
-        showLabel(under?.appName ?? null, area, label
-            ? resolveSelectionLabelPosition(area, corner, { width: label.offsetWidth, height: label.offsetHeight }, display, LABEL_EDGE_PT)
-            : null);
-        updateHintEdge(area);
+        showLabel(under?.appName ?? null, area, labelPosition);
+        if (nextHintEdge !== null) commitHintEdge(nextHintEdge);
     };
 
     const hitAtStart = (start: SelectionPoint) => {
@@ -242,14 +363,17 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
         const current = gesture.current;
         if (current.phase !== 'trace' && current.phase !== 'press' && current.phase !== 'drag') return;
         const point = pointOf(event);
-        moveCross(point);
-        if (current.phase === 'trace') { requestHit(point); return; }
+        if (current.phase === 'trace') { moveCross(point); requestHit(point); return; }
         if (current.phase === 'press') {
-            if (Math.hypot(point.x - current.start.x, point.y - current.start.y) <= motionTokens.gesture.slopPx) return;
+            if (Math.hypot(point.x - current.start.x, point.y - current.start.y) <= motionTokens.gesture.slopPx) {
+                moveCross(point);
+                return;
+            }
             gesture.current = { ...current, phase: 'drag' };
             setDragging(true);
         }
         paintArea(current.start, point, current.under);
+        moveCross(point);
     };
 
     const onPointerDown = (event: React.PointerEvent) => {
@@ -308,8 +432,8 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
                 event.preventDefault();
                 const point = clampSelectionPoint({ x: current.point.x + delta.x, y: current.point.y + delta.y }, display);
                 gesture.current = { ...current, point };
-                moveCross(point);
                 if (current.phase === 'region') paintArea(current.start, point, current.under);
+                moveCross(point);
             } else if (event.key === 'Enter' && !event.repeat) {
                 event.preventDefault();
                 if (current.phase === 'position') {
@@ -365,7 +489,7 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
         }
     };
 
-    const hintTop = Math.max(props.safeAreaTop + theme.space.s8, HINT_EDGE_PT);
+    const hintHeight = hintEdge === 'bottom' ? (hintRectRef.current?.height ?? hintRef.current?.offsetHeight ?? 0) : 0;
     return (
         <div
             ref={rootRef}
@@ -427,7 +551,7 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
                 ref={hintRef}
                 style={{
                     position: 'absolute', left: '50%', top: hintTop, zIndex: 3, cursor: 'default',
-                    transform: `translate(-50%, ${hintEdge === 'bottom' ? display.height - hintTop - HINT_EDGE_PT - (hintRef.current?.offsetHeight ?? 0) : 0}px)`,
+                    transform: `translate(-50%, ${hintEdge === 'bottom' ? display.height - hintTop - HINT_EDGE_PT - hintHeight : 0}px)`,
                     opacity: dragging ? 0.55 : 1,
                     transition: reducedMotion ? 'none' : `transform ${motion}ms ${curve}, opacity ${motion}ms ${curve}`,
                 }}
