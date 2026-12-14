@@ -178,6 +178,15 @@ describe('kimi externalSessions performance contracts', () => {
     expect(idle).toEqual({ ok: true, value: { outcome: 'already_current' } });
     const idleWireBytes = counters.wireBytesRead;
 
+    const cursor: Record<string, unknown> = JSON.parse(Buffer.from(initialPage.value.tailCursor!, 'base64url').toString('utf8'));
+    const invalidCursor = Buffer.from(JSON.stringify({ ...cursor, lastRecordWitness: null })).toString('base64url');
+    const expired = await reader.readAfterTranscript({
+      ...baseReq,
+      remoteSessionId: 'session_large',
+      cursor: invalidCursor,
+    });
+    expect(expired).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+
     // 4. Incremental append readAfterTranscript should read ONLY witness + delta (<< full 180KB file)
     await appendFile(large.wirePath, kimiWire([kimiUser('appended café 日本語'), ...kimiAnswer('appended reply', 'step-append')]));
     counters.reset();

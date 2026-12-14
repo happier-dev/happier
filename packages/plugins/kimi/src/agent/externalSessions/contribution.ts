@@ -102,6 +102,7 @@ function parseFrontier(raw: string, sourceHash: string, session: string): Fronti
       || typeof value.byteOffset !== 'number' || !Number.isSafeInteger(value.byteOffset) || value.byteOffset < 0
       || typeof value.lineCount !== 'number' || !Number.isSafeInteger(value.lineCount) || value.lineCount < 0
       || typeof value.witnessOffset !== 'number' || !Number.isSafeInteger(value.witnessOffset) || value.witnessOffset < 0
+      || typeof value.lastRecordWitness !== 'string'
       || typeof value.settled !== 'boolean' || typeof value.atEnd !== 'boolean'
     ) return null;
     return {
