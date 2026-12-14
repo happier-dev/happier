@@ -1,6 +1,8 @@
 import { createAcpAgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentRuntimeFactory, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { prepareOpenedGrokTranscriptSource } from '../externalSessions/agentHostStore.js';
+
 export { grokExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 import { GROK_ACP_COMMAND } from '../preflight/models.js';
@@ -27,6 +29,7 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
     definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
     sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
     ...('workState' in context ? {
+      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
       extensions: createGrokAcpRuntimeExtensions(context),
     } : {}),
   }), { executionRunContextV1: true });

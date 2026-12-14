@@ -24,11 +24,23 @@ export function decode(raw: string): Record<string, unknown> {
   throw new GrokSourceError('source_invalid');
 }
 
-export function grokSessionsRoot(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string {
-  if (source.kind !== 'grokHome' || Object.keys(source).some(key => key !== 'kind')) throw new GrokSourceError('source_invalid');
-  const home = env.GROK_HOME || join(resolveHomeDirFromEnvironment(env), '.grok');
+export function readGrokConfiguredHome(env: NodeJS.ProcessEnv): string {
+  return env.GROK_HOME || join(resolveHomeDirFromEnvironment(env), '.grok');
+}
+
+export function resolveGrokTranscriptLocation(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recorded?: true) {
+  if (source.kind !== 'grokHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'agentHostHome')) {
+    throw new GrokSourceError('source_invalid');
+  }
+  if (source.agentHostHome != null) {
+    if (!recorded || typeof source.agentHostHome !== 'string' || !isAbsolute(source.agentHostHome)) {
+      throw new GrokSourceError('source_invalid');
+    }
+    return { root: join(source.agentHostHome, 'sessions'), hostOnly: true };
+  }
+  const home = readGrokConfiguredHome(env);
   if (!isAbsolute(home)) throw new GrokSourceError('source_invalid');
-  return join(home, 'sessions');
+  return { root: join(home, 'sessions'), hostOnly: false };
 }
 
 export async function resolvePhysicalGrokRoot(root: string): Promise<string> {

@@ -343,6 +343,10 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
         {
           "kind": "literal",
           "value": "grokHome"
+        },
+        {
+          "field": "agentHostHome",
+          "kind": "field"
         }
       ]
     },
@@ -352,6 +356,12 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
           "kind": "literal",
           "name": "kind",
           "value": "grokHome"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "agentHostHome",
+          "nullish": true
         }
       ]
     },

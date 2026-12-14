@@ -102,8 +102,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           externalSession: {
             sources: [{
               sourceKind: 'grokHome', contentSearch: true,
-              schema: { fields: [{ kind: 'literal', name: 'kind', value: 'grokHome' }] },
-              key: { segments: [{ kind: 'literal', value: 'grokHome' }] },
+              schema: { fields: [
+                { kind: 'literal', name: 'kind', value: 'grokHome' },
+                { kind: 'string', name: 'agentHostHome', min: 1, nullish: true },
+              ] },
+              key: { segments: [{ kind: 'literal', value: 'grokHome' }, { kind: 'field', field: 'agentHostHome' }] },
               instances: [{ kind: 'default', constants: {} }],
             }],
           },

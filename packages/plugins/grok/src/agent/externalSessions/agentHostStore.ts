@@ -1,6 +1,8 @@
+import { lstatSync } from 'node:fs';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { canonicalizePathSync, openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   createOrderedChatBlobIndex,
   hashOrderedChatRecordPrefix,
@@ -18,11 +20,35 @@ import type {
   AgentExternalSessionsReadAfterTranscriptRequest,
   AgentExternalSessionsReadAfterTranscriptResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { encode, GrokSourceError, isSessionId, record } from './source.js';
+import { encode, GrokSourceError, isSessionId, readGrokConfiguredHome, record } from './source.js';
 
 export type GrokHostSession = Readonly<{ id: string; dir: string }>;
 function hostSessionsRoot(legacyRoot: string): string {
   return join(dirname(legacyRoot), 'agent-host', 'sessions');
+}
+
+function grokHostDatabasePath(sessionDirectory: string): string {
+  return join(sessionDirectory, 'session.sqlite');
+}
+
+export function prepareOpenedGrokTranscriptSource(env: NodeJS.ProcessEnv): AgentSessionRuntime['describeExternalTranscriptSource'] {
+  const configuredHome = readGrokConfiguredHome(env);
+  if (!isAbsolute(configuredHome)) return undefined;
+  const agentHostHome = canonicalizePathSync(configuredHome);
+  const sessionsRoot = hostSessionsRoot(join(agentHostHome, 'sessions'));
+  return ({ providerSessionId }) => {
+    if (!isSessionId(providerSessionId)) return undefined;
+    // The unified ACP peer creates the database before returning the Session ID.
+    // Older peers have a different layout. Publish only the database we can locate directly.
+    const path = grokHostDatabasePath(join(sessionsRoot, providerSessionId));
+    try {
+      return lstatSync(path, { throwIfNoEntry: false })?.isFile()
+        ? { kind: 'grokHome', agentHostHome }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
 }
 
 export function isMissingGrokStore(error: unknown): boolean {
@@ -62,7 +88,8 @@ export async function findGrokHostSession(legacyRoot: string, id: string, signal
 }
 
 export function grokHostWatchFiles(session: GrokHostSession): string[] {
-  return [join(session.dir, 'meta.json'), join(session.dir, 'session.sqlite'), join(session.dir, 'session.sqlite-wal')];
+  const database = grokHostDatabasePath(session.dir);
+  return [join(session.dir, 'meta.json'), database, database + '-wal'];
 }
 
 export async function readGrokHostSummary(session: GrokHostSession) {
@@ -93,8 +120,8 @@ export async function readGrokHostSummary(session: GrokHostSession) {
 
 type HostSummary = Awaited<ReturnType<typeof readGrokHostSummary>>;
 
-async function resolveDatabase(session: GrokHostSession) {
-  const path = join(session.dir, 'session.sqlite');
+export async function resolveGrokHostDatabase(session: GrokHostSession) {
+  const path = grokHostDatabasePath(session.dir);
   const info = await lstat(path, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink()) throw new GrokSourceError('source_invalid');
   return { path, identity: `${info.dev}:${info.ino}` };
@@ -123,9 +150,9 @@ export async function withGrokHostIndex<T>(
   session: GrokHostSession,
   summary: HostSummary,
   work: (messageIds: readonly string[], readMessage: (index: number) => OrderedChatBlobMessage) => T,
-  database?: Awaited<ReturnType<typeof resolveDatabase>>,
+  database?: Awaited<ReturnType<typeof resolveGrokHostDatabase>>,
 ): Promise<T> {
-  const { path } = database ?? await resolveDatabase(session);
+  const { path } = database ?? await resolveGrokHostDatabase(session);
   const db = openSqliteDatabaseSync(path, { readOnly: true });
   try {
     const blob = db.prepare('SELECT value FROM cursorDiskKV WHERE key = ?');
@@ -169,7 +196,7 @@ function withGrokHostChatSnapshot<T>(
   root: string,
   session: GrokHostSession,
   summary: HostSummary,
-  database: Awaited<ReturnType<typeof resolveDatabase>>,
+  database: Awaited<ReturnType<typeof resolveGrokHostDatabase>>,
   prior: HostCursor | null,
   read: (snapshot: OrderedChatRecordSnapshot) => T,
 ) {
@@ -192,7 +219,7 @@ function withGrokHostChatSnapshot<T>(
 export async function pageGrokHostTranscript(
   root: string, session: GrokHostSession, request: AgentExternalSessionsPageTranscriptRequest, prior: HostCursor | null,
 ) {
-  const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveDatabase(session)]);
+  const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveGrokHostDatabase(session)]);
   if (prior && prior.identity !== database.identity) throw new GrokSourceError('source_invalid');
   const page = await withGrokHostChatSnapshot(root, session, summary, database, prior, snapshot =>
     pageOrderedChatRecords({ ...snapshot, request, position: prior?.position }));
@@ -207,7 +234,7 @@ export async function readAfterGrokHostTranscript(
   const session = await findGrokHostSession(root, prior.id, request.signal);
   if (!session) return { outcome: 'source_unavailable' };
   try {
-    const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveDatabase(session)]);
+    const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveGrokHostDatabase(session)]);
     if (prior.identity !== database.identity) return { outcome: 'source_replaced' };
     // A native root addresses an immutable list, even after a title-only edit.
     if (isOrderedChatSnapshotTailCurrent(prior.rootBlobId, summary.rootBlobId, prior.atEnd)) return { outcome: 'already_current' };
