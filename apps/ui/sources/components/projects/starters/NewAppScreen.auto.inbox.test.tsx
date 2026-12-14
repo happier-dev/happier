@@ -133,6 +133,7 @@ function suggestionBoundary(overrides: Ports) {
       deploymentSuggestionForges: async () => [{ providerKind: 'github', title: 'GitHub' }],
       machineSetupPlan: async () => ({ targets: [] }),
       agentsModelsList: async () => ({
+        items: [],
         llmTaskRunner: {
           ok: true,
           source: 'auto',

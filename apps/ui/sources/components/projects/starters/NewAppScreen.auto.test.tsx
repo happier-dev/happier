@@ -171,6 +171,7 @@ function suggestionBoundary(overrides: Ports) {
       deploymentSuggestionForges: async () => [{ providerKind: 'github', title: 'GitHub' }],
       machineSetupPlan: async () => ({ targets: [] }),
       agentsModelsList: async () => ({
+        items: [],
         llmTaskRunner: {
           ok: true,
           source: 'auto',
@@ -746,6 +747,7 @@ it('keeps the selected catalog version and uses its declared address on a compat
 it('says why no agent can suggest, per Machine, starting no run; Choose a starter myself returns to the source step (journey-deploy F3)', async () => {
   suggestionBoundary({
     agentsModelsList: async () => ({
+      items: [],
       llmTaskRunner: {
         ok: false,
         errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
@@ -983,7 +985,7 @@ it('uses the exact Team route on one retry without changing the Account preferen
   const started = vi.fn<NonNullable<Ports['executionRunStart']>>(async () =>
     ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
   suggestionBoundary({
-    agentsModelsList: async ({ choice }) => ({ llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
+    agentsModelsList: async ({ choice }) => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
       runner: choice && 'modelSelection' in choice ? choice : runner } }),
     executionRunStart: started,
     executionRunWait: async () => ({ ok: true, status: 'failed', result: { run: {
@@ -1027,7 +1029,7 @@ it('uses the owning Team Source when Describe starts from a Project', async () =
   suggestionBoundary({
     projectSourcesRead: async ({ sourceId }) => ({ ok: true, source: { id: sourceId, name: 'Team Project', revision: 1,
       owner: { kind: 'team', teamId: modelSelection.teamId }, createdByAccountId: 'alice', audience: [], attachments: [] }, canManage: false }),
-    agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
+    agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
       runner: { ...runner, modelSelection } } }),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
   });
