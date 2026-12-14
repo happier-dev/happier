@@ -74,7 +74,7 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
-const LINUX_ENTRY_LOAD_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'linux1'];
+const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'linux1'];
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
 const EXACT_TURN_LANES = new Set([RUNTIME_ENTRY_LANE, COHERENCE_LANE]);
@@ -2378,9 +2378,10 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
-    const candidates = transport ? filterExecutionWorkers(workers ?? [], env)
+    const rollingCli = activeWorkers && rankingScope === 'apps/cli';
+    const pool = transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured).filter(worker => connections.has(worker));
-    const remaining = new Set(candidates);
+    const remaining = new Set(rollingCli ? pool.filter(worker => LINUX_GIT_WORKERS.includes(worker)) : pool);
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
@@ -2388,9 +2389,15 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
-      const eligible = [...remaining];
+      // Rolling turns on one host share the slug's worktree, despite their separate refs.
+      // Keep CLI alone on its worktree while preserving the other scopes' overflow.
+      const eligible = [...remaining].filter(worker => {
+        const scopes = activeWorkers?.get(worker);
+        return !scopes || (!rollingCli && !scopes.has('apps/cli'));
+      });
+      if (!eligible.length) break;
       const idle = activeWorkers ? eligible.filter(worker => !activeWorkers.has(worker)) : eligible;
-      const excluded = [...(connections?.keys() ?? candidates)].filter(worker => !remaining.has(worker));
+      const excluded = [...(connections?.keys() ?? pool)].filter(worker => !eligible.includes(worker));
       const ranking = rankingScope && (!transport || transport.selectWorker);
       const worker = ranking
         ? (idle.length < eligible.length && idle.length
@@ -2452,8 +2459,11 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
       { env, request, onStdoutLine });
-      const reserve = activeWorkers && !activeWorkers.has(worker);
-      if (reserve) activeWorkers.add(worker);
+      const scopes = activeWorkers && (activeWorkers.get(worker) ?? new Set());
+      if (scopes) {
+        scopes.add(rankingScope);
+        activeWorkers.set(worker, scopes);
+      }
       try {
         const result = !lane && publicationScope
           ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
@@ -2490,7 +2500,10 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         if (!retry?.(lastFailure)) return lastFailure;
       } finally {
-        if (reserve) activeWorkers.delete(worker);
+        if (scopes) {
+          scopes.delete(rankingScope);
+          if (!scopes.size) activeWorkers.delete(worker);
+        }
       }
     }
     return lastFailure;
@@ -2895,8 +2908,8 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
   const renderer = publication.renderer;
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
-  const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
-    .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker) && !publication.failedRenderWorkers?.has(worker));
+  const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_GIT_WORKERS)
+    .filter(worker => LINUX_GIT_WORKERS.includes(worker) && !publication.failedRenderWorkers?.has(worker));
   const dispatch = gitTreeWorker({ repo, state, env: admissionEnv, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
   if (retainedOnly && (!renderer?.signal || renderer.signal.aborted)) {
@@ -2994,8 +3007,8 @@ async function prepareExactGateWorktree({ repo, state, ref, tree, entry }) {
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit', workers: selectedWorkers, signal }) {
   const git = gitAt(repo);
   // These execution targets can run the entry-load payload under Linux's job scope.
-  const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS;
-  const workers = [...new Set(preferred)].filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
+  const preferred = selectedWorkers ?? env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_GIT_WORKERS;
+  const workers = [...new Set(preferred)].filter(worker => LINUX_GIT_WORKERS.includes(worker));
   return async (base, head, forcedGraphs) => {
     mkdirSync(state, { recursive: true });
     const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase,
@@ -4171,7 +4184,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
   ]);
   let files;
   let lockfile;
-  const activeWorkers = new Set();
+  const activeWorkers = new Map();
   return Promise.all([...scopes].map(async ([scope, dirs]) => {
     if (!dirs.length) return { scope, red: [], failures: [] };
     const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers });

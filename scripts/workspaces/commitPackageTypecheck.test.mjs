@@ -1767,6 +1767,64 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
+test('a live rolling UI turn leaves CLI on a different Linux worktree', async t => {
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const activeWorkers = new Map();
+  const uiStarted = Promise.withResolvers();
+  const finishUi = Promise.withResolvers();
+  const cliStarted = Promise.withResolvers();
+  const finishCli = Promise.withResolvers();
+  const dispatched = [];
+  let ranked = ['nl1'];
+  const transport = {
+    selectWorker: eligible => ranked.find(worker => eligible.includes(worker)),
+    ssh: worker => ({ alias: worker, config: '/dev/null' }),
+    push: () => ({ status: 0 }),
+    listRefs: () => '',
+    async dispatch(worker, args) {
+      const scope = args.find(arg => arg.startsWith('--scope=')).slice(8);
+      dispatched.push([scope, worker]);
+      if (scope === 'apps/ui') {
+        uiStarted.resolve();
+        await finishUi.promise;
+      } else if (scope === 'apps/cli' && worker === 'windows2-linux') {
+        cliStarted.resolve();
+        await finishCli.promise;
+      }
+      const dir = args.find(arg => arg.startsWith('--packages=')).slice(11);
+      return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [dir]: [] } })}\n` };
+    },
+  };
+  const run = (scope, dir = scope) => workerTreeRows({
+    repo, state, scope, workers: ['nl1', 'windows2-linux', 'mac-host'], transport, activeWorkers, log: () => {},
+  })(tree, [dir], 'head');
+  const ui = run('apps/ui');
+  let cli;
+  try {
+    await uiStarted.promise;
+    const unavailable = await run('apps/cli');
+    assert.deepEqual(dispatched, [['apps/ui', 'nl1']], 'CLI must not dispatch to the held host');
+    assert.equal(unavailable.failures.get('apps/cli'), 'worker-unavailable');
+    ranked = ['mac-host', 'windows2-linux', 'nl1'];
+    cli = run('apps/cli');
+    const outcome = await Promise.race([cliStarted.promise.then(() => 'running'), cli.then(() => 'finished')]);
+    assert.equal(outcome, 'running', 'CLI must select the other Linux worker, even with Darwin ranked first');
+    ranked = ['windows2-linux'];
+    const packages = await run('packages', 'packages/protocol');
+    assert.equal(packages.failures.get('packages/protocol'), 'worker-unavailable');
+    assert.deepEqual(dispatched, [['apps/ui', 'nl1'], ['apps/cli', 'windows2-linux']]);
+  } finally {
+    finishUi.resolve();
+    finishCli.resolve();
+    assert.deepEqual((await ui).get('apps/ui'), []);
+    if (cli) assert.deepEqual((await cli).get('apps/cli'), []);
+  }
+  assert.deepEqual((await run('packages', 'packages/protocol')).get('packages/protocol'), []);
+});
+
 test('rolling scopes use executor ranking rather than dedicated hosts', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
