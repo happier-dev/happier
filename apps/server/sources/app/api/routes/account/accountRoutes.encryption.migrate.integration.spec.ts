@@ -1238,13 +1238,13 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
-        const encryptedPreset = transitionManagedMachinePresetContentEncryptionModeV1({
+        const encryptedPreset = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
             accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
             randomBytes: tweetnacl.randomBytes,
         });
-        const encryptedSnapshot = transitionManagedMachinePresetContentEncryptionModeV1({
+        const encryptedSnapshot = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
             accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
@@ -1310,12 +1310,12 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 recipientSecretKeyOrSeed: contentBinding.contentSecretKey,
             });
             if (!presetDataKey || !snapshotDataKey) throw new Error('Expected openable Account preset data keys');
-            const plainPreset = transitionManagedMachinePresetContentEncryptionModeV1({
+            const plainPreset = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId, fromMode: 'e2ee', toMode: 'plain',
                 source: { content: encryptedSource.content, recipientEnvelope: presetEnvelope },
                 sourceDataKey: presetDataKey,
             });
-            const plainSnapshot = transitionManagedMachinePresetContentEncryptionModeV1({
+            const plainSnapshot = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId, fromMode: 'e2ee', toMode: 'plain',
                 source: { content: encryptedSnapshotStored.content, recipientEnvelope: snapshotEnvelope },
                 sourceDataKey: snapshotDataKey,
@@ -1341,7 +1341,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                     }],
                 },
             };
-            const staleEncryptedSnapshot = transitionManagedMachinePresetContentEncryptionModeV1({
+            const staleEncryptedSnapshot = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId, fromMode: 'plain', toMode: 'e2ee',
                 source: { content: source.content, recipientEnvelope: null },
                 accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
@@ -1414,7 +1414,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             name: 'Recovery remains available without the controller pool',
             setup: { scripts: [{ body: 'echo recover', affects: 'none' as const }] },
         };
-        const encrypted = transitionManagedMachinePresetContentEncryptionModeV1({
+        const encrypted = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: { t: 'plain', v: body }, recipientEnvelope: null },
             accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
@@ -1442,7 +1442,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             recipientSecretKeyOrSeed: contentBinding.contentSecretKey,
         });
         if (!dataKey) throw new Error('Expected an openable recovery data key');
-        const plain = transitionManagedMachinePresetContentEncryptionModeV1({
+        const plain = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'e2ee', toMode: 'plain',
             source: { content: encrypted.content, recipientEnvelope }, sourceDataKey: dataKey,
         });
@@ -1532,13 +1532,13 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
-        const replacement = transitionManagedMachinePresetContentEncryptionModeV1({
+        const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
             accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
             randomBytes: tweetnacl.randomBytes,
         });
-        const snapshotReplacement = transitionManagedMachinePresetContentEncryptionModeV1({
+        const snapshotReplacement = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
             accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
