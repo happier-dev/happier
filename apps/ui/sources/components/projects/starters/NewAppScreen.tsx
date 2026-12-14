@@ -1082,6 +1082,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                 testID="newApp.needsMachine"
                 kind="unavailable"
                 size="line"
+                // The way forward follows its sentence while both fit and stands under it, on its edge, when the
+                // sentence needs the row: the same rule as an inline state row, never a four-line sentence beside a button.
+                lineLayout="after"
                 title={t('newApp.startersNeedMachine')}
                 reason={t('newApp.startersNeedMachineBody')}
                 action={{ label: t('newApp.auto.addMachine'), onPress: addComputer }}
