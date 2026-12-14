@@ -4096,6 +4096,31 @@ describe('render scope', () => {
     // slot is the action's 28 pt cell plus its 12 pt end inset; the bar keeps the same slot after its last head.
     expect(barEnd(true)).toBe(barEnd(false));
   });
+  // Presets at 1440 (R4-18 after-frames): laid flat, the bar stood 1 px outside its rows, every head beside its column.
+  it.each(['flat', 'sheet'] as const)("starts and ends a page list's column bar on its rows' own edges (%s)", (sectionSurface) => {
+    const { peek: _peek, ...rowWithoutPeek } = anatomy;
+    const view = mount({
+      presentation: 'list', scroll: 'page', grouped: false, detail: 'none', sectionSurface,
+      anatomy: { ...rowWithoutPeek, byline: (entry) => entry.repo,
+        fields: [{ key: 'age', title: 'Age', render: (entry) => entry.age, minWidth: 64, priority: 1, align: 'end', listColumn: true }] },
+    });
+    try {
+      view.measure(1440);
+      const stage = view.query('collection:stage')!;
+      const inset = (from: HTMLElement, side: 'Left' | 'Right') => {
+        let px = 0;
+        for (let node: HTMLElement = from; node !== stage; node = node.parentElement!) {
+          const style = getComputedStyle(node);
+          px += (Number.parseFloat(style[`margin${side}`]) || 0) + (Number.parseFloat(style[`padding${side}`]) || 0)
+            + (Number.parseFloat(style[`border${side}Width`]) || 0);
+        }
+        return px;
+      };
+      const bar = view.query('collection:sheet-header')!;
+      const figure = view.query('row:a:column:age')!;
+      expect([inset(bar, 'Left'), inset(bar, 'Right')]).toEqual([inset(figure, 'Left'), inset(figure, 'Right')]);
+    } finally { view.unmount(); }
+  });
   it("keeps a table's column titles over their figures when rows end in a wider control than the ⋯", () => {
     // Database Activity (cut 65, 1440): every row ends in "Cancel activity"; the header reserved only the ⋯'s slot,
     // so "Running for" and "Waiting on" stood about 90 px right of their figures.
@@ -4964,19 +4989,23 @@ describe('the table sheet', () => {
   // MACH-UI-GAPS-1120 / LAYOUT-ACCEPT-1120 fix 1: the pause above a page table's sheet replaces space, never adds to it.
   // Under the page's purpose line the sheet is the page's first group (the group pause; DESIGN.md "Shell grid", UI
   // refinements "first-group gap 28"); under a count or filter line it stays close (lab storage-view `.sv-cnt`); under a
-  // toolbar, or a header that ends in a section with its own space (All machines' Needs you), nothing is added.
+  // toolbar, or a header that ends in a section with its own space (All machines' Needs you), nothing is added. The
+  // section style decides only the card: laid flat the table is still that group (Presets at 1440 stood 6 under its
+  // purpose line once R4-18 laid it flat).
   it.each([
     { shape: 'under the purpose line (Presets)', sheetAfter: 'purpose' as const, header: <Text>Presets</Text>, leadPx: () => HAPPIER_PAGE_METRICS.sectionGapPx },
     { shape: 'under a count line (Artifacts, Services)', sheetAfter: 'line' as const, header: <Text>2 artifacts</Text>, leadPx: () => HAPPIER_PAGE_METRICS.collectionLineSheetGapPx },
     { shape: 'under a header that ends in a section (All machines)', sheetAfter: undefined, header: <Text>Needs you</Text>, leadPx: () => 0 },
     { shape: 'under its toolbar (Runs)', sheetAfter: undefined, header: () => <Text>All runs</Text>, leadPx: () => 0 },
-  ])('stands a page table sheet $shape at its lead', ({ sheetAfter, header, leadPx }) => {
-    const view = mount({ presentation: 'list', scroll: 'page', grouped: true, detail: 'none', header,
+  ].flatMap((at) => (['sheet', 'flat'] as const).map((sectionSurface) => ({ ...at, sectionSurface }))),
+  )('stands a page table ($sectionSurface) $shape at its lead', ({ sheetAfter, header, leadPx, sectionSurface }) => {
+    // Laid flat, a titled group brings its own pause (the next test), so the flat table here has none, as Presets.
+    const view = mount({ presentation: 'list', scroll: 'page', grouped: sectionSurface === 'sheet', detail: 'none', header, sectionSurface,
       ...(sheetAfter === undefined ? {} : { sheetAfter }) });
     try {
       view.measure(1440);
-      const sheet = sheetAround(view, 'a')!;
       const stage = view.query('collection:stage')!;
+      const sheet = sectionSurface === 'sheet' ? sheetAround(view, 'a')! : stage;
       let drawnLeadPx = 0;
       for (let node: HTMLElement | null = sheet; node !== null; node = node.parentElement) {
         const style = getComputedStyle(node);
@@ -4984,6 +5013,26 @@ describe('the table sheet', () => {
         if (node === stage) break;
       }
       expect(drawnLeadPx).toBe(leadPx());
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each(['purpose', 'line'] as const)('adds no second pause above a flat page list whose first group is titled (%s)', (sheetAfter) => {
+    const view = mount({ presentation: 'list', scroll: 'page', grouped: true, detail: 'none', header: <Text>Services</Text>,
+      sectionSurface: 'flat', sheetAfter });
+    try {
+      view.measure(1440);
+      const stage = view.query('collection:stage')!;
+      const title = [...view.container.querySelectorAll<HTMLElement>('*')].find((node) => node.children.length === 0
+        && node.textContent === 'Needs you')!;
+      let drawnLeadPx = 0;
+      for (let node: HTMLElement | null = title; node !== null; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        drawnLeadPx += Number.parseFloat(style.marginTop || '0') + Number.parseFloat(style.paddingTop || '0');
+        if (node === stage) break;
+      }
+      expect(drawnLeadPx).toBe(HAPPIER_PAGE_METRICS.sectionGapPx);
     } finally {
       view.unmount();
     }
@@ -5131,9 +5180,9 @@ describe('the table sheet', () => {
 
   // R4-14 (UISYS-R4-SHARED-PARTS-1213, Processes at 390): the list's own search row sat flush on the table's sheet, so
   // field and sheet read as one block with a doubled edge. The search narrows the table and stands its line gap above it.
-  it("stands a page list's own search a line gap above the sheet it narrows", () => {
+  it.each(['sheet', 'flat'] as const)("stands a page list's own search a line gap above the table it narrows (%s)", (sectionSurface) => {
     const view = mount({
-      presentation: 'list', scroll: 'page', grouped: false, detail: 'none',
+      presentation: 'list', scroll: 'page', grouped: false, detail: 'none', sectionSurface,
       anatomy: { ...anatomy, peek: undefined },
       summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }],
       search: { label: 'Search entries', value: '', onValueChange: () => undefined, testID: 'search' },
@@ -5144,7 +5193,9 @@ describe('the table sheet', () => {
       const search = view.query('search')!;
       const total = view.query('total')!;
       let sheet: HTMLElement = total;
-      while (!(px(getComputedStyle(sheet).borderTopWidth) > 0 && getComputedStyle(sheet).borderTopLeftRadius !== '0px'
+      // Laid flat the table has no edge of its own: its block is the one beside the search.
+      if (sectionSurface === 'flat') while (!sheet.parentElement!.contains(search)) sheet = sheet.parentElement!;
+      else while (!(px(getComputedStyle(sheet).borderTopWidth) > 0 && getComputedStyle(sheet).borderTopLeftRadius !== '0px'
         && getComputedStyle(sheet).borderTopLeftRadius !== '')) sheet = sheet.parentElement!;
       let block: HTMLElement = search;
       while (!block.parentElement!.contains(sheet)) block = block.parentElement!;

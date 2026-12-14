@@ -2891,8 +2891,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // totals sum every row, so a page collection that closes on them is one table on one sheet, wide or listed, grouped
   // or not, rather than gaining and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
   const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
-  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory && sectionStyleCards
+  const standalonePageTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
     && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
+  const sheetTable = standalonePageTable && sectionStyleCards;
   // A standalone page table has the page sheet edge even when it recomposes as a list, and so does every table in its
   // sheet. A section's sheet already owns that edge (the configurator's size table, a Machine's Sandboxes list): the
   // rows share its content edge with the section's own rows and actions (MACH-UI-GAPS-1120).
@@ -3362,6 +3363,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   }), [pageCellHeights, defaultPageRowHeight, metrics, size?.width, catalogDirectory, directoryColumns, props.testID]);
   // The sheet stands while there are rows or their skeleton; an empty table's statement stands on the page.
   const sheetShown = sheetTable && (model.keys.length > 0 || props.loading === true);
+  // Flat or on its sheet, the table keeps one pause from what stands above it. Laid flat under a titled first group, that
+  // heading stands above the column bar and brings the pause itself.
+  const tableKeepsLead = sheetShown || (standalonePageTable && (model.keys.length > 0 || props.loading === true)
+    && (sections[0]?.section?.title ?? sections[0]?.title ?? '') === '');
   // A page list's rows start on their sheet's row inset; with no sheet of their own (a flat page list) on the page text
   // edge, where its headings stand (monitoring-1115 B1). Its totals row starts there too.
   const pageRowInsetPx = enclosingPageSheet === null && !sheetTable
@@ -3913,11 +3918,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // is a column of its own, which draws its whole edge (`DetailsPaneBody`).
   const pageColumnEdgePx = useHappierColumnEdgePx();
   const detailColumnEdgePx = pushedPage ? pageColumnEdgePx : 0;
-  // The pause before a page table's sheet replaces space rather than adding to it (LAYOUT-ACCEPT-1120): under the page's
+  // The pause before a page table (flat or on its sheet) replaces space rather than adding to it (LAYOUT-ACCEPT-1120): under the page's
   // purpose line the sheet is the page's first group and keeps the group pause (DESIGN.md "Shell grid"; UI refinements
   // "first-group gap 28"); under a count or filter line it stays close. A lone group's title above the sheet brings that
   // pause itself.
-  const sheetLeadPx = !sheetShown || !stageOnSheetEdge || !pageScroll || pushedPage || loneGroup !== null ? 0
+  const sheetLeadPx = !tableKeepsLead || !stageOnSheetEdge || !pageScroll || pushedPage || loneGroup !== null ? 0
     : props.sheetAfter === 'purpose' ? HAPPIER_PAGE_METRICS.sectionGapPx
       : props.sheetAfter === 'line' ? HAPPIER_PAGE_METRICS.collectionLineSheetGapPx : 0;
 
@@ -4066,9 +4071,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               {headerOverList && toolbarTableGapPx > 0 ? <View style={{ height: toolbarTableGapPx }} /> : null}
               <ListCollectionHeader search={headerPlacesSearch ? null : search.control} selectionMode={headerPlacesSearch ? null : selectionMode}
                 {...(pageSections ? { leadingGapPx: HAPPIER_PAGE_METRICS.sectionHeaderGapPx } : {})}
-                // Over the sheet it narrows, the search keeps the line gap a count line keeps (R4-14: flush on it, field
+                // Over the table it narrows, the search keeps the line gap a count line keeps (R4-14: flush on it, field
                 // and sheet read as one block with a doubled edge).
-                {...(sheetShown ? { trailingGapPx: HAPPIER_PAGE_METRICS.collectionLineSheetGapPx } : {})}>
+                {...(tableKeepsLead ? { trailingGapPx: HAPPIER_PAGE_METRICS.collectionLineSheetGapPx } : {})}>
                 {headerPlacesSearch ? null : search.tokenLine}
               </ListCollectionHeader>
               {loneGroup === null ? null : (
@@ -4436,8 +4441,8 @@ const flexTextStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
 const listColumnsHeaderStyle: HappierPortableStyle = {
   gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, paddingLeft: 0, marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
 };
-/** The same bar over a flat page list: on its rows' page-edge inset, less the row's 1 pt ring. */
-const flatListColumnsHeaderStyle: HappierPortableStyle = { marginHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx - 1 };
+/** The same bar over a flat page list: on its rows' page-edge inset, their 1 pt ring included. */
+const flatListColumnsHeaderStyle: HappierPortableStyle = { marginHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx };
 
 /** A list row's `listColumn` cell and its bar title: one fixed width, so the column lines up down every sheet. */
 function listColumnCellStyle<Item>(field: CollectionField<Item>, textScale: number): HappierPortableStyle {
