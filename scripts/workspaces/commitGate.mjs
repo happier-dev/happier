@@ -326,11 +326,14 @@ async function finalizeAdmittedCommit({
   const { isRollingGeneratedOutput, isWebsiteActionCatalogOutput, needsRegisteredGeneration, registeredReplayOutputs,
     renderRegisteredGeneratedOutputs, renderBundledManifestPublication, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged,
+    defersSharedBundledPluginRender, isRollingDeferredPluginOutput,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const rollingOutput = path => isRollingGeneratedOutput(path)
+    || (rollingGeneratedInputs?.length > 0 && isRollingDeferredPluginOutput(path));
   if (rollingGeneratedOutputs && (mergeParents.length || !changedPaths.length
-    || !changedPaths.every(isRollingGeneratedOutput))) {
-    return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only informational outputs.',
-      ...changedPaths.filter(path => !isRollingGeneratedOutput(path)).map(path => `${path}: requires the source publication gate`),
+    || !changedPaths.every(rollingOutput))) {
+    return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only registered outputs from its renderer.',
+      ...changedPaths.filter(path => !rollingOutput(path)).map(path => `${path}: requires the source publication gate`),
     ]) };
   }
   const usesRollingWriter = targetRef === 'refs/heads/v0.3';
@@ -445,7 +448,8 @@ async function finalizeAdmittedCommit({
         const started = performance.now();
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
-          const bundled = await renderBundledProductOutputs(options);
+          const bundled = defersSharedBundledPluginRender(changedPaths)
+            ? undefined : await renderBundledProductOutputs(options);
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);

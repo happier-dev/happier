@@ -51,7 +51,8 @@ import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
-  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput } from './commitTreeEntryLoads.mjs';
+  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput,
+  isRollingDeferredPluginOutput, renderBundledProductOutputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -3580,7 +3581,7 @@ function treeWithGeneratedOutputs(git, tree, outputs) {
     const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
     git(['read-tree', tree], { env });
     for (const [path, output] of outputs) {
-      if (!isRollingGeneratedOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
+      if (!isRollingGeneratedOutput(path) && !isRollingDeferredPluginOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
       if (output === null) git(['update-index', '--force-remove', '--', path], { env });
       else {
         const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
@@ -3638,6 +3639,22 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         };
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
         if (sdk?.length) tree = treeWithGeneratedOutputs(git, tree, sdk);
+        let repairedPlugins = false;
+        if (hasBaseline) {
+          const sharedPaths = paths.filter(path => path.startsWith('packages/') && !path.startsWith('packages/plugins/'));
+          if (sharedPaths.length) try {
+            const bundled = await renderBundledProductOutputs({ repo, base: recorded, tree, paths: sharedPaths, env });
+            if (bundled?.findings?.length) throw new Error(bundled.findings.join('\n'));
+            if (bundled) {
+              recordInputs(bundled.inputs);
+              tree = treeWithGeneratedOutputs(git, tree, bundled.files.map(([path, content]) => [path,
+                content === null ? null : { mode: '100644', content }]));
+              repairedPlugins = true;
+            }
+          } catch (error) {
+            onFailure(error);
+          }
+        }
         const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths });
         const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
         let landed;
@@ -3679,7 +3696,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         writeFileSync(`${checkpoint}.tmp`, landed ?? revision);
         renameSync(`${checkpoint}.tmp`, checkpoint);
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
-        if (sdk || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        if (sdk || catalog || repairedPlugins) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
           appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
         }

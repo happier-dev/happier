@@ -1329,10 +1329,20 @@ export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs,
   return website || workflowStarters || api;
 }
 
+// Temporary recovery for the saturated publication queue. Edits to plugin
+// source, membership, generators or product files still render in the gate.
+export function defersSharedBundledPluginRender(paths) {
+  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+  return sharedRoots.size > 0 && !selected.size && !generatorChanged && !paths.some(isPluginProductOutput);
+}
+
+export const isRollingDeferredPluginOutput = isPluginProductOutput;
+
 export function needsProductPublicationRender({ repo, base, tree, paths }) {
   const git = gitAt(repo);
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
-  if (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry)) return true;
+  if (!defersSharedBundledPluginRender(paths)
+    && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return true;
   if (runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs: [] })) return true;
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
   return dto || protocolExports;
