@@ -5,6 +5,7 @@ import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actio
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, type AutomationArmingReadbackV1 } from "@happier-dev/protocol/automations/automationApiV3";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
+import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -33,6 +34,7 @@ describe("saved arm readback", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-automation-arming-readback-",
+            initAuth: true,
             env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1" },
         });
     }, 120_000);
@@ -121,5 +123,21 @@ describe("saved arm readback", () => {
         const { armReads, sets } = await readArmings(accountId);
         expect([...ids.keys()].map(id => sets.get(id))).toEqual(Array.from({ length: count }, () => undefined));
         expect(armReads).toBe(1);
+    });
+
+    it("withdraws the signed-out Account's Home and Broker arms while keeping device and other Accounts' arms", async () => {
+        const owner = await createAccountWithDefinitions(["hosted", "broker", "own"]);
+        const other = await createAccountWithDefinitions(["hosted", "broker"]);
+        const before = (await readArmings(owner.accountId)).sets;
+        const otherBefore = (await readArmings(other.accountId)).sets;
+        expect([...before.values()]).toContainEqual({ kind: "hosted", scope: "own" });
+
+        await auth.signOutEverywhere(owner.accountId);
+
+        const after = (await readArmings(owner.accountId)).sets;
+        for (const [id, kind] of owner.ids) {
+            expect(after.get(id)).toEqual(kind === "own" ? { kind: "device", scope: "own" } : undefined);
+        }
+        expect((await readArmings(other.accountId)).sets).toEqual(otherBefore);
     });
 });

@@ -1699,6 +1699,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             });
             await expect(enroll()).rejects.toMatchObject({ code: 'automation_rearm_required' });
             expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(1);
+
+            await auth.signOutEverywhere(account.accountId);
+            expect(await readArm()).toBeNull();
+            expect(await db.automationRun.findUnique({ where: { id: renewedRun.run.id } })).toMatchObject({
+                state: 'failed', attempt: 0, errorCode: 'automation_rearm_required',
+            });
         } finally {
             await app.close();
         }

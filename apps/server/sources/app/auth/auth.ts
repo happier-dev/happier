@@ -93,6 +93,7 @@ import { core } from 'zod/mini';
 import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { readCurrentDeploymentAppTerminalCredentialInTx, type CurrentTerminalCredential } from '@/app/deployments/deploymentAppEnrollment';
+import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 
 interface TokenGeneratorLike {
     new: (payload: Readonly<{
@@ -2540,6 +2541,9 @@ class AuthModule {
         });
         await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
         await retireSignInBoundStateInTx(tx, userId, "all");
+        // The new epoch already refuses arms sealed for this Home. A private Broker arm has no epoch check, so deleting the
+        // Home's record is what stops it; the Broker keeps its own copy.
+        await withdrawHostedEscrowArmsInTx(tx, userId, new Date());
         // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
         await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;

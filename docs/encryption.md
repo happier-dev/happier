@@ -4811,8 +4811,13 @@ Happier** too: it needs this setting and the person's Allow, the device reads
 both before it asks for the enrollment package, and opt-out withdraws it with
 its queued occurrence. Happier Cloud uses `hosted_secret_delegation` Terms
 acceptance. A self-hosted Home skips that legal confirmation. Both check the
-selected resources' `hostedWorkerConsents`. Account opt-out and retirement
-withdraw the arm through the queued-start owner. The arming device requires
+selected resources' `hostedWorkerConsents`. Account opt-out, sign-out
+everywhere (which recovery-key rotation and disabling an Account include) and
+retirement delete the arm this Home holds and fail its queued starts through the
+queued-start owner. For a private Broker arm the Home deletes its own record and
+no longer asks the Broker to start it; the Broker's stored copy stays. After a
+disabled Account is enabled again, these arms must be saved again. The arming
+device requires
 two records before it opens the preset, and reads both each time: this setting,
 through `GET /v3/automations/settings/hosted-escrow`, and the person's own Allow,
 `hostedWorkflowCustodyAllowed` in the encrypted Account settings. The Home
