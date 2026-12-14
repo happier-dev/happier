@@ -291,7 +291,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     publishPresentationNotice({
                         key: `workflow-trigger-follow-up:${acknowledgedSet?.automationId ?? workflow}:${acknowledgedSet?.revision ?? ''}`,
                         severity: 'warning',
-                        message: resolveActionExecutionErrorMessage(postWriteFailure, formatWorkflowProblemMessage(workflowError), { closedCodesOnly: true }),
+                        message: failure
+                            ? formatWorkflowProblemMessage(workflowError)
+                            : resolveActionExecutionErrorMessage(postWriteFailure, formatWorkflowProblemMessage(workflowError), { closedCodesOnly: true }),
                     });
                 }
             },
