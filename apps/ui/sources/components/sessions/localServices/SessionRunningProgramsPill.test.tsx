@@ -59,6 +59,7 @@ const exitedErrorProgram: SessionRunningProgramItem = {
     status: 'exited_error',
     exitCode: 1,
     ports: [5432],
+    outputTerminal: { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'terminal-1', terminalKey: 'database', cwd: '/repo', sessionId: 'sess-1' },
 };
 
 describe('SessionRunningProgramsPill', () => {

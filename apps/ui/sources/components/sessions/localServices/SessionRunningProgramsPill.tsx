@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -41,6 +42,7 @@ export type SessionRunningProgramItem = Readonly<{
     previewUrl?: string;
     /** Optional canonical browser target for useServicesOpenInBrowser. */
     browserOpenTarget?: LocalServiceBrowserOpenTarget;
+    outputTerminal?: SessionTerminalViewTargetV1;
 }>;
 
 export type SessionRunningProgramsPillProps = Readonly<{
@@ -410,17 +412,21 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
                         </Pressable>
                     ) : null}
 
-                    {isError && props.onShowOutput ? (
+                    {isError && program.outputTerminal && props.onShowOutput ? (
                         <Pressable
                             accessibilityRole="button"
-                            disabled={props.disconnected}
+                            disabled={actionsDisabled}
                             testID={`session-program-show-output-${program.id}`}
                             onPress={() => {
-                                void props.onShowOutput?.(program);
+                                void runner.run({
+                                    id: 'output',
+                                    failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
+                                    action: async () => props.onShowOutput?.(program),
+                                });
                             }}
                             style={({ pressed }) => [
                                 styles.secondaryAction,
-                                props.disconnected ? styles.actionDisabled : null,
+                                actionsDisabled ? styles.actionDisabled : null,
                                 pressed ? styles.pillPressed : null,
                             ]}
                         >

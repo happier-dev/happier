@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { LocalServiceInventorySnapshotV1, LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -8,6 +8,7 @@ import { t } from '@/text';
 
 const sessionSummaryMock = vi.fn<() => LocalServiceSessionProgramSummaryV1 | null>();
 let backgroundPrograms: readonly SessionBackgroundProgramV1[] = [];
+let recordedProgramFailures: LocalServiceInventorySnapshotV1['recordedProgramFailures'];
 const onlinePresence: MachinePresenceSummary = { reachability: 'reachable', name: 'devbox', homeDir: null };
 let machinePresence = onlinePresence;
 const useLiveFeedsMock = vi.fn((_: { observe?: boolean }) => ({
@@ -20,6 +21,7 @@ const useLiveFeedsMock = vi.fn((_: { observe?: boolean }) => ({
         rowsById: new Map(),
         diagnostics: [],
         backgroundPrograms,
+        recordedProgramFailures,
     },
     launcherState: null,
     refresh: vi.fn(),
@@ -30,6 +32,7 @@ const onStopManagedServiceMock = vi.fn();
 const onTerminateDetectedServiceMock = vi.fn();
 const onRestartManagedServiceMock = vi.fn();
 const onRestartBackgroundProgramMock = vi.fn();
+const onShowServiceTerminalMock = vi.fn();
 const onStartLauncherTargetMock = vi.fn();
 const openInBrowserMock = vi.fn();
 let mockReviewElement: React.ReactElement | null = null;
@@ -62,6 +65,7 @@ vi.mock('./useLocalServiceEntryActions', () => ({
             onStopManagedService: onStopManagedServiceMock,
             onTerminateDetectedService: onTerminateDetectedServiceMock,
             onRestartManagedService: onRestartManagedServiceMock,
+            onShowServiceTerminal: onShowServiceTerminalMock,
             onStartLauncherTarget: onStartLauncherTargetMock,
         },
         review: mockReviewElement,
@@ -117,6 +121,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         onTerminateDetectedServiceMock.mockReset();
         onRestartManagedServiceMock.mockReset();
         onRestartBackgroundProgramMock.mockReset();
+        onShowServiceTerminalMock.mockReset();
+        recordedProgramFailures = undefined;
         onStartLauncherTargetMock.mockReset();
         openInBrowserMock.mockReset();
         mockReviewElement = null;
@@ -454,5 +460,25 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
             kind: 'background_program', id: 'bg:sess-1:term-1:7711', sessionId: 'sess-1',
         });
+    });
+
+    it('shows only this Session’s recorded failure code and opens or restarts its exact terminal', async () => {
+        sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
+        onShowServiceTerminalMock.mockResolvedValue({ ok: true });
+        onRestartBackgroundProgramMock.mockResolvedValue({ ok: true });
+        backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];
+        const failure = { terminalId: 'failed-terminal', terminalKey: 'recorded-command', sessionId: 'sess-1', cwd: '/repo', ended: true, exit: { exitCode: 17, signal: null } };
+        recordedProgramFailures = [failure, { ...failure, terminalId: 'foreign-terminal', sessionId: 'sess-other', exit: { exitCode: 19, signal: null } }];
+        const screen = await renderScreen(<ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />);
+
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(screen.getTextContent()).toContain(t('localServices.runningPrograms.exitedWithCode', { code: 17 }));
+        expect(screen.findByTestId('session-program-row-terminal:foreign-terminal')).toBeNull();
+        await screen.pressByTestIdAsync('session-program-show-output-terminal:failed-terminal');
+        expect(onShowServiceTerminalMock).toHaveBeenCalledExactlyOnceWith({ terminalView: {
+            kind: 'terminal_view', machineId: 'machine-1', terminalId: 'failed-terminal', terminalKey: 'recorded-command', cwd: '/repo', sessionId: 'sess-1',
+        } });
+        await screen.pressByTestIdAsync('session-program-restart-terminal:failed-terminal');
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'failed-terminal', terminalKey: 'recorded-command' });
     });
 });

@@ -3,7 +3,7 @@ import type { useSessionTerminalActionExecute } from '@/components/sessions/term
 
 /** Attach retained supervisor output through the existing terminal presentation Action. */
 export function openLocalServiceTerminal(
-  target: LocalServiceLaunchTarget,
+  target: Pick<LocalServiceLaunchTarget, 'terminalView'>,
   execute: ReturnType<typeof useSessionTerminalActionExecute>,
 ) {
   return target.terminalView

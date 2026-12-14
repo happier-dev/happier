@@ -23,7 +23,7 @@ import type {
  */
 export type LocalServiceEntryHandlers = Readonly<{
   onOpenServiceInBrowser?: ServiceRowOpenHandler;
-  onShowServiceTerminal?: (target: LocalServiceLaunchTarget) => Promise<unknown>;
+  onShowServiceTerminal?: (target: Pick<LocalServiceLaunchTarget, 'terminalView'>) => Promise<unknown>;
   onShowServiceLogs?: (occurrence: LocalServiceLogOccurrence) => void | Promise<unknown>;
   onStartLauncherTarget?: ServiceRowStartHandler;
   onTerminateDetectedService?: ServiceRowTerminateHandler;

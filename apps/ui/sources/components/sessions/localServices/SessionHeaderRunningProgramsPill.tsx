@@ -7,6 +7,7 @@ import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/loca
 import { useLocalServiceSessionProgramSummary } from '@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
 import { buildLocalServiceRows, inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import { t } from '@/text';
 
 import {
     SessionRunningProgramsPill,
@@ -81,6 +82,7 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         status,
         ...(row.port !== undefined ? { ports: [row.port] } : {}),
         ...(openTarget ? { browserOpenTarget: openTarget } : {}),
+        ...(row.target.terminalView ? { outputTerminal: row.target.terminalView } : {}),
     };
 }
 
@@ -167,6 +169,10 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
         [effectiveBackgroundPrograms],
     );
+    const recordedFailuresById = React.useMemo(() => new Map(open
+        ? (feeds.inventoryState.recordedProgramFailures ?? []).filter(failure => failure.sessionId === sessionId)
+            .map(failure => [`terminal:${failure.terminalId}`, failure] as const)
+        : []), [feeds.inventoryState.recordedProgramFailures, open, sessionId]);
     const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
         const backgroundByRowId = matchBackgroundProgramsToInventoryRows(effectiveBackgroundPrograms, rows);
         const programs: SessionRunningProgramItem[] = [];
@@ -204,8 +210,15 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 programs.push(occurrence);
             }
         }
+        for (const [id, failure] of recordedFailuresById) {
+            const { terminalId, terminalKey, cwd } = failure;
+            programs.push({ id, name: t('settings.terminal'), status: 'exited_error', canRestart: true,
+                exitCode: failure.exit?.exitCode,
+                outputTerminal: { kind: 'terminal_view', machineId, terminalId, terminalKey, cwd, sessionId },
+            });
+        }
         return { programs, backgroundProgramsByRowId };
-    }, [effectiveBackgroundPrograms, rows]);
+    }, [effectiveBackgroundPrograms, machineId, recordedFailuresById, rows, sessionId]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
         scopeId: props.paneScopeId,
@@ -220,6 +233,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         serverId,
         sessionId,
         scope: 'workspace',
+        terminalScopeId: props.paneScopeId,
         onRefresh: feeds.refresh,
         applyLauncherSnapshot: feeds.applyLauncherSnapshot,
         testID: 'session-header-running-programs',
@@ -244,6 +258,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, rowsById, sessionId]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
+        const failure = recordedFailuresById.get(program.id);
+        if (failure) return entryActions.onRestartBackgroundProgram({ terminalId: failure.terminalId, terminalKey: failure.terminalKey });
         const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
         if (bg?.terminalId && bg.restartTerminalKey) {
             return entryActions.onRestartBackgroundProgram({ terminalId: bg.terminalId, terminalKey: bg.restartTerminalKey });
@@ -257,7 +273,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             return entryActions.handlers.onStartLauncherTarget?.(row.target);
         }
         return undefined;
-    }, [backgroundProgramsByRowId, backgroundProgramsById, entryActions.handlers, entryActions.onRestartBackgroundProgram, rowsById]);
+    }, [backgroundProgramsByRowId, backgroundProgramsById, entryActions.handlers, entryActions.onRestartBackgroundProgram, recordedFailuresById, rowsById]);
+
+    const handleShowOutput = React.useCallback((program: SessionRunningProgramItem) => {
+        if (program.outputTerminal) return entryActions.handlers.onShowServiceTerminal?.({ terminalView: program.outputTerminal });
+    }, [entryActions.handlers]);
 
     return (
         <>
@@ -273,6 +293,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 onOpenPreview={handleOpenPreview}
                 onStop={handleStop}
                 onRestart={handleRestart}
+                onShowOutput={handleShowOutput}
             />
             {entryActions.review}
         </>

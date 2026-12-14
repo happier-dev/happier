@@ -1,6 +1,7 @@
 import {
     projectLocalServiceMachineSummaryV1,
     type LocalServiceInventorySnapshotDeltaV1,
+    type LocalServiceInventorySnapshotV1,
     type LocalServiceMachineSummaryV1,
     type SessionBackgroundProgramV1,
 } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -52,6 +53,7 @@ export type LocalServiceInventorySnapshot = Readonly<{
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly LocalServiceInventoryRow[];
     backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    recordedProgramFailures?: Readonly<NonNullable<LocalServiceInventorySnapshotV1['recordedProgramFailures']>>;
     diagnostics: readonly unknown[];
 }>;
 
@@ -85,6 +87,7 @@ export function resolveLocalServiceInventorySnapshotDelta(
             : state.backgroundPrograms && state.backgroundPrograms.length > 0
                 ? { backgroundPrograms: state.backgroundPrograms }
                 : {}),
+        recordedProgramFailures: delta.recordedProgramFailures ?? state.recordedProgramFailures,
         diagnostics: delta.diagnostics };
 }
 
@@ -97,6 +100,7 @@ export type LocalServiceInventoryState = Readonly<{
     rowIds: readonly string[];
     rowsById: ReadonlyMap<string, LocalServiceInventoryRow>;
     backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    recordedProgramFailures?: LocalServiceInventorySnapshot['recordedProgramFailures'];
     diagnostics: readonly unknown[];
 }>;
 
@@ -282,9 +286,11 @@ export function applyLocalServiceInventorySnapshot(
         areJsonValuesEqual(materialBackgroundProgram(item), materialBackgroundProgram(incomingBg[index]!))
     ));
     const backgroundPrograms = sameBg ? previousBg : incomingBg;
+    const sameFailures = areJsonValuesEqual(state.recordedProgramFailures, snapshot.recordedProgramFailures);
+    const recordedProgramFailures = sameFailures ? state.recordedProgramFailures : snapshot.recordedProgramFailures;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt
         && state.previewChangedAt === snapshot.previewChangedAt
-        && state.refreshState === snapshot.refreshState && sameRows && sameBg && diagnostics === state.diagnostics) return summaryState;
+        && state.refreshState === snapshot.refreshState && sameRows && sameBg && sameFailures && diagnostics === state.diagnostics) return summaryState;
     if (!sameRows) {
         const previousPresentation = selectLocalServiceInventoryPresentationRows(state);
         const previousById = new Map(previousPresentation.map(row => [row.id, row]));
@@ -305,6 +311,7 @@ export function applyLocalServiceInventorySnapshot(
         rowIds: sameIds ? state.rowIds : rowIds,
         rowsById: nextMap,
         backgroundPrograms,
+        recordedProgramFailures,
         diagnostics,
     });
 }
