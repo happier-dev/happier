@@ -82,6 +82,137 @@ describe('createWebVadController', () => {
         }));
     });
 
+    it('records one safe detector failure when a conversation falls back to provider interruption', async () => {
+        const { log } = await import('@/log');
+        const { createWebVadController } = await import('./WebVadController.web');
+        const previousCount = log.getCount();
+        micVadNew.mockRejectedValueOnce(new Error('private asset URL from the browser loader'));
+        const controller = createWebVadController({ onEndpointSignal: vi.fn() });
+
+        await expect(controller.startSession({
+            minSpeechMs: 120,
+            redemptionMs: 450,
+            sessionId: 'private-conversation-id',
+        })).resolves.toBe(false);
+
+        const diagnostics = log.getLogs().slice(previousCount);
+        expect(diagnostics).toHaveLength(1);
+        const [diagnostic] = diagnostics;
+        expect(diagnostic).toContain('"reason":"detector_start_failed"');
+        expect(diagnostic).not.toContain('private');
+    });
+
+    it('never starts audio from an instance acquired after the session stopped', async () => {
+        const { createWebVadController } = await import('./WebVadController.web');
+        const destroy = vi.fn();
+        let finishConstruction!: () => void;
+        micVadNew.mockImplementationOnce(async ({ startOnLoad = true }: { startOnLoad?: boolean }) => {
+            await new Promise<void>(resolve => { finishConstruction = resolve; });
+            if (startOnLoad) await micVadStart();
+            return { start: micVadStart, pause: micVadPause, destroy };
+        });
+        const controller = createWebVadController({ onEndpointSignal: vi.fn() });
+
+        const start = controller.startSession({ minSpeechMs: 120, redemptionMs: 450, sessionId: 'stopped' });
+        await vi.waitFor(() => expect(micVadNew).toHaveBeenCalledOnce());
+        await controller.stopSession('stopped');
+        finishConstruction();
+
+        await expect(start).resolves.toBe(false);
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(micVadStart).not.toHaveBeenCalled();
+    });
+
+    it('records a disposal failure without replacing the stopped session outcome', async () => {
+        const { log } = await import('@/log');
+        const { createWebVadController } = await import('./WebVadController.web');
+        const previousCount = log.getCount();
+        let finishConstruction!: () => void;
+        micVadNew.mockImplementationOnce(async () => {
+            await new Promise<void>(resolve => { finishConstruction = resolve; });
+            return { start: micVadStart, destroy: async () => { throw new Error('private cleanup details'); } };
+        });
+        const controller = createWebVadController({ onEndpointSignal: vi.fn() });
+
+        const start = controller.startSession({ minSpeechMs: 120, redemptionMs: 450, sessionId: 'stopped' });
+        await vi.waitFor(() => expect(micVadNew).toHaveBeenCalledOnce());
+        await controller.stopSession('stopped');
+        finishConstruction();
+
+        await expect(start).resolves.toBe(false);
+        const diagnostics = log.getLogs().slice(previousCount);
+        expect(diagnostics).toHaveLength(1);
+        expect(diagnostics[0]).toContain('"reason":"detector_dispose_failed"');
+        expect(diagnostics[0]).not.toContain('private');
+    });
+
+    it('stops without waiting for microphone permission and retires the detector once permission settles', async () => {
+        const { createWebVadController } = await import('./WebVadController.web');
+        const destroy = vi.fn();
+        let settlePermission!: () => void;
+        const permission = new Promise<void>(resolve => { settlePermission = resolve; });
+        const enterPermission = vi.fn();
+        micVadNew.mockImplementationOnce(async ({ onSpeechStart }: { onSpeechStart: () => void }) => ({
+            start: async () => { enterPermission(); await permission; onSpeechStart(); },
+            pause: micVadPause,
+            destroy,
+        }));
+        const onSpeechCandidateStart = vi.fn();
+        const controller = createWebVadController({ onEndpointSignal: vi.fn(), onSpeechCandidateStart });
+
+        const start = controller.startSession({ minSpeechMs: 120, redemptionMs: 450, sessionId: 'stopped' });
+        await vi.waitFor(() => expect(enterPermission).toHaveBeenCalledOnce());
+        const stopped = vi.fn();
+        const stop = controller.stopSession('stopped').then(stopped);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        try {
+            expect(stopped).toHaveBeenCalledOnce();
+            expect(destroy).not.toHaveBeenCalled();
+            expect(controller.isActiveSession('stopped')).toBe(false);
+            await expect(controller.startSession({ minSpeechMs: 120, redemptionMs: 450, sessionId: 'retry' })).resolves.toBe(true);
+        } finally {
+            settlePermission();
+            await stop;
+        }
+        await expect(start).resolves.toBe(false);
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(controller.isActiveSession('retry')).toBe(true);
+        expect(onSpeechCandidateStart).not.toHaveBeenCalled();
+    });
+
+    it('reports a rejected browser start after Stop and still disposes its detector once', async () => {
+        const { log } = await import('@/log');
+        const { createWebVadController } = await import('./WebVadController.web');
+        const previousCount = log.getCount();
+        const destroy = vi.fn();
+        let rejectPermission!: () => void;
+        const enterPermission = vi.fn();
+        micVadNew.mockImplementationOnce(async () => ({
+            start: async () => {
+                enterPermission();
+                await new Promise<void>((_, reject) => {
+                    rejectPermission = () => reject(new Error('private microphone reason'));
+                });
+            },
+            pause: micVadPause,
+            destroy,
+        }));
+        const controller = createWebVadController({ onEndpointSignal: vi.fn() });
+
+        const start = controller.startSession({ minSpeechMs: 120, redemptionMs: 450, sessionId: 'stopped' });
+        await vi.waitFor(() => expect(enterPermission).toHaveBeenCalledOnce());
+        const stop = controller.stopSession('stopped');
+        rejectPermission();
+
+        await expect(start).resolves.toBe(false);
+        await stop;
+        expect(destroy).toHaveBeenCalledOnce();
+        const diagnostics = log.getLogs().slice(previousCount);
+        expect(diagnostics).toHaveLength(1);
+        expect(diagnostics[0]).toContain('"reason":"detector_start_failed"');
+        expect(diagnostics[0]).not.toContain('private');
+    });
+
     it('consumes the canonical mic session stream and shared AudioContext instead of self-acquiring', async () => {
         const onEndpointSignal = vi.fn();
         const sharedAudioContext = new TestVoiceAudioContext();

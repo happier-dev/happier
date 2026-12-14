@@ -18,6 +18,8 @@ function resolveWebVadAssets(directory = appDir) {
     const versionAt = entry => JSON.parse(readFileSync(join(dirname(entry), '../package.json'), 'utf8')).version;
     const revision = createHash('sha256')
         .update(readFileSync(__filename))
+        // The workspace patch can change this implementation at the same version.
+        .update(readFileSync(vadRequire.resolve('./real-time-vad')))
         .update(JSON.stringify([versionAt(vadEntry), versionAt(ortModule), appRequire('esbuild/package.json').version]))
         .digest('hex').slice(0, 20);
     return {

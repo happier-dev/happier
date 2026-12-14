@@ -1,0 +1,38 @@
+# @ricky0123/vad-web 0.0.31: release ORT after incomplete microphone initialization.
+diff --git a/dist/real-time-vad.js b/dist/real-time-vad.js
+--- a/dist/real-time-vad.js
++++ b/dist/real-time-vad.js
+@@ -304,16 +304,23 @@
+         this.destroy = async () => {
+             logging_1.log.debug("destroy called");
+             this.initializationState = "destroyed";
+-            const { vadNode } = this.getAudioInstances();
+-            if (vadNode instanceof AudioWorkletNode) {
+-                vadNode.port.postMessage(messages_1.Message.SpeechStop);
+-            }
+-            if (this.listening) {
+-                await this.pause();
+-            }
+-            await this.model.release();
+-            if (this.ownsAudioContext) {
+-                await this._audioContext?.close();
++            try {
++                if (typeof AudioWorkletNode !== "undefined" && this._vadNode instanceof AudioWorkletNode) {
++                    this._vadNode.port.postMessage(messages_1.Message.SpeechStop);
++                }
++                if (this.listening) {
++                    await this.pause();
++                }
++            }
++            finally {
++                try {
++                    await this.model.release();
++                }
++                finally {
++                    if (this.ownsAudioContext) {
++                        await this._audioContext?.close();
++                    }
++                }
+             }
+         };
+         this.setOptions = (update) => {

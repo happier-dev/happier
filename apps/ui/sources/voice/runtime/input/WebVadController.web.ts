@@ -1,4 +1,5 @@
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
+import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
 import type { TurnEndpointSignal } from './TurnEndpointController';
@@ -12,11 +13,12 @@ type WebVadLike = Readonly<{
     destroy?: () => void | Promise<void>;
 }>;
 
-type ActiveWebVadSession = Readonly<{
-    sessionId: string;
-    token: number;
-    vad: WebVadLike;
-}>;
+type ActiveWebVadSession = {
+    readonly sessionId: string;
+    readonly token: number;
+    readonly vad: WebVadLike;
+    starting: boolean;
+};
 
 type WebVadControllerDeps = Readonly<{
     now?: () => number;
@@ -112,7 +114,7 @@ async function destroyVadInstance(vad: WebVadLike): Promise<void> {
         }
         await vad.pause();
     } catch {
-        // Ignore teardown failures and allow heuristic fallback to continue.
+        recordVoiceRuntimeFailure('web_vad', 'provider_error', 'capture', 'detector_dispose_failed');
     }
 }
 
@@ -143,6 +145,8 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
         activeSession = null;
         turnPolicyEndpointGate.reset();
         deps.onSpeechCandidateFalseAlarm?.({ sessionId: previousSession.sessionId, source: 'web_vad' });
+        // A pending vendor start owns disposal until permission and worklet setup settle.
+        if (previousSession.starting) return;
         await destroyVadInstance(previousSession.vad);
     };
 
@@ -162,6 +166,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
             if (pendingStart?.token !== token) return false;
             turnPolicyEndpointGate.reset();
 
+            let session: ActiveWebVadSession | undefined;
             try {
                 const { MicVAD, assetBaseUrl } = await loadWebVad();
                 if (pendingStart?.token !== token) return false;
@@ -172,6 +177,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     minSpeechMs: normalizeDurationMs(minSpeechMs),
                     model: 'v5',
                     redemptionMs: normalizeDurationMs(redemptionMs),
+                    startOnLoad: false,
                     ...sharedStreamOptions,
                     // Speech-START edge → two-stage machine. The matching speech-end
                     // gates emission so a sub-confirmMs blip opens no turn.
@@ -217,16 +223,28 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     return false;
                 }
                 pendingStart = null;
-                activeSession = {
-                    sessionId: normalizedSessionId,
-                    token,
-                    vad,
-                };
+                session = { sessionId: normalizedSessionId, token, vad, starting: true };
+                activeSession = session;
                 await vad.start();
-                return activeSession?.token === token;
+                if (activeSession !== session) {
+                    await destroyVadInstance(vad);
+                    return false;
+                }
+                session.starting = false;
+                return true;
             } catch {
+                if (pendingStart?.token === token || session) {
+                    recordVoiceRuntimeFailure('web_vad', 'provider_error', 'capture', 'detector_start_failed');
+                }
                 if (pendingStart?.token === token) pendingStart = null;
-                if (activeSession?.token === token) await clearActiveSession(normalizedSessionId);
+                if (session) {
+                    if (activeSession === session) {
+                        activeSession = null;
+                        turnPolicyEndpointGate.reset();
+                        deps.onSpeechCandidateFalseAlarm?.({ sessionId: session.sessionId, source: 'web_vad' });
+                    }
+                    await destroyVadInstance(session.vad);
+                }
                 return false;
             }
         },

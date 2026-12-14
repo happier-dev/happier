@@ -254,6 +254,7 @@ patchedDependencies:
   '@prisma/client@7.10.1': 3a0a9cc3102350e166008c5c3f5650142da7e31f4c42e787c3dfbb9673918157
   '@react-navigation/core@7.25.1': 71a4729e813c532f803d10de2ce44b97574c6bc1b94e85ce03aebb877c1ab70c
   '@react-navigation/elements@2.9.17': 1cd97c4827a1579bcffdf4714a5f7167735482938524b4c9d5f918414a896d40
+  '@ricky0123/vad-web@0.0.31': 5b7d09c14652ed9540a884d6a227290488685b394289f542f43c48d2a8aee812
   '@socket.io/redis-streams-adapter@0.3.1': 3f43e186d5a6ea68f11acb84b85b8d592540b5d431183964560cf55421cc1467
   expo-crypto@58.0.9: e26105d7d567e0f97db7bbac5f26191332258196e478e48828118b2fe4d64da4
   expo-modules-core@58.2.1: 3d9b041aa495243e5ba4b3a4795546af063043bba9942d2af8bca3ee74ab4d8b
@@ -1909,7 +1910,7 @@ importers:
         version: 1.71.0
       '@ricky0123/vad-web':
         specifier: 0.0.31
-        version: 0.0.31
+        version: 0.0.31(patch_hash=5b7d09c14652ed9540a884d6a227290488685b394289f542f43c48d2a8aee812)
       '@sentry/react-native':
         specifier: ~8.28.1
         version: 8.28.1(8f769aee84de5ed6e001cd9705d6d0f7)
@@ -23217,7 +23218,7 @@ snapshots:
 
   '@revenuecat/purchases-typescript-internal@19.14.1': {}
 
-  '@ricky0123/vad-web@0.0.31':
+  '@ricky0123/vad-web@0.0.31(patch_hash=5b7d09c14652ed9540a884d6a227290488685b394289f542f43c48d2a8aee812)':
     dependencies:
       onnxruntime-web: 1.24.3
 

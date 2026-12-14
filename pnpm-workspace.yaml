@@ -155,6 +155,7 @@ allowBuilds:
   "@prisma/client": true
   "@happier-dev/cli": false
 patchedDependencies:
+  "@ricky0123/vad-web@0.0.31": patches/@ricky0123__vad-web@0.0.31.patch
   "@noble/curves@1.9.7": patches/@noble__curves@1.9.7.patch
   "@anthropic-ai/claude-agent-sdk@0.3.337": patches/@anthropic-ai__claude-agent-sdk@0.3.337.patch
   powershell-utils@0.2.1: patches/powershell-utils@0.2.1.patch
