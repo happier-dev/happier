@@ -36,7 +36,7 @@ function ownerSnapshot(params: Readonly<{
   ownerMetadataEnvelope?: SessionOwnerMetadataEnvelopeV1;
   agentStateVersion?: number;
   agentStateCiphertext?: string | null;
-}> = {}): SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState> {
+}> = {}) {
   const metadata = params.metadata ?? {
     path: '/workspace',
     host: 'local',
@@ -67,7 +67,7 @@ function ownerSnapshot(params: Readonly<{
       ownerMetadata: created.ownerMetadata,
       agentState: params.agentState ?? null,
     },
-  };
+  } satisfies SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState>;
 }
 
 function cryptoAdapter() {
@@ -111,7 +111,6 @@ function displayCryptoAdapter() {
 
 function linkedDisplaySnapshot(params: Parameters<typeof ownerSnapshot>[0] = {}) {
   const current = ownerSnapshot(params);
-  if (current.mode !== 'owner') throw new Error('Expected owner fixture');
   const display = projectSessionDisplayV1(current.value);
   if (!display.owner) throw new Error('Expected owner display');
   const crypto = displayCryptoAdapter();
@@ -402,8 +401,11 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     });
     const projection = SessionDisplayProjectionV1Schema.parse(Reflect.get(committed ?? {}, 'displayProjectionV1'));
     expect(projection).toMatchObject({ sourceMetadataVersion: 3, metadataLayoutVersion: 1 });
-    if (updated.mode !== 'owner') throw new Error('Expected committed owner');
-    const semantic = projectSessionDisplayV1(updated.value);
+    if (updated.mode !== 'owner' || !updated.value.ownerMetadata) throw new Error('Expected full committed owner');
+    const semantic = projectSessionDisplayV1({
+      sharedMetadata: updated.value.sharedMetadata,
+      ownerMetadata: updated.value.ownerMetadata,
+    });
     expect(openSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', envelope: projection.shared }))
       .toEqual({ ok: true, display: semantic.shared });
     expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: projection.owner,
