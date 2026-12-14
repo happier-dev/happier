@@ -15,7 +15,6 @@ import {
     SessionLeavingKeepPinRefusalV1Schema,
     SessionLeavingKeepResultV1Schema,
 } from '@happier-dev/protocol/retention/sessionLeavingV1';
-import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitlement';
@@ -208,7 +207,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
             await kept.publication;
             return reply;
         }
-        if (kept.error === SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1) {
+        if ('limit' in kept) {
             return reply.code(409).send({ error: kept.error, details: { limit: kept.limit } });
         }
         if (kept.error === 'session-not-found') return reply.code(404).send({ error: kept.error });
