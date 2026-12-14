@@ -2105,6 +2105,12 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   return {
     ...store,
+    openHeader: async (row: unknown, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null> => {
+      const [opened] = await projectHeaderRows([row], { signal, includeProvenance: false }, { accountModeMs: 0, codecMs: 0 },
+        () => readPassiveAccountMode({ signal }));
+      signal?.throwIfAborted();
+      return opened?.header ?? null;
+    },
     readBodies: readListBodies,
     readMany: readArtifactContents,
     readArtifactContents,

@@ -10,7 +10,8 @@ import type { TriageDataActionContext } from '../actions/dataContext.js';
 type Context = Pick<TriageDataActionContext, 'signal'> & { services: Pick<TriageDataActionContext['services'], 'actions'> };
 type Review = PluginActionResultById['reviews.list']['items'][number];
 type Facts = Review['needsYou'];
-type ReviewHeaders = ReadonlyMap<string, { title: string; requestedBy: unknown }>;
+type ReviewHeader = Readonly<{ title: string; requestedBy: unknown }>;
+type ReviewHeaders = ReadonlyMap<string, ReviewHeader>;
 const unavailable = { class: 'transient', code: 'review_unavailable' } as const;
 
 export const REVIEW_DRAFT_V1 = { v: 1, keyStability: 'stable', binding: { purpose: 'reviews', source: 'accountData' },
@@ -24,21 +25,23 @@ async function readHeaders(reviewIds: readonly string[], context: Context): Prom
     // batch, while the Review document remains unopened until explicit demand.
     const result = await context.services.actions.execute('artifact.list', { artifactIds: [...reviewIds] }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Review title unavailable');
-    return new Map(result.items.map(artifact => {
-        const value = artifact.header.title;
-        return [artifact.artifactId, {
-            title: typeof value === 'string' && value.trim() ? value : 'Review',
-            requestedBy: artifact.header.requestedBy,
-        }] as const;
-    }));
+    return new Map(result.items.map(artifact => [artifact.artifactId, projectHeader(artifact.header)] as const));
+}
+function projectHeader(raw: Readonly<{ title?: unknown; requestedBy?: unknown }>): ReviewHeader {
+    return { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title : 'Review', requestedBy: raw.requestedBy };
+}
+async function detailHeader(result: PluginActionResultById['review.get'], context: Context): Promise<ReviewHeader> {
+    // Older Homes ignore the header hint, and still receive the same closed request body.
+    if (result.reviewHeader === undefined) return header(result.review.reviewId, await readHeaders([result.review.reviewId], context));
+    if (result.reviewHeader === null) throw new Error('Review title unavailable');
+    return projectHeader(result.reviewHeader);
 }
 function header(reviewId: string, headers: ReviewHeaders) {
     const value = headers.get(reviewId);
     if (value === undefined) throw new Error('Review title unavailable');
     return value;
 }
-function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 'counts'>, headers: ReviewHeaders): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
-    const { title, requestedBy } = header(facts.reviewId, headers);
+function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 'counts'>, { title, requestedBy }: ReviewHeader): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
     const notice = { localRef: reviewTriageLocalRefV1(facts.reviewId), reason: facts.reason, type: 'decision' as const,
         title, resolved: !facts.needsYou };
     const { findingsBySeverity, blockingCount } = review.counts;
@@ -60,9 +63,9 @@ function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 
 
 /** The Review owner already intersected request eligibility with Artifact access. */
 export async function readOneReviewAttentionV1(reviewId: string, context: Context) {
-    const result = await context.services.actions.execute('review.get', { reviewId }, { signal: context.signal });
+    const result = await context.services.actions.execute('review.get', { reviewId, includeHeaderArtifact: true }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Review unavailable');
-    return attention(result.human.needsYou, result.review, await readHeaders([reviewId], context));
+    return attention(result.human.needsYou, result.review, await detailHeader(result, context));
 }
 
 /** Finite pages reconnect through the existing lifecycle; no Review polling. */
@@ -71,7 +74,7 @@ export async function readReviewAttentionV1(input: TriageReadAttentionInputV1, c
         ...(input.cursor ? { cursor: input.cursor.token } : {}) }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'failed', failure: unavailable };
     const headers = await readHeaders(result.items.map(review => review.reviewId), context);
-    return { kind: 'page', items: result.items.map(review => attention(review.needsYou, review, headers)),
+    return { kind: 'page', items: result.items.map(review => attention(review.needsYou, review, header(review.reviewId, headers))),
         nextPage: result.cursor !== null, ...(result.cursor === null ? {} : { cursor: { v: 1, token: result.cursor } }) };
 }
 
@@ -84,20 +87,20 @@ function viewer(facts: Facts): Extract<TriageGetResultV1, { kind: 'present' }>['
     return { involvement: [], sourceAttention: facts.needsYou
         ? { level: 'required', reasonId: facts.reason, reasonLabel: 'Needs your decision' } : { level: 'none' } };
 }
-function observation(review: Omit<Review, 'needsYou'>, facts: Facts, headers: ReviewHeaders): Extract<TriageGetResultV1, { kind: 'present' }> {
+function observation(review: Omit<Review, 'needsYou'>, facts: Facts, { title }: ReviewHeader): Extract<TriageGetResultV1, { kind: 'present' }> {
     return { kind: 'present', localRef: reviewTriageLocalRefV1(review.reviewId),
         // The place is the Reviews list itself; the id only routes (a raw id is never a place).
         locator: { v: 1, displayPath: 'Reviews', routingToken: review.reviewId },
-        snapshot: { v: 1, title: header(review.reviewId, headers).title, scopeLabel: 'Reviews', facts: [],
+        snapshot: { v: 1, title, scopeLabel: 'Reviews', facts: [],
             ...(review.currentRoundOrdinal > 1 ? { designation: `Round ${review.currentRoundOrdinal}` } : {}),
             state: { presentation: facts.needsYou ? 'active' : 'resolved', nativeLabel: facts.needsYou ? 'Needs you' : 'Reviewed' },
             createdAtMs: review.createdAt },
         viewer: viewer(facts), sourceUpdatedAtMs: review.updatedAt };
 }
 export async function getReviewV1(input: TriageGetInputV1, context: Context): Promise<TriageGetResultV1> {
-    const result = await context.services.actions.execute('review.get', { reviewId: input.localRef.entryId }, { signal: context.signal });
+    const result = await context.services.actions.execute('review.get', { reviewId: input.localRef.entryId, includeHeaderArtifact: true }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'unresolved', localRef: input.localRef, failure: unavailable };
-    return observation(result.review, result.human.needsYou, await readHeaders([result.review.reviewId], context));
+    return observation(result.review, result.human.needsYou, await detailHeader(result, context));
 }
 export async function scanReviewsV1(input: TriageScanInputV1, context: Context): Promise<TriageScanResultV1> {
     let limit: number;
@@ -121,7 +124,7 @@ export async function scanReviewsV1(input: TriageScanInputV1, context: Context):
         ...(cursor === undefined ? {} : { cursor }) }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'failed', failure: unavailable };
     const headers = await readHeaders(result.items.map(review => review.reviewId), context);
-    const observations = result.items.map(review => observation(review, review.needsYou, headers));
+    const observations = result.items.map(review => observation(review, review.needsYou, header(review.reviewId, headers)));
     // The native cursor names a position. Only the source's token carries the admitted page size.
     return result.cursor === null ? { kind: 'complete', observations, evidence: { kind: 'walkFinished' } }
         : { kind: 'page', observations, continuation: { v: 1, token: JSON.stringify({ cursor: result.cursor, limit }) },

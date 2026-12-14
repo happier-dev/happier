@@ -1,4 +1,5 @@
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
 import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -6610,7 +6611,12 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
         await disarmHostedDataViewBrokerForArtifact(viewArtifactId, { accountLifetime: account.accountLifetime, signal: args.signal });
       }
       if (getActionSpec(args.actionId).sideEffectClass !== 'read') return await homeDomainAction(args);
-      const result = await withActionAccountRequestSignal(account, args.signal, signal => homeDomainAction({ ...args, ...(signal ? { signal } : {}) }));
+      const result = await withActionAccountRequestSignal(account, args.signal, async signal => {
+        const settled = await homeDomainAction({ ...args, ...(signal ? { signal } : {}) });
+        return args.actionId === 'review.get'
+          ? await openReviewGetHeaderV1(settled, artifact => account.openArtifactHeader(artifact, signal))
+          : settled;
+      });
       homeReads?.onHomeDomainReadResponse?.(args.actionId);
       return result;
     },

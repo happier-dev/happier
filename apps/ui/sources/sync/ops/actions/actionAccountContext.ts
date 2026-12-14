@@ -1147,6 +1147,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             // Finite content observations use the same codec and authority without
             // invalidating the list that is currently reading them.
             readArtifactHeaders,
+            openArtifactHeader: (artifact: Artifact, operationSignal?: AbortSignal) =>
+                withArtifactReadSignal(operationSignal, async signal => {
+                    signal?.throwIfAborted();
+                    const [opened] = await decryptArtifactListItems({ ...await artifactParams(), artifacts: [artifact], includeBody: false });
+                    assertCurrent();
+                    signal?.throwIfAborted();
+                    return opened?.isDecrypted ? opened.rawHeader ?? null : null;
+                }),
             readArtifactContent: (artifactId: string, options?: ArtifactContentReadOptions): Promise<ArtifactContentRead | null> => readArtifactDocument(false, artifactId, options),
             // Exposure admission consumes only fresh grants/publications. Opening or
             // publishing the body here would invalidate the display observing it.

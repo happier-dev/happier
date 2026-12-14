@@ -51,6 +51,7 @@ import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/public
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -1955,6 +1956,18 @@ export function createAccountServerActionDeps(input: Readonly<{
       await organizationDisplay?.assertCurrent();
       const settled = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
         getActionSpec(actionId).sideEffectClass);
+      if (actionId === 'review.get') {
+        const opened = await openReviewGetHeaderV1(settled, async header => {
+          const requester = actionContext.externalActionExecutionAuthorization?.binding.accountId ?? actionContext.runtimeAccountId;
+          if (requester && requester !== readAccountIdFromToken(credentials.token)) return null;
+          const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+          return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).openHeader(header, signal));
+        });
+        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+          return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+        }
+        return opened;
+      }
       await organizationDisplay?.assertCurrent();
       if (organizationDisplay && !(settled !== null && typeof settled === 'object' && 'ok' in settled && settled.ok === false)) {
         return organizationDisplay.projectOutput(actionId, settled);

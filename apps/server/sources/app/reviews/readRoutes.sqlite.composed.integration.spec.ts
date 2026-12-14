@@ -701,6 +701,16 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(artifactReads).toHaveLength(1);
         expect(artifactReads[0]).not.toHaveProperty('select.body', true);
         expect(artifactReads[0]).not.toHaveProperty('select.header', true);
+        const readHeader = (token: string) => app.inject({ method: 'POST', url: '/v1/reviews/get?includeHeaderArtifact=true',
+            headers: { authorization: `Bearer ${token}` }, payload: { reviewId } });
+        artifactReads.length = 0;
+        const header = await readHeader(ownerToken);
+        expect(header.statusCode).toBe(200);
+        const { body: _body, ...expectedHeader } = exact.json();
+        expect(header.json()).toEqual({ ...summary.json(), headerArtifact: expectedHeader });
+        expect(artifactReads).toHaveLength(1);
+        expect(artifactReads[0]).not.toHaveProperty('select.body', true);
+        expect((await readHeader(outsiderToken)).statusCode).toBe(404);
         artifactReads.length = 0;
         const bundled = await read(ownerToken, true);
         expect(bundled.statusCode).toBe(200);
@@ -717,6 +727,10 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(locked.statusCode).toBe(200);
         if (encryptionMode === 'e2ee') expect(locked.json()).not.toHaveProperty('contentArtifact');
         else expect(locked.json()).toHaveProperty('contentArtifact.access', 'view');
+        const headerGrant = await readHeader(outsiderToken);
+        expect(headerGrant.statusCode).toBe(200);
+        if (encryptionMode === 'e2ee') expect(headerGrant.json()).toHaveProperty('headerArtifact', null);
+        else expect(headerGrant.json()).toHaveProperty('headerArtifact.access', 'view');
     });
 
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {

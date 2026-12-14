@@ -152,18 +152,22 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
 
 /** Read details project timestamps, revision, and requested content from the row that admitted the caller. */
 export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string; includeContent?: boolean;
-}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date; bodyVersion: number; content?: ArtifactFullReadResult }> | null> {
-    if (input.includeContent) {
+    actorAccountId: string; artifactId: string; includeContent?: boolean; includeHeader?: boolean;
+}>): Promise<Readonly<{ access: ArtifactAccess; createdAt: Date; updatedAt: Date; bodyVersion: number;
+    content?: ArtifactFullReadResult; header?: ArtifactListReadResult }> | null> {
+    if (input.includeContent || input.includeHeader) {
         const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId), select: {
-            ...artifactReadAdmissionSelect(input.actorAccountId), body: true, bodyVersion: true, provenance: true,
+            ...artifactReadAdmissionSelect(input.actorAccountId), body: input.includeContent === true, bodyVersion: true, provenance: true,
         } });
         if (!row) return null;
         const [admitted] = await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId);
         const access = resolveArtifactAccessFromFacts(admitted!, input.actorAccountId);
         if (!access) return null;
-        return { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion,
-            content: await readArtifactAdmittedRowForCallerInTx(tx, input, admitted!, access) };
+        const detail = { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion };
+        if (input.includeContent) {
+            return { ...detail, content: await readArtifactAdmittedRowForCallerInTx(tx, input, admitted!, access) };
+        }
+        return { ...detail, header: await readArtifactAdmittedRowForCallerInTx(tx, { ...input, projection: 'headers' }, admitted!, access) };
     }
     const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
         select: { ...artifactAccessFactsSelect(input.actorAccountId), createdAt: true, updatedAt: true, bodyVersion: true } });
@@ -436,6 +440,7 @@ export type ArtifactLockedListItemForCaller = Pick<ArtifactListItemForCaller,
     & Readonly<{ availability: ArtifactLockedAvailabilityV1; encryptionMode?: 'plain' | 'e2ee' }>;
 export type ArtifactInventoryItemForCaller = ArtifactListItemForCaller | ArtifactLockedListItemForCaller;
 export type ArtifactHeaderReadResult = Readonly<{ ok: true; artifact: ArtifactHeaderForCaller }> | ArtifactReadFailure;
+export type ArtifactListReadResult = Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure;
 
 /** Request-private exact content custody produced by authenticated finite-job admission, never by HTTP input. */
 export interface ArtifactContentReadAdmission {

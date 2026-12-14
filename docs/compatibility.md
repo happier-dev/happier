@@ -1768,6 +1768,12 @@ ignore it because the POST body is unchanged. When the response omits
 include the new field only on explicit demand, so existing strict clients keep
 their original response shape.
 
+Single-Review Triage reads request `includeHeaderArtifact=true`. The Home uses
+the already-admitted Artifact row to return its header envelope even when the
+caller requests no body. The Action host opens it with the viewer’s Artifact
+credentials and exposes the title and request author. Older Homes omit the
+field, so Triage uses the existing Artifact header list for that response.
+
 For `pullRequest` and `revisionRange` captures, round preparation seals the
 resolved after endpoint as optional `reviewedHead` in the protected round body.
 Existing bodies open without the field, and their reviewed commit is unknown.

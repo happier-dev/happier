@@ -3,7 +3,7 @@ import {
   REVIEW_TRIAGE_SOURCE_V1,
   reviewTriageLocalRefV1,
 } from '@happier-dev/triage-protocol/v1';
-import { getReviewV1 } from './source.js';
+import { getReviewV1, readOneReviewAttentionV1 } from './source.js';
 
 type Facts = Readonly<{
   needsYou: boolean;
@@ -12,13 +12,14 @@ type Facts = Readonly<{
 }>;
 
 // Host Actions are the transport boundary; the real source projects the Review owner's facts.
-function context(facts: Facts) {
+function context(facts: Facts, bundled = false) {
   return {
     signal: new AbortController().signal,
     services: {
       actions: {
         execute: async (id: string) => {
-          if (id === 'artifact.list')
+          if (id === 'artifact.list') {
+            if (bundled) throw new Error('Review title fetched twice');
             return {
               items: [
                 {
@@ -28,12 +29,15 @@ function context(facts: Facts) {
                 },
               ],
             };
+          }
           return {
+            ...(bundled ? { reviewHeader: { title: 'Fix settings modal remount' } } : {}),
             review: {
               reviewId: 'review-a',
               createdAt: 1,
               updatedAt: 2,
               subjectKind: 'pull_request',
+              counts: { total: 0, needsDecision: 0 },
             },
             human: {
               needsYou: {
@@ -59,6 +63,12 @@ const read = (facts: Facts) =>
   );
 
 describe('Review observation', () => {
+  it('uses the admitted header from one Review read for detail and attention', async () => {
+    const single = context({ needsYou: true, requestedVerdict: true, pendingDecisions: false }, true);
+    await expect(getReviewV1({ v: 1, localRef: reviewTriageLocalRefV1('review-a') } as Parameters<typeof getReviewV1>[0], single))
+      .resolves.toMatchObject({ kind: 'present', snapshot: { title: 'Fix settings modal remount' } });
+    await expect(readOneReviewAttentionV1('review-a', single)).resolves.toMatchObject({ title: 'Fix settings modal remount' });
+  });
   it('names the Review by its subject and place, never its raw id', async () => {
     const result = await read({
       needsYou: true,

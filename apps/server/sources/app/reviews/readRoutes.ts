@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import {
     ReviewCommentReadErrorV1Schema, ReviewListRequestV1Schema, ReviewListResponseV1Schema,
-    REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetResponseV1Schema,
+    REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetHttpResponseV1Schema,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
@@ -11,7 +11,7 @@ import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from 
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
-import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
+import { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx } from './reviewAccess';
@@ -50,9 +50,10 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     reviewId: string;
     includeContentArtifact: boolean;
+    includeHeaderArtifact?: boolean;
 }>) {
     const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
-        includeDetail: true, includeContentArtifact: input.includeContentArtifact });
+        includeDetail: true, includeContentArtifact: input.includeContentArtifact, includeHeaderArtifact: input.includeHeaderArtifact });
     if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
     const countsById = await readAdmittedReviewCountsInTx(tx, [access.reviewId]);
     const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
@@ -62,7 +63,9 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
         } });
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
     const content = access.content;
-    return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };
+    const header = content ?? access.header;
+    return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
+        ...(input.includeHeaderArtifact ? { headerArtifact: header?.ok ? projectArtifactHttpHeaderRead(header.artifact) : null } : {}) };
 }
 
 /** The Artifact query owner authorizes metadata; transport supplies only the authenticated Account. */
@@ -102,8 +105,9 @@ export function registerReviewReadRoutes(app: Fastify) {
         attachValidation: true,
         schema: {
             body: ReviewGetHttpBodyV1Schema,
-            querystring: z.object({ [REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')) }),
-            response: { 200: ReviewGetResponseV1Schema, ...errorResponses },
+            querystring: z.object({ [REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')),
+                [REVIEW_GET_HEADER_ARTIFACT_QUERY_V1]: z.optional(z.literal('true')) }),
+            response: { 200: ReviewGetHttpResponseV1Schema, ...errorResponses },
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'review_invalid_request' });
@@ -112,6 +116,7 @@ export function registerReviewReadRoutes(app: Fastify) {
                 actorAccountId: request.userId,
                 reviewId: request.body.reviewId,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
+                includeHeaderArtifact: !!request.query[REVIEW_GET_HEADER_ARTIFACT_QUERY_V1],
             })));
         } catch (error) { sendReadError(reply, error); return reply; }
     });
