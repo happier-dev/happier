@@ -68,3 +68,28 @@ test('two blocked renders leave two preparation seats for packets without a rend
     await Promise.all([...renders, ...pending].map(slot => slot.run));
   }
 });
+
+test('legacy render holders cannot occupy reserved seats during upgrade', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-legacy-test-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const release = Promise.withResolvers();
+  const legacy = Array.from({ length: 4 }, () => {
+    const entered = Promise.withResolvers();
+    const run = withCommitPreparation({ repo }, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    return { entered: entered.promise, run };
+  });
+  await Promise.all(legacy.map(slot => slot.entered));
+  const result = Promise.withResolvers();
+  const quick = withCommitPreparation({ repo, render: false, onWait: () => result.resolve('queued') },
+    () => result.resolve('entered'));
+  try {
+    assert.equal(await result.promise, 'entered');
+  } finally {
+    release.resolve();
+    await Promise.all([...legacy.map(slot => slot.run), quick]);
+  }
+});

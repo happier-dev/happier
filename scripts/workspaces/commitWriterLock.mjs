@@ -57,8 +57,10 @@ export async function acquireCommitPreparation({ repo, onWait, render }) {
       for (;;) {
         const holders = preparationHolders(dir);
         const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
-        if (holders.length < MAX_COMMIT_PREPARATIONS
-          && (render === undefined || inClass.length < PREPARATIONS_PER_CLASS)) break;
+        // Old render holders may still fill their former seats during a
+        // reload. Count them against renders, leaving both quick seats usable.
+        if (render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
+          : inClass.length < PREPARATIONS_PER_CLASS) break;
         reportWait();
         await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
           maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
