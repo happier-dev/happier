@@ -1110,7 +1110,7 @@ describe('SessionsList (native virtualization)', () => {
             }
             expect(derive.mock.calls.filter(([input]) => ['sess_a', 'sess_b'].includes(input.item.sessionId))).toHaveLength(0);
             await act(async () => { realStorage.getState().applyServerScopedSessionListRows('srv_server_a', [{
-                ...sessionA, createdAt: Date.now() - 59_000,
+                ...sessionA, seq: sessionA.seq + 1, updatedAt: Date.now() - 59_000, createdAt: Date.now() - 59_000,
             }], { source: 'ordinary', mode: 'append' }); });
             derive.mockClear();
             expect(screen.getTextContent()).not.toContain('1m');
