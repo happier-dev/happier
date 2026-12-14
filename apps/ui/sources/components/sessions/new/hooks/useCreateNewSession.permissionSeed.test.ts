@@ -586,6 +586,95 @@ describe('useCreateNewSession permission seeding', () => {
         expect(projectedFirstTurn).not.toHaveProperty('pendingOutboxOperation');
     });
 
+    it('projects the daemon-admitted body of a titled first turn with its leading whitespace intact', async () => {
+        const {
+            useCreateNewSession,
+            captured,
+            followUpSpawnedSessionWithServerScopeSpy,
+            machineSpawnNewSessionSpy,
+            markSessionOptimisticThinkingSpy,
+            upsertPendingMessageSpy,
+        } = await setupUseCreateNewSessionHarness();
+
+        machineSpawnNewSessionSpy.mockImplementationOnce(async (options: unknown) => {
+            captured.value = options as SpawnPayloadCapture;
+            return { type: 'success', sessionId: 'sess_target', pendingFirstInputTransferred: true };
+        });
+
+        let handleCreateSession: null | (() => Promise<void>) = null;
+        const settings = { experiments: false } as unknown as Settings;
+        const machineEnvPresence: UseMachineEnvPresenceResult = {
+            isPreviewEnvSupported: false,
+            isLoading: false,
+            meta: {},
+            refreshedAt: null,
+            refresh: () => {},
+        };
+
+        function Test() {
+            const hook = useCreateNewSession({
+        draftId: '8e0a5dd1-b1df-43dd-b51e-b7787b30362e',
+        launchIntentSignature: 'test-launch-intent',
+                router: { push: vi.fn(), replace: vi.fn() },
+                selectedMachineId: 'm1',
+                selectedPath: '/tmp',
+                selectedMachine: {
+                    metadata: {},
+                    daemonState: { startedWithCliVersion: '0.2.10' },
+                },
+                setIsCreating: vi.fn(),
+                setIsResumeSupportChecking: vi.fn(),
+                settings,
+                useProfiles: false,
+                selectedProfileId: null,
+                profileMap: new Map(),
+                recentMachinePaths: [],
+                agentType: 'opencode' as any,
+                permissionMode: 'default' as PermissionMode,
+                modelMode: 'gpt' as any,
+                promptStore: createNewSessionPromptStore('TITLE: Name\n    const x = 1;'),
+                resumeSessionId: '',
+                agentNewSessionOptions: null,
+                machineEnvPresence,
+                secrets: [],
+                secretBindingsByProfileId: {},
+                selectedSecretIdByProfileIdByEnvVarName: {},
+                sessionOnlySecretValueByProfileIdByEnvVarName: {},
+                selectedMachineCapabilities: null,
+                targetServerId: 'server-a',
+                allowedTargetServerIds: ['server-a'],
+            });
+
+            handleCreateSession = hook.handleCreateSession as () => Promise<void>;
+            return React.createElement('View');
+        }
+
+        await renderScreen(React.createElement(Test));
+
+        await act(async () => {
+            await handleCreateSession?.();
+        });
+
+        expect(captured.value).toEqual(expect.objectContaining({
+            pendingFirstInput: {
+                text: 'TITLE: Name\n    const x = 1;',
+                localId: expect.stringMatching(/^first-turn-/),
+                meta: { model: 'gpt' },
+            },
+        }));
+        expect(followUpSpawnedSessionWithServerScopeSpy).not.toHaveBeenCalled();
+        expect(markSessionOptimisticThinkingSpy).toHaveBeenCalledWith('sess_target');
+        expect(upsertPendingMessageSpy).toHaveBeenCalledWith(
+            'sess_target',
+            expect.objectContaining({
+                localId: captured.value?.pendingFirstInput?.localId,
+                source: 'local_outbound',
+                deliveryStatus: 'accepted',
+                text: '    const x = 1;',
+            }),
+        );
+    });
+
     it('sends the first turn from the UI when the transport did not transfer it', async () => {
         const {
             useCreateNewSession,

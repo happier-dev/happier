@@ -893,6 +893,54 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(hook.getCurrent().drafts).toHaveLength(1);
     });
 
+    it('keeps a TITLE directive readable when review comments wrap the new-session prompt', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const { readFirstMessageTitle } = await import('@happier-dev/protocol');
+        const handleCreateSession = vi.fn();
+        featureEnabledSpy.mockImplementation((featureId: string) => featureId === 'files.reviewComments');
+        workspaceReviewDraftsState.draftsByRootPath.set('/repo/worktree-a', [{
+            id: 'draft-1',
+            filePath: 'src/a.ts',
+            source: 'diff',
+            anchor: { kind: 'diffLine', startLine: 1, side: 'after', oldLine: 1, newLine: 1 },
+            snapshot: { selectedLines: ['+export const a = 2;'], beforeContext: [], afterContext: [] },
+            body: 'Please verify this change.',
+            createdAt: 1,
+        }]);
+
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-review-comments-title',
+            isCreating: false,
+            promptStore: createNewSessionPromptStore('TITLE: Review fix\nFix the issue'),
+            handleCreateSession,
+            selectedProfileId: null,
+            selectedMachineId: 'machine-1',
+            selectedPath: '/repo/worktree-a',
+            targetServerId: 'server-b',
+            baseActionChips: [],
+        }));
+
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        const afterCreated = handleCreateSession.mock.calls[0]?.[0]?.afterCreated;
+        await act(async () => {
+            await afterCreated({
+                sessionId: 'session-1',
+                effectiveSpawnServerId: 'server-b',
+                launchAttempt: createTestLaunchAttempt('launch-review-title-id'),
+            });
+        });
+
+        const sent = followUpSpawnedSessionWithServerScopeSpy.mock.calls[0]?.[0]?.initialMessageText ?? '';
+        const directive = readFirstMessageTitle(sent);
+        expect(directive?.title).toBe('Review fix');
+        expect(directive?.body).toMatch(/^Review comments:\n/);
+        expect(directive?.body).toContain('Additional message:\nFix the issue');
+        expect(directive?.body).not.toContain('TITLE:');
+    });
+
     it('sends selected workspace review comments from a new session and keeps detached drafts', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();

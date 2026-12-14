@@ -1379,7 +1379,10 @@ export function useCreateNewSession(params: Readonly<{
                 });
 
                 const firstTurnInput = handedFirstTurnToDaemon ? daemonFirstTurnText : initialMessageText;
-                const firstTurnTextForRoute = (readFirstMessageTitle(firstTurnInput)?.body ?? firstTurnInput).trim();
+                const firstTurnBody = readFirstMessageTitle(firstTurnInput)?.body ?? firstTurnInput;
+                // Project exactly what the delivery path sends: the daemon admits the body as is,
+                // while the UI follow-up trims it.
+                const firstTurnTextForRoute = handedFirstTurnToDaemon ? firstTurnBody : firstTurnBody.trim();
                 if (firstTurnTextForRoute && !preserveLaunchAttemptForFirstTurnRetry) {
                     const state = storage.getState();
                     const session = state.sessions[createdSessionId] ?? null;

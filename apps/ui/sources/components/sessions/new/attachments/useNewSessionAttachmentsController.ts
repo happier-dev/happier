@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readFirstMessageTitle } from '@happier-dev/protocol';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createReviewCommentsActionChip } from '@/components/sessions/agentInput/definitions/createReviewCommentsActionChip';
@@ -294,16 +295,25 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         structuredInputMetaOverrides,
                     );
 
-                    outbound = hasReviewCommentDrafts
+                    // A first-line TITLE directive must stay first so the follow-up still reads it;
+                    // review comments wrap only the body below it.
+                    const titleDirective = hasReviewCommentDrafts ? readFirstMessageTitle(trimmed) : null;
+                    const reviewBody = titleDirective ? titleDirective.body.trim() : trimmed;
+                    const reviewOutbound = hasReviewCommentDrafts
                         ? buildReviewCommentsOutboundMessage({
                             sessionId,
                             drafts: reviewCommentDraftsForPrompt,
                             additionalMessage: attachmentsBlock
-                                ? (trimmed.length > 0 ? `${trimmed}\n\n${attachmentsBlock}` : attachmentsBlock)
-                                : trimmed,
+                                ? (reviewBody.length > 0 ? `${reviewBody}\n\n${attachmentsBlock}` : attachmentsBlock)
+                                : reviewBody,
                             displayTextSuffix: attachmentsBlock || null,
                             metaOverrides: outboundMetaOverrides,
                         })
+                        : null;
+                    outbound = reviewOutbound
+                        ? (titleDirective
+                            ? { ...reviewOutbound, text: `${trimmed.split('\n', 1)[0]}\n${reviewOutbound.text}` }
+                            : reviewOutbound)
                         : {
                             text: trimmed.length > 0 ? `${trimmed}\n\n${attachmentsBlock}` : attachmentsBlock,
                             displayText: trimmed || undefined,
