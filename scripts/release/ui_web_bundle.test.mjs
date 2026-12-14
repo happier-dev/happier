@@ -5,8 +5,10 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { createUiWebReleaseArtifacts } from '../pipeline/release/lib/ui-web-bundle.mjs';
+import { BROWSER_IROH_STAGED_FILES } from '../../apps/ui/tools/iroh/browserIrohAssetPackaging.mjs';
 import { precompressUiWebAssets } from '../../apps/stack/scripts/build/precompress_ui_web_assets.mjs';
 
 process.env.LC_ALL = 'C';
@@ -45,6 +47,29 @@ async function writeInstallablePwaFixture(distDir) {
     writeFile(join(distDir, 'icons', 'apple-touch-icon.png'), 'apple'),
   ]);
 }
+
+test('--skip-build refuses a prebuilt export missing the Voice detector assets', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ui-web-skip-voice-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const distDir = join(root, 'export');
+  const outDir = join(root, 'release');
+  const iroh = join(distDir, 'vendor', 'iroh');
+  await writeInstallablePwaFixture(distDir);
+  await mkdir(iroh, { recursive: true });
+  await Promise.all(BROWSER_IROH_STAGED_FILES.map(name => writeFile(join(iroh, name), 'test iroh asset')));
+  const originalEntries = (await readdir(distDir)).sort();
+  const script = fileURLToPath(new URL('../pipeline/release/build-ui-web-bundle.mjs', import.meta.url));
+
+  const result = spawnSync(process.execPath, [script, '--skip-build', '--dist-dir', distDir, '--out-dir', outDir], {
+    encoding: 'utf8',
+    env: { ...process.env, MINISIGN_SECRET_KEY: '', MINISIGN_PASSPHRASE: '' },
+  });
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stderr, /Web Voice detector asset.*voice-vad\.mjs/u);
+  assert.deepEqual((await readdir(distDir)).sort(), originalEntries);
+  await assert.rejects(stat(outDir), { code: 'ENOENT' });
+});
 
 test('createUiWebReleaseArtifacts packages dist into a deterministic ui-web tarball', async () => {
   const prevKey = process.env.MINISIGN_SECRET_KEY;

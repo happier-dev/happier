@@ -106,6 +106,7 @@ async function main() {
       if (verification.status !== 'ok') {
         throw new Error(`[release] ${formatBrowserIrohAssetVerification(verification)}`);
       }
+      webVadAssets.verifyWebVadAssets({ outputRoot: distDir });
     }
 
     result = await createUiWebReleaseArtifacts({

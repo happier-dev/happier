@@ -165,6 +165,11 @@ export async function exportWebPayloadToArtifactPayloadDir({
       );
     }
 
+    const vadToolPath = join(uiDir, 'tools/voice/webVadAssets.cjs');
+    if (await pathExists(vadToolPath)) {
+      const { default: { stageWebVadAssets } } = await import(pathToFileURL(vadToolPath).href);
+      await stageWebVadAssets({ outputRoot: stagingDir });
+    }
     await assertWebArtifactPayload({ payloadDir: stagingDir, entrypoint: 'index.html' });
     await precompressUiWebAssets({ dir: stagingDir });
     await moveDir({ fromDir: stagingDir, toDir: payloadDir });

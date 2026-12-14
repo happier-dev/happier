@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { createReadStream, readFileSync } = require('node:fs');
+const { createReadStream, readFileSync, statSync } = require('node:fs');
 const { copyFile, mkdir, writeFile } = require('node:fs/promises');
 const { createRequire } = require('node:module');
 const { basename, dirname, join, resolve } = require('node:path');
@@ -67,6 +67,17 @@ async function stageWebVadAssets({ outputRoot, uiPackageDir = appDir }) {
     ]);
 }
 
+function verifyWebVadAssets({ outputRoot, uiPackageDir = appDir }) {
+    const { directory, sources } = resolveWebVadAssets(uiPackageDir);
+    for (const name of [entryFile, ...sources.map(source => basename(source))]) {
+        const path = join(outputRoot, directory, name);
+        const entry = statSync(path, { throwIfNoEntry: false });
+        if (!entry?.isFile() || entry.size === 0) {
+            throw new Error(`[release] Web Voice detector asset is missing or empty: ${path}`);
+        }
+    }
+}
+
 /** Expose the same assets from Metro without copying them into the shared Expo public tree. */
 function createWebVadAssetResponse(upstream) {
     let layout;
@@ -101,7 +112,7 @@ function createWebVadAssetResponse(upstream) {
     };
 }
 
-module.exports = { createWebVadAssetResponse, resolveWebVadAssetDirectory, stageWebVadAssets };
+module.exports = { createWebVadAssetResponse, resolveWebVadAssetDirectory, stageWebVadAssets, verifyWebVadAssets };
 
 if (require.main === module) {
     const outputRoot = process.argv[2];

@@ -18,6 +18,7 @@ import { resolveLatestComponentArtifact } from './resolve_latest_component_artif
 import { pruneComponentArtifacts } from './runtime_retention.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { prepareFiniteSourceWebFixture } from '../testkit/core/source_web_fixture.mjs';
+import { compiledWebVadFixture, prepareWebVadDependencyFixture, webVadModelFixture } from '../testkit/core/web_vad_dependency_fixture.mjs';
 import { markDependencyMutation, readDependencyPublicationState, withDependencyRefresh, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 
@@ -208,11 +209,12 @@ test('web publication refreshes authored inputs at a stable captured Metro root 
   assert.deepEqual(readdirSync(join(root, 'artifacts')), ['web']);
 });
 
-test('exportWebPayloadToArtifactPayloadDir exports via project-local staging dir and moves into payload', async () => {
+test('exportWebPayloadToArtifactPayloadDir carries the browser Voice detector in the served payload', async (t) => {
   const root = createTempDir('stack-web-export-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const uiDir = join(root, 'ui');
   const payloadDir = join(root, 'artifact', 'payload');
-  mkdirSync(uiDir, { recursive: true });
+  const detectorDirectory = prepareWebVadDependencyFixture(uiDir);
   mkdirSync(join(payloadDir, '..'), { recursive: true });
 
   const fakeExpoExec = async ({ dir, args }) => {
@@ -241,13 +243,13 @@ test('exportWebPayloadToArtifactPayloadDir exports via project-local staging dir
   assert.equal(entrypoint, 'index.html');
   assert.equal(readFileSync(join(payloadDir, 'index.html'), 'utf8'), '<html>ok</html>');
   assert.equal(readFileSync(join(payloadDir, 'assets', 'asset.txt'), 'utf8'), 'ok');
+  assert.equal(readFileSync(join(payloadDir, detectorDirectory, 'voice-vad.mjs'), 'utf8'), compiledWebVadFixture);
+  assert.equal(readFileSync(join(payloadDir, detectorDirectory, 'silero_vad_v5.onnx'), 'utf8'), webVadModelFixture);
 
   // Staging should be cleaned up to avoid polluting apps/ui/.expo.
   if (existsSync(stagingRoot)) {
     assert.deepEqual(readdirSync(stagingRoot), []);
   }
-
-  rmSync(root, { recursive: true, force: true });
 });
 test('exportWebPayloadToArtifactPayloadDir throws when only a nested index.html is produced', async () => {
   const root = createTempDir('stack-web-export-nested-');

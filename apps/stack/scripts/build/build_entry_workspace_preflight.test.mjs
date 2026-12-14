@@ -1,18 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withWorkspaceBundleLock } from '@happier-dev/cli-common/workspaceBundleLock';
 
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../testkit/core/spawn_test_process.mjs';
+import { compiledWebVadFixture, prepareWebVadDependencyFixture } from '../testkit/core/web_vad_dependency_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 
 const buildDir = dirname(fileURLToPath(import.meta.url));
 const stackDir = resolve(buildDir, '..', '..');
 const buildScriptPath = resolve(stackDir, 'scripts', 'build.mjs');
+
+test('legacy Stack web build publishes the browser Voice detector with the Expo output', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-legacy-web-voice-' });
+  const repoDir = fixture.path('repo');
+  const uiDir = fixture.path('repo', 'apps', 'ui');
+  const output = fixture.path('served-ui');
+  const detectorDirectory = prepareWebVadDependencyFixture(uiDir);
+  const modules = resolve(uiDir, 'node_modules');
+  mkdirSync(resolve(modules, '.bin'), { recursive: true });
+  const expoFixture = resolve(modules, 'fixture-expo.cjs');
+  writeFileSync(expoFixture, `const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args.slice(0, 3).join(' ') !== 'export --platform web') throw new Error('Expected web export');
+    fs.writeFileSync(require('node:path').join(args[args.indexOf('--output-dir') + 1], 'index.html'), '<html>web</html>');`);
+  const expoBin = process.platform === 'win32' ? 'expo.cmd' : 'expo';
+  writeFileSync(resolve(modules, '.bin', expoBin), process.platform === 'win32'
+    ? `@"${process.execPath}" "${expoFixture}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${expoFixture}" "$@"\n`, { mode: 0o755 });
+  const child = spawnTestProcess(process.execPath, [buildScriptPath, '--no-tauri', '--json'], {
+    cwd: repoDir,
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
+      HAPPIER_STACK_UI_BUILD_DIR: output, HAPPIER_STACK_UPDATE_CHECK: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let diagnostics = '';
+  child.stdout.on('data', chunk => { diagnostics += String(chunk); });
+  child.stderr.on('data', chunk => { diagnostics += String(chunk); });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, diagnostics);
+  assert.ok(existsSync(resolve(output, 'index.html')));
+  assert.equal(readFileSync(resolve(output, detectorDirectory, 'voice-vad.mjs'), 'utf8'), compiledWebVadFixture);
+});
 
 test('direct Stack artifact entry reaches worker placement before publication and reports missing source', async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-build-entry-owner-', registerCleanup: false });

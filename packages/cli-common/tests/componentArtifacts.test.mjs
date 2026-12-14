@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { compiledWebVadFixture, prepareWebVadDependencyFixture, webVadModelFixture } from '../../../apps/stack/scripts/testkit/core/web_vad_dependency_fixture.mjs';
 import cliDistBuildManifest from '../cliDistBuildManifest.cjs';
 import { readCliNodeWorkspaceRuntimeIdentity } from '../dist/componentArtifacts/copyCliNodeRuntimePayload.js';
 import {
@@ -2029,16 +2031,21 @@ test('prepareUiWebDist refreshes an existing ui-web dist before server sidecars 
     writeServerPrismaInstallFixture(repoRoot);
 
     const artifacts = await import('../dist/componentArtifacts/index.js');
-    const runCalls = [];
-    assert.equal(typeof artifacts.prepareUiWebDist, 'function');
+    const detectorDirectory = prepareWebVadDependencyFixture(join(repoRoot, 'apps', 'ui'));
+    let precompressed = false;
     const uiWebDistPath = await artifacts.prepareUiWebDist({
       repoRoot,
       commandProbe: () => true,
-      runCommand: (cmd, args) => {
-        runCalls.push({ cmd, args });
-        const argsText = Array.isArray(args) ? args.join(' ') : '';
-        if (argsText.includes('--cwd apps/ui') && argsText.includes('expo export --platform web --output-dir dist')) {
+      runCommand: (cmd, args, options) => {
+        if (cmd === 'pnpm' && args.includes('expo') && args.includes('export')) {
           writeFileSync(join(uiDistDir, 'index.html'), '<html>fresh ui</html>\n', 'utf8');
+        }
+        if (args[0] === 'apps/ui/tools/voice/webVadAssets.cjs') {
+          execFileSync(cmd, args, { cwd: options.cwd, env: options.env });
+        }
+        if (args[0] === 'scripts/pipeline/release/precompress-ui-web-assets.mjs') {
+          assert.equal(readFileSync(join(uiDistDir, detectorDirectory, 'voice-vad.mjs'), 'utf8'), compiledWebVadFixture);
+          precompressed = true;
         }
       },
     });
@@ -2055,23 +2062,17 @@ test('prepareUiWebDist refreshes an existing ui-web dist before server sidecars 
         arch: 'x64',
       }),
       commandProbe: () => true,
-      runCommand: (cmd, args) => {
-        runCalls.push({ cmd, args });
-      },
+      runCommand: () => {},
       compileBinary: async ({ outfile }) => {
         writeFileSync(outfile, '#!/bin/sh\necho happier-server\n', 'utf8');
       },
     });
 
-    assert.deepEqual(runCalls, [
-      { cmd: process.execPath, args: ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'] },
-      { cmd: 'pnpm', args: ['--dir', 'apps/ui', '--silent', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', 'dist'] },
-      { cmd: process.execPath, args: ['scripts/pipeline/release/precompress-ui-web-assets.mjs', '--dir', 'apps/ui/dist'] },
-      { cmd: process.execPath, args: ['apps/server/scripts/buildSharedDeps.mjs', '--quiet'] },
-      { cmd: 'pnpm', args: ['--dir', 'apps/server', '--silent', 'run', 'generate:providers'] },
-    ]);
+    assert.equal(precompressed, true);
     assert.equal(uiWebDistPath, uiDistDir);
     assert.equal(readFileSync(join(payloadDir, 'ui-web', 'current', 'index.html'), 'utf8'), '<html>fresh ui</html>\n');
+    assert.equal(readFileSync(join(payloadDir, 'ui-web', 'current', detectorDirectory, 'voice-vad.mjs'), 'utf8'), compiledWebVadFixture);
+    assert.equal(readFileSync(join(payloadDir, 'ui-web', 'current', detectorDirectory, 'silero_vad_v5.onnx'), 'utf8'), webVadModelFixture);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

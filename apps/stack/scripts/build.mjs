@@ -191,6 +191,11 @@ async function main() {
   await requireDir('happier-ui', uiDir);
 
   await ensureDepsInstalled(uiDir, 'happier-ui');
+  const vadToolPath = join(uiDir, 'tools/voice/webVadAssets.cjs');
+  // This command also builds older UI checkouts that predate the browser detector.
+  const stageWebVadAssets = await pathExists(vadToolPath)
+    ? (await import(pathToFileURL(vadToolPath).href)).default.stageWebVadAssets
+    : undefined;
 
   console.log(`[local] exporting web UI to ${outDir}...`);
 
@@ -220,6 +225,7 @@ async function main() {
         `[local] UI export incomplete: missing ${indexPath}\nFix: re-run hstack build (or run hstack dev for dev mode)`,
       );
     }
+    await stageWebVadAssets?.({ outputRoot: tmpOutDir });
   });
 
   if (json) {
@@ -298,6 +304,7 @@ async function main() {
     env: tauriEnv,
     ensureDepsLabel: 'happy',
   });
+  await stageWebVadAssets?.({ outputRoot: tauriDistDir });
 
   // Build the Tauri app using a generated config that skips upstream beforeBuildCommand (which uses yarn).
   const tauriConfigPath = join(uiDir, 'src-tauri', 'tauri.conf.json');

@@ -174,6 +174,10 @@ export async function prepareUiWebDist({
   if (!builtInfo?.isDirectory()) {
     throw new Error(`[component-artifacts] missing ui web dist directory: ${uiDistPath}`);
   }
+  await runCommand(process.execPath, ['apps/ui/tools/voice/webVadAssets.cjs', 'apps/ui/dist'], {
+    cwd: repoRoot,
+    env: { ...env, CI: env.CI ?? '1' },
+  });
   await precompressUiWebDist({ repoRoot, env, runCommand });
   return uiDistPath;
 }

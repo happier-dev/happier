@@ -51,3 +51,12 @@ test("webapp nginx stage serves precompressed gzip sidecars", () => {
   assert.match(section, /\bgzip_static on\b/);
   assert.match(section, /\bgzip_vary on\b/);
 });
+
+test("the webapp image stages its Voice detector before compressing and serves native JavaScript modules", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const nginx = extractStageSection(raw, "FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS webapp");
+
+  assert.match(builder, /expo export [^\n]*--output-dir dist[^\n]*\n[^]*RUN node apps\/ui\/tools\/voice\/webVadAssets\.cjs apps\/ui\/dist[^]*RUN node scripts\/pipeline\/release\/precompress-ui-web-assets\.mjs --dir apps\/ui\/dist/);
+  assert.match(nginx, /\bapplication\/javascript [^;]*\bmjs\b[^;]*;/);
+});

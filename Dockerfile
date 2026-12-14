@@ -180,6 +180,7 @@ RUN pnpm --filter @happier-dev/app run postinstall:real
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
+RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
 RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
 
@@ -196,7 +197,7 @@ COPY --from=webapp-builder /repo/webapp-csp.conf /etc/nginx/conf.d/happier-csp.c
 # sub_filter injects the runtime config into HTML; precompressed HTML would bypass it.
 RUN find /usr/share/nginx/html -name '*.html.gz' -delete
 RUN rm /etc/nginx/conf.d/default.conf
-RUN echo 'types { application/javascript bundle; } \
+RUN echo 'types { application/javascript bundle mjs; } \
 server { \
     listen 8080; \
     gzip_static on; \
