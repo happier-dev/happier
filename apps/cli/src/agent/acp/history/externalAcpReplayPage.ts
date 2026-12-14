@@ -108,7 +108,7 @@ export async function readAfterExternalAcpReplay(
   const snapshot = createReplaySnapshot(agentId, boundary, replay);
   if (!verifyOrderedChatRecordPrefix(snapshot.ids, previous)) return { ok: true, value: { outcome: 'source_replaced' } };
   if (previous.position === replay.length) return { ok: true, value: { outcome: 'already_current' } };
-  const items = [];
+  const items: ReturnType<typeof projectReplayEvent>[] = [];
   for (let index = previous.position; index < Math.min(replay.length, previous.position + request.maxItems); index++) {
     request.signal.throwIfAborted();
     items.push(snapshot.project(index));

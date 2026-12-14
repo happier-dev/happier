@@ -12,6 +12,7 @@ import type {
   AgentExternalSessionsContribution,
   AgentExternalSessionsInvocationBounds,
   AgentExternalSessionsInvocation,
+  AgentExternalSessionsListCandidatesResult,
   AgentExternalSessionsResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -330,7 +331,7 @@ export function createAcpSessionListingOwner(params: Readonly<{
     },
     async listCandidates(request) {
       if (!params.sourceKinds.has(request.source.kind)) return { ok: false, code: 'source_invalid' };
-      return runConnection(request, async (backend) => {
+      return runConnection<AgentExternalSessionsListCandidatesResult>(request, async (backend) => {
         const listed = await listPage(backend, request.cursor);
         // Only the handshake that served this page establishes delete capability.
         publishNegotiatedDeleteSupport(backend.getNegotiatedSessionCapabilities().deleteSession);
