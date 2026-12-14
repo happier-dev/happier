@@ -1,4 +1,4 @@
-import type { ExpoPushNotificationChannelV1 } from '@happier-dev/protocol';
+import type { ExpoPushNotificationChannelV1, MachineProfileV1 } from '@happier-dev/protocol';
 
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
@@ -14,10 +14,14 @@ export async function sendExpoPushActivityNotificationAsync(params: Readonly<{
   event: ActivityNotificationEvent;
   sender: ExpoPushActivityNotificationSender;
   suppressIfComputerFocused?: boolean;
+  machineId?: string | null;
+  machineProfile?: MachineProfileV1 | null;
 }>): Promise<void> {
   const built = buildActivityNotificationContent(params.event, {
     readyIncludeMessageText: params.channel.readyIncludeMessageText !== false,
     requestIncludeMessageText: params.channel.requestIncludeMessageText !== false,
+    machineId: params.machineId,
+    machineProfile: params.machineProfile,
   });
   if (params.suppressIfComputerFocused === true) {
     await params.sender.sendToAllDevicesAsync(built.title, built.body, built.data, { suppressIfComputerFocused: true });

@@ -1,5 +1,4 @@
 import { logger } from '@/ui/logger'
-import type { SessionClientPort } from '@/api/session/sessionClientPort'
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog'
 import { buildReadyNotificationContent, type AccountSettings } from '@happier-dev/protocol'
 import { dispatchActivityNotificationAsync } from '@/activity/notifications/dispatchActivityNotification'
@@ -33,12 +32,17 @@ function resolveReadyNotificationSettingsContext(opts: Readonly<{
 }
 
 export function sendReadyWithPushNotification(opts: {
-  session: Pick<SessionClientPort, 'sessionId' | 'sendSessionEvent'>
+  session: Readonly<{
+    sessionId: string
+    sendSessionEvent: (event: { type: 'ready' }) => void
+    getMetadataSnapshot?: () => unknown
+  }>
   pushSender: PushSender
   waitingForCommandLabel: string
   logPrefix: string
   sessionTitle?: string | null
   assistantPreviewText?: string | null
+  workingDirectory?: string | null
   includeAssistantPreviewText?: boolean
   accountSettings?: AccountSettings | null
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>
@@ -48,6 +52,14 @@ export function sendReadyWithPushNotification(opts: {
   opts.session.sendSessionEvent({ type: 'ready' })
 
   try {
+    const metadataSnapshot = typeof opts.session.getMetadataSnapshot === 'function'
+      ? opts.session.getMetadataSnapshot()
+      : null
+    const metadataPath = metadataSnapshot && typeof metadataSnapshot === 'object' && 'path' in metadataSnapshot
+      && typeof metadataSnapshot.path === 'string'
+      ? metadataSnapshot.path
+      : null
+    const workingDirectory = opts.workingDirectory ?? metadataPath
     const currentSettingsContext = resolveReadyNotificationSettingsContext({
       accountSettings: opts.accountSettings,
       settingsSecretsReadKeys: opts.settingsSecretsReadKeys,
@@ -76,6 +88,7 @@ export function sendReadyWithPushNotification(opts: {
           sessionTitle: opts.sessionTitle,
           waitingForCommandLabel: opts.waitingForCommandLabel,
           assistantPreviewText: opts.assistantPreviewText,
+          workingDirectory,
         },
       }).catch((pushError) => {
         loggerDebug(`${opts.logPrefix} Failed to send ready push`, serializeAxiosErrorForLog(pushError))

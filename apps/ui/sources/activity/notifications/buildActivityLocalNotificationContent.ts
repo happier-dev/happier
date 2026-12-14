@@ -1,9 +1,17 @@
 import {
     PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS,
     PUSH_NOTIFICATION_CATEGORY_IDS,
+    buildCompletionNotificationSummaryBody,
+    buildCompletionNotificationSummaryV1,
     buildReadyNotificationContent,
+    buildStrictLocalOnlyNotificationBody,
+    isStrictLocalOnlyMachineProfile,
+    readNotificationReadyQuickPrompts,
+    resolveMachineNotificationChannelId,
+    resolveReadyQuickPromptCategoryId,
     summarizeToolInputForNotification,
     projectNotificationQuestion,
+    type MachineProfileV1,
 } from '@happier-dev/protocol';
 
 import type { Message } from '@/sync/domains/messages/messageTypes';
@@ -59,22 +67,61 @@ function summarizeAgentRequestBody(requestKind: AgentRequestKind, toolName: stri
         : 'notifications.activity.userActionFallbackBody');
 }
 
-export function buildActivityLocalNotificationContent(params: Readonly<{
+export type ActivityLocalNotificationContentParams = Readonly<{
     event: ActivityLocalNotificationEvent;
     session: Session | null | undefined;
     serverUrl: string;
     accountId?: string;
     includeReadyMessageText?: boolean;
     includeRequestMessageText?: boolean;
-}>): ActivityLocalNotificationContent {
+    machineProfile?: MachineProfileV1 | null;
+}>;
+
+export function buildActivityLocalNotificationContent(params: ActivityLocalNotificationContentParams): ActivityLocalNotificationContent {
     const title = resolveSessionNotificationTitle(params.session);
+    const machineProfile = params.machineProfile ?? null;
+    const strictLocalOnly = machineProfile ? isStrictLocalOnlyMachineProfile(machineProfile) : false;
+    const strictTitle = t('notifications.activity.defaultSessionTitle');
+    const quickPrompts = readNotificationReadyQuickPrompts(
+        machineProfile?.completionQuickPrompts.map((prompt) => ({ label: prompt, prompt })) ?? [],
+    );
+    const machinePresentation = machineProfile
+        ? {
+            machineId: typeof params.session?.metadata?.machineId === 'string' ? params.session.metadata.machineId : undefined,
+            machineNotificationChannelId: resolveMachineNotificationChannelId(machineProfile),
+            machineNotificationSound: machineProfile.appearance.sound,
+            machineTint: machineProfile.appearance.tint,
+        }
+        : {};
+    const machineChannelId = machineProfile
+        ? resolveMachineNotificationChannelId(machineProfile)
+        : null;
     const baseData = {
         sessionId: params.event.sessionId,
         serverUrl: params.serverUrl,
         ...(params.accountId ? { accountId: params.accountId } : {}),
+        ...(strictLocalOnly ? { strictLocalOnly: true } : {}),
+        ...machinePresentation,
     };
 
     if (params.event.kind === 'ready') {
+        if (strictLocalOnly) {
+            return {
+                title: strictTitle,
+                body: buildStrictLocalOnlyNotificationBody({
+                    status: 'completed',
+                    summaryText: params.includeReadyMessageText === false ? null : summarizeReadyPreviewText(params.event.messages),
+                }),
+                data: {
+                    ...baseData,
+                    ...(quickPrompts.length > 0 ? { readyQuickPromptsV1: quickPrompts } : {}),
+                },
+                expo: {
+                    channelId: machineChannelId ?? PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.defaultV1,
+                    categoryIdentifier: resolveReadyQuickPromptCategoryId(quickPrompts) ?? undefined,
+                },
+            };
+        }
         const readyContent = buildReadyNotificationContent({
             sessionTitle: title,
             defaultTitle: t('notifications.activity.defaultSessionTitle'),
@@ -83,13 +130,22 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
             includeMessageText: params.includeReadyMessageText,
             messageText: summarizeReadyPreviewText(params.event.messages),
         });
+        const completionSummary = buildCompletionNotificationSummaryV1({
+            assistantText: params.includeReadyMessageText === false ? null : summarizeReadyPreviewText(params.event.messages),
+            nextAction: quickPrompts[0] ?? null,
+        });
 
         return {
             title: readyContent.title,
-            body: readyContent.body,
-            data: baseData,
+            body: buildCompletionNotificationSummaryBody(completionSummary),
+            data: {
+                ...baseData,
+                ...(quickPrompts.length > 0 ? { readyQuickPromptsV1: quickPrompts } : {}),
+                completionSummaryV1: completionSummary,
+            },
             expo: {
-                channelId: PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.defaultV1,
+                channelId: machineChannelId ?? PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.defaultV1,
+                categoryIdentifier: resolveReadyQuickPromptCategoryId(quickPrompts) ?? undefined,
             },
         };
     }
@@ -98,22 +154,27 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
         && params.includeRequestMessageText !== false
         ? projectNotificationQuestion(params.event.toolName, params.event.toolArgs) : null;
     return {
-        title,
-        body: question?.body ?? summarizeAgentRequestBody(params.event.requestKind, params.event.toolName, params.event.toolArgs, params.includeRequestMessageText !== false),
+        title: strictLocalOnly ? strictTitle : title,
+        body: strictLocalOnly
+            ? buildStrictLocalOnlyNotificationBody({
+                status: params.event.requestKind === 'permission' ? 'approval_waiting' : 'input_waiting',
+            })
+            : question?.body ?? summarizeAgentRequestBody(params.event.requestKind, params.event.toolName, params.event.toolArgs, params.includeRequestMessageText !== false),
         data: {
             ...baseData,
             requestId: params.event.requestId,
-            ...(question ? { questionAnswerV1: question.descriptor } : {}),
+            ...(question && !strictLocalOnly ? { questionAnswerV1: question.descriptor } : {}),
             kind: params.event.requestKind,
             ...(typeof params.event.occurrenceId === 'string' ? { occurrenceId: params.event.occurrenceId } : {}),
         },
         expo: {
-            channelId:
-                params.event.requestKind === 'permission'
+            channelId: machineChannelId
+                ?? (params.event.requestKind === 'permission'
                     ? PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.permissionRequestsV1
-                    : PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.userActionRequestsV1,
-            categoryIdentifier:
-                params.event.requestKind === 'permission'
+                    : PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.userActionRequestsV1),
+            categoryIdentifier: strictLocalOnly && params.event.requestKind === 'permission'
+                ? PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestStrictV1
+                : params.event.requestKind === 'permission'
                     ? PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1
                     : question?.categoryId ?? PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1,
         },

@@ -528,7 +528,9 @@ describe('sync.sendMessage optimistic thinking', () => {
             deliveryIntent: 'steer_now',
         })).rejects.toMatchObject({
             code: 'action-conflict',
-            message: expect.stringContaining('changed'),
+            // The message is localized; the contract here is that an actionable
+            // message accompanies the conflict code.
+            message: expect.stringMatching(/\S/),
         });
 
         expect(requests).toEqual([
@@ -607,6 +609,50 @@ describe('sync.sendMessage optimistic thinking', () => {
             expect.anything(),
         );
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).not.toBeNull();
+    });
+
+    it('binds a present session encryption key before sending instead of losing the message', async () => {
+        const sessionId = 's_present_before_encryption';
+        storage.getState().applySessions([createSession({ sessionId })]);
+
+        const encryption = await Encryption.create(new Uint8Array(32).fill(12));
+        const emitWithAck = vi.fn(async () => ({
+            ok: true,
+            id: 'm2',
+            seq: 1,
+            localId: null,
+            didWrite: true,
+        })) as any;
+
+        const { sync } = await import('./sync');
+        sync.encryption = encryption;
+        vi.spyOn(apiSocket, 'sessionRPC').mockRejectedValue(createRpcMethodNotAvailableError());
+        sync.setMessageTransport({
+            emitWithAck,
+            send: vi.fn(),
+        });
+
+        const ensureSessionVisibleForMessageRouteSpy = vi
+            .spyOn(sync as any, 'ensureSessionVisibleForMessageRoute')
+            .mockImplementation(async () => {
+                // Canonical route hydration is the owner that binds the data key.
+                await encryption.initializeSessions(new Map([[sessionId, null]]));
+                return true;
+            });
+
+        await sync.sendMessage(sessionId, 'quick prompt after cold start', undefined, undefined, {
+            localId: 'quick-prompt-local',
+        });
+
+        expect(ensureSessionVisibleForMessageRouteSpy).toHaveBeenCalledWith(sessionId, { forceRefresh: true });
+        expect(emitWithAck).toHaveBeenCalledWith(
+            'message',
+            expect.objectContaining({
+                sid: sessionId,
+                localId: 'quick-prompt-local',
+            }),
+            expect.anything(),
+        );
     });
 
     it('removes the local pending row when socket fallback sees an auth-failed endpoint', async () => {

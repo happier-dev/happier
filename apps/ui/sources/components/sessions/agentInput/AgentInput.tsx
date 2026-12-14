@@ -144,6 +144,7 @@ import { useWebFileDropZone } from '@/hooks/ui/useWebFileDropZone';
 import { useLocalSetting } from '@/sync/store/hooks';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
+import { resolveMachineProfileV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceQuotaGaugeViewModel } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import type {
     AgentInputAttachment,
@@ -264,6 +265,11 @@ interface AgentInputProps {
     sessionId?: string;
     onSend: (options?: AgentInputSendOptions) => void;
     sendMenuModes?: readonly MessageSendMode[];
+    /**
+     * Machine-profile override: when true, a plain tap on send must not commit
+     * the composer; the send action requires a deliberate hold.
+     */
+    requireLongPressToSend?: boolean;
     /**
      * A new-session composer that can choose what follows Send: the configured default. Its send menu
      * and second send key then offer the other choice. Absent where only one outcome exists.
@@ -1151,6 +1157,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const uiBackdropBlurEnabled = useLocalSetting('uiBackdropBlurEnabled') !== false;
     const keyboardShortcutsV2Enabled = useSetting('keyboardShortcutsV2Enabled') === true;
     const keyboardSingleKeyShortcutsEnabled = useSetting('keyboardSingleKeyShortcutsEnabled') === true;
+    const machineProfilesV1 = useSetting('machineProfilesV1');
+    const requireLongPressToSend = props.requireLongPressToSend
+        ?? (props.sessionId
+            ? resolveMachineProfileV1(machineProfilesV1, props.metadata?.machineId ?? null).requireLongPressToSend
+            : false);
     const keyboardShortcutOverridesV1 = useSetting('keyboardShortcutOverridesV1') ?? {};
     const keyboardShortcutDisabledCommandIdsV1 = useSetting('keyboardShortcutDisabledCommandIdsV1') ?? [];
     const renderIoniconNode = React.useCallback(
@@ -3189,6 +3200,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         armedContinuationTarget={props.armedContinuationTarget ?? null}
                         onSend={handleSend}
                         sendMenuItems={sendMenuItems}
+                        requireLongPressToSend={requireLongPressToSend}
                         onStop={handleAbortPress}
                     />
                 </View>,

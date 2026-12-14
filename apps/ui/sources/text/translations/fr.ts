@@ -4013,6 +4013,7 @@ export const fr: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "La réponse envoyée depuis la notification n’a pas pu être confirmée. Vérifiez les demandes en attente avant de répondre à nouveau.",
         permissionActionReviewUnavailable: "Impossible d’ouvrir le Home et le compte de cette réponse. Vérifiez votre connexion et votre identification dans les réglages, puis les demandes en attente.",
+        quickPromptSendFailed: "L’action rapide n’a pas pu être envoyée. Vérifiez votre connexion, puis réessayez.",
         actions: {
             reviewPendingRequests: "Vérifier les demandes en attente",
             questionReply: "Répondre",
@@ -4020,6 +4021,8 @@ export const fr: TranslationStructure = {
             allow: 'Autoriser',
             deny: 'Refuser',
             answer: 'Répondre',
+
+            viewDiff: "Voir le diff",
         },
         activity: {
             defaultSessionTitle: 'Session',
@@ -4040,6 +4043,8 @@ export const fr: TranslationStructure = {
             default: 'Par défaut',
             permissionRequests: 'Demandes de permission',
             userActionRequests: 'Demandes d’action',
+
+            machine: 'Alertes machine',
         },
     },
 
@@ -6956,6 +6961,9 @@ export const fr: TranslationStructure = {
             sendAndOpen: "Envoyer et ouvrir la session",
             queue: "Mettre en attente",
             hint: "Maintiens pour choisir comment envoyer",
+
+            longPressToSendHint: "Appuyez longuement pour envoyer",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Sélectionné.`,
@@ -10533,6 +10541,53 @@ settingsSession: {
 	    },
 
     machine: {
+        notifications: {
+            title: 'Notifications des machines',
+            strictLocalOnlyTitle: 'Strictement local',
+            strictLocalOnlyOnSubtitle: 'Seuls l’état de la tâche et les résumés d’une ligne atteignent le relais. Les diffs et journaux bruts restent sur cette machine ; ouvrez une connexion directe pour les consulter.',
+            strictLocalOnlyOffSubtitle: 'Les charges de notification incluent les aperçus habituels et les détails des outils.',
+            longPressTitle: 'Exiger un appui long pour envoyer',
+            longPressOnSubtitle: 'Le bouton d’envoi devient un maintien volontaire, ainsi un appui accidentel n’envoie jamais de texte.',
+            longPressOffSubtitle: 'Un simple appui sur le bouton d’envoi envoie le texte.',
+
+            shareTelemetryTitle: 'Partager la télémétrie de la machine',
+
+            shareTelemetrySubtitle: 'Envoie l’utilisation du CPU, le blocage de veille et la dernière interaction avec l’écran dans le battement de cette machine. Désactivé par défaut.',
+            appearanceTitle: 'Apparence des notifications',
+            tintTitle: 'Couleur d’accent',
+            tintBlue: 'Bleu profond',
+            tintAmber: 'Ambre',
+            tintViolet: 'Violet',
+            tintGreen: 'Vert',
+            tintRose: 'Rose',
+            vibrationTitle: 'Motif de vibration',
+            vibrationShort: 'Une courte vibration',
+            vibrationDoubleLong: 'Deux longues vibrations',
+            vibrationNone: 'Aucune vibration',
+            soundTitle: 'Son',
+            soundDefault: 'Son par défaut',
+            soundNone: 'Silencieux',
+            quickPromptsTitle: 'Actions rapides de fin',
+            quickPromptsSubtitle: 'Affichées comme actions en un appui sur la notification de fin et réutilisées comme prochaine étape suggérée dans le résumé.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Action rapide ' + index,
+            quickPromptPlaceholder: 'p. ex. Lancer les tests',
+            telemetryTitle: 'État en direct',
+            telemetryCpu: 'Utilisation CPU',
+            telemetrySleep: 'Blocage de veille',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Actif (' + provider + '), sans expiration',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Actif (' + provider + '), ' + minutes + ' min restantes',
+            telemetrySleepExpired: 'Éveillé — garantie terminée',
+            sleepExpiryExplanation: 'Lorsque la fenêtre garantie se termine, le blocage de veille continue sans garantie tant que le daemon fonctionne. Prolongez ci-dessous pour définir une nouvelle garantie.',
+            sleepNoExpiryExplanation: 'Aucune fenêtre garantie n’est définie : le daemon garde cet ordinateur éveillé jusqu’à son arrêt. Prolonger ci-dessous définit une fenêtre garantie.',
+            telemetrySleepInactive: 'Inactif',
+            telemetryLastInteraction: 'Dernière interaction avec l’écran',
+            interactionJustNow: 'À l’instant',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => 'il y a ' + minutes + ' min',
+            unknown: 'Inconnu',
+            extendSleepOneHour: 'Garder éveillé 1 heure de plus',
+            extendSleepTwoHours: 'Garder éveillé 2 heures de plus',
+            sleepExtendFailed: 'Impossible de prolonger la période d’éveil',
+        },
         launchNewSessionInDirectory: 'Lancer une nouvelle session dans le répertoire',
         offlineUnableToSpawn: 'Lanceur désactivé quand la machine est hors ligne',
         offlineHelp: '• Vérifie que ton ordinateur est en ligne\n• Lance `happier daemon status` pour diagnostiquer\n• Utilises-tu la dernière version du CLI ? Lance `happier self update`',

@@ -7,6 +7,7 @@ import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
 import {
     PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS,
+    listMachineNotificationChannelDefinitions,
 } from '@happier-dev/protocol';
 import { AuthProvider, useAuth } from '@/auth/context/AuthContext';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
@@ -24,7 +25,7 @@ import { SettingsAnalyticsRuntime } from '@/track/settingsAnalytics/SettingsAnal
 import { syncRestore } from '@/sync/sync';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useSetting } from '@/sync/domains/state/storage';
 import {
     clearActiveViewingSessionsForNonSessionRoute,
     getActiveViewingSessionId,
@@ -364,6 +365,18 @@ function configureAndroidNotificationChannels(Notifications: ExpoNotificationsMo
         lightColor: '#FF231F7C',
         showBadge: true,
     }).catch(() => {});
+
+    // Every per-machine presentation combination. A profile change only selects
+    // one of these immutable channels, so it must not need channel mutation.
+    for (const definition of listMachineNotificationChannelDefinitions()) {
+        void Notifications.setNotificationChannelAsync(definition.channelId, {
+            name: t('notifications.channels.machine'),
+            importance: Notifications.AndroidImportance.MAX,
+            ...(definition.vibrationPatternMs ? { vibrationPattern: [...definition.vibrationPatternMs] } : {}),
+            ...(definition.sound ? { sound: 'default' } : {}),
+            showBadge: true,
+        }).catch(() => {});
+    }
 }
 
 
@@ -409,6 +422,52 @@ if (shouldCaptureRnwUnexpectedTextNodeStacks()) {
 // Component to apply horizontal safe area padding
 function ChromeSafeAreaInsetsWarmup(): null {
     useChromeSafeAreaInsets();
+    return null;
+}
+
+/**
+ * Notification categories carry fixed button labels, so the configured
+ * per-machine completion prompts must be registered as categories after
+ * account settings hydrate. A stable signature keeps an unrelated settings
+ * echo from re-registering the whole iOS category set.
+ */
+function NotificationCategoryProfileSync(): null {
+    const machineProfilesV1 = useSetting('machineProfilesV1');
+    const promptSets = React.useMemo(() => {
+        if (!machineProfilesV1 || typeof machineProfilesV1 !== 'object') return [];
+        const sets: Array<ReadonlyArray<Readonly<{ label: string; prompt: string }>>> = [];
+        for (const profile of Object.values(machineProfilesV1)) {
+            const prompts = Array.isArray(profile?.completionQuickPrompts) ? profile.completionQuickPrompts : [];
+            const normalized = prompts
+                .filter((prompt): prompt is string => typeof prompt === 'string' && prompt.trim().length > 0)
+                .slice(0, 3)
+                .map((prompt) => ({ label: prompt, prompt }));
+            if (normalized.length > 0) sets.push(normalized);
+        }
+        return sets;
+    }, [machineProfilesV1]);
+    const promptSetSignature = React.useMemo(
+        () => promptSets.map((set) => set.map((entry) => `${entry.label}\u0000${entry.prompt}`).join('\u0001')).join('\u0002'),
+        [promptSets],
+    );
+
+    React.useEffect(() => {
+        if (Platform.OS === 'web') return;
+        let disposed = false;
+        void loadExpoNotifications()
+            .then((Notifications) => {
+                if (disposed) return;
+                return configureNotificationCategories(Notifications, Platform.OS, { quickPromptSets: promptSets });
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+        };
+        // promptSets is rebuilt whenever the profile record changes; the
+        // signature is the actual material input for category identity.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [promptSetSignature]);
+
     return null;
 }
 
@@ -709,6 +768,7 @@ function AppBoot(props: {
     let providers = (
         <SafeAreaProvider initialMetrics={initialWindowMetrics}>
             <ChromeSafeAreaInsetsWarmup />
+            <NotificationCategoryProfileSync />
             <KeyboardProvider>
                 <GestureHandlerRootView style={{ flex: 1 }}>
                     <WindowFoldMetricsProvider>

@@ -4013,6 +4013,7 @@ export const en = {
     notifications: {
         permissionActionNeedsReview: "The response sent from the notification could not be confirmed. Review pending requests before responding again.",
         permissionActionReviewUnavailable: "We couldn’t open the Home and Account for this response. Check your connection and sign-in in Settings, then review pending requests.",
+        quickPromptSendFailed: "The quick prompt could not be sent. Check your connection, then retry.",
         actions: {
             reviewPendingRequests: "Review pending requests",
             questionReply: "Reply",
@@ -4020,6 +4021,8 @@ export const en = {
             allow: 'Allow',
             deny: 'Deny',
             answer: 'Answer',
+
+            viewDiff: "View diff",
         },
         activity: {
             defaultSessionTitle: 'Session',
@@ -4040,6 +4043,8 @@ export const en = {
             default: 'Default',
             permissionRequests: 'Permission requests',
             userActionRequests: 'Action requests',
+
+            machine: 'Machine alerts',
         },
     },
 
@@ -7000,6 +7005,9 @@ export const en = {
             sendAndOpen: "Send and open session",
             queue: "Queue",
             hint: "Hold to choose how to send",
+
+            longPressToSendHint: "Long-press to send",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Selected.`,
@@ -10577,6 +10585,53 @@ settingsSession: {
 	    },
 
     machine: {
+        notifications: {
+            title: 'Machine notifications',
+            strictLocalOnlyTitle: 'Strict local-only',
+            strictLocalOnlyOnSubtitle: 'Only task status and one-line summaries reach the relay. Diffs and raw logs stay on this machine; open a direct connection to inspect them.',
+            strictLocalOnlyOffSubtitle: 'Notification payloads include normal previews and tool details.',
+            longPressTitle: 'Require long-press to send',
+            longPressOnSubtitle: 'The send button becomes a deliberate hold, so text is never sent by an accidental tap.',
+            longPressOffSubtitle: 'A single tap on the send button sends.',
+
+            shareTelemetryTitle: 'Share machine telemetry',
+
+            shareTelemetrySubtitle: 'Send CPU usage, sleep inhibition, and last screen interaction with this machine’s heartbeat. Off by default.',
+            appearanceTitle: 'Notification appearance',
+            tintTitle: 'Accent color',
+            tintBlue: 'Deep blue',
+            tintAmber: 'Amber',
+            tintViolet: 'Violet',
+            tintGreen: 'Green',
+            tintRose: 'Rose',
+            vibrationTitle: 'Vibration pattern',
+            vibrationShort: 'One short vibration',
+            vibrationDoubleLong: 'Two long vibrations',
+            vibrationNone: 'No vibration',
+            soundTitle: 'Sound',
+            soundDefault: 'Default sound',
+            soundNone: 'Silent',
+            quickPromptsTitle: 'Completion quick prompts',
+            quickPromptsSubtitle: 'Shown as one-tap actions on completion notifications, and reused as the suggested next step in the summary.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Quick prompt ' + index,
+            quickPromptPlaceholder: 'e.g. Run the tests',
+            telemetryTitle: 'Live state',
+            telemetryCpu: 'CPU usage',
+            telemetrySleep: 'Sleep inhibition',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Active (' + provider + '), no expiry',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Active (' + provider + '), ' + minutes + ' min left',
+            telemetrySleepExpired: 'Keep awake — guarantee ended',
+            sleepExpiryExplanation: 'When the guaranteed window ends, sleep inhibition continues without a guarantee while the daemon runs. Extend below to set a new guarantee.',
+            sleepNoExpiryExplanation: 'No guaranteed window is set, so the daemon keeps this computer awake until it stops. Extending below sets a guaranteed window.',
+            telemetrySleepInactive: 'Not active',
+            telemetryLastInteraction: 'Last screen interaction',
+            interactionJustNow: 'Just now',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' min ago',
+            unknown: 'Unknown',
+            extendSleepOneHour: 'Keep awake for 1 more hour',
+            extendSleepTwoHours: 'Keep awake for 2 more hours',
+            sleepExtendFailed: 'Could not extend the keep-awake window',
+        },
         launchNewSessionInDirectory: 'Launch New Session in Directory',
         offlineUnableToSpawn: 'Launcher disabled while machine is offline',
         offlineHelp: '• Make sure your computer is online\n• Run `happier daemon status` to diagnose\n• Are you running the latest CLI version? Run `happier self update`',

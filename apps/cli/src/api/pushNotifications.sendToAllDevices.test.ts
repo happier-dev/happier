@@ -503,6 +503,21 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
 });
 
 
+describe('machine notification Android color', () => {
+  it('maps a machine appearance tint from push data to the Expo Android color', async () => {
+    sendPushNotificationsAsyncSpy.mockClear();
+    vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [{ id: 'phone', token: 'ExponentPushToken[a]' }] } });
+    const client = new PushNotificationClient('t');
+
+    await client.sendToAllDevicesAsync('Title', 'Body', { machineTint: 'rose' });
+    expect(sendPushNotificationsAsyncSpy.mock.calls[0][0][0]).toMatchObject({ color: '#E11D48' });
+
+    sendPushNotificationsAsyncSpy.mockClear();
+    await client.sendToAllDevicesAsync('Title', 'Body', { machineTint: 'not-a-tint' });
+    expect(sendPushNotificationsAsyncSpy.mock.calls[0][0][0]).not.toHaveProperty('color');
+  });
+});
+
 describe('focused computer push token query', () => {
   it('asks freshly for suppression and resumes on the next delivery after blur', async () => {
     sendPushNotificationsAsyncSpy.mockClear();

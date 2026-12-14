@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { storage, useLocalSetting } from '@/sync/domains/state/storage';
+import { resolveMachineProfileV1 } from '@happier-dev/protocol';
 import { getActiveViewingSessionId } from '@/sync/domains/session/activeViewingSession';
 import { getActiveServerUrl } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -141,6 +142,8 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
             }
 
             const session = storage.getState().sessions[event.sessionId];
+            const machineId = typeof session?.metadata?.machineId === 'string' ? session.metadata.machineId : null;
+            const machineProfile = resolveMachineProfileV1(storage.getState().settings.machineProfilesV1, machineId);
             const notification = buildActivityLocalNotificationContent({
                 event,
                 session,
@@ -148,6 +151,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 accountId: getActiveServerAccountScope()?.accountId,
                 includeReadyMessageText: localSettings.localNotificationsShowReadyMessageText !== false,
                 includeRequestMessageText: localSettings.localNotificationsShowRequestMessageText !== false,
+                machineProfile,
             });
 
             if (isTauriDesktop()) {

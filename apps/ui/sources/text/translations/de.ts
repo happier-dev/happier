@@ -4013,6 +4013,7 @@ export const de: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "Die Antwort aus der Benachrichtigung konnte nicht bestätigt werden. Prüfe die ausstehenden Anfragen, bevor du erneut antwortest.",
         permissionActionReviewUnavailable: "Home und Konto dieser Antwort konnten nicht geöffnet werden. Prüfe Verbindung und Anmeldung in den Einstellungen und dann die ausstehenden Anfragen.",
+        quickPromptSendFailed: "Die Schnellaktion konnte nicht gesendet werden. Prüfe deine Verbindung und versuche es dann erneut.",
         actions: {
             reviewPendingRequests: "Ausstehende Anfragen prüfen",
             questionReply: "Antworten",
@@ -4020,6 +4021,8 @@ export const de: TranslationStructure = {
             allow: 'Erlauben',
             deny: 'Ablehnen',
             answer: 'Antworten',
+
+            viewDiff: "Diff anzeigen",
         },
         activity: {
             defaultSessionTitle: 'Session',
@@ -4040,6 +4043,8 @@ export const de: TranslationStructure = {
             default: 'Standard',
             permissionRequests: 'Berechtigungsanfragen',
             userActionRequests: 'Aktionsanfragen',
+
+            machine: 'Maschinenhinweise',
         },
     },
 
@@ -6969,6 +6974,9 @@ export const de: TranslationStructure = {
             sendAndOpen: "Senden und Sitzung öffnen",
             queue: "Einreihen",
             hint: "Gedrückt halten, um die Sendeart zu wählen",
+
+            longPressToSendHint: "Zum Senden lange drücken",
+
         },
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Ausgewählt.`,
@@ -10546,6 +10554,53 @@ settingsSession: {
 	    },
 
     machine: {
+        notifications: {
+            title: 'Maschinenbenachrichtigungen',
+            strictLocalOnlyTitle: 'Streng nur lokal',
+            strictLocalOnlyOnSubtitle: 'Nur Aufgabenstatus und einzeilige Zusammenfassungen erreichen das Relay. Diffs und Rohprotokolle bleiben auf dieser Maschine; öffne eine direkte Verbindung, um sie anzusehen.',
+            strictLocalOnlyOffSubtitle: 'Benachrichtigungen enthalten normale Vorschauen und Werkzeugdetails.',
+            longPressTitle: 'Zum Senden langes Drücken verlangen',
+            longPressOnSubtitle: 'Die Senden-Schaltfläche wird zu einem bewussten Halten, damit ein versehentliches Tippen niemals Text sendet.',
+            longPressOffSubtitle: 'Ein einzelnes Tippen auf die Senden-Schaltfläche sendet.',
+
+            shareTelemetryTitle: 'Maschinen-Telemetrie teilen',
+
+            shareTelemetrySubtitle: 'Sendet CPU-Auslastung, Schlafblockierung und den letzten Bildschirmkontakt mit dem Heartbeat dieser Maschine. Standardmäßig aus.',
+            appearanceTitle: 'Aussehen der Benachrichtigungen',
+            tintTitle: 'Akzentfarbe',
+            tintBlue: 'Tiefblau',
+            tintAmber: 'Bernstein',
+            tintViolet: 'Violett',
+            tintGreen: 'Grün',
+            tintRose: 'Rosé',
+            vibrationTitle: 'Vibrationsmuster',
+            vibrationShort: 'Eine kurze Vibration',
+            vibrationDoubleLong: 'Zwei lange Vibrationen',
+            vibrationNone: 'Keine Vibration',
+            soundTitle: 'Ton',
+            soundDefault: 'Standardton',
+            soundNone: 'Lautlos',
+            quickPromptsTitle: 'Schnellaktionen bei Abschluss',
+            quickPromptsSubtitle: 'Erscheinen als Ein-Tipp-Aktionen in Abschlussbenachrichtigungen und werden als vorgeschlagener nächster Schritt in der Zusammenfassung verwendet.',
+            quickPromptLabel: ({ index }: { index: number }) => 'Schnellaktion ' + index,
+            quickPromptPlaceholder: 'z. B. Tests ausführen',
+            telemetryTitle: 'Live-Zustand',
+            telemetryCpu: 'CPU-Auslastung',
+            telemetrySleep: 'Schlafblockierung',
+            telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Aktiv (' + provider + '), kein Ablauf',
+            telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Aktiv (' + provider + '), noch ' + minutes + ' Min.',
+            telemetrySleepExpired: 'Wach halten – Garantie beendet',
+            sleepExpiryExplanation: 'Endet das garantierte Fenster, läuft die Schlafblockierung ohne Garantie weiter, solange der Daemon läuft. Verlängere unten, um eine neue Garantie zu setzen.',
+            sleepNoExpiryExplanation: 'Es ist kein garantiertes Fenster gesetzt, daher hält der Daemon diesen Computer wach, bis er stoppt. Eine Verlängerung unten setzt ein garantiertes Fenster.',
+            telemetrySleepInactive: 'Nicht aktiv',
+            telemetryLastInteraction: 'Letzte Bildschirminteraktion',
+            interactionJustNow: 'Gerade eben',
+            interactionMinutesAgo: ({ minutes }: { minutes: number }) => 'vor ' + minutes + ' Min.',
+            unknown: 'Unbekannt',
+            extendSleepOneHour: 'Noch 1 Stunde wach halten',
+            extendSleepTwoHours: 'Noch 2 Stunden wach halten',
+            sleepExtendFailed: 'Das Wachfenster konnte nicht verlängert werden',
+        },
         launchNewSessionInDirectory: 'Neue Session im Verzeichnis starten',
         offlineUnableToSpawn: 'Start deaktiviert, solange der Rechner offline ist',
         offlineHelp: '• Stell sicher, dass dein Computer online ist\n• Führ `happier daemon status` zur Diagnose aus\n• Nutzt du die neueste CLI-Version? Führ `happier self update` aus',

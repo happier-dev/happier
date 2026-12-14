@@ -263,6 +263,30 @@ vi.mock('@/sync/domains/sessionControl/configOptionsControl', () => ({
 }));
 
 describe('AgentInput (send button accessibility)', () => {
+    it('requires a deliberate long press before sending when the machine asks for it', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const onSend = vi.fn();
+        const screen = await renderScreen(<AgentInput
+            sessionId="session-1"
+            value="Commit this work"
+            placeholder="Type"
+            onChangeText={() => {}}
+            onSend={onSend}
+            requireLongPressToSend
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+        />);
+        const send = screen.findByTestId('session-composer-send');
+
+        await act(async () => { screen.pressByTestId('session-composer-send'); });
+        expect(onSend).not.toHaveBeenCalled();
+
+        await act(async () => { send?.props.onLongPress(); });
+        expect(onSend).toHaveBeenCalledOnce();
+        expect(onSend.mock.calls[0]).toEqual([undefined]);
+        await screen.unmount();
+    });
+
     it('exposes available send choices to assistive technology and dismisses without changing the draft', async () => {
         const { AgentInput } = await import('./AgentInput');
         const { Popover } = await import('@/components/ui/popover');

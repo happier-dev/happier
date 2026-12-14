@@ -116,7 +116,7 @@ describe('ActivityLocalNotificationRuntime', () => {
 
         expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({ content: expect.objectContaining({
             title: 'Ready session',
-            body: 'Everything is ready.',
+            body: 'Working-tree size unavailable\nDone: Everything is ready.\nNext: review the result',
             data: expect.objectContaining({ sessionId: 'session-1' }),
         }) }));
         expect(sendTauriLocalNotification).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe('ActivityLocalNotificationRuntime', () => {
 
         expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({ content: expect.objectContaining({
             title: 'Ready session',
-            body: 'Turn finished. Open the session to continue.',
+            body: 'Working-tree size unavailable\nDone: Turn completed\nNext: review the result',
         }) }));
 
         await act(async () => {
@@ -290,7 +290,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(browser.shown.map(({ title, options }) => ({ title, body: options?.body }))).toEqual([
-            { title: 'Ready session', body: 'Everything is ready.' },
+            { title: 'Ready session', body: 'Working-tree size unavailable\nDone: Everything is ready.\nNext: review the result' },
             { title: 'Ready session', body: 'Command: pwd' },
         ]);
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();

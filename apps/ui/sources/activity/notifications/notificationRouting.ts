@@ -1,4 +1,11 @@
-import { isLoopbackHostname, PUSH_NOTIFICATION_ACTION_IDS, isNotificationQuestionAnswerAction, readNotificationQuestionAnswer } from '@happier-dev/protocol';
+import {
+    isLoopbackHostname,
+    isNotificationReadyQuickPromptAction,
+    PUSH_NOTIFICATION_ACTION_IDS,
+    isNotificationQuestionAnswerAction,
+    readNotificationQuestionAnswer,
+    readNotificationReadyQuickPrompt,
+} from '@happier-dev/protocol';
 
 import { canonicalizeServerUrl as normalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { coerceRelativeRoute } from '@/utils/path/routeUtils';
@@ -102,6 +109,8 @@ export type ParsedNotificationTap = Readonly<{
     accountId?: string | null;
     permissionAction: Readonly<{ action: 'allow' | 'deny'; sessionId: string; requestId: string; occurrenceId?: string }> | null;
     questionAction?: Readonly<{ sessionId: string; requestId: string; occurrenceId: string; answers: Readonly<Record<string, readonly string[]>> }> | null;
+    quickPromptAction?: Readonly<{ sessionId: string; prompt: string }> | null;
+    viewDiffAction?: boolean;
 }>;
 
 export function isNotificationPermissionAction(parsed: ParsedNotificationTap): boolean {
@@ -127,7 +136,12 @@ export function parseNotificationTap(params: Readonly<{
                 : null;
 
     const isQuestionAction = isNotificationQuestionAnswerAction(actionIdentifier);
-    let isOpenAction = isDefaultTap || actionIdentifier === PUSH_NOTIFICATION_ACTION_IDS.userActionOpenV1;
+    const isQuickPromptAction = isNotificationReadyQuickPromptAction(actionIdentifier);
+    const isViewDiffAction = actionIdentifier === PUSH_NOTIFICATION_ACTION_IDS.permissionViewDiffV1;
+    let isOpenAction = isDefaultTap
+        || actionIdentifier === PUSH_NOTIFICATION_ACTION_IDS.userActionOpenV1
+        || isQuickPromptAction
+        || isViewDiffAction;
     const isKnownActionIdentifier = isOpenAction || permissionAction !== null || isQuestionAction;
     if (!isKnownActionIdentifier) return null;
 
@@ -139,6 +153,20 @@ export function parseNotificationTap(params: Readonly<{
     const requestId = readRequestIdFromNotificationData(data);
     const occurrenceId = isRecord(data) && typeof data.occurrenceId === 'string' ? data.occurrenceId.trim() : '';
     const accountId = isRecord(data) && typeof data.accountId === 'string' ? data.accountId.trim() : null;
+    const quickPrompt = isQuickPromptAction && isRecord(data)
+        ? readNotificationReadyQuickPrompt(data.readyQuickPromptsV1, actionIdentifier)
+        : null;
+    const quickPromptAction = quickPrompt && sessionId ? { sessionId, prompt: quickPrompt.prompt } : null;
+    // An incomplete quick-prompt payload falls back to opening the session
+    // rather than silently dropping the tap.
+    if (isQuickPromptAction && !quickPromptAction) isOpenAction = true;
+    const viewDiffAction = isViewDiffAction && Boolean(sessionId);
+    // A diff request never relays code: it opens the session's local SCM view,
+    // which is fetched over the session's own daemon connection.
+    const resolvedRoute = viewDiffAction
+        ? `/session/${encodeURIComponent(sessionId)}/git`
+        : route;
+    const resolvedRouteSessionId = viewDiffAction ? null : routeSessionId;
     const answers = isQuestionAction && isRecord(data)
         ? readNotificationQuestionAnswer(data.questionAnswerV1, actionIdentifier, isRecord(params.response) ? params.response.userText : undefined)
         : null;
@@ -159,11 +187,13 @@ export function parseNotificationTap(params: Readonly<{
         actionIdentifier,
         isDefaultTap,
         isOpenAction,
-        route,
-        routeSessionId,
+        route: resolvedRoute,
+        routeSessionId: resolvedRouteSessionId,
         serverUrl,
         accountId,
         permissionAction: resolvedPermissionAction,
         ...(isQuestionAction ? { questionAction } : {}),
+        ...(quickPromptAction ? { quickPromptAction } : {}),
+        ...(viewDiffAction ? { viewDiffAction: true } : {}),
     };
 }

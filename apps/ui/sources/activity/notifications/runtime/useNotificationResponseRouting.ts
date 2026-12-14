@@ -16,6 +16,7 @@ import { navigateToSessionRoute } from '@/hooks/session/navigateToSessionRoute';
 import { readSessionIdFromPathname } from '@/components/sessions/shell/readSessionIdFromPathname';
 import { executeNotificationPermissionAction } from './notificationPermissionActions';
 import { markNotificationResponseHandled, wasNotificationResponseHandled } from './notificationResponseConsumption';
+import { setPendingNotificationQuickPrompt } from '@/sync/domains/pending/pendingNotificationQuickPrompt';
 import { consumeNotificationPermissionRecoveryNotice, markNotificationPermissionRecoveryNeeded } from './notificationPermissionRecovery';
 import { findSavedNotificationServerProfile as findSavedServerProfileForUrl } from './resolveNotificationPermissionTarget';
 
@@ -161,6 +162,23 @@ export function useNotificationResponseRouting(params: Readonly<{
 
             const route = parsed.route;
             const routeSessionId = parsed.routeSessionId;
+            const quickPromptSessionId = parsed.quickPromptAction?.sessionId ?? null;
+            // A quick prompt is one gesture on one session. It is recorded only
+            // once navigation has admitted the notification's Home and Account,
+            // never while an older Home is still active or after a failed switch.
+            const routeTargetsQuickPromptSession = quickPromptSessionId !== null
+                && (
+                    routeSessionId === quickPromptSessionId
+                    || readSessionIdFromPathname(new URL(route, 'https://happier.invalid').pathname) === quickPromptSessionId
+                );
+            const queueQuickPromptIntent = () => {
+                if (!routeTargetsQuickPromptSession || !parsed.quickPromptAction) return;
+                setPendingNotificationQuickPrompt({
+                    ...parsed.quickPromptAction,
+                    serverUrl: parsed.serverUrl,
+                    accountId: parsed.accountId ?? null,
+                });
+            };
             const serverUrl = parsed.serverUrl;
             const savedTarget = serverUrl ? findSavedServerProfileForUrl(serverUrl) : null;
             const targetsSession = routeSessionId !== null
@@ -178,6 +196,10 @@ export function useNotificationResponseRouting(params: Readonly<{
                     } else {
                         router.push(route);
                     }
+                    // Queue only after navigation returns. A route that throws is
+                    // reviewed by the account navigation owner instead of leaving
+                    // a sendable intent for a session the user never opened.
+                    queueQuickPromptIntent();
                 }, navigationIntent);
             };
             const routeToServerSettingsForUrl = (url: string) => {
@@ -245,7 +267,10 @@ export function useNotificationResponseRouting(params: Readonly<{
             }
 
             if (parsed.isOpenAction) {
-                navigateToNotificationAccount(navigationTarget, () => { router.push(route); }, navigationIntent);
+                navigateToNotificationAccount(navigationTarget, () => {
+                    router.push(route);
+                    queueQuickPromptIntent();
+                }, navigationIntent);
             }
         };
 

@@ -30,6 +30,10 @@ import { SESSION_PERMISSION_MODES } from '../../sessionMetadata/sessionPermissio
 import { ClientEncryptionRequirementSchema } from '../../encryption/clientEncryptionRequirement.js';
 import { lazySchema } from '../../lazySchema.js';
 import { ClaudeSessionRetentionPolicyV1Schema } from '../../providers/claude/sessionRetention.js';
+import {
+  MachineProfilesV1Schema,
+  type MachineProfilesV1,
+} from '../../machines/machineProfileV1.js';
 
 function rekeyLegacyBuiltInAgentMap<T>(raw: unknown): Record<string, T> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -386,6 +390,7 @@ export const AccountSettingsSchema = lazySchema(() => z.preprocess(
       scmIncludeCoAuthoredBy: z.boolean().optional().catch(undefined),
       actionsSettingsV1: ActionsSettingsV1Schema.catch(DEFAULT_ACTIONS_SETTINGS_V1).default(DEFAULT_ACTIONS_SETTINGS_V1),
       notificationsSettingsV1: NotificationsSettingsV1Schema.default(DEFAULT_NOTIFICATIONS_SETTINGS_V1),
+      machineProfilesV1: MachineProfilesV1Schema,
       usageLimitRecoverySettingsV1: UsageLimitRecoverySettingsV1Schema.default(DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1),
       executionRunsNotifyParentOnCompletionDefault: z.boolean().default(false),
       sessionPendingQueueDrainMode: SessionPendingQueueDrainModeSchema.default(DEFAULT_SESSION_PENDING_QUEUE_DRAIN_MODE),

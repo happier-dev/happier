@@ -11,6 +11,7 @@ import { resolveNotificationPermissionTarget } from './resolveNotificationPermis
 import { consumeNotificationPermissionRecoveryNeeded, consumeNotificationPermissionRecoveryNotice, markNotificationPermissionRecoveryNeeded } from './notificationPermissionRecovery';
 import { initializeNotificationBackgroundTask, resetNotificationBackgroundTaskStateForTests } from './notificationBackgroundTaskState';
 import { useNotificationResponseRouting } from './useNotificationResponseRouting';
+import { clearPendingNotificationQuickPrompt, peekPendingNotificationQuickPrompt } from '@/sync/domains/pending/pendingNotificationQuickPrompt';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { resetScopedSessionDataKeyCacheForTests, resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { isServerReachabilityNetworkAllowed, resetServerReachabilitySupervisors, setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -107,6 +108,25 @@ function token(account = 'account') { return `e30.${btoa(JSON.stringify({ sub: a
 function response(actionIdentifier = PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1 as string, identifier: string | null = `n${responseSequence}`) {
     return { actionIdentifier, notification: { request: { identifier, content: { data: { serverUrl, sessionId: 'session', requestId: 'request', occurrenceId: `occurrence-${responseSequence}` } } } } };
 }
+function quickPromptResponse(accountId?: string) {
+    const base = response(PUSH_NOTIFICATION_ACTION_IDS.readyQuickPrompt1V1);
+    return {
+        ...base,
+        notification: {
+            request: {
+                ...base.notification.request,
+                content: {
+                    ...base.notification.request.content,
+                    data: {
+                        ...base.notification.request.content.data,
+                        readyQuickPromptsV1: [{ label: 'Run tests', prompt: 'Run the tests' }],
+                        ...(accountId ? { accountId } : {}),
+                    },
+                },
+            },
+        },
+    };
+}
 function parsed(value = response()) {
     const tap = parseNotificationTap({ response: value, defaultActionIdentifier: 'expo.modules.notifications.actions.DEFAULT' });
     if (!tap) throw new Error('Fixture did not parse');
@@ -143,6 +163,7 @@ describe('Native notification permission entry points', () => {
         boundary.nativeClaim.mockReset().mockResolvedValue(true);
         boundary.nativeComplete.mockReset().mockResolvedValue(true);
         consumeNotificationPermissionRecoveryNeeded();
+        clearPendingNotificationQuickPrompt();
         resetNotificationBackgroundTaskStateForTests();
         resetScopedSessionDataKeyCacheForTests();
         const profile = profiles.upsertServerProfile({ serverUrl, name: 'Test' });
@@ -862,6 +883,43 @@ describe('Native notification permission entry points', () => {
         expect(boundary.navigate).toHaveBeenCalledTimes(1);
         expectSessionNavigationToServer(profiles.getActiveServerSnapshot().serverId);
         expect(profiles.getActiveServerUrl()).toBe(serverUrl);
+        await hook.unmount();
+    });
+
+    it('queues a cold-start quick prompt only after its session navigation is admitted', async () => {
+        boundary.lastResponse = quickPromptResponse();
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
+        await flushHookEffects();
+
+        expect(boundary.rpc).not.toHaveBeenCalled();
+        expect(boundary.navigate).toHaveBeenCalledTimes(1);
+        expect(peekPendingNotificationQuickPrompt()).toMatchObject({
+            sessionId: 'session',
+            prompt: 'Run the tests',
+            serverUrl,
+        });
+        await hook.unmount();
+    });
+
+    it('does not queue a quick prompt when Home admission fails', async () => {
+        await TokenStorage.setCredentials({ token: token('replacement-account') });
+        boundary.lastResponse = quickPromptResponse('account');
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
+        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(1));
+        expect(boundary.navigate).not.toHaveBeenCalled();
+        expect(peekPendingNotificationQuickPrompt()).toBeNull();
+        await hook.unmount();
+    });
+
+    it('does not queue a quick prompt when the admitted session route fails to open', async () => {
+        boundary.navigate.mockImplementationOnce(() => {
+            throw new Error('navigation unavailable');
+        });
+        boundary.lastResponse = quickPromptResponse();
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
+        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(1));
+        expect(boundary.navigate).toHaveBeenCalledTimes(1);
+        expect(peekPendingNotificationQuickPrompt()).toBeNull();
         await hook.unmount();
     });
 

@@ -4651,6 +4651,7 @@ export const it: TranslationStructure = {
     notifications: {
         permissionActionNeedsReview: "Non è stato possibile confermare la risposta inviata dalla notifica. Controlla le richieste in sospeso prima di rispondere di nuovo.",
         permissionActionReviewUnavailable: "Impossibile aprire l’Home e l’account di questa risposta. Controlla la connessione e l’accesso nelle impostazioni, poi le richieste in sospeso.",
+        quickPromptSendFailed: "Impossibile inviare l’azione rapida. Controlla la connessione e riprova.",
       actions: {
             reviewPendingRequests: "Controlla le richieste in sospeso",
             questionReply: "Rispondi",
@@ -4658,6 +4659,8 @@ export const it: TranslationStructure = {
         allow: 'Consenti',
         deny: 'Nega',
         answer: 'Rispondi',
+
+        viewDiff: "Vedi diff",
       },
       activity: {
         defaultSessionTitle: "Sessione",
@@ -4678,6 +4681,8 @@ export const it: TranslationStructure = {
         default: 'Predefinito',
         permissionRequests: 'Richieste di autorizzazione',
         userActionRequests: 'Richieste di azione',
+
+        machine: 'Avvisi macchina',
       },
     },
 
@@ -7693,6 +7698,8 @@ export const it: TranslationStructure = {
           sendAndOpen: "Invia e apri la sessione",
           queue: "Accoda",
           hint: "Tieni premuto per scegliere come inviare",
+
+          longPressToSendHint: "Tieni premuto per inviare",
       },
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Selezionato.`,
@@ -11508,6 +11515,54 @@ settingsSession: {
 	  },
 
      machine: {
+    notifications: {
+        title: 'Notifiche delle macchine',
+        strictLocalOnlyTitle: 'Solo locale rigoroso',
+        strictLocalOnlyOnSubtitle: 'Solo lo stato dell’attività e i riepiloghi di una riga raggiungono il relay. Diff e log grezzi restano su questa macchina; apri una connessione diretta per esaminarli.',
+        strictLocalOnlyOffSubtitle: 'I payload delle notifiche includono le anteprime normali e i dettagli degli strumenti.',
+        longPressTitle: 'Richiedi pressione lunga per inviare',
+        longPressOnSubtitle: 'Il pulsante di invio richiede una pressione deliberata, così un tocco accidentale non invia mai testo.',
+        longPressOffSubtitle: 'Un singolo tocco sul pulsante di invio invia il testo.',
+
+        shareTelemetryTitle: 'Condividi la telemetria della macchina',
+
+        shareTelemetrySubtitle: 'Invia uso CPU, blocco sospensione e ultima interazione con lo schermo nel battito di questa macchina. Disattivato per impostazione predefinita.',
+        appearanceTitle: 'Aspetto delle notifiche',
+        tintTitle: 'Colore accento',
+        tintBlue: 'Blu intenso',
+        tintAmber: 'Ambra',
+        tintViolet: 'Viola',
+        tintGreen: 'Verde',
+        tintRose: 'Rosa',
+        vibrationTitle: 'Schema di vibrazione',
+        vibrationShort: 'Una vibrazione breve',
+        vibrationDoubleLong: 'Due vibrazioni lunghe',
+        vibrationNone: 'Nessuna vibrazione',
+        soundTitle: 'Suono',
+        soundDefault: 'Suono predefinito',
+        soundNone: 'Silenzioso',
+        quickPromptsTitle: 'Azioni rapide al completamento',
+        quickPromptsSubtitle: 'Mostrate come azioni a un tocco nelle notifiche di completamento e riutilizzate come prossimo passo suggerito nel riepilogo.',
+        quickPromptLabel: ({ index }: { index: number }) => 'Azione rapida ' + index,
+        quickPromptPlaceholder: 'ad es. Esegui i test',
+        telemetryTitle: 'Stato in tempo reale',
+        telemetryCpu: 'Utilizzo CPU',
+        telemetrySleep: 'Inibizione sospensione',
+        telemetrySleepIndefinite: ({ provider }: { provider: string }) => 'Attivo (' + provider + '), senza scadenza',
+        telemetrySleepRemaining: ({ provider, minutes }: { provider: string; minutes: number }) => 'Attivo (' + provider + '), ' + minutes + ' min rimanenti',
+        telemetrySleepExpired: 'Sveglio — garanzia terminata',
+        sleepExpiryExplanation: 'Quando la finestra garantita termina, il blocco sospensione continua senza garanzia finché il daemon è in esecuzione. Prolungala qui sotto per impostare una nuova garanzia.',
+        sleepNoExpiryExplanation: 'Non è impostata una finestra garantita, quindi il daemon tiene sveglio questo computer finché non si arresta. Prolungando qui sotto viene impostata una finestra garantita.',
+        telemetrySleepInactive: 'Inattiva',
+        telemetryLastInteraction: 'Ultima interazione con lo schermo',
+        interactionJustNow: 'Proprio ora',
+        interactionMinutesAgo: ({ minutes }: { minutes: number }) => minutes + ' min fa',
+        unknown: 'Sconosciuto',
+        extendSleepOneHour: 'Mantieni sveglio per un’altra ora',
+        extendSleepTwoHours: 'Mantieni sveglio per altre 2 ore',
+        sleepExtendFailed: 'Impossibile prolungare la finestra di veglia',
+    },
+
     launchNewSessionInDirectory: "Avvia nuova sessione nella directory",
     offlineUnableToSpawn: "Avvio disabilitato quando la macchina è offline",
     offlineHelp:
