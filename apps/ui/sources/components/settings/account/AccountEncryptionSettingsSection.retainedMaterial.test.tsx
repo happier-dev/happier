@@ -1137,6 +1137,23 @@ describe('Account encryption historical material custody', () => {
         } finally { await h.screen.unmount(); await other?.dispose(); await h.restored.dispose(); }
     });
 
+    it('offers only Recovery Key restore when re-enabling encryption requires a restore', async () => {
+        const h = await mount({ currentnessOverride: () => ({ ...createPlainAccountEncryptionCurrentnessFixture(),
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(new Uint8Array(32).fill(7))),
+            contentKeyFingerprint: null,
+        }) });
+        try {
+            await convertWithReview(h.screen, true);
+            expect(h.migrations).toEqual([]);
+            expect(vi.mocked(Modal.alertAsync)).toHaveBeenCalledWith(
+                'settingsAccount.restoreRequiredTitle',
+                'settingsAccount.restoreRequiredBody',
+                [{ text: 'navigation.restoreWithSecretKey', onPress: expect.any(Function) }],
+            );
+            await h.expectCredentialsUnchanged();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
     it('makes retained keys active again when this device re-enables end-to-end encryption', async () => {
         const h = await mount({ initialMode: 'plain' });
         try {

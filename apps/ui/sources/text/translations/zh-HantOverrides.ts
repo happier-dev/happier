@@ -13730,7 +13730,7 @@ settingsSession: {
         secretKeyMissing: '復原金鑰不可用。請先復原你的帳戶。',
         restoreRequiredTitle: '需要復原',
         restoreRequiredBody:
-            '此帳戶包含已加密的歷史記錄。要在此裝置上重新啟用加密，請先復原你的復原金鑰。如果你遺失了復原金鑰，可以重設帳戶以重新開始（舊的加密歷史無法復原）。',
+            '使用復原金鑰復原你的帳戶。',
     },
 
     settingsLanguage: {

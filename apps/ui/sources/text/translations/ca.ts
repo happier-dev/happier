@@ -15848,7 +15848,7 @@ settingsSession: {
         },
         restoreRequiredTitle: 'Cal restaurar',
         restoreRequiredBody:
-            'Aquest compte té historial xifrat. Per tornar a activar el xifrat en aquest dispositiu, restaura la teva clau de recuperació. Si has perdut la clau, pots reiniciar el compte per començar de nou (l\'historial xifrat antic no es pot recuperar).',
+            'Restaura el teu compte amb la clau de recuperació.',
     },
 
     settingsLanguage: {

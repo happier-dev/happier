@@ -16620,7 +16620,7 @@ settingsSession: {
     secretKeyMissing: "Brak klucza odzyskiwania. Najpierw przywróć konto.",
     restoreRequiredTitle: "Wymagane przywrócenie",
     restoreRequiredBody:
-      "To konto ma zaszyfrowaną historię. Aby ponownie włączyć szyfrowanie na tym urządzeniu, przywróć swój klucz odzyskiwania. Jeśli zgubiłeś klucz, możesz zresetować konto i zacząć od nowa (starej zaszyfrowanej historii nie da się odzyskać).",
+      "Przywróć konto za pomocą klucza odzyskiwania.",
   },
 
   settingsLanguage: {

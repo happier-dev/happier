@@ -16863,7 +16863,7 @@ settingsSession: {
         secretKeyMissing: 'Wiederherstellungsschlüssel nicht verfügbar. Stell zuerst dein Konto wieder her.',
         restoreRequiredTitle: 'Wiederherstellung nötig',
         restoreRequiredBody:
-            'Dieses Konto hat verschlüsselten Verlauf. Um die Verschlüsselung auf diesem Gerät wieder zu aktivieren, stell deinen Wiederherstellungsschlüssel wieder her. Wenn du ihn verloren hast, kannst du das Konto zurücksetzen und neu anfangen (alter verschlüsselter Verlauf lässt sich nicht wiederherstellen).',
+            'Stell dein Konto mit deinem Wiederherstellungsschlüssel wieder her.',
         firstKeyRecovery: {
             title: 'Einrichtung der Verschlüsselung abschließen',
             description:

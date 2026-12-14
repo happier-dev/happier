@@ -16787,7 +16787,7 @@ settingsSession: {
     secretKeyMissing: "Clave de recuperación no disponible. Primero restaura tu cuenta.",
     restoreRequiredTitle: "Se requiere restauración",
     restoreRequiredBody:
-      "Esta cuenta tiene historial cifrado. Para volver a activar el cifrado en este dispositivo, restaura tu clave de recuperación. Si perdiste la clave, puedes restablecer la cuenta para empezar de cero (el historial cifrado anterior no se puede recuperar).",
+      "Restaura tu cuenta con tu clave de recuperación.",
   },
 
   settingsLanguage: {

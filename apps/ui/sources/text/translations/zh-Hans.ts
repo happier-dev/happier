@@ -16295,7 +16295,7 @@ settingsSession: {
     secretKeyMissing: "恢复密钥不可用。请先恢复你的账户。",
     restoreRequiredTitle: "需要恢复",
     restoreRequiredBody:
-      "该账户包含已加密的历史记录。要在此设备上重新启用加密，请先恢复你的恢复密钥。如果你丢失了恢复密钥，可以重置账户以重新开始（旧的加密历史无法恢复）。",
+      "使用恢复密钥恢复你的账户。",
   },
 
   settingsLanguage: {

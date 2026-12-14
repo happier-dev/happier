@@ -16652,7 +16652,7 @@ settingsSession: {
     secretKeyMissing: "Clé de récupération indisponible. Restaure d’abord ton compte.",
     restoreRequiredTitle: "Restauration requise",
     restoreRequiredBody:
-      "Ce compte a un historique chiffré. Pour réactiver le chiffrement sur cet appareil, restaure ta clé de récupération. Si tu as perdu ta clé, tu peux réinitialiser le compte pour repartir de zéro (l’ancien historique chiffré ne pourra pas être récupéré).",
+      "Restaure ton compte avec ta clé de récupération.",
     firstKeyRecovery: {
       title: 'Terminer la configuration du chiffrement',
       description: 'Happier conserve encore la clé de récupération d’une configuration du chiffrement qui est peut-être déjà terminée. Termine la configuration avant de te déconnecter ou de changer de compte.',

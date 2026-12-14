@@ -19176,7 +19176,7 @@ const enSettingsAccount = {
     'Recovery Key unavailable. Please restore your account first.',
   restoreRequiredTitle: 'Restore required',
   restoreRequiredBody:
-    'This account has encrypted history. To re-enable encryption on this device, restore your recovery key. If you lost your key, you can reset the account to start fresh (old encrypted history cannot be recovered).',
+    'Restore your account with your Recovery Key.',
   firstKeyRecovery: {
     title: 'Finish encryption setup',
     description:

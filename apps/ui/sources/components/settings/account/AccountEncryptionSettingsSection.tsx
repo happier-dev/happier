@@ -431,11 +431,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                                     text: t('navigation.restoreWithSecretKey'),
                                                                     onPress: () => router.push('/restore/manual'),
                                                                 },
-                                                                {
-                                                                    text: t('connect.lostAccessConfirmButton'),
-                                                                    style: 'destructive',
-                                                                    onPress: () => router.push('/restore/lost-access'),
-                                                                },
                                                             ],
                                                         );
                                                         return;

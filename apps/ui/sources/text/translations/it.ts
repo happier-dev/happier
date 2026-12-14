@@ -17006,7 +17006,7 @@ settingsSession: {
     secretKeyMissing: "Chiave di recupero non disponibile. Ripristina prima il tuo account.",
     restoreRequiredTitle: "Ripristino richiesto",
     restoreRequiredBody:
-      "Questo account ha una cronologia cifrata. Per riattivare la crittografia su questo dispositivo, ripristina la tua chiave di recupero. Se hai perso la chiave, puoi reimpostare l’account per ricominciare da zero (la cronologia cifrata precedente non può essere recuperata).",
+      "Ripristina il tuo account con la chiave di recupero.",
   },
 
   settingsLanguage: {

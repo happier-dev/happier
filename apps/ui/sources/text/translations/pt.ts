@@ -16898,7 +16898,7 @@ settingsSession: {
     secretKeyMissing: "Chave de recuperação indisponível. Restaure sua conta primeiro.",
     restoreRequiredTitle: "Restauração necessária",
     restoreRequiredBody:
-      "Esta conta tem histórico criptografado. Para reativar a criptografia neste dispositivo, restaure sua chave de recuperação. Se você perdeu a chave, pode redefinir a conta para começar do zero (o histórico criptografado antigo não pode ser recuperado).",
+      "Restaure sua conta com a chave de recuperação.",
   },
 
   settingsLanguage: {
