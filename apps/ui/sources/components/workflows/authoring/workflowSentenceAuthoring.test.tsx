@@ -81,6 +81,38 @@ it.each([false, true])('uses Action policy enabled=%s for a native sentence Save
     expect(hook.getCurrent().failed === null).toBe(enabled);
 });
 
+it('keeps explicit Cron mode in the real Quick Sentence trigger owner', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Weekly Cron draft', trigger: { ...trigger,
+                schedule: { ...trigger.schedule, scheduleExpr: '0 9 * * 1' } } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const section = () => screen.findAllByType(WorkflowTriggerSection)[0]!;
+            const key = `new:${section().props.draft.adds[0]!.clientId}`;
+            await screen.pressByTestIdAsync(`workflow-builder-sentence-trigger:${key}-detail`);
+            const repeat = () => screen.findAll(node =>
+                typeof node.props.testID === 'string' && node.props.testID.endsWith('-repeat') && typeof node.props.onSelect === 'function'
+                || typeof node.props.testIDPrefix === 'string' && node.props.testIDPrefix.endsWith('-repeat') && typeof node.props.onSelectTab === 'function')[0]!;
+            expect(repeat().props.selectedId ?? repeat().props.activeTabId).toBe('weekly');
+            await act(async () => { const control = repeat(); (control.props.onSelect ?? control.props.onSelectTab)('custom'); });
+            // The input reaches the shared editor owner, rather than a Section-local fallback.
+            expect(section().props.scheduleModes?.state).toEqual({ [key]: true });
+            expect(repeat().props.selectedId ?? repeat().props.activeTabId).toBe('custom');
+            expect(screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityLabel === 'workflows.triggers.popover.expression')).not.toHaveLength(0);
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+});
+
 it.each([false, true])('uses Action policy enabled=%s for a native sentence Cancel', async enabled => {
     const home = await sourceHome(enabled ? undefined : WORKFLOW_AUTHORING_ACTION_ID.draftDiscard);
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');

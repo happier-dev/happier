@@ -60,6 +60,7 @@ import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
+import type { WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
@@ -147,6 +148,8 @@ export type WorkflowTriggerSectionProps = Readonly<{
     set: WorkflowTriggerSetV1 | null;
     draft: WorkflowTriggerDraft;
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
+    /** The editor owns mode choices across its card and sentence presentations; standalone hosts keep them here. */
+    scheduleModes?: WorkflowTriggerScheduleModes;
     onEditSeedApplied?: React.ComponentProps<typeof TriggerPluginEventRows>['onEditSeedApplied'];
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
     onRemoveRow?: (row: WorkflowTriggerRowRef, rowKey: string, title: string) => void;
@@ -178,8 +181,11 @@ export type WorkflowTriggerSectionProps = Readonly<{
     }>;
 }>;
 
-function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): TriggerWhenValue | null {
-    if (row.schedule !== null) return readScheduleWhen(row.schedule.schedule);
+function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft, customSchedule: boolean): TriggerWhenValue | null {
+    if (row.schedule !== null) {
+        const when = readScheduleWhen(row.schedule.schedule);
+        return customSchedule && row.schedule.schedule.kind === 'cron' ? { ...when, schedule: null } : when;
+    }
     const input = row.kind === 'new' ? draft.adds.find((add) => add.clientId === row.clientId)?.trigger
         : draft.updates[row.triggerId]?.trigger;
     if (input?.kind === 'pluginEvent' && 'sourceInstanceId' in input) {
@@ -245,6 +251,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ? [{ ...trigger, automationId: trigger.automationId, triggerId: trigger.triggerId }] : []));
     const [historyKey, setHistoryKey] = React.useState<string | null>(null);
     const toggleHistory = (key: string) => setHistoryKey(current => current === key ? null : key);
+    const [localScheduleModes, setLocalScheduleModes] = React.useState<WorkflowTriggerScheduleModes['state']>({});
+    const scheduleModes = props.scheduleModes?.state ?? localScheduleModes;
+    const setScheduleModes = props.scheduleModes?.onChange ?? setLocalScheduleModes;
     const [localIncomplete, setLocalIncomplete] = React.useState(EMPTY_WORKFLOW_TRIGGER_INCOMPLETE);
     const incomplete = props.incomplete?.state ?? localIncomplete;
     const updateIncomplete = props.incomplete?.onChange ?? setLocalIncomplete;
@@ -294,7 +303,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory);
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
-    const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft));
+    const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
     const runsBeforeActions = rowWhens.some((when) => when?.kind === 'action' && when.phase === 'before');
     // The Home decides at write whether a before-trigger reaches other people's Actions (R22); until it says so
@@ -356,8 +365,16 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         );
     }
 
+    const rememberScheduleMode = (key: string, when: TriggerWhenValue) => {
+        setScheduleModes(current => {
+            const { [key]: _previous, ...rest } = current;
+            return when.kind === 'schedule' && when.schedule === null && when.once === undefined && when.everyMs === undefined
+                ? { ...rest, [key]: true } : rest;
+        });
+    };
     // A complete When joins the draft; an incomplete one stays on screen until it is.
     const editRow = (row: WorkflowTriggerRowModel, when: TriggerWhenValue) => {
+        rememberScheduleMode(row.key, when);
         const next = commitWorkflowTriggerWhen({ draft: props.draft, row: rowRef(row), when, enabled: row.enabled,
             sessionId: lifetimeSessionId });
         if (next === null && row.kind === 'new') {
@@ -371,6 +388,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId }));
     };
     const editPending = (clientId: string, when: TriggerWhenValue) => {
+        rememberScheduleMode(`new:${clientId}`, when);
         const enabled = pending.find(item => item.clientId === clientId)?.enabled ?? true;
         const next = commitWorkflowTriggerWhen({ draft: props.draft, row: { kind: 'new', clientId }, when, enabled,
             sessionId: lifetimeSessionId });

@@ -48,7 +48,16 @@ import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/dom
 /** A trigger Save that did not land: the words the save status shows, cause included. */
 export type WorkflowTriggerSaveFailure = Readonly<{ kind: 'failed'; message: string; code?: string; approval?: ActionApprovalRequestCreatedResult }>;
 
+export type WorkflowTriggerScheduleModeChoices = Readonly<Record<string, true>>;
+export type WorkflowTriggerScheduleModes = Readonly<{
+    state: WorkflowTriggerScheduleModeChoices;
+    onChange: (update: (current: WorkflowTriggerScheduleModeChoices) => WorkflowTriggerScheduleModeChoices) => void;
+}>;
+const EMPTY_SCHEDULE_MODE_CHOICES: WorkflowTriggerScheduleModeChoices = Object.freeze({});
+
 export type WorkflowTriggerEditing = Readonly<{
+    /** UI-only explicit Cron choices, shared by every mounted trigger presentation. */
+    scheduleModes: WorkflowTriggerScheduleModes;
     set: WorkflowTriggerSetV1 | null;
     /** The authored set lifetime, also carried when a sentence opens the full editor. */
     lifetimeSession: Readonly<{ sessionId: string }> | undefined;
@@ -62,7 +71,7 @@ export type WorkflowTriggerEditing = Readonly<{
         revision: number;
         trigger: AutomationTriggerDefinition;
     }>) => WorkflowTriggerSnapshot;
-    restoreSnapshot: (snapshot: WorkflowTriggerSnapshot) => WorkflowTriggerSnapshot | null;
+    restoreSnapshot: (snapshot: WorkflowTriggerSnapshot, intent?: 'restore' | 'edit') => WorkflowTriggerSnapshot | null;
     dirty: boolean;
     /** Triggers on screen but not complete yet: the When card and the Sentence view show the same ones. */
     incomplete: WorkflowTriggerIncomplete;
@@ -125,8 +134,16 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : listedSet;
     const pendingSave = React.useRef<Readonly<{ identity: object; draft: WorkflowTriggerDraft }> | null>(null);
-    const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT }));
+    const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, scheduleModes: EMPTY_SCHEDULE_MODE_CHOICES }));
     const draft = state.identity === identity ? state.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT;
+    const scheduleModeChoices = state.identity === identity ? state.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES;
+    const updateScheduleModes = React.useCallback<WorkflowTriggerScheduleModes['onChange']>((update) => {
+        if (identityRef.current !== identity) return;
+        setState(current => ({ identity, draft: current.identity === identity ? current.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT,
+            scheduleModes: update(current.identity === identity ? current.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES) }));
+    }, [identity]);
+    const scheduleModes = React.useMemo(() => ({ state: scheduleModeChoices, onChange: updateScheduleModes }),
+        [scheduleModeChoices, updateScheduleModes]);
     // Existing sets keep their admitted lifetime. A new all-Session habit belongs to the Account,
     // while a Session/project/Machine watch retains the originating Session's lifetime.
     const lifetimeSession = set ? set.scopeSessionId ? { sessionId: set.scopeSessionId } : undefined
@@ -149,7 +166,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const setDraft = React.useCallback((next: WorkflowTriggerDraft) => {
         if (identityRef.current !== identity) return;
         stateRef.current = { ...stateRef.current, draft: next };
-        setState({ identity, draft: next });
+        setState(current => ({ identity, draft: next,
+            scheduleModes: current.identity === identity ? current.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES }));
     }, [identity]);
     const rowIdentities = React.useMemo(() => {
         const knownDefinitions: WorkflowTriggerKnownDefinitions = new Map();
@@ -176,7 +194,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         return captureWorkflowTriggerSnapshot(latest.set, draftOverride ?? latest.draft, identify, rowIdentities.knownDefinitions);
     }, [identity, identify, rowIdentities]);
     const readDraft = React.useCallback(() => stateRef.current.draft, []);
-    const restoreSnapshot = React.useCallback((snapshot: WorkflowTriggerSnapshot) => {
+    const restoreSnapshot = React.useCallback((snapshot: WorkflowTriggerSnapshot, intent: 'restore' | 'edit' = 'restore') => {
         if (identityRef.current !== identity) return null;
         const pending = pendingSave.current;
         if (pending?.identity === identity && snapshot.rows.some((row) => row.trigger === null
@@ -186,10 +204,11 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const latest = stateRef.current;
         const restored = restoreWorkflowTriggerSnapshot(latest.set, snapshot, rowIdentities.knownDefinitions);
         setDraft(restored);
+        if (intent === 'restore') updateScheduleModes(() => EMPTY_SCHEDULE_MODE_CHOICES);
         // A decoded Action snapshot must retain the same row identities as native
         // history, so Save acknowledgements bind its later Undo/Redo to saved rows.
         return captureWorkflowTriggerSnapshot(latest.set, restored, identify, rowIdentities.knownDefinitions);
-    }, [identity, identify, rowIdentities, setDraft]);
+    }, [identity, identify, rowIdentities, setDraft, updateScheduleModes]);
     const identitiesRef = React.useRef({ rowIdentities, identify });
     identitiesRef.current = { rowIdentities, identify };
 
@@ -302,7 +321,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         return triggerId !== undefined && !draft.removes.includes(triggerId) && (set?.triggers.some((row) => row.id === triggerId) ?? false);
     }, [draft, incomplete, set, rowIdentities]);
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, lifetimeSession, draft, readDraft, triggerEvents: eventProjection?.triggerEvents, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
+    return { set, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, status, retry,
         dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, save };
 }

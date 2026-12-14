@@ -25,7 +25,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationDetailsFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createSessionFixture, createSessionListRenderableSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -241,10 +241,12 @@ beforeEach(async () => {
     // Restore Sync through the real census so the Session's Machine has answered scoped presence.
     home.answer(serverId, '/v1/machines', { select: () => ({ body: [createPlainMachineRowFixture({
         id: projectTarget.machineId, accountId: 'account-a',
+        machine: createMachineFixture({ id: projectTarget.machineId, accessClass: 'full' }),
     })] }) });
     // Trigger custody resolves the selected Machine's current Account access at HTTP admission.
     home.answer(serverId, `/v1/machines/${projectTarget.machineId}`, {
-        body: { machine: createPlainMachineRowFixture({ id: projectTarget.machineId, accountId: 'account-a' }) },
+        body: { machine: createPlainMachineRowFixture({ id: projectTarget.machineId, accountId: 'account-a',
+            machine: createMachineFixture({ id: projectTarget.machineId, accessClass: 'full' }) }) },
     });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
     storage.setState({ profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' },
@@ -299,6 +301,61 @@ afterEach(async () => {
 });
 
 describe('workflow trigger editing lifetime', () => {
+    it('keeps an explicit Cron draft through a presentation remount, saves its expression and reopens it', async () => {
+        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+        seed(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [{ ...set.triggers[0],
+            schedule: { ...trigger.schedule, scheduleExpr: '0 9 * * 1' } }] }));
+        let editor!: ReturnType<typeof useWorkflowTriggerEditing>;
+        function Editor({ shown = true }: { shown?: boolean }) {
+            editor = useWorkflowTriggerEditing({ definitionId, sourceKey: 'cron-mode', projectTarget });
+            return shown ? <WorkflowTriggerSection {...editor} testIDPrefix="cron-mode" draft={editor.draft}
+                onChangeDraft={editor.setDraft} onRetry={editor.retry} whereTarget={projectTarget} whereSummary="/repo"
+                inputs={[]} incomplete={{ state: editor.incomplete, onChange: editor.updateIncomplete }} /> : null;
+        }
+        const screen = await renderScreen(<Editor />);
+        const repeat = () => screen.findAll(node =>
+            typeof node.props.testID === 'string' && node.props.testID.endsWith('-repeat') && typeof node.props.onSelect === 'function'
+            || typeof node.props.testIDPrefix === 'string' && node.props.testIDPrefix.endsWith('-repeat') && typeof node.props.onSelectTab === 'function')[0];
+        const selected = () => repeat()?.props.selectedId ?? repeat()?.props.activeTabId;
+        const expressionField = () => screen.findAll(node => typeof node.type === 'string'
+            && node.props.accessibilityLabel === 'workflows.triggers.popover.expression'
+            && typeof node.props.onChangeText === 'function')[0] ?? null;
+        try {
+            await waitForHomeGovernance(() => expect(selected()).toBe('weekly'));
+            const original = editor.captureSnapshot();
+            await act(async () => { const control = repeat()!; (control.props.onSelect ?? control.props.onSelectTab)('custom'); });
+            expect(selected()).toBe('custom');
+            expect(expressionField()).not.toBeNull();
+            expect(editor.complete).toBe(true);
+            await screen.update(<Editor shown={false} />);
+            await screen.update(<Editor />);
+            expect(selected()).toBe('custom');
+            const expression = '0 9 1,15 * *';
+            await act(async () => { expressionField()!.props.onChangeText(expression); });
+            await act(async () => { expressionField()!.props.onBlur(); });
+            expect(selected()).toBe('custom');
+            expect(editor.complete).toBe(true);
+            const edited = editor.captureSnapshot();
+            // Undo and Redo restore the semantic schedule, including its displayed mode.
+            await act(async () => { editor.restoreSnapshot(original); });
+            expect(selected()).toBe('weekly');
+            expect(expressionField()).toBeNull();
+            await act(async () => { editor.restoreSnapshot(edited); });
+            expect(selected()).toBe('custom');
+            expect(expressionField()?.props.value).toBe(expression);
+            // Discard uses the same restoration boundary and must drop an explicit Cron choice.
+            await act(async () => { editor.restoreSnapshot(original); });
+            expect(selected()).toBe('weekly');
+            await act(async () => { editor.restoreSnapshot(edited); });
+            await act(async () => { expect(await editor.save(definitionId, () => true)).toBe('saved'); });
+            expect(rows[0]?.triggers[0]).toMatchObject({ kind: 'schedule', schedule: { scheduleExpr: expression } });
+            // A fresh editor has no explicit mode choice: the saved non-simple expression selects Cron.
+            await screen.update(<></>);
+            await screen.update(<Editor />);
+            await waitForHomeGovernance(() => expect(selected()).toBe('custom'));
+            expect(expressionField()?.props.value).toBe(expression);
+        } finally { await screen.unmount(); }
+    });
     it('keeps intended Event membership unknown until a saved workflow read settles', async () => {
         const held = createDeferred<void>();
         home.answer(serverId, 'POST /v3/automations/query', { select: async input => {

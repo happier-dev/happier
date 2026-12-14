@@ -2555,7 +2555,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // or applying the definition and other settings, preserving atomic rejection.
         try {
             if (settings?.triggers !== undefined) {
-                const restored = triggers.restoreSnapshot(settings.triggers);
+                const restored = triggers.restoreSnapshot(settings.triggers, 'edit');
                 if (restored === null) return { status: 'refused', reason: 'draft_retired', draftRevision: revision };
                 settings = { ...settings, triggers: restored };
             }
@@ -2945,6 +2945,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             workflowDefinitionId: savedDefinitionId,
             set: triggers.set,
             draft: triggers.draft,
+            scheduleModes: triggers.scheduleModes,
             onEditSeedApplied: onTriggerEditSeedApplied,
             onChangeDraft: onChangeTriggerDraft,
             status: triggers.status,
@@ -3004,6 +3005,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         triggerIncomplete,
         triggerInputs,
         triggers.draft,
+        triggers.scheduleModes,
         triggers.hasTriggerRow,
         triggers.retry,
         triggers.set,

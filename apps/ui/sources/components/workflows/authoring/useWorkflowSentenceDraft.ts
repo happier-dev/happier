@@ -311,7 +311,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
                 let nextTriggers = before.triggers;
                 try {
                     if (parsed.data.settings?.triggers !== undefined) {
-                        const restored = triggers.restoreSnapshot(parsed.data.settings.triggers);
+                        const restored = triggers.restoreSnapshot(parsed.data.settings.triggers, 'edit');
                         if (restored === null) return { status: 'refused', reason: 'draft_retired', draftRevision: revision };
                         nextTriggers = restored;
                     }

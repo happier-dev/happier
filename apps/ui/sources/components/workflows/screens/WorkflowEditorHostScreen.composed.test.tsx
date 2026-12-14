@@ -7079,6 +7079,32 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
 });
 
 describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
+    it('keeps explicit Cron mode across the real editor Steps and Sentence presentations', async () => {
+        await serveMountedDraftActionHome();
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Weekly Cron draft',
+            definition: createWorkflowDefinitionFixture(), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: null } } });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
+        await act(async () => { readBodyProps()!.onChangeView('steps'); });
+        const section = () => screen.findAllByType(WorkflowTriggerSection)[0]!;
+        await vi.waitFor(() => expect(section().props.draft.adds).toHaveLength(1));
+        const key = `new:${section().props.draft.adds[0]!.clientId}`;
+        const repeat = () => screen.findAll(node =>
+            typeof node.props.testID === 'string' && node.props.testID.endsWith('-repeat') && typeof node.props.onSelect === 'function'
+            || typeof node.props.testIDPrefix === 'string' && node.props.testIDPrefix.endsWith('-repeat') && typeof node.props.onSelectTab === 'function')[0]!;
+        expect(repeat().props.selectedId ?? repeat().props.activeTabId).toBe('weekly');
+        await act(async () => { const control = repeat(); (control.props.onSelect ?? control.props.onSelectTab)('custom'); });
+        expect(section().props.scheduleModes?.state).toEqual({ [key]: true });
+        await act(async () => { readBodyProps()!.onChangeView('sentence'); });
+        expect(readBodyProps()!.view).toBe('sentence');
+        const sentenceSection = screen.findAllByType(WorkflowTriggerSection).find(node => node.props.presentation === 'sentence');
+        expect(sentenceSection).toBeDefined();
+        expect(sentenceSection!.props.scheduleModes?.state).toEqual({ [key]: true });
+        await act(async () => { readBodyProps()!.onChangeView('steps'); });
+        expect(repeat().props.selectedId ?? repeat().props.activeTabId).toBe('custom');
+        expect(screen.findAll(node => typeof node.type === 'string'
+            && node.props.accessibilityLabel === 'workflows.triggers.popover.expression')).not.toHaveLength(0);
+    });
     it('persists a disabled daily schedule trigger on Save even when personal placement memory fails, and reads back both rename and trigger', async () => {
         const boundary = await serveMountedDraftActionHome();
         const project = { machineId: 'machine-a', directory: '/owned/fixture-fa29' };

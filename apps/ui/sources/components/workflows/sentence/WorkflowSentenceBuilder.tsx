@@ -191,6 +191,7 @@ function WorkflowSentenceBuilderBody(
       testIDPrefix={TEST_ID}
       set={triggers.set}
       draft={triggers.draft}
+      scheduleModes={triggers.scheduleModes}
       onChangeDraft={triggers.setDraft}
       status={triggers.status}
       onRetry={triggers.retry}
