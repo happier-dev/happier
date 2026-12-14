@@ -18,10 +18,10 @@ import type { WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workfl
 import type { SavedHealthCheckSourceRead } from '@/deployments/healthChecks/readSavedHealthCheckSource';
 import type { MachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { isRecord } from '@happier-dev/protocol/common/records';
 import { createAutomationEventActionExecutor } from '../automations/automationEventActionExecutor';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventAdmitResultV1Schema, type AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
 import type {
     PluginEventAutomationHistoryGapResetActionInputV1,
     PluginEventAutomationHistoryGapResetActionResultV1,
@@ -158,7 +158,14 @@ export function assembleAutomationRuntime(input: Readonly<{
                         triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
                 },
             });
-            return isRecord(result) && Array.isArray(result.results) && result.results.length === 1 && result.results[0]?.checkpointSafe === true
+            const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
+            const disposition = parsed.success && parsed.data.results.length === 1 ? parsed.data.results[0] : undefined;
+            // Diagnostic counts may repeat after a lost admission answer; Run admission remains idempotent.
+            await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report',
+                input: projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
+                    observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 }),
+            }).catch(() => { scope.signal.throwIfAborted(); });
+            return disposition?.checkpointSafe === true
                 ? { kind: 'checkpointSafe' }
                 : { kind: 'unsettled', reason: 'unsettled_admission' };
         };
@@ -183,7 +190,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                         sourceSelectorId: definition.sourceSelectorId, state: status.state,
                         code: status.code === 'historyGap' ? 'historyGap'
                             : status.state === 'observing' ? 'none' : 'admissionUnavailable',
-                        lastObservedAt: status.observedAt ?? null,
+                        ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
                         nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
                     },
                 }).then(() => undefined, () => undefined);
