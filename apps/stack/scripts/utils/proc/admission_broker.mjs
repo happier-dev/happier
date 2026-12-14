@@ -1291,25 +1291,32 @@ export function createAdmissionBroker({ root,
    * starts it when `runMs` is given. */
   function simulateServiceOrder(now, unrecordedMs) {
     const capacityKiB = sample.achievableMemoryKiB;
-    // Running jobs as [end, floor].
+    // Cores left after outside load; admitted slots hold their current charges.
+    const capacityCores = Math.max(1, totalCpuCores - cpu.pressure);
+    // Running jobs as [end, floor, cores].
     const running = [...slots.values()].map(slot => [
       Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
+      Math.min(cpu.slotCharges.get(slot) ?? slot.cpuCores ?? 0, capacityCores),
     ]);
     let at = 0;
     let usedKiB = running.reduce((sum, [, floorKiB]) => sum + floorKiB, 0);
+    let usedCores = running.reduce((sum, [, , cores]) => sum + cores, 0);
     const releaseNext = () => {
       running.sort((left, right) => left[0] - right[0]);
-      const [end, floorKiB] = running.shift();
+      const [end, floorKiB, cores] = running.shift();
       at = Math.max(at, end);
       usedKiB -= floorKiB;
+      usedCores -= cores;
     };
-    return (floorKiB, runMs) => {
+    return (floorKiB, runMs, cores = 0) => {
       const neededKiB = Math.min(floorKiB, capacityKiB);
+      const neededCores = Math.min(cores, capacityCores);
       while (running.length && running.some(([end]) => end <= at)) releaseNext();
-      while (capacityKiB - usedKiB < neededKiB && running.length) releaseNext();
+      while ((capacityKiB - usedKiB < neededKiB || capacityCores - usedCores < neededCores) && running.length) releaseNext();
       if (runMs !== undefined) {
-        running.push([at + runMs, neededKiB]);
+        running.push([at + runMs, neededKiB, neededCores]);
         usedKiB += neededKiB;
+        usedCores += neededCores;
       }
       return at;
     };
@@ -1317,8 +1324,9 @@ export function createAdmissionBroker({ root,
   /** AUTO placement compares hosts by when a new arrival would start. Simulate
    * the queue in its service order, so floors that cannot run together run one
    * after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host).
-   * The arrival starts once every waiter ahead has started and the memory left
-   * fits its floor, else at the next release. Without a named arrival every
+   * The arrival starts once every waiter ahead has started and the memory and
+   * cores left fit its floor and CPU grant, else at the next release (nl1
+   * 2026-12-14: 48 cores and 421 queued cores projected like nl3's 128). Without a named arrival every
    * waiter is ahead and the smallest floor ahead stands in (any memory when none
    * waits). A named arrival has only the waiters its service order puts ahead
    * of it, by the same comparison drain uses. A slot or waiter without a recorded
@@ -1329,15 +1337,16 @@ export function createAdmissionBroker({ root,
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))
       .map(item => ({ floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB,
-        runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
+        cores: minimumCpuCores(item), runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
     const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
     const work = slots.size + queued.length;
     if (!(sample.achievableMemoryKiB > 0) || (work && !recorded.length)) return work ? null : 0;
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
-    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs);
-    return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1)));
+    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores);
+    return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
+      undefined, arrival?.cores ?? 0));
   }
   /** EASY backfill: when the head's minimum floor fits in that simulation. A
    * slot without a duration or past its p99 releases now, which only moves the
@@ -1806,6 +1815,7 @@ export function createAdmissionBroker({ root,
         const rank = named && headPriorityRank(named);
         send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}),
           ...(named ? { identityFloorKiB, expectedStartMs: projectedArrivalStartMs(now, { ...named, floorKiB: identityFloorKiB,
+            cores: HEAVYWEIGHT_COMMAND_RESOURCES[identity.resourceClass]?.cpuCores ?? 1,
             arrivedAt: now, arrivalOrder: Infinity, queueFirst: false, ownPriority: rank, headPriority: rank }) } : {}) }, snapshot);
         socket.end(); return;
       }

@@ -3557,6 +3557,22 @@ test('a placement probe projects its own start after only the waiters its servic
   await held.release();
 });
 
+test('a placement probe projects its start after CPU frees, not only memory', linux, async t => {
+  // nl1 2026-12-14 20:10 UTC: 48 cores, 421 queued cores and 57 GiB achievable
+  // projected about the same start as nl3 (128 cores, 124 GiB): the simulation
+  // ran nl1's queue as if CPU were unlimited, and focused UI runs piled onto it.
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, { cpuCores: 3, readCpuPressure: () => 0 });
+  const held = await (await acquire(root, 10, t, { className: 'validation', durationClass: 'targeted-validation', p99DurationMs: 1_000 })).admit();
+  const probe = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 10 } });
+  // Memory (100) holds both at once, but the holder takes all 3 cores until 1000.
+  assert.equal(probe.reservedCpuCores, 3);
+  assert.equal(probe.expectedStartMs, 1_000);
+  await held.release();
+});
+
 test('queued notices report the floor the broker reserves, not the client class floor', linux, async t => {
   const gib = 1024 * 1024;
   const notices = [];
