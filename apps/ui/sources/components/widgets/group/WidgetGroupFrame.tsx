@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { WidgetLayoutGroupV1 } from '@happier-dev/protocol/widgets';
 
+import { ResponsiveCardLayout, type PlaceCard } from '@/components/ui/cardGrid/ResponsiveCardLayout';
 import { EmptySlot } from '@/components/ui/empty/EmptySlot';
 import { ItemLoadStateRowDividersContext } from '@/components/ui/lists/ItemLoadStateRows';
 import {
@@ -178,7 +179,7 @@ function WidgetGroupBands(
   const dividerWidth = happierPageRowDividerWidth();
   const seam = (show: boolean) =>
     show ? { borderTopWidth: dividerWidth, borderTopColor: divider } : null;
-  const cell = (entry: WidgetGroupCell, index: number, column?: { side: 0 | 1; singleChild: boolean }) => (
+  const cell = (place: PlaceCard, entry: WidgetGroupCell, index: number, column?: { side: 0 | 1; singleChild: boolean }) => (
     <View
       key={entry.id}
       testID={`${props.testID}.cell.${entry.id}`}
@@ -197,17 +198,19 @@ function WidgetGroupBands(
       ]}
     >
       {/* The group draws every divider: a child's loading rows add none of their own. */}
-      <ItemLoadStateRowDividersContext.Provider value={false}>
-        {props.renderChild(entry.id, { wide: column === undefined && props.columns === 2 })}
-      </ItemLoadStateRowDividersContext.Provider>
+      {place(entry.id, (
+        <ItemLoadStateRowDividersContext.Provider value={false}>
+          {props.renderChild(entry.id, { wide: column === undefined && props.columns === 2 })}
+        </ItemLoadStateRowDividersContext.Provider>
+      ))}
     </View>
   );
-  return (
+  return <ResponsiveCardLayout arrange={(place) => (
     <View testID={`${props.testID}.bands`}>
       {props.bands.map((band, index) => (
         <View key={band.key} style={seam(index > 0 || props.lineAbove)}>
           {band.kind === 'row' ? (
-            cell(band.cell, 0)
+            cell(place, band.cell, 0)
           ) : band.kind === 'slot' ? (
             <WidgetGroupEmptySlot
               testID={`${props.testID}.slot`}
@@ -237,7 +240,7 @@ function WidgetGroupBands(
                   ]}
                 >
                   {band.columns[side].map((entry, at) =>
-                    cell(entry, at, { side, singleChild: band.columns[side].length === 1 }),
+                    cell(place, entry, at, { side, singleChild: band.columns[side].length === 1 }),
                   )}
                   {band.slot === side ? (
                     <WidgetGroupEmptySlot
@@ -254,7 +257,7 @@ function WidgetGroupBands(
         </View>
       ))}
     </View>
-  );
+  )} />;
 }
 
 /**

@@ -2,14 +2,24 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
+import { resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
 
+import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
+import { createNearViewportTracker, useMeasuredNearViewport } from '@/components/widgets/nearViewport';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { WidgetGroupFrame } from './WidgetGroupFrame';
 
-vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
+);
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -54,6 +64,113 @@ it('keeps an unchanged grouped widget at its held height when the widget below i
         expect(settled.rect('daily').bottom).toBeCloseTo(settled.rect('capacity').bottom, 0);
     } finally {
         await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('keeps already-open widget bodies in the grid and the group below the build window during a resize', async () => {
+    let viewport = { width: 1440, height: 900 };
+    const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ ...viewport, scale: 1, fontScale: 1 }));
+    const listeners = new Set<() => void>();
+    const dimensionEvents = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((_event, listener) => {
+        const notify = () => listener({ window: Dimensions.get('window'), screen: Dimensions.get('screen') });
+        listeners.add(notify);
+        return { remove: () => { listeners.delete(notify); } };
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const readNode = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+    const tracker = createNearViewportTracker({
+        quantum: 1,
+        initialViewportHeight: viewport.height,
+        readContentNode: () => readNode('content'),
+    });
+    const moveWindow = (y: number) => tracker.onScroll({
+        nativeEvent: { contentOffset: { x: 0, y } },
+    } as Parameters<typeof tracker.onScroll>[0]);
+    const measure = () => measureWebLayout(container, { viewport, settle: replay => act(replay) });
+    const resize = async (size: typeof viewport) => {
+        viewport = size;
+        await act(async () => { for (const notify of listeners) notify(); });
+        return measure();
+    };
+    // The test body makes the real viewport gate and height owner observable without a Resource.
+    function Card({ id, height }: Readonly<{ id: string; height: number }>) {
+        const ref = React.useRef<View>(null);
+        const [opened, open] = React.useState(false);
+        const { near, measure: measureCard } = useMeasuredNearViewport(opened ? null : tracker, ref, true, id);
+        const lastBodyHeight = useWidgetBodyLastHeight();
+        if (near && !opened) open(true);
+        return <View ref={ref} testID={id} onLayout={measureCard}>
+            <View style={{ height: 46 }} />
+            {opened ? <View testID={`${id}.body`} onLayout={lastBodyHeight.onBodyLayout} style={{ height }}>
+                <button type="button" data-testid={`${id}.action`}>{id}</button>
+            </View>
+                : <View style={{ minHeight: lastBodyHeight.read() }} />}
+        </View>;
+    }
+    const group = { id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline' } as const;
+    const cells = [{ id: 'efficiency', columnSpan: 1, rowSpan: 2 }, { id: 'rhythm', columnSpan: 1, rowSpan: 2 }];
+    function OverviewGroup() {
+        const columns = resolveWidgetGroupColumns(group.width, useDeviceType() === 'phone');
+        return <WidgetGroupFrame testID="overview" group={group} placement="board" cells={cells} columns={columns}
+            customizing={false} title={null} accessibilityLabel="Overview"
+            renderChild={id => <Card id={id} height={id === 'efficiency' ? 166 : 220} />} />;
+    }
+    try {
+        await act(async () => {
+            moveWindow(1900);
+            root.render(<View testID="content">
+                <View style={{ height: 2300 }} />
+                <CardGrid testID="grid" columns={2}>
+                    <CardGridCell key="standalone" rows={2}><Card id="standalone" height={150} /></CardGridCell>
+                    <CardGridCell key="second" rows={3}><View testID="second" style={{ height: 75 }} /></CardGridCell>
+                    <CardGridCell key="third" rows={1}><View testID="third" style={{ height: 40 }} /></CardGridCell>
+                    <CardGridCell key="group" rows={4} span="row"><OverviewGroup /></CardGridCell>
+                </CardGrid>
+                <View style={{ height: 2600 }} />
+                <CardGrid columns={2}>
+                    <CardGridCell key="cold" rows={2}><Card id="cold" height={180} /></CardGridCell>
+                </CardGrid>
+            </View>);
+        });
+        const desktop = await measure();
+        const ids = ['standalone', 'efficiency', 'rhythm'];
+        const bodies = ids.map(id => readNode(`${id}.body`));
+        expect(bodies.every(Boolean)).toBe(true);
+        expect(readNode('cold.body')).toBeNull();
+        expect(desktop.rect('efficiency').left).toBeLessThan(desktop.rect('rhythm').left);
+        expect(desktop.rect('standalone').left).toBe(desktop.rect('third').left);
+        expect(desktop.rect('standalone').left).toBeLessThan(desktop.rect('second').left);
+        const action = readNode('rhythm.action') as HTMLButtonElement;
+        action.focus();
+        expect(document.activeElement).toBe(action);
+        await act(async () => moveWindow(0));
+        const phone = await resize({ width: 390, height: 844 });
+        expect(phone.rect('standalone').top).toBeGreaterThan(tracker.getWindow()!.bottom);
+        expect(phone.rect('efficiency').bottom).toBeLessThan(phone.rect('rhythm').top);
+        expect(phone.rect('second').top).toBeLessThan(phone.rect('third').top);
+        expect(readNode('second')!.compareDocumentPosition(readNode('third')!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        expect.soft(document.activeElement === action, 'focused grouped control').toBe(true);
+        for (const [index, id] of ids.entries()) {
+            expect.soft(readNode(`${id}.body`) === bodies[index], id).toBe(true);
+            expect.soft(phone.rect(id).height, id).toBe(desktop.rect(id).height);
+        }
+        expect(readNode('cold.body')).toBeNull();
+        const roundTrip = await resize({ width: 1440, height: 900 });
+        expect(roundTrip.rect('efficiency').left).toBeLessThan(roundTrip.rect('rhythm').left);
+        expect.soft(document.activeElement === action, 'focused grouped control after widening').toBe(true);
+        for (const [index, id] of ids.entries()) {
+            expect.soft(readNode(`${id}.body`) === bodies[index], id).toBe(true);
+            expect.soft(roundTrip.rect(id).height, id).toBe(desktop.rect(id).height);
+        }
+        await act(async () => moveWindow(5000));
+        expect(readNode('cold.body')).not.toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        dimensions.mockRestore();
+        dimensionEvents.mockRestore();
         container.remove();
     }
 });

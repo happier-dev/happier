@@ -6,6 +6,7 @@ import { packWidgetGroupBands, type WidgetGroupBand } from '@happier-dev/plugin-
 import { ItemGroupColumn, ItemGroupColumns } from '@/components/ui/lists/ItemGroupColumns';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { ResponsiveCardLayout } from './ResponsiveCardLayout';
 import { CARD_GRID, resolveCardGridColumns } from './cardGridMetrics';
 
 /**
@@ -60,20 +61,23 @@ export const CardGrid = React.memo(function CardGrid(props: Readonly<{
         const byId = new Map(entries.map((entry) => [entry.id, entry]));
         // `customize` keeps a lone half card at its half; the grid never stretches a card wider than its size.
         const bands = packWidgetGroupBands(entries.map((entry) => ({ id: entry.id, columnSpan: entry.span ? 2 : 1, rowSpan: entry.rows ?? 1 })), 2, 'customize');
-        let nextEntry = 0;
         return (
             <View testID={props.testID} style={[bandListStyle, props.style]} onLayout={onLayout}>
-                {bands.map((band) => {
-                    if (band.kind === 'slot') return null;
-                    const start = nextEntry;
-                    nextEntry += band.kind === 'row' ? 1 : band.columns[0].length + band.columns[1].length;
-                    // A full row owns the same subtree at every width. Only the half cards need
-                    // re-packing on a phone, where their card and keyboard order follow the saved list.
-                    if (phone && band.kind === 'columns') {
-                        return <CardGridFlatCells key={band.key} entries={entries.slice(start, nextEntry)} requested={requested} columns={columns} />;
-                    }
-                    return <CardGridBand key={band.key} band={band} byId={byId} stacked={columns < 2} testID={props.testID} />;
-                })}
+                <ResponsiveCardLayout arrange={(place) => {
+                    let nextEntry = 0;
+                    return bands.map((band) => {
+                        if (band.kind === 'slot') return null;
+                        const start = nextEntry;
+                        nextEntry += band.kind === 'row' ? 1 : band.columns[0].length + band.columns[1].length;
+                        // The phone's flat cells follow the saved list in both visual and keyboard order.
+                        if (phone && band.kind === 'columns') {
+                            const stacked = entries.slice(start, nextEntry)
+                                .map((entry) => ({ ...entry, node: place(entry.id, entry.node) }));
+                            return <CardGridFlatCells key={band.key} entries={stacked} requested={requested} columns={columns} />;
+                        }
+                        return renderCardGridBand(band, id => place(id, byId.get(id)?.node), columns < 2, props.testID);
+                    });
+                }} />
             </View>
         );
     }
@@ -127,19 +131,23 @@ function CardGridFlatCells({ entries, columns, requested }: Readonly<{
  * cards in proportion to their rows; a column with fewer rows keeps each card at its own height and leaves quiet
  * paper under it (lab widget-groups), so a Small never stretches to a Medium's height.
  */
-function CardGridBand(props: Readonly<{ band: Exclude<WidgetGroupBand, { kind: 'slot' }>; byId: ReadonlyMap<string, CardGridEntry>; stacked: boolean; testID?: string }>) {
-    const { band } = props;
-    if (band.kind === 'row') return <View style={rowBandStyle}>{props.byId.get(band.cell.id)?.node}</View>;
+function renderCardGridBand(
+    band: Exclude<WidgetGroupBand, { kind: 'slot' }>,
+    renderCard: (id: string) => React.ReactNode,
+    stacked: boolean,
+    testID: string | undefined,
+) {
+    if (band.kind === 'row') return <View key={band.key} style={rowBandStyle}>{renderCard(band.cell.id)}</View>;
     const rows = band.columns.map((column) => column.reduce((total, cell) => total + cell.rowSpan, 0));
     const bandRows = Math.max(...rows);
     return (
-        <View testID={props.testID ? `${props.testID}.band.${band.key}` : undefined} style={props.stacked ? stackedBandStyle : columnsBandStyle}>
+        <View key={band.key} testID={testID ? `${testID}.band.${band.key}` : undefined} style={stacked ? stackedBandStyle : columnsBandStyle}>
             {band.columns.map((column, index) => (
-                <View key={index} testID={props.testID ? `${props.testID}.band.${band.key}.column.${index}` : undefined}
-                    style={props.stacked ? stackedColumnStyle : bandColumnStyle}>
+                <View key={index} testID={testID ? `${testID}.band.${band.key}.column.${index}` : undefined}
+                    style={stacked ? stackedColumnStyle : bandColumnStyle}>
                     {column.map((cell) => (
-                        <View key={cell.id} style={{ flexGrow: props.stacked || rows[index] === bandRows ? cell.rowSpan : 0 }}>
-                            {props.byId.get(cell.id)?.node}
+                        <View key={cell.id} style={{ flexGrow: stacked || rows[index] === bandRows ? cell.rowSpan : 0 }}>
+                            {renderCard(cell.id)}
                         </View>
                     ))}
                 </View>
