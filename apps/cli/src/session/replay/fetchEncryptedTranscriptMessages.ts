@@ -3,7 +3,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { createHash } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 
-import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, type SessionMessageV1, type SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isExternalShareableTranscriptWirePayloadWithinLimitV1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
@@ -186,7 +186,8 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
     throwIfSessionTranscriptStoredContentUnavailableResponse(response.status, response.data);
     if (response.status !== 200) {
       if (cacheKey && response.status === 404) conditionalTranscriptPageCache.delete(cacheKey);
-      throw new Error(`Unexpected status from /v1/sessions/:id/messages: ${response.status}`);
+      throw createHttpStatusError(response.status, `Unexpected status from /v1/sessions/:id/messages: ${response.status}`,
+        readServerRefusalCode(response.data) ?? undefined);
     }
     if (
       params.projection === 'externalShareableV1'

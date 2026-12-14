@@ -4,6 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { isFirstPromptForkTarget, SessionForkPointSchema, type SessionForkPoint } from './forkPoint.js';
 import { HappierReplayWireMaxSeedCharsSchema } from './replaySeedBudget.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { SpawnSessionErrorDetailSchema } from './spawnSession.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfiles.js';
 import { readSessionCreationCorrespondence } from './creation/sessionCreationCorrespondenceV1.js';
@@ -96,6 +97,7 @@ export const SessionForkRpcResultSchema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), errorMessage: z.string().check(z.minLength(1)),
     /** A settled pre-effect refusal can safely skip child reconciliation. */
     effectAttempted: z.optional(z.literal(false)),
+    failureCause: z.optional(ActionFailureCauseV1Schema),
     /** The creator's typed refusal (for example Home's Team credential reason), as a spawn carries it. */
     errorDetail: z.optional(SpawnSessionErrorDetailSchema) }),
 ]));

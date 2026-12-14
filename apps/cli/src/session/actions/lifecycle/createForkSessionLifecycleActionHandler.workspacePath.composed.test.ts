@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 
 import * as persistence from '@/persistence';
@@ -50,7 +51,12 @@ describe('fork workspace path through the lifecycle RPC', () => {
     ['e2ee', 'bound', '', 'firstPrompt', undefined, 'muse', 3],
     ['plain', 'bound', '', 'continue', undefined], ['e2ee', 'bound', '', 'continue', undefined],
     ['plain', 'bound', '', 'continue', 'profile:caller'], ['plain', 'bound', '', 'continue', null],
-  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude', firstUserSeq = 1) => {
+    ['plain', 'bound', '', 'fork', undefined, 'claude', 3, 'stored_content_unavailable'],
+    ['e2ee', 'bound', '', 'fork', undefined, 'claude', 3, 'different_row'],
+    ['plain', 'bound', '', 'fork', undefined, 'claude', 3, 'first_user_read_unavailable'],
+    ['plain', 'bound', '', 'fork', undefined, 'claude', 3, 'not_authenticated'],
+    ['e2ee', 'bound', '', 'fork', undefined, 'claude', 3, 'authorization_refused'],
+  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude', firstUserSeq = 1, cutoffFailure) => {
     const secret = new Uint8Array(32).fill(9);
     const credentials: persistence.StoredCredentials = { token: 'fixture-token',
       encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
@@ -153,13 +159,59 @@ describe('fork workspace path through the lifecycle RPC', () => {
     if (family === 'firstPrompt' && (mode === 'e2ee' || firstUserSeq > 1)) {
       await expect(manager.invokeLocal(method, {
         v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: firstUserSeq === 1 ? 2 : 7 }, strategy: 'first_prompt',
-      })).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, effectAttempted: false });
+      })).resolves.toMatchObject({ ok: false,
+        errorCode: firstUserSeq === 1 ? 'target_unavailable' : SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        effectAttempted: false,
+      });
       expect(createdOwnerMetadata).toBeUndefined();
+    }
+    const selectedFork = { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 7 }, strategy: 'replay' };
+    if (cutoffFailure) {
+      const readRoute = vi.mocked(axios.get).getMockImplementation();
+      if (!readRoute) throw new Error('Missing Home read route');
+      let failedLookup = false;
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        const { pathname, searchParams } = new URL(String(url));
+        const refusedRead = cutoffFailure === 'first_user_read_unavailable'
+          ? searchParams.get('role') === 'user' && searchParams.has('afterSeq')
+          : config?.params?.beforeSeq === 8;
+        if (!failedLookup && refusedRead && pathname === `/v1/sessions/${parentSessionId}/messages`) {
+          failedLookup = true;
+          if (cutoffFailure === 'first_user_read_unavailable') return { status: 503, data: {} };
+          if (cutoffFailure === 'not_authenticated') return { status: 401, data: {} };
+          if (cutoffFailure === 'authorization_refused') return { status: 403, data: { error: 'session_access_denied' } };
+          return cutoffFailure === 'stored_content_unavailable'
+            ? { status: 503, data: { error: 'session_transcript_stored_content_unavailable' } }
+            : { status: 200, data: createReplayMessagesPage({ hasMore: false, messages: [first] }) };
+        }
+        return await readRoute(url, config);
+      });
+      const request = manager.invokeLocal(method, selectedFork);
+      if (cutoffFailure === 'not_authenticated' || cutoffFailure === 'authorization_refused') {
+        await expect(request).rejects.toMatchObject(cutoffFailure === 'not_authenticated'
+          ? { code: 'not_authenticated', response: { status: 401 } }
+          : { code: 'session_access_denied', response: { status: 403 } });
+        expect(failedLookup).toBe(true);
+        expect(createdOwnerMetadata).toBeUndefined();
+        expect(unexpectedRequests).toEqual([]);
+        return;
+      }
+      const failure = SessionForkRpcResultSchema.parse(await request);
+      expect(failedLookup).toBe(true);
+      expect(createdOwnerMetadata).toBeUndefined();
+      expect(failure).toMatchObject({ ok: false, effectAttempted: false, failureCause: {
+        phase: 'session.fork_cutoff',
+        ...(cutoffFailure === 'stored_content_unavailable'
+          ? { errorCode: 'session_transcript_stored_content_unavailable', httpStatus: 503 }
+          : cutoffFailure === 'different_row'
+            ? { errorCode: 'target_unavailable', httpStatus: null }
+            : { errorCode: null, httpStatus: 503 }),
+      } });
     }
     const input = family === 'firstPrompt'
       ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: firstUserSeq }, strategy: mode === 'e2ee' ? 'first_prompt' : 'auto' }
       : family === 'fork'
-      ? { v: 1, parentSessionId, forkPoint: { type: 'latest' }, strategy: 'replay', ...profileSelection }
+      ? cutoffFailure ? selectedFork : { v: 1, parentSessionId, forkPoint: { type: 'latest' }, strategy: 'replay', ...profileSelection }
       : { directory: '/host/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         replay: { previousSessionId: parentSessionId }, ...profileSelection };
     const result = receiver === 'bound'
@@ -189,6 +241,10 @@ describe('fork workspace path through the lifecycle RPC', () => {
       } : { replaySeedV1: { sourceSessionId: parentSessionId, seedText: expect.stringContaining('Continue the workspace task') } },
     } });
     if (family === 'firstPrompt' && opened.ok) expect(opened.ownerMetadata.history).not.toHaveProperty('replaySeedV1');
+    if (cutoffFailure && opened.ok) {
+      expect(opened.ownerMetadata.history?.forkV1).toMatchObject({ parentCutoffSeqInclusive: 6 });
+      expect(opened.ownerMetadata.history?.replaySeedV1?.seedText).not.toContain('Later prompt');
+    }
     expect(unexpectedRequests).toEqual([]);
   });
 });

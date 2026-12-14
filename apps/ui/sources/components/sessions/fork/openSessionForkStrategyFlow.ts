@@ -1,4 +1,5 @@
 import type { SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
+import { resolveSelectedForkMessageBoundary } from '@happier-dev/protocol/sessions/forkPoint';
 import type { Router } from 'expo-router';
 
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -110,13 +111,24 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
                 let account: LazyActionAccountContext | null = null;
                 try {
                     if (!params.serverId) throw new Error('Session Home is unavailable');
+                    let forkPoint = params.forkPoint;
+                    if (forkPoint.type === 'seq') {
+                        if (!params.sourceMessageRole) throw new Error('Selected transcript message is unavailable');
+                        const { cutoffSeqInclusive } = resolveSelectedForkMessageBoundary({
+                            sequence: forkPoint.upToSeqInclusive,
+                            role: params.sourceMessageRole,
+                            firstUserSequence: params.firstUserSequence,
+                        });
+                        // Authoring accepts the admitted history bound. Native Fork still needs the selected row above.
+                        forkPoint = { type: 'seq', upToSeqInclusive: cutoffSeqInclusive };
+                    }
                     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
                     // Configure is a new gesture: its exact Home's current
                     // credential owner supplies the lifetime; the Action owns the source read.
                     account = await captureLazyActionAccountContext(params.serverId);
                     const lifetime = account.accountLifetime;
                     const outcome = await openNewSessionSourceContextNavigation({
-                        sourceSessionId: params.sessionId, forkPoint: params.forkPoint,
+                        sourceSessionId: params.sessionId, forkPoint,
                         serverId: account.serverId,
                         accountLifetime: lifetime,
                         restoredDraftText: params.restoredDraftText ?? null,

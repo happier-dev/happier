@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -77,7 +78,8 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
   ),
 }));
 
-vi.mock('@/session/transport/encryption/sessionEncryptionContext', () => ({
+vi.mock('@/session/transport/encryption/sessionEncryptionContext', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/encryption/sessionEncryptionContext')>(),
   tryDecryptSessionOwnerMetadataView: (...args: unknown[]) => (
     mocks.tryDecryptSessionOwnerMetadataView(...args)
   ),
@@ -169,6 +171,13 @@ function createConfiguredAcpBridge(): ReturnType<typeof getSessionHostBridge> {
   } as unknown as ReturnType<typeof getSessionHostBridge>;
 }
 
+function stubSelectedAssistantMessage() {
+  vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 200, data: { messages: [{
+    id: 'selected-agent-row', seq: 7, createdAt: 7,
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Completed turn' } } },
+  }] } });
+}
+
 describe('createForkSessionLifecycleActionHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -180,6 +189,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.fetchSessionByIdCompat.mockResolvedValue({
       id: 'parent-session',
       seq: 11,
+      encryptionMode: 'plain',
       metadata: '{}',
     });
     mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1 });
@@ -195,7 +205,10 @@ describe('createForkSessionLifecycleActionHandler', () => {
     mocks.declarationSource = 'cold';
   });
 
-  afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+  });
 
   // Account-configured ACP declares load-session (resume) support only, and no
   // Agent-owned fork surface. Automatic fork therefore settles at the canonical
@@ -354,6 +367,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
   });
 
   it('routes an eligible Auto fork through Native when the Account disables Replay', async () => {
+    stubSelectedAssistantMessage();
     setActiveAccountSettingsSnapshot({
       source: 'network', settings: accountSettingsParse({ sessionReplayEnabled: false }),
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -448,6 +462,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
   });
 
   it('resolves the generic native intent through the existing native-open policy', async () => {
+    stubSelectedAssistantMessage();
     mocks.nativeForkOpenModes.push('create', 'resume', 'fork');
     mocks.attemptNativeForkOpen.mockResolvedValue({ ok: true, childSessionId: 'child-native-open' });
     const handler = createForkSessionLifecycleActionHandler({

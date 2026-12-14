@@ -1,8 +1,9 @@
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { HttpStatusError, isAuthenticationError } from '@/api/client/httpStatusError';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readStoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
-import { resolveForkCutoffSeqInclusive } from '@/session/fork/resolveForkCutoffSeqInclusive';
+import { resolveForkCutoffSeqInclusive, type FirstForkPrompt } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
@@ -168,26 +169,26 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 primaryTeamId: parentSession.primaryTeamId,
             },
         );
-        const targetSeqInclusive = forkPoint.type === 'seq'
-            ? forkPoint.upToSeqInclusive
-            : (typeof (parentSession as { seq?: unknown })?.seq === 'number' && Number.isFinite((parentSession as { seq?: number }).seq)
-                ? Math.max(0, Math.floor((parentSession as { seq: number }).seq))
-                : 0);
-
-        const resolvedCutoff = forkPoint.type === 'seq'
-            ? await resolveForkCutoffSeqInclusive({
-                credentials,
-                parentSessionId,
-                parentRawSession: parentSession,
-                targetSeqInclusive,
-            }).catch((error) => {
+        let effectiveCutoffSeqInclusive: number;
+        let firstPrompt: FirstForkPrompt | undefined;
+        if (forkPoint.type === 'seq') {
+            try {
+                ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt } = await resolveForkCutoffSeqInclusive({
+                    credentials, parentSessionId, parentRawSession: parentSession,
+                    targetSeqInclusive: forkPoint.upToSeqInclusive,
+                }));
+            } catch (error) {
                 if (isAuthenticationError(error)) throw error;
-                return null;
-            })
-            : null;
+                const failureCause = projectActionFailureCauseV1(error, 'session.fork_cutoff', {
+                    allowUnknownErrorCode: error instanceof HttpStatusError,
+                });
+                const errorCode = failureCause.errorCode ?? 'target_unavailable';
+                return { ok: false, errorCode, errorMessage: errorCode, effectAttempted: false, failureCause };
+            }
+        } else {
+            effectiveCutoffSeqInclusive = Number.isFinite(parentSession.seq) ? Math.max(0, Math.floor(parentSession.seq)) : 0;
+        }
 
-        const effectiveCutoffSeqInclusive = resolvedCutoff?.cutoffSeqInclusive ?? targetSeqInclusive;
-        const firstPrompt = resolvedCutoff?.firstPrompt;
         if (requestedStrategy === FIRST_PROMPT_FORK_STRATEGY && !firstPrompt) {
             return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                 errorMessage: 'The selected message is not the first prompt of this session', effectAttempted: false };

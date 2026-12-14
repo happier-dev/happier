@@ -15,6 +15,7 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { getAcpNpmRuntimeSpec } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -421,11 +422,15 @@ it('admits requester MCP through the exact Home of a named profile without its o
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
   machineGrantCount?: number;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
+  transcriptStoredContentUnavailable?: boolean;
   beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
+  if (options.transcriptStoredContentUnavailable) {
+    enableExternalActionHttpBody(app.withTypeProvider());
+  }
   const keyPair = tweetnacl.sign.keyPair();
   let installationId = 'installation';
   let accountId = 'bob';
@@ -484,6 +489,10 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app.post('/v1/actions/session.open/execution-authorization/verify', async () => ({ ok: access }));
   app.post('/v1/actions/session.message.send/execution-authorization/verify', async (_request, reply) =>
     access ? { ok: true } : reply.code(403).send({ error: 'access_denied' }));
+  if (options.transcriptStoredContentUnavailable) {
+    app.post('/v1/actions/session.fork/execution-authorization/verify', async (request, reply) =>
+      hasSignedSessionActionAuthority(request) ? { ok: true } : reply.code(403).send({ ok: false }));
+  }
   app.post(`/v2/sessions/${sessionId}/pending`, async request => {
     pendingInputs.push(request.body);
     return { didWrite: true, terminal: false };
@@ -558,6 +567,10 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       sessionCreationCorrespondenceV1: correspondence }), dataEncryptionKey: null,
     share: sessionRole === 'owner' ? null : { accessLevel: 'view', canApprovePermissions: false },
   }) }));
+  if (options.transcriptStoredContentUnavailable) {
+    app.get(`/v1/sessions/${sessionId}/messages`, async (_request, reply) =>
+      reply.code(503).send({ error: 'session_transcript_stored_content_unavailable', message: 'private transcript fixture detail' }));
+  }
   app.get(`/v1/access-keys/${sessionId}/machine`, async () => ({ accessKey: { id: 'existing' } }));
   app.post('/v3/automations/runs/workflow-storage', async () => ({ runs: [] }));
   await app.ready();
@@ -2333,6 +2346,104 @@ describe('requester Session lifecycle custody', () => {
       expect(host.requests.filter(request => request.path === '/v2/sessions/session')).toHaveLength(before);
     }
     await custody.cleanupOnFailure();
+  });
+
+  it.each([
+    { selectedSeq: 7, errorCode: 'session_transcript_stored_content_unavailable' },
+    { selectedSeq: 0, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST },
+  ])('retains the Fork refusal for selected seq $selectedSeq in a signed Action on another Account’s Machine', async ({
+    selectedSeq, errorCode,
+  }) => {
+    const sessionId = 'c123456789012345678901234';
+    const machineId = attribution.machineId;
+    const homeId = 'srv_requester_home';
+    const host = await home({ sessionId, sessionSeq: 7, requesterReadsOnly: true, transcriptStoredContentUnavailable: true });
+    const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
+      serverHttpBaseUrl: origin, boundary: host.boundary });
+    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
+      verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
+    if (!custody) throw new Error('Missing retained requester custody');
+    onTestFinished(custody.cleanupOnFailure);
+    runtimeFixture ??= await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    const method = RPC_METHODS.SESSION_FORK;
+    const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId,
+      installationId: attribution.installationId, role: 'use', encryptionMode: 'plain' } as const;
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, {
+        machineId, resolveCustodianAccountId: async () => 'alice', resolveInstallationId: () => attribution.installationId,
+        resolveHomeServerIdentityId: async () => homeId, verifyMachineAdmission: current,
+      }) });
+    const fork = createForkSessionLifecycleActionHandler({ sessionHostBridge: getSessionHostBridge(), handlers: {
+      spawnSession: async () => { throw new Error('Selected-message refusal must precede launch'); },
+      stopSession: async () => { throw new Error('Selected-message refusal must not stop the parent'); },
+    }, deps: { currentMachineId: machineId } });
+    sessionLifecycleRpc.registerSessionLifecycleRpcHandlers({ rpcHandlerManager: rpc,
+      actionIds: ['session.fork'], actionExecutor: createSessionLifecycleRpcActionExecutor({ 'session.fork': fork }) });
+    const authentication = { kind: 'account', tokenEpoch: 1 } as const;
+    const principal = { accountId: 'bob', authentication, authority: 'present_user' } as const;
+    const target = { kind: 'session', sessionId } as const;
+    const envelope = { v: 1 as const, requestId: 'fork-cutoff', target,
+      input: { sessionId, forkPoint: { type: 'seq' as const, upToSeqInclusive: selectedSeq }, strategy: 'replay' as const } };
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-fork-root',
+      binding: { accountId: 'bob', custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain',
+        serverIdentityId: homeId, machineId, installationId: attribution.installationId,
+        actionId: 'session.fork', requestId: envelope.requestId, target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
+      credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+      installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+    host.setSessionActionAuthorization(authorization);
+    const result = await executeExternalAction({ actionId: 'session.fork', envelope, principal,
+      currentMachineId: machineId, currentAccountId: 'alice', currentServerId: attribution.serverId,
+      currentInstallationId: attribution.installationId, executionAuthorization: authorization, machineAdmission,
+      externalActionMachineRequestPrivateKey: host.keyPair.secretKey, verifyExecutionAuthorization: current,
+      executor: createActionExecutor(createUnavailableActionTransportDeps()),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon', encryption: null }, serverApiUrl: origin }),
+      prepareRequesterAccountContext: async request => {
+        let resolveTarget: ReturnType<typeof createDaemonExternalActionTargetResolver> | undefined;
+        const prepared = await prepareRequesterAccountActionContext({ ...request, purpose: { kind: 'external_action' },
+          machineId, installationId: attribution.installationId, installationPrivateKey: host.keyPair.secretKey,
+          serverId: attribution.serverId, serverIdentityId: homeId, serverHttpBaseUrl: origin, isCurrent: current,
+          createExecutor: requester => {
+            resolveTarget = createDaemonExternalActionTargetResolver({ credentials: requester.credentials, serverApiUrl: origin });
+            return createActionExecutor(createCliActionDeps({ token: requester.credentials.token,
+              credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: attribution.serverId,
+              serverIdentityId: homeId, serverHttpBaseUrl: origin, externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
+              externalActionMachineInstallationId: attribution.installationId,
+              // The installed socket's local delivery is the boundary. Keep the
+              // normal machine result decoder, lifecycle handler and Action envelope.
+              machineActionDirectTargetTransport: { machineId, invoke: (requestedMethod, input, options) => {
+                expect(requestedMethod).toBe(method);
+                expect(options?.rpcContext?.machineAdmission).toEqual(machineAdmission);
+                return rpc.invokeLocal(method, input, { ...options, rpcContext: {
+                  ...options?.rpcContext, requesterSessionBootstrap: custody.admitted, verifyMachineAdmissionCurrent: current,
+                } });
+              } },
+            }));
+          },
+        });
+        return prepared && resolveTarget ? { ...prepared, resolveTarget } : null;
+      },
+    });
+    expect(result, result.kind === 'invalid_request' ? JSON.stringify(result) : undefined).toMatchObject({
+      kind: 'response', response: { v: 1, execution: { ok: false, errorCode } },
+    });
+    const transcriptReads = host.requests.filter(row => row.path.startsWith(`/v1/sessions/${sessionId}/messages`));
+    if (selectedSeq === 0) {
+      expect(transcriptReads).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ response: { execution: {
+        effectAttempted: false, failureCause: { phase: 'session.fork_cutoff', errorCode, httpStatus: 503 },
+      } } });
+      expect(JSON.stringify(result)).not.toContain('private transcript fixture detail');
+      expect(host.requests.some(row => row.path === `/v2/sessions/${sessionId}` && row.sessionActionAuthorized)).toBe(true);
+      expect(transcriptReads).toContainEqual(expect.objectContaining({
+        path: expect.stringMatching(new RegExp(`/v1/sessions/${sessionId}/messages\\?.*beforeSeq=8`)),
+        bearer: `Bearer ${credentials.token}`,
+      }));
+    }
+    expect(host.requests.some(row => row.path === '/v1/sessions')).toBe(false);
   });
 
   it('projects full-sign-in and host visibility before requester approval without retaining credential material', async () => {

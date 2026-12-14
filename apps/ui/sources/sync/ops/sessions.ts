@@ -713,8 +713,7 @@ export type ForkSessionOptions = Readonly<{
 }>;
 
 /** A fork result, or the signed transport's typed refusal kept whole (code, cause, request id). */
-export type ForkSessionResult = SessionForkRpcResult | ActionExecuteFailure
-    | (Extract<SessionForkRpcResult, { ok: false }> & Pick<ActionExecuteFailure, 'failureCause'>);
+export type ForkSessionResult = SessionForkRpcResult | ActionExecuteFailure;
 
 export async function forkSession(options: ForkSessionOptions): Promise<ForkSessionResult> {
     const serverId = typeof options.serverId === 'string' ? options.serverId.trim() : null;

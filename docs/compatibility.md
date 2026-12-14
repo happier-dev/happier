@@ -51,6 +51,12 @@ stored unsent draft and an empty transcript. Earlier validators reject the strat
 starts. Load matching 0.3 Web, Home and daemon builds for the mounted flow. The existing strategies
 remain valid, and earlier lineage remains readable by current builds.
 
+A failed selected-message read returns its typed Action cause before child creation. The closed
+0.3 Fork response accepts the existing cause shape as an optional field. Load matching 0.3 Web and
+daemon builds for the enriched result. The predecessor's strict Fork reader at `f0ead7ccca8`
+already rejects the pre-effect settlement field. Current readers still accept earlier successes
+and refusals. There is no request or stored lineage format change.
+
 ## Managed MCP webhook replay (unreleased 0.3)
 
 Home stores the last accepted replay watermark in the existing endpoint policy.

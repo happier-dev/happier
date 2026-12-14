@@ -3406,13 +3406,19 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); await bindingHook.unmount(); }
     });
 
-    it.each([true, false])('configures a foreign-Home fork only from its exact authorized current Session (access %s)', async (sourceAvailable) => {
+    it.each([
+        { sourceAvailable: true, sourceMessageRole: undefined, expectedCutoff: undefined },
+        { sourceAvailable: false, sourceMessageRole: undefined, expectedCutoff: undefined },
+        { sourceAvailable: true, sourceMessageRole: 'user' as const, expectedCutoff: 6 },
+        { sourceAvailable: true, sourceMessageRole: 'agent' as const, expectedCutoff: 7 },
+    ])('configures the authorized foreign-Home fork (access $sourceAvailable, selected role $sourceMessageRole)', async ({ sourceAvailable, sourceMessageRole, expectedCutoff }) => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createSessionFixture } = await import('@/dev/testkit');
         const { openSessionForkStrategyFlow } = await import('@/components/sessions/fork/openSessionForkStrategyFlow');
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { peekTempData } = await import('@/utils/sessions/tempDataStore');
         const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         retirePresentationNotice();
@@ -3443,7 +3449,10 @@ describe('multi-Home Session creation composition', () => {
         modalBoundary.show.mockClear();
         openSessionForkStrategyFlow({
             sessionId: source.id, forkSupportSource: source,
-            serverId: homeBScopeId, machineId: 'machine-b', forkPoint: { type: 'latest' },
+            serverId: homeBScopeId, machineId: 'machine-b',
+            forkPoint: sourceMessageRole ? { type: 'seq', upToSeqInclusive: 7 } : { type: 'latest' },
+            sourceMessageRole,
+            ...(sourceMessageRole === 'user' ? { firstUserSequence: 3, restoredDraftText: 'Editable source prompt' } : {}),
             settings: null, replayEnabled: true, executionRunsEnabled: false, agentSwitchingEnabled: true,
             navigation: { push: routeBoundary.push }, navigateToSession: vi.fn(),
             navigateToNewSession: route => { routeBoundary.params = { ...route.params }; },
@@ -3469,6 +3478,15 @@ describe('multi-Home Session creation composition', () => {
         if (!draftId) throw new Error('Configure did not open a durable draft');
         expect(readNewSessionDraftFromRepository({ scope: { serverId: homeBScopeId, accountId: 'account-b' }, draftId }))
             .toMatchObject({ selectedPath: '/source/home-b', selectedMachineId: 'machine-b' });
+        const { dataId } = routeBoundary.params;
+        if (typeof dataId !== 'string') throw new Error('Configure did not carry its source-context recipe');
+        expect(peekTempData(dataId)).toMatchObject({ sourceContext: {
+            forkPoint: expectedCutoff === undefined ? { type: 'latest' } : { type: 'seq', upToSeqInclusive: expectedCutoff },
+        } });
+        if (sourceMessageRole === 'user') {
+            expect(readNewSessionDraftFromRepository({ scope: { serverId: homeBScopeId, accountId: 'account-b' }, draftId }))
+                .toMatchObject({ input: 'Editable source prompt' });
+        }
         expect(readNewSessionDraftFromRepository({ scope: { serverId: homeAScopeId, accountId: 'account-a' }, draftId })).toBeNull();
         expect(sourceReads).toContainEqual({ home: 'https://home-b.example.test', authorization: `Bearer ${homeBToken}` });
         expect(sourceReads.every(read => read.home === 'https://home-b.example.test' && read.authorization === `Bearer ${homeBToken}`)).toBe(true);

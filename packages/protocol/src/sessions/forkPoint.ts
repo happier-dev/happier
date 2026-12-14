@@ -34,3 +34,15 @@ export function isFirstPromptForkTarget(
 ): boolean {
   return sequence !== null && sequence === firstUserSequence && role === 'user';
 }
+
+/** Resolve the replay boundary from the committed message selected by the person. */
+export function resolveSelectedForkMessageBoundary(params: Readonly<{
+  sequence: number;
+  role: 'user' | 'agent';
+  firstUserSequence?: number | null;
+}>): Readonly<{ cutoffSeqInclusive: number; firstPrompt: boolean }> {
+  if (isFirstPromptForkTarget(params.sequence, params.role, params.firstUserSequence)) {
+    return { cutoffSeqInclusive: 0, firstPrompt: true };
+  }
+  return { cutoffSeqInclusive: params.role === 'user' ? params.sequence - 1 : params.sequence, firstPrompt: false };
+}
