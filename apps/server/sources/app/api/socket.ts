@@ -51,7 +51,7 @@ import { registerReleasedUiV021SessionEndSocketEvent } from "@/app/session/compa
 import { createSessionHumanPresenceService } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { registerSessionHumanPresenceSocketHandlers, releaseSessionHumanPresenceHoldAfterFinalCurrentness } from "@/app/session/humanPresence/registerSessionHumanPresenceSocketHandlers";
 import { machineUpdateHandler, observeMachineAliveFromSocket } from "./socket/machineUpdateHandler";
-import { withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
+import { registerMachineOperationCapabilitiesHandler, withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
 import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
 import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
 import { machineTransferHandler } from "./socket/machineTransferHandler";
@@ -1314,6 +1314,10 @@ export function startSocket(app: Fastify, options: Readonly<{
                 resolveCurrentSessionMachine,
                 sessionServerStartIngress: sessionServerStartAutomationIngress,
             });
+        }
+        // A Runner publishes the capabilities of its own Machine before it starts the Session.
+        if (ephemeralRunnerAdmission?.kind === "machine-runtime") {
+            registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: isMachineSocketCurrent });
         }
         if (!ephemeralRunnerAdmission) {
             if (connection.connectionType === "user-scoped") {
