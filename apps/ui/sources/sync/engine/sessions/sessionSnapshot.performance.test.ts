@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import * as ownerEnvelopes from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import * as dataKeyEnvelopes from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import * as metadataSchemas from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import * as ownerProjection from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -57,6 +57,16 @@ function fetchAndApplySessions(params: Parameters<typeof fetchAndApplySessionsSo
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
+/**
+ * Owner metadata is opt-in: the explicit Session metadata inventory demands it together with the display
+ * (b9deba55921 `requireListOwnerMetadata`; d54b086d2f2 keeps unopened lists keyless). These are the demand
+ * fields `fetchSessionMetadataInventoryForServerAccountScope` passes to the acquisition owner.
+ */
+const INVENTORY_OWNER_DEMAND = {
+    requiredHydrationSessionIds: 'all', awaitSessionListHydration: true,
+    contentDemand: 'list-projection', requireListOwnerMetadata: true,
+} as const;
+
 const QUERY: SessionListQueryV1 = {
     v: 1, storage: 'active', includeInactive: true, scope: 'my_work',
     attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
@@ -78,7 +88,7 @@ it('retains admitted plain owner continuation facts independently of public list
         }),
     }));
     const refresh = () => fetchAndApplySessions({ serverId, credentials, encryption: null, sessionDataKeys: new Map(),
-        accountCurrentness,
+        accountCurrentness, ...INVENTORY_OWNER_DEMAND,
         request: async () => Response.json(body), getExistingSession: () => null,
         getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
         applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'replace' }),
@@ -405,7 +415,7 @@ it('reopens owner metadata after a socket revision that changed the owner envelo
     const boundary = createCompactSessionListFetchBoundary(async path => path === '/v2/sessions/read-batch'
         ? undefined : Response.json({ sessions: [fresh], nextCursor: null, hasNext: false }));
     const refresh = (cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>) => fetchAndApplySessionsSource({
-        serverId, credentials, accountCurrentness, encryption, sessionDataKeys: new Map(), contentDemand: 'list-projection',
+        serverId, credentials, accountCurrentness, encryption, sessionDataKeys: new Map(), ...INVENTORY_OWNER_DEMAND,
         cachedSessionListEntries, getExistingSession: existing, getCurrentSessionListRenderable: currentRow,
         request: async (path, init) => { if (path === '/v2/sessions/read-batch') batches += 1; return boundary(path, init); },
         applySessionListRenderables: values => storage.getState().applyServerScopedSessionListRows(serverId, values, { source: 'rowOnly', mode: 'replace' }),
@@ -695,13 +705,20 @@ it('opens an unchanged owner envelope once and retains unrelated scoped row subs
     }));
     const open = vi.spyOn(ownerEnvelopes, 'openSessionOwnerMetadataEnvelopeV1');
     const openValue = vi.spyOn(ownerEnvelopes, 'openSessionOwnerMetadataV1');
-    const projectOwner = vi.spyOn(metadataSchemas, 'projectSessionOwnerCompatibilityViewV1');
-    const opens = () => open.mock.calls.length + openValue.mock.calls.length;
+    // One list acquisition shares a per-domain opener (96b465aa525); count the opens it performs, calling through.
+    let sharedOpens = 0;
+    const createOpener = ownerEnvelopes.createSessionOwnerMetadataOpenerV1;
+    vi.spyOn(ownerEnvelopes, 'createSessionOwnerMetadataOpenerV1').mockImplementation((...args) => {
+        const opener = createOpener(...args);
+        return ciphertext => { sharedOpens += 1; return opener(ciphertext); };
+    });
+    const projectOwner = vi.spyOn(ownerProjection, 'projectSessionLayout1OwnerMetadata');
+    const opens = () => open.mock.calls.length + openValue.mock.calls.length + sharedOpens;
     const serverId = 'owner-projection-home';
     const readRows = () => storage.getState().sessionListRowsByServerId[serverId] ?? {};
     const refresh = () => fetchAndApplySessions({
         serverId, credentials, encryption: null, sessionDataKeys: new Map(),
-        accountCurrentness,
+        accountCurrentness, ...INVENTORY_OWNER_DEMAND,
         request: async () => Response.json(body),
         getExistingSession: id => storage.getState().sessions[id],
         getCurrentSessionListRenderable: id => readRows()[id],
