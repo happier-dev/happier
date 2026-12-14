@@ -4418,6 +4418,138 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.when.date'
     | 'plugins.social.when.today'
     | 'plugins.social.when.tomorrow'
+    | 'plugins.telemetry.capture.costNotReported'
+    | 'plugins.telemetry.capture.endpoints'
+    | 'plugins.telemetry.capture.errorRate'
+    | 'plugins.telemetry.capture.failed'
+    | 'plugins.telemetry.capture.inDatabase'
+    | 'plugins.telemetry.capture.inDatabaseShare'
+    | 'plugins.telemetry.capture.llmCalls'
+    | 'plugins.telemetry.capture.logMaskingIncomplete'
+    | 'plugins.telemetry.capture.mean'
+    | 'plugins.telemetry.capture.model'
+    | 'plugins.telemetry.capture.noEndpoints'
+    | 'plugins.telemetry.capture.noLlmCalls'
+    | 'plugins.telemetry.capture.noLogs'
+    | 'plugins.telemetry.capture.noTraces'
+    | 'plugins.telemetry.capture.openTrace'
+    | 'plugins.telemetry.capture.openTraceA11y'
+    | 'plugins.telemetry.capture.reading'
+    | 'plugins.telemetry.capture.request'
+    | 'plugins.telemetry.capture.requests'
+    | 'plugins.telemetry.capture.requestsCount'
+    | 'plugins.telemetry.capture.requestsCount.one'
+    | 'plugins.telemetry.capture.route'
+    | 'plugins.telemetry.capture.routeActions'
+    | 'plugins.telemetry.capture.tokens'
+    | 'plugins.telemetry.capture.traces'
+    | 'plugins.telemetry.comparison.inconclusive'
+    | 'plugins.telemetry.comparison.unavailable'
+    | 'plugins.telemetry.exceptions.assignees'
+    | 'plugins.telemetry.exceptions.assignees.none'
+    | 'plugins.telemetry.exceptions.assignees.unnamed'
+    | 'plugins.telemetry.exceptions.collectorUnavailable'
+    | 'plugins.telemetry.exceptions.detail.fallback'
+    | 'plugins.telemetry.exceptions.disabled'
+    | 'plugins.telemetry.exceptions.disabled.description'
+    | 'plugins.telemetry.exceptions.events'
+    | 'plugins.telemetry.exceptions.firstSeen'
+    | 'plugins.telemetry.exceptions.grant.failed'
+    | 'plugins.telemetry.exceptions.grant.retry'
+    | 'plugins.telemetry.exceptions.groupedBy'
+    | 'plugins.telemetry.exceptions.invalidInput'
+    | 'plugins.telemetry.exceptions.invalidInput.description'
+    | 'plugins.telemetry.exceptions.lastSeen'
+    | 'plugins.telemetry.exceptions.latestVersion'
+    | 'plugins.telemetry.exceptions.libraryFrames'
+    | 'plugins.telemetry.exceptions.loadOccurrences'
+    | 'plugins.telemetry.exceptions.loadStack'
+    | 'plugins.telemetry.exceptions.logEmpty'
+    | 'plugins.telemetry.exceptions.logUnavailable'
+    | 'plugins.telemetry.exceptions.newestOccurrence'
+    | 'plugins.telemetry.exceptions.noOccurrences'
+    | 'plugins.telemetry.exceptions.noOccurrences.description'
+    | 'plugins.telemetry.exceptions.noSpans'
+    | 'plugins.telemetry.exceptions.noStack'
+    | 'plugins.telemetry.exceptions.noStack.description'
+    | 'plugins.telemetry.exceptions.noStackRecorded'
+    | 'plugins.telemetry.exceptions.noStackRecorded.description'
+    | 'plugins.telemetry.exceptions.occurrenceHomeUnavailable'
+    | 'plugins.telemetry.exceptions.occurrenceHomeUnavailable.description'
+    | 'plugins.telemetry.exceptions.occurrencesLabel'
+    | 'plugins.telemetry.exceptions.olderOccurrences'
+    | 'plugins.telemetry.exceptions.readingOccurrences'
+    | 'plugins.telemetry.exceptions.readingRequest'
+    | 'plugins.telemetry.exceptions.readingStack'
+    | 'plugins.telemetry.exceptions.regressedAfter'
+    | 'plugins.telemetry.exceptions.regressedAfterVersion'
+    | 'plugins.telemetry.exceptions.request'
+    | 'plugins.telemetry.exceptions.requestLogs'
+    | 'plugins.telemetry.exceptions.requestLogs.many'
+    | 'plugins.telemetry.exceptions.requestLogs.one'
+    | 'plugins.telemetry.exceptions.requestUnavailable'
+    | 'plugins.telemetry.exceptions.requestsAffected'
+    | 'plugins.telemetry.exceptions.resolvedAt'
+    | 'plugins.telemetry.exceptions.resolvedIn'
+    | 'plugins.telemetry.exceptions.resolvedInTile'
+    | 'plugins.telemetry.exceptions.retry'
+    | 'plugins.telemetry.exceptions.selectedOccurrence'
+    | 'plugins.telemetry.exceptions.service'
+    | 'plugins.telemetry.exceptions.sharedNote'
+    | 'plugins.telemetry.exceptions.stackTitle'
+    | 'plugins.telemetry.exceptions.tab.occurrences'
+    | 'plugins.telemetry.exceptions.tab.stackTrace'
+    | 'plugins.telemetry.exceptions.tabsLabel'
+    | 'plugins.telemetry.exceptions.threw'
+    | 'plugins.telemetry.exceptions.topFrame'
+    | 'plugins.telemetry.exceptions.trackerLink'
+    | 'plugins.telemetry.exceptions.trackerLink.open'
+    | 'plugins.telemetry.exceptions.trackerLink.unavailable'
+    | 'plugins.telemetry.exceptions.trendLabel'
+    | 'plugins.telemetry.exceptions.trendWindow'
+    | 'plugins.telemetry.exceptions.verification.historyUnavailable'
+    | 'plugins.telemetry.exceptions.verification.inconclusive'
+    | 'plugins.telemetry.exceptions.verification.noTraffic'
+    | 'plugins.telemetry.exceptions.verification.observedTraffic'
+    | 'plugins.telemetry.exceptions.verification.recurred'
+    | 'plugins.telemetry.exceptions.verification.verified'
+    | 'plugins.telemetry.exceptions.waterfall'
+    | 'plugins.telemetry.insights.title'
+    | 'plugins.telemetry.insights.unavailable'
+    | 'plugins.telemetry.request.exactTimes'
+    | 'plugins.telemetry.request.failureDetails'
+    | 'plugins.telemetry.request.kind.app'
+    | 'plugins.telemetry.request.kind.external'
+    | 'plugins.telemetry.request.kind.failed'
+    | 'plugins.telemetry.request.kind.query'
+    | 'plugins.telemetry.request.shareOfRequest'
+    | 'plugins.telemetry.request.slowest'
+    | 'plugins.telemetry.request.slowestLine'
+    | 'plugins.telemetry.widgets.appVitals'
+    | 'plugins.telemetry.widgets.appVitals.description'
+    | 'plugins.telemetry.widgets.chooseEnvironment'
+    | 'plugins.telemetry.widgets.chooseEnvironmentDescription'
+    | 'plugins.telemetry.widgets.errors'
+    | 'plugins.telemetry.widgets.errorsShare'
+    | 'plugins.telemetry.widgets.last24h'
+    | 'plugins.telemetry.widgets.last7d'
+    | 'plugins.telemetry.widgets.meanTime'
+    | 'plugins.telemetry.widgets.metric'
+    | 'plugins.telemetry.widgets.metric.beforeDeploy'
+    | 'plugins.telemetry.widgets.metric.description'
+    | 'plugins.telemetry.widgets.metric.funnelNoTrend'
+    | 'plugins.telemetry.widgets.p95'
+    | 'plugins.telemetry.widgets.requests'
+    | 'plugins.telemetry.widgets.requestsWorked'
+    | 'plugins.telemetry.widgets.retry'
+    | 'plugins.telemetry.widgets.route'
+    | 'plugins.telemetry.widgets.slowestFailing'
+    | 'plugins.telemetry.widgets.slowestOn'
+    | 'plugins.telemetry.widgets.slowestRoutes'
+    | 'plugins.telemetry.widgets.slowestRoutes.description'
+    | 'plugins.telemetry.widgets.unavailable'
+    | 'plugins.telemetry.widgets.waiting'
+    | 'plugins.telemetry.widgets.waitingDescription'
     | 'plugins.triage.action.listEntries.description'
     | 'plugins.triage.action.listEntries.title'
     | 'plugins.triage.approval.configured.body'
@@ -10196,6 +10328,138 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.when.date",
   "plugins.social.when.today",
   "plugins.social.when.tomorrow",
+  "plugins.telemetry.capture.costNotReported",
+  "plugins.telemetry.capture.endpoints",
+  "plugins.telemetry.capture.errorRate",
+  "plugins.telemetry.capture.failed",
+  "plugins.telemetry.capture.inDatabase",
+  "plugins.telemetry.capture.inDatabaseShare",
+  "plugins.telemetry.capture.llmCalls",
+  "plugins.telemetry.capture.logMaskingIncomplete",
+  "plugins.telemetry.capture.mean",
+  "plugins.telemetry.capture.model",
+  "plugins.telemetry.capture.noEndpoints",
+  "plugins.telemetry.capture.noLlmCalls",
+  "plugins.telemetry.capture.noLogs",
+  "plugins.telemetry.capture.noTraces",
+  "plugins.telemetry.capture.openTrace",
+  "plugins.telemetry.capture.openTraceA11y",
+  "plugins.telemetry.capture.reading",
+  "plugins.telemetry.capture.request",
+  "plugins.telemetry.capture.requests",
+  "plugins.telemetry.capture.requestsCount",
+  "plugins.telemetry.capture.requestsCount.one",
+  "plugins.telemetry.capture.route",
+  "plugins.telemetry.capture.routeActions",
+  "plugins.telemetry.capture.tokens",
+  "plugins.telemetry.capture.traces",
+  "plugins.telemetry.comparison.inconclusive",
+  "plugins.telemetry.comparison.unavailable",
+  "plugins.telemetry.exceptions.assignees",
+  "plugins.telemetry.exceptions.assignees.none",
+  "plugins.telemetry.exceptions.assignees.unnamed",
+  "plugins.telemetry.exceptions.collectorUnavailable",
+  "plugins.telemetry.exceptions.detail.fallback",
+  "plugins.telemetry.exceptions.disabled",
+  "plugins.telemetry.exceptions.disabled.description",
+  "plugins.telemetry.exceptions.events",
+  "plugins.telemetry.exceptions.firstSeen",
+  "plugins.telemetry.exceptions.grant.failed",
+  "plugins.telemetry.exceptions.grant.retry",
+  "plugins.telemetry.exceptions.groupedBy",
+  "plugins.telemetry.exceptions.invalidInput",
+  "plugins.telemetry.exceptions.invalidInput.description",
+  "plugins.telemetry.exceptions.lastSeen",
+  "plugins.telemetry.exceptions.latestVersion",
+  "plugins.telemetry.exceptions.libraryFrames",
+  "plugins.telemetry.exceptions.loadOccurrences",
+  "plugins.telemetry.exceptions.loadStack",
+  "plugins.telemetry.exceptions.logEmpty",
+  "plugins.telemetry.exceptions.logUnavailable",
+  "plugins.telemetry.exceptions.newestOccurrence",
+  "plugins.telemetry.exceptions.noOccurrences",
+  "plugins.telemetry.exceptions.noOccurrences.description",
+  "plugins.telemetry.exceptions.noSpans",
+  "plugins.telemetry.exceptions.noStack",
+  "plugins.telemetry.exceptions.noStack.description",
+  "plugins.telemetry.exceptions.noStackRecorded",
+  "plugins.telemetry.exceptions.noStackRecorded.description",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable",
+  "plugins.telemetry.exceptions.occurrenceHomeUnavailable.description",
+  "plugins.telemetry.exceptions.occurrencesLabel",
+  "plugins.telemetry.exceptions.olderOccurrences",
+  "plugins.telemetry.exceptions.readingOccurrences",
+  "plugins.telemetry.exceptions.readingRequest",
+  "plugins.telemetry.exceptions.readingStack",
+  "plugins.telemetry.exceptions.regressedAfter",
+  "plugins.telemetry.exceptions.regressedAfterVersion",
+  "plugins.telemetry.exceptions.request",
+  "plugins.telemetry.exceptions.requestLogs",
+  "plugins.telemetry.exceptions.requestLogs.many",
+  "plugins.telemetry.exceptions.requestLogs.one",
+  "plugins.telemetry.exceptions.requestUnavailable",
+  "plugins.telemetry.exceptions.requestsAffected",
+  "plugins.telemetry.exceptions.resolvedAt",
+  "plugins.telemetry.exceptions.resolvedIn",
+  "plugins.telemetry.exceptions.resolvedInTile",
+  "plugins.telemetry.exceptions.retry",
+  "plugins.telemetry.exceptions.selectedOccurrence",
+  "plugins.telemetry.exceptions.service",
+  "plugins.telemetry.exceptions.sharedNote",
+  "plugins.telemetry.exceptions.stackTitle",
+  "plugins.telemetry.exceptions.tab.occurrences",
+  "plugins.telemetry.exceptions.tab.stackTrace",
+  "plugins.telemetry.exceptions.tabsLabel",
+  "plugins.telemetry.exceptions.threw",
+  "plugins.telemetry.exceptions.topFrame",
+  "plugins.telemetry.exceptions.trackerLink",
+  "plugins.telemetry.exceptions.trackerLink.open",
+  "plugins.telemetry.exceptions.trackerLink.unavailable",
+  "plugins.telemetry.exceptions.trendLabel",
+  "plugins.telemetry.exceptions.trendWindow",
+  "plugins.telemetry.exceptions.verification.historyUnavailable",
+  "plugins.telemetry.exceptions.verification.inconclusive",
+  "plugins.telemetry.exceptions.verification.noTraffic",
+  "plugins.telemetry.exceptions.verification.observedTraffic",
+  "plugins.telemetry.exceptions.verification.recurred",
+  "plugins.telemetry.exceptions.verification.verified",
+  "plugins.telemetry.exceptions.waterfall",
+  "plugins.telemetry.insights.title",
+  "plugins.telemetry.insights.unavailable",
+  "plugins.telemetry.request.exactTimes",
+  "plugins.telemetry.request.failureDetails",
+  "plugins.telemetry.request.kind.app",
+  "plugins.telemetry.request.kind.external",
+  "plugins.telemetry.request.kind.failed",
+  "plugins.telemetry.request.kind.query",
+  "plugins.telemetry.request.shareOfRequest",
+  "plugins.telemetry.request.slowest",
+  "plugins.telemetry.request.slowestLine",
+  "plugins.telemetry.widgets.appVitals",
+  "plugins.telemetry.widgets.appVitals.description",
+  "plugins.telemetry.widgets.chooseEnvironment",
+  "plugins.telemetry.widgets.chooseEnvironmentDescription",
+  "plugins.telemetry.widgets.errors",
+  "plugins.telemetry.widgets.errorsShare",
+  "plugins.telemetry.widgets.last24h",
+  "plugins.telemetry.widgets.last7d",
+  "plugins.telemetry.widgets.meanTime",
+  "plugins.telemetry.widgets.metric",
+  "plugins.telemetry.widgets.metric.beforeDeploy",
+  "plugins.telemetry.widgets.metric.description",
+  "plugins.telemetry.widgets.metric.funnelNoTrend",
+  "plugins.telemetry.widgets.p95",
+  "plugins.telemetry.widgets.requests",
+  "plugins.telemetry.widgets.requestsWorked",
+  "plugins.telemetry.widgets.retry",
+  "plugins.telemetry.widgets.route",
+  "plugins.telemetry.widgets.slowestFailing",
+  "plugins.telemetry.widgets.slowestOn",
+  "plugins.telemetry.widgets.slowestRoutes",
+  "plugins.telemetry.widgets.slowestRoutes.description",
+  "plugins.telemetry.widgets.unavailable",
+  "plugins.telemetry.widgets.waiting",
+  "plugins.telemetry.widgets.waitingDescription",
   "plugins.triage.action.listEntries.description",
   "plugins.triage.action.listEntries.title",
   "plugins.triage.approval.configured.body",

@@ -93,6 +93,9 @@ const capture = createCapturePublicActionProducers({
  },
 });
 
+const translationLocales = ['en', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja', 'de'] as const;
+const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+
 const EXCEPTION_DETAIL_RENDERER_ID = 'exception-detail';
 const EXCEPTION_DETAIL_FALLBACK_RENDERER_ID = 'exception-detail-fallback';
 
@@ -108,6 +111,9 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  daemonDatabases: { capture: localCaptureBackground.databaseDefinition, analytics: localCaptureBackground.analyticsDatabaseDefinition },
  inputTypes: telemetryExceptionManifestParts.inputTypes,
  resources: { ...TELEMETRY_ACCOUNT_DEFINITION.resources, ...telemetryExceptionManifestParts.resources,
+  ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+   kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
+  }])),
   'brand-icon': { kind: 'asset', path: 'src/brand.png', contentType: 'image/png' }, [DATABASE_CAPTURE_RESOURCE_ID_V1]: {
   source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
   runtime: createCaptureResourceRuntime({
@@ -135,7 +141,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  workflows: { [TELEMETRY_REGRESSION_WORKFLOW_ID_V1]: TELEMETRY_REGRESSION_WORKFLOW_V1 },
  // D30/J2: the native exception detail, mounted by PRs & Issues for the Happier exceptions source.
  // D36: App vitals, Metric and Slowest routes, offered in Add widget → Telemetry and never auto-added.
- ui: { listExtensions: { [TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1]: {
+ ui: { translations, listExtensions: { [TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1]: {
   entity: 'service', filterFields: [{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: 'Requests',
    source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number', unit: '{request}' },
    column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true },
