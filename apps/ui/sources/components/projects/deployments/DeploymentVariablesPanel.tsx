@@ -57,7 +57,8 @@ import type { EnvironmentBulkSourceLabel } from './useEnvironmentSecretBindingsE
 import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
 import { SharedSavedSecretValueItem } from '@/components/secrets/SharedSavedSecretValueItem';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import type { DeploymentSecretControlTarget } from './DeploymentWithdrawnSecretControl';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
 import { DeploymentEnvironmentDomainSelect } from './DeploymentEnvironmentDomainSelect';
@@ -207,8 +208,10 @@ export const DeploymentVariablesPanel = React.memo(
     const disclosedRef = disclosedRow?.binding.source.kind === 'secret' ? disclosedRow.binding.source.ref : null;
     const disclosedEntry = disclosedRef === null ? undefined : catalogByRef.get(disclosedRef);
     const manageSecret = React.useCallback((ref: string) => {
-      router.push({ pathname: SETTINGS_ROUTES.secrets, params: { secret: ref } });
-    }, [router]);
+      const serverId = props.scope?.serverId ?? props.controlTarget?.serverId;
+      void openAccountSettingsRoute(serverId ?? null,
+        () => router.push(buildCredentialsSecretRoute({ ref, serverId }) as never));
+    }, [props.controlTarget?.serverId, props.scope?.serverId, router]);
     const editable = draft.canEdit && !draft.saving;
     function useNewSecretRevision() {
       const bindings: VariableBinding[] = [];
@@ -776,6 +779,7 @@ export const DeploymentVariablesPanel = React.memo(
           kind="warning" size="line" title={`${row.name} · ${t('common.remove')}`}
           reason={t('projects.deployments.nothingChanged')} diagnosticCode={removalFailure.code} />)}
         {mode === 'table' ? <DeploymentSecretBindingsNotice
+          serverId={props.scope?.serverId ?? props.controlTarget?.serverId ?? null}
           secretScope={props.secretScope} canManageBindings={draft.canEdit} refresh={props.refreshSecretScope}
           useNewRevision={revisionRefused ? rebindRotated : undefined} controlTarget={props.controlTarget} /> : null}
         {mode === 'table' && disclosedRow && disclosedEntry && props.scope ? (

@@ -577,7 +577,7 @@ const ProjectDeploymentsPage = React.memo(
     // than in a split with an empty rail until its list answers (PAGE-ACCEPT-176 R12-D3: the detail pane's 0.14 shift).
     const besideList = usesServicesColumn && (items.length > 0 || environmentId !== null);
     const detail =
-      selection.defaults ? <ProjectDeploymentDefaultsSettings key={`defaults:${props.serverId}:${props.accountId}:${props.sourceId}`}
+      selection.defaults ? <ProjectDeploymentDefaultsSettings serverId={props.serverId} key={`defaults:${props.serverId}:${props.accountId}:${props.sourceId}`}
         lifetime={props.lifetime} sourceId={props.sourceId} demand={props.demand} environments={triggerEnvironments}
         project={sourceRead.source ? { name: sourceRead.source.source.name, onOpen: openHostProject } : null}
         onOpenEnvironment={openEnvironmentTriggers} onOpenPreviews={openEnvironmentPreviews} /> : draft ?? (environmentId === null ? null : selection.deploymentId ? (

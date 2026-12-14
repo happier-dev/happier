@@ -330,14 +330,14 @@ export function DeploymentAddRefusal(props: Readonly<{
       onPress: () => onOpenRecovery(recovery.nextAction.destination) } } : {})} />;
 }
 
-export function showDeploymentAppSourcesSheet(sourceId: string, lifetime: ServerAccountScopeLifetime): void {
+export function showDeploymentAppSourcesSheet(sourceId: string | null, lifetime: ServerAccountScopeLifetime): void {
   if (!lifetime.isCurrent()) return;
   showDeploymentSheet({ component: DeploymentAppSourcesSheet, props: { sourceId, lifetime },
     title: t('capabilities.registries.select.manage'), testID: 'project-deployments.template.sources' });
 }
 
 function DeploymentAppSourcesSheet({ sourceId, lifetime, onClose }: Readonly<{
-  sourceId: string;
+  sourceId: string | null;
   lifetime: ServerAccountScopeLifetime;
 }> & CustomModalInjectedProps) {
   const [selected, setSelected] = React.useState<string | null>(sourceId);

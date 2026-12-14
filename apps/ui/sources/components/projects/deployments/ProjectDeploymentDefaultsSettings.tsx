@@ -20,13 +20,14 @@ import { Item } from '@/components/ui/lists/Item';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { renderDeploymentDefaultsEditorRows } from './DeploymentExtraDefaultsRows';
 import { useDeploymentAccountDefaults } from './useDeploymentAccountDefaults';
 
 /** Project overrides use the existing Source leaf and encrypted Artifact Actions. */
-export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: ServerAccountScopeLifetime | null; sourceId: string; demand: DeploymentReadDemandV1;
+export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: ServerAccountScopeLifetime | null; serverId?: string; sourceId: string; demand: DeploymentReadDemandV1;
     /** This page's Environments: triggers belong to each one, so the Project leads to theirs (ORCH-TOP 11-07 15:13). */
     environments?: readonly Readonly<{ id: string; title: string; previewTemplateConfigured?: boolean }>[];
     onOpenEnvironment?: (environmentId: string) => void;
@@ -131,6 +132,7 @@ export function ProjectDeploymentDefaultsSettings(props: Readonly<{ lifetime: Se
           </ItemGroup> : null}
         <ItemGroup><Item testID="deployment-defaults.notifications" title={t('projects.deployments.defaultsEditor.alertChannels')}
             icon={<Icon name="bell" size={18} color={theme.colors.text.secondary} />}
-            onPress={() => router.push(SETTINGS_ROUTES.notifications)} /></ItemGroup>
+            onPress={() => openAccountSettingsRoute(props.serverId ?? lifetime?.scope.serverId ?? null,
+                () => router.push(SETTINGS_ROUTES.notifications))} /></ItemGroup>
     </ItemList>;
 }

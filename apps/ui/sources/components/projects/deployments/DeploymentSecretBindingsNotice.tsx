@@ -3,6 +3,7 @@ import type { DeploymentEnvironmentSecretScopeV1 } from '@happier-dev/protocol/d
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { DeploymentWithdrawnSecretControl, type DeploymentSecretControlTarget } from './DeploymentWithdrawnSecretControl';
@@ -11,6 +12,7 @@ const id = 'project-deployments.environment.secret-scope';
 
 /** The Environment read checks installed workload seals. The viewer's picker says only what they can choose. */
 export function DeploymentSecretBindingsNotice(props: Readonly<{
+    serverId: string | null;
     secretScope: DeploymentEnvironmentSecretScopeV1 | undefined;
     canManageBindings: boolean;
     refresh?: () => void;
@@ -33,7 +35,7 @@ export function DeploymentSecretBindingsNotice(props: Readonly<{
     const repair = revisionChanged && props.useNewRevision
         ? { label: t('projects.deployments.editors.useNewRevision'), onPress: props.useNewRevision }
         : needsBindingRepair && props.canManageBindings
-            ? { label: t('settings.secrets'), onPress: () => router.push(SETTINGS_ROUTES.secrets) }
+            ? { label: t('settings.secrets'), onPress: () => openAccountSettingsRoute(props.serverId, () => router.push(SETTINGS_ROUTES.secrets)) }
             : props.refresh ? { label: t('common.retry'), onPress: props.refresh } : undefined;
     const note = needsBindingRepair && !props.useNewRevision
         ? t(props.canManageBindings ? 'projects.deployments.editors.bindingScope.reviewBindings' : 'projects.deployments.editors.bindingScope.askManager')

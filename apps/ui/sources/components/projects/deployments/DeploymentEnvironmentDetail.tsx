@@ -1574,7 +1574,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                 </ItemGroup>
               ) : null}
               {deploymentAttentionLeaves(attention, 'secretWithdrawn') ? (
-                <DeploymentSecretBindingsNotice secretScope={detail.secretScope} canManageBindings={detail.environment.capabilities.manageBindings}
+                <DeploymentSecretBindingsNotice serverId={props.serverId}
+                  secretScope={detail.secretScope} canManageBindings={detail.environment.capabilities.manageBindings}
                   refresh={environment.refresh}
                   controlTarget={{ serverId: props.serverId, environmentId: props.environmentId, machineIds,
                     active: props.demand.mounted && props.demand.visible && props.demand.focused }} />

@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveDeploymentCreationDefaultsV1 } from '@happier-dev/deployments';
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
-import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { readProjectRouteStringParam } from '@/components/projects/detail/projectRouteState';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useAccountSettingsScope } from '@/sync/store/hooks';
@@ -18,9 +18,11 @@ import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { showDeploymentAppSourcesSheet } from '@/components/projects/deployments/DeploymentAddReview';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
@@ -46,6 +48,7 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
     const defaults = useDeploymentAccountDefaults(binding ?? null);
     const execution = useMountedActionExecution(binding?.scope);
     const router = useRouter();
+    const openAccountSettings = (href: Href) => openAccountSettingsRoute(serverId, () => router.push(href));
     const [draft, setDraft] = React.useState<DeploymentCreationDefaultsV1 | null>(null);
     const saving = React.useRef<{ preferences: DeploymentCreationDefaultsV1 } | null>(null);
     const save = async (edit: React.SetStateAction<DeploymentCreationDefaultsV1>) => {

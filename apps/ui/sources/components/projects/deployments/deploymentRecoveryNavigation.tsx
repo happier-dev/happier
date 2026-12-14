@@ -8,6 +8,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import { PLUGINS_APP_ROUTE } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
@@ -54,7 +55,8 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
       case 'machines': case 'buildMachineSetup': router.push(machineId ? machinePageHref({ door: 'rail',
         target: { machineId, serverId }, tab: { id: 'setup' } }) : SETTINGS_ROUTES.machines); return;
       case 'registryCredentials': openEnvironmentTab({ tab: 'settings', section: 'registry' }); return;
-      case 'connectedAccounts': router.push(SETTINGS_ROUTES.connectedServices); return;
+      case 'connectedAccounts':
+        void openAccountSettingsRoute(serverId, () => router.push(SETTINGS_ROUTES.connectedServices)); return;
       case 'store': router.push(PLUGINS_APP_ROUTE); return;
     }
   }, [navigateToProjectOpen, openEnvironmentTab, openReceipt, router, serverId, sourceId, storedDefinition]);

@@ -13,14 +13,17 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { VariableReferenceEnvironments } from './DeploymentVariablesPanel';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import type { EnvironmentBindingsCommit } from './useEnvironmentSecretBindingsDraft';
@@ -156,13 +159,18 @@ it.each([true, false])('opens disclosure without reading material, then confirms
   expect(screen.findHostByTestId(`${prefix}.value-text`)).toBeNull();
 });
 
-it('links Rotate to the selected Saved secret without reading its value', async () => {
-  const { screen, entry } = await mount();
-  await screen.pressByTestIdAsync(`${prefix}.menu`);
-  await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}.menu.rotate`)).not.toBeNull());
-  await screen.pressByTestIdAsync(`${prefix}.menu.rotate`);
-  await vi.waitFor(() => expect(routing.spies.push).toHaveBeenCalledWith({ pathname: SETTINGS_ROUTES.secrets, params: { secret: entry.ref } }));
+it('links Rotate to the selected Saved Secret on the Environment Home without reading its value', async () => {
+  const { screen, entry, scope } = await mount();
+  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'rotate'));
+  expect(menu).toBeDefined();
+  const opened = new Promise<unknown>(resolve => { routing.spies.push.mockImplementationOnce(resolve); });
+  menu!.props.onSelect('rotate');
+  expect(await opened).toEqual(buildCredentialsSecretRoute({
+    ref: entry.ref, serverId: scope.serverId,
+  }));
   expect(materialReads()).toBe(0);
+  await screen.unmount();
 });
 
 const scopeNoticeId = 'project-deployments.environment.secret-scope';
@@ -190,6 +198,32 @@ it('shows a withdrawn binding scope once with its typed reason and recovery even
   await screen.pressByTestIdAsync(`${scopeNoticeId}.repair`);
   expect(routing.spies.push).toHaveBeenCalledWith(SETTINGS_ROUTES.secrets);
   expect(materialReads()).toBe(0);
+});
+
+it('opens withdrawn binding recovery on the affected Environment Home', async () => {
+  const { DeploymentSecretBindingsNotice } = await import('./DeploymentSecretBindingsNotice');
+  const homes = await serveActionHomes({
+    homes: [
+      { key: 'environment', serverUrl: 'https://withdrawn-binding-home.example', accountId: 'environment-account', currentAccount: true },
+      { key: 'active', serverUrl: 'https://withdrawn-binding-active.example', accountId: 'active-account', currentAccount: true },
+    ],
+    route: () => undefined,
+  });
+  try {
+    const serverId = homes.homes.environment.id;
+    expect(getActiveServerSnapshot().serverId).toBe(homes.homes.active.id);
+    const screen = await renderScreen(<DeploymentSecretBindingsNotice serverId={serverId} canManageBindings
+      secretScope={{ status: 'unavailable', reason: 'secret_scope_resource_unavailable', requiredGrantCount: 1, missingGrantCount: 1 }} />);
+    const opened = new Promise(resolve => {
+      routing.spies.push.mockImplementationOnce(href => resolve({ href, serverId: getActiveServerSnapshot().serverId }));
+    });
+    await screen.pressByTestIdAsync(`${scopeNoticeId}.repair`);
+    expect(await opened).toEqual({ href: SETTINGS_ROUTES.secrets, serverId });
+    await screen.unmount();
+  } finally {
+    await standardCleanup();
+    await homes.dispose();
+  }
 });
 
 it('keeps the Variables page to variables: no Machine services or API token rows under the table', async () => {

@@ -1564,7 +1564,7 @@ it('withdrawn secret notice stops the admitted generation and offers Start only 
     let credentialScope: ReturnType<typeof useServerCredentialAccountScopeBinding> | undefined;
     function Notice() {
         credentialScope = useServerCredentialAccountScopeBinding(serverId);
-        return <DeploymentSecretBindingsNotice secretScope={{
+        return <DeploymentSecretBindingsNotice serverId={serverId} secretScope={{
             status: 'actionNeeded', reason: 'secret_scope_resource_unavailable',
             requiredGrantCount: 1, missingGrantCount: 1,
         }} canManageBindings={true} controlTarget={target} />;
