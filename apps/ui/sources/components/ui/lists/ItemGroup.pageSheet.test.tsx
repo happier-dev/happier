@@ -165,6 +165,25 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         expect(screen.getTextContent()).toContain('Where it comes from.');
     });
 
+    // D6-4 (UISYS-MACH-D6-1214, Machine > Settings at 1440): under the flat style the heading's rule ran along the top
+    // edge of the cards below it. The rule opens a run of flat rows; cards carry their own edges.
+    it('draws a flat section\'s heading rule over rows, never over a section laid out as cards', async () => {
+        const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
+        const { ItemGroupDefaultSurfaceProvider } = await import('./ItemGroup');
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroupDefaultSurfaceProvider value="flat">
+                    <ItemGroup testID="rows" title="Access"><Item title="Only you" /></ItemGroup>
+                    <ItemGroup testID="cards" title="Updates" columns={2}><Item title="CLI" /><Item title="Daemon" /></ItemGroup>
+                </ItemGroupDefaultSurfaceProvider>
+            </ListPresentationProvider>,
+        );
+        // Neither section holds a divided row, so a separator here is the heading's own.
+        const headingRules = (testID: string) => screen.findAllByTestId(testID).find((node) => typeof node.type === 'string')!
+            .findAll((node) => typeof node.type === 'string' && node.props.role === 'separator').length;
+        expect({ rows: headingRules('rows'), cards: headingRules('cards') }).toEqual({ rows: 1, cards: 0 });
+    });
+
     it('lays a page section on one HappierPageSheet, so its rows take the sheet policy', async () => {
         const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
         const screen = await renderScreen(

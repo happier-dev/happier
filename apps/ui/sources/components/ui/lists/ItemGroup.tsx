@@ -886,7 +886,8 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                         renderText={(input) => input.role === 'sectionTitle'
                             ? <Text accessibilityRole="header" aria-level={2} style={[titleRole === 'label' ? styles.pageTitleLabel : styles.pageTitle, titleStyle]}>{input.text}</Text>
                             : renderPageDescription(input.text)}
-                        ruleColor={flatSheet && !sidePaneFlat ? theme.colors.border.default : undefined}
+                        // The heading's rule opens a run of flat rows; a section laid out as cards has none to open.
+                        ruleColor={flatSheet && !sidePaneFlat && !wantsColumns ? theme.colors.border.default : undefined}
                         // App callers pass React Native layout styles; the shared header keeps its own anatomy under them.
                         // An inspector (a side pane's sections) is a column: its headings stand close to their rows.
                         rhythm={inspector ? 'column' : 'page'}
