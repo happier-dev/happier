@@ -4001,12 +4001,35 @@ test('connections during startup wait for the recovered initial capacity observa
   client.socket.destroy();
 });
 
+test('scoped admission accounts for its cgroup and known waiter without a process census', async () => {
+  const sample = await readAdmissionMemorySample({
+    slots: [{ pid: 10, floorKiB: 80, scopeWorkingSetKiB: 55 }],
+    waiters: [{ pid: 20 }, { pid: 21 }],
+    readProcesses: () => assert.fail('known admission scopes must not scan unrelated processes'),
+    readJobScope: pid => pid === 20 ? '/independent.scope' : '/held.scope',
+    readWaitingResidentKiB: pid => {
+      assert.equal(pid, 20);
+      return 10;
+    },
+    inJobsSlice: () => true,
+    readMemory: credit => {
+      assert.deepEqual(credit, { waitingResidentMemoryKiB: 10, waitingSliceResidentMemoryKiB: 10 });
+      return { availableMemoryKiB: 40, totalMemoryKiB: 200 };
+    },
+  });
+  assert.equal(sample.reservedMemoryKiB, 80);
+  assert.equal(sample.residentMemoryKiB, 55);
+  assert.equal(sample.unreservedMemoryKiB, 15);
+  assert.equal(sample.unscopedCensusRoots, 0);
+});
+
 test('resident descendants offset floors once, including overlapping ancestor slots', async () => {
   const sample = await readAdmissionMemorySample({ slots: [{ pid: 10, floorKiB: 80 }, { pid: 11, floorKiB: 30 }],
     readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 200 }),
     readProcesses: () => new Map([[10, { pid: 10, parentPid: 1, pssKiB: 20 }],
       [11, { pid: 11, parentPid: 10, pssKiB: 30 }], [12, { pid: 12, parentPid: 11, pssKiB: 10 }]]) });
   assert.equal(sample.reservedMemoryKiB, 110);
+  assert.equal(sample.unscopedCensusRoots, 2);
   assert.equal(sample.unreservedMemoryKiB, 0);
   assert.equal(sample.achievableMemoryKiB, 100);
   const exceeded = await readAdmissionMemorySample({ slots: [{ pid: 10, floorKiB: 80 }],
@@ -4427,6 +4450,31 @@ test('a waiting commit entry load keeps two CPU cores for the next gate grant', 
   await small.release();
   await granted.release();
   await second.release();
+});
+
+test('one gate entry head reserves the next release before it becomes overdue', { ...linux, timeout: 6000 }, async t => {
+  const { root } = await fixture(t, { cpuCores: 6, admitDisk: () => ({ admitted: true }) });
+  const gateClass = { resourceClass: 'gate-entry-loads',
+    cpuCost: HEAVYWEIGHT_COMMAND_RESOURCES['gate-entry-loads'].cpuCores };
+  const runningGate = await (await acquire(root, 50, t, gateClass)).admit();
+  const remainingGate = await (await acquire(root, 20, t, gateClass)).admit();
+  const first = await acquire(root, 80, t, gateClass);
+  const second = await acquire(root, 40, t, gateClass);
+  const validation = await acquire(root, 20, t, { className: 'validation' });
+
+  const queued = await requestAdmissionSample(root);
+  assert.equal(queued.head?.minimumFloorKiB, 80, 'the first gate owns the next release while another gate runs');
+  assert.equal(queued.waitingCount, 3, 'a newer validation cannot take the reserved 30 KiB');
+
+  await runningGate.release();
+  const granted = await first.admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2, 'the gate head receives the release while another gate still holds a slot');
+  await granted.release();
+  await remainingGate.release();
+  const next = await second.admit();
+  const validated = await validation.admit();
+  await validated.release();
+  await next.release();
 });
 
 test('commit entry uses its two charged cores under outside CPU pressure', linux, async t => {

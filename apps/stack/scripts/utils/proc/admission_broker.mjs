@@ -9,11 +9,11 @@ import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
-import { readLinuxWorkerProcesses } from './service_memory.mjs';
+import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
@@ -243,15 +243,29 @@ async function socketListening(address) {
 
 /** Physical availability already excludes resident pages. Credit each admitted
  * tree's resident pages once, reserving only the part of its floor still free. */
-export async function readAdmissionMemorySample({ slots = [], waiters = [], readProcesses = readLinuxWorkerProcesses,
+export async function readAdmissionMemorySample({ slots = [], waiters = [],
+  readProcesses = () => readLinuxWorkerProcesses({ includeEnvironment: false }),
+  readWaitingResidentKiB = readLinuxProcessPssKiB,
+  readJobScope = readProcessAdmissionJobScope,
   readMemory = readLinuxAdmissionMemory, inJobsSlice = isInAdmissionJobsSlice } = {}) {
-  const processes = slots.length || waiters.length ? await readProcesses() : new Map();
   const roots = new Set(slots.map(slot => slot.pid));
   const waitingPids = new Set(waiters.map(item => item.pid));
   let waitingResidentMemoryKiB = 0;
   let waitingSliceResidentMemoryKiB = 0;
   const residentByRoot = new Map();
   const slotRssKiB = new Map();
+  const coveredScopes = new Set();
+  for (const { pid, scopeWorkingSetKiB } of slots) {
+    if (scopeWorkingSetKiB === undefined) continue;
+    residentByRoot.set(pid, scopeWorkingSetKiB);
+    const scope = readJobScope(pid);
+    if (scope) coveredScopes.add(scope);
+  }
+  // Unscoped jobs (for example without user systemd) retain tree accounting.
+  // Their PID ancestry needs process metadata, never service discovery.
+  const unscopedRoots = new Set(slots.filter(slot =>
+    slot.hasPayload !== false && !residentByRoot.has(slot.pid)).map(slot => slot.pid));
+  const processes = unscopedRoots.size ? await readProcesses() : new Map();
   for (const process of processes.values()) {
     let pid = process.pid;
     while (pid > 1 && !roots.has(pid)) {
@@ -259,7 +273,8 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
       if (!parent || parent === pid) { pid = 0; break; }
       pid = parent;
     }
-    if (roots.has(pid)) {
+    if (roots.has(pid)) waitingPids.delete(process.pid);
+    if (unscopedRoots.has(pid)) {
       if (Number.isSafeInteger(process.rssKiB) && process.rssKiB >= 0) {
         slotRssKiB.set(pid, (slotRssKiB.get(pid) ?? 0) + process.rssKiB);
       }
@@ -267,15 +282,16 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
       const exact = Number.isSafeInteger(proportional) && proportional >= 0;
       const resident = exact ? proportional : 0;
       residentByRoot.set(pid, (residentByRoot.get(pid) ?? 0) + resident);
-    } else if (waitingPids.has(process.pid)) {
-      // Credit only the client itself, never its parent or descendants. PSS
-      // avoids counting shared Node pages repeatedly across queued clients.
-      const resident = process.pssKiB;
-      if (Number.isSafeInteger(resident) && resident >= 0) {
-        waitingResidentMemoryKiB += resident;
-        if (inJobsSlice(process.pid)) waitingSliceResidentMemoryKiB += resident;
-      }
     }
+  }
+  // A queued client returns only its own PSS, never its parent's or children's.
+  for (const pid of waitingPids) {
+    if (roots.has(pid)) continue;
+    if (coveredScopes.size && coveredScopes.has(readJobScope(pid))) continue;
+    const resident = readWaitingResidentKiB(pid);
+    if (!Number.isSafeInteger(resident) || resident < 0) continue;
+    waitingResidentMemoryKiB += resident;
+    if (inJobsSlice(pid)) waitingSliceResidentMemoryKiB += resident;
   }
   // Host credit applies before the OS owner clamps to the jobs slice; only
   // clients inside that slice also return their pages to its headroom.
@@ -296,6 +312,7 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
   const achievableHostAvailableMemoryKiB = memory.hostAvailableMemoryKiB === undefined ? undefined
     : Math.min(memory.hostTotalMemoryKiB ?? memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
   return { ...memory, slotRssKiB, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
+    unscopedCensusRoots: unscopedRoots.size,
     achievableMemoryKiB, ...(achievableHostAvailableMemoryKiB !== undefined ? { achievableHostAvailableMemoryKiB } : {}),
     unreservedMemoryKiB: Math.max(0, memory.availableMemoryKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
 }
@@ -690,7 +707,7 @@ export function createAdmissionBroker({ root,
     // actual grant still goes through the normal memory, CPU and resource checks.
     if (overdue(item, now)) return true;
     const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
-    return hostMemoryFloorAchievable(item) && !isCommitEntry(item)
+    return hostMemoryFloorAchievable(item)
       && minimumFloorKiB <= capacityKiB && minimumCpu <= totalCpuCores - pressure;
   }
   function selectServiceHead(pressure, now) {
@@ -938,28 +955,30 @@ export function createAdmissionBroker({ root,
       const warmupMs = slot.memoryWarmupMs ?? slot.p99DurationMs;
       const warmed = warmupMs > 0 && now - slot.admittedAt > warmupMs;
       const fullCoherence = isFullCoherence(slot);
-      const measured = (slot.admitted || slot.recovered) && (slot.identityKey || warmed || fullCoherence)
-        ? readSlotWorkingSetKiB(slot.pid) : null;
+      const hasPayload = Boolean(slot.admitted || slot.recovered);
+      const measured = hasPayload ? readSlotWorkingSetKiB(slot.pid) : null;
       const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
-      if (((slot.admitted && slot.identityKey) || fullCoherence) && workingSetKiB !== undefined) {
+      if (workingSetKiB !== undefined) {
         slot.peakWorkingSetKiB = Math.max(slot.peakWorkingSetKiB ?? 0, workingSetKiB);
       }
       // Protect the expected peak through the identity's median run time.
       // Without identity history, use the request's p99, if available. After
       // warm-up only a measured working set can replace the original charge.
       slot.workingSetKiB = warmed || fullCoherence ? workingSetKiB : undefined;
-      return { pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
-        reservedMemoryKiB: slotMemoryChargeKiB(slot) };
+      return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
+        scopeWorkingSetKiB: workingSetKiB, hasPayload, reservedMemoryKiB: slotMemoryChargeKiB(slot) };
     });
     const { slotRssKiB, ...resources } = await sampleResources({
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
     ramDisk = readLinuxRamDiskUsage();
     sample = { ...(sample.lastFailure ? { lastFailure: sample.lastFailure } : {}),
       ...resources };
-    for (const slot of slots.values()) {
+    for (const { address, scopeWorkingSetKiB } of memorySlots) {
+      const slot = slots.get(address);
+      if (!slot?.admitted) continue;
       const rss = slotRssKiB?.get(slot.pid);
-      if (!slot.admitted || rss === undefined) continue;
-      slot.peakRssKiB = Math.max(slot.peakRssKiB ?? 0, rss);
+      if (scopeWorkingSetKiB === undefined && rss === undefined) continue;
+      if (rss !== undefined) slot.peakRssKiB = Math.max(slot.peakRssKiB ?? 0, rss);
       slot.samples = (slot.samples ?? 0) + 1;
       slot.maxGapMs = Math.max(slot.maxGapMs ?? 0, now - slot.lastSampleAt);
       slot.lastSampleAt = now;
@@ -1145,10 +1164,13 @@ export function createAdmissionBroker({ root,
         appendFileSync(join(root, 'completed-slot-memory.jsonl'), JSON.stringify({
           className: slot.className, resourceClass: slot.resourceClass, projects: identityProjects(slot),
           floorKiB: slot.floorKiB, peakRssKiB: slot.peakRssKiB ?? null,
-          ...(isCoherence(slot) ? { coherenceScope: isScopedCoherence(slot) ? 'scoped' : 'full',
-            peakWorkingSetKiB: slot.peakWorkingSetKiB ?? null } : {}),
+          ...(isCoherence(slot) ? { coherenceScope: isScopedCoherence(slot) ? 'scoped' : 'full' } : {}),
+          ...(slot.peakWorkingSetKiB !== undefined || isCoherence(slot) ? { peakWorkingSetKiB: slot.peakWorkingSetKiB ?? null } : {}),
           samples: slot.samples ?? 0, maxGapMs: Math.max(slot.maxGapMs ?? 0, now - slot.lastSampleAt),
-          completedAt: new Date(now).toISOString(), method: 'broker-event-sampled-tree-rss',
+          completedAt: new Date(now).toISOString(),
+          method: slot.peakWorkingSetKiB === undefined ? 'broker-event-sampled-tree-rss'
+            : slot.peakRssKiB === undefined ? 'broker-event-sampled-cgroup-working-set'
+              : 'broker-event-sampled-tree-rss-and-cgroup-working-set',
         }) + '\n', { mode: 0o600 });
       } catch (error) { recordFailure(error); }
     }
@@ -1279,11 +1301,13 @@ export function createAdmissionBroker({ root,
     const overdueItems = [];
     const regularItems = [];
     for (const item of serviceOrder) (overdue(item, now) ? overdueItems : regularItems).push(item);
+    const gateHead = pledgingHead && isCommitEntry(pledgingHead) ? pledgingHead : undefined;
     const ordered = [
       ...overdueItems,
       ...(commitEntry && !overdue(commitEntry, now) ? [commitEntry] : []),
+      ...(gateHead && gateHead !== commitEntry && !overdue(gateHead, now) ? [gateHead] : []),
       ...regularItems.filter(item => !isCommitEntry(item)),
-      ...regularItems.filter(item => isCommitEntry(item) && item !== commitEntry),
+      ...regularItems.filter(item => isCommitEntry(item) && item !== commitEntry && item !== gateHead),
     ];
     const assignHead = item => {
       head = item;
@@ -1337,7 +1361,7 @@ export function createAdmissionBroker({ root,
         if (item.noWait) refuse(item, backfillBlockedBy);
         continue;
       }
-      const extraGate = !overdue(item, now) && isCommitEntry(item) && item !== commitEntry;
+      const extraGate = !overdue(item, now) && isCommitEntry(item) && item !== commitEntry && item !== gateHead;
       const share = commitEntryShare(item);
       const ordinaryCpuCores = Math.max(0, availableCpuCores - share);
       const offerCpuCores = !hasExemption && item === commitEntry

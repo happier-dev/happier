@@ -37,8 +37,22 @@ function canonicalPath(path) {
   }
 }
 
+export function readLinuxProcessPssKiB(pid, readSmapsRollup = path => readFileSync(path, 'utf8')) {
+  try {
+    const value = /^Pss:\s+(\d+)\s+kB\s*$/m.exec(readSmapsRollup(`/proc/${pid}/smaps_rollup`));
+    return value && Number.isSafeInteger(Number(value[1])) ? Number(value[1]) : null;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') {
+      try { readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch (statError) {
+        if (statError.code === 'ENOENT' || statError.code === 'ESRCH') return 0;
+      }
+    }
+    return null;
+  }
+}
+
 /** One account-visible OS snapshot, never a persisted PID registry. */
-export function readLinuxWorkerProcesses({ readSmapsRollup = path => readFileSync(path, 'utf8') } = {}) {
+export function readLinuxWorkerProcesses({ includeEnvironment = true, readSmapsRollup } = {}) {
   const processes = new Map();
   const metadata = spawnSync('ps', ['-u', String(process.getuid()), '-o', 'pid=,ppid=,rss=,etimes=,times=,stat='], { encoding: 'utf8' });
   if (metadata.error || metadata.status !== 0) throw new Error('worker process memory observation is unavailable');
@@ -49,7 +63,7 @@ export function readLinuxWorkerProcesses({ readSmapsRollup = path => readFileSyn
     const pid = Number(row[1]);
     if (pid <= 1) continue;
     const env = {};
-    try {
+    if (includeEnvironment) try {
       for (const binding of readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')) {
         const separator = binding.indexOf('=');
         const key = binding.slice(0, separator);
@@ -67,19 +81,7 @@ export function readLinuxWorkerProcesses({ readSmapsRollup = path => readFileSyn
       // host processes must not pay for a system-wide page-table walk.
       get pssKiB() {
         if (pssKiB === undefined) {
-          try {
-            const value = /^Pss:\s+(\d+)\s+kB\s*$/m.exec(readSmapsRollup(`/proc/${pid}/smaps_rollup`));
-            pssKiB = value && Number.isSafeInteger(Number(value[1])) ? Number(value[1]) : null;
-          } catch (error) {
-            // A vanished descendant consumes no memory. An existing process
-            // with an unreadable/unsupported rollup still uses conservative RSS.
-            pssKiB = null;
-            if (error.code === 'ENOENT' || error.code === 'ESRCH') {
-              try { readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch (statError) {
-                if (statError.code === 'ENOENT' || statError.code === 'ESRCH') pssKiB = 0;
-              }
-            }
-          }
+          pssKiB = readLinuxProcessPssKiB(pid, readSmapsRollup);
         }
         return pssKiB;
       },

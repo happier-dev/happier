@@ -30,6 +30,10 @@ function readJobScopePath(pid, read) {
     && /\/happier-jobs-\d+-[^/]+\.scope$/.test(path) ? path : null;
 }
 
+export function readProcessAdmissionJobScope(pid, read = readFileSync) {
+  try { return readJobScopePath(pid, read); } catch { return null; }
+}
+
 /** Read resources only from a dedicated scope attributable to this workload. */
 function readJobScopeStat(pid, name, read) {
   const path = readJobScopePath(pid, read);
