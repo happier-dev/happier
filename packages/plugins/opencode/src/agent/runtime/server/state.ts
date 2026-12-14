@@ -121,6 +121,7 @@ export function readOpenCodeToolPart(value: unknown): OpenCodeToolPart | null {
       status,
       input: state?.input,
       output: state?.output,
+      ...(state?.error === undefined ? {} : { error: state.error }),
       title: normalizeString(state?.title) || undefined,
       metadata: state?.metadata,
     },

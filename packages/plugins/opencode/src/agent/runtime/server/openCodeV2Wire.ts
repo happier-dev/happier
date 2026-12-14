@@ -392,6 +392,7 @@ function normalizeV2AssistantContent(params: Readonly<{
         status,
         ...(input === undefined ? {} : { input }),
         ...(output === undefined ? {} : { output }),
+        ...(state?.error === undefined ? {} : { error: state.error }),
         ...(state?.metadata === undefined ? {} : { metadata: state.metadata }),
       },
     }];

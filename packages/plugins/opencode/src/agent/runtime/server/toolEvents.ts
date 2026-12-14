@@ -18,12 +18,31 @@ function isHappierActionExecuteTool(toolName: string): boolean {
   return toolName === happierActionExecuteToolName || toolName === 'happier_action_execute';
 }
 
+function readNativeHappierActionError(part: OpenCodeToolPart): string | undefined {
+  if (part.state.status !== 'error') return undefined;
+  // V1 uses error text, V2 history a SessionError and V2 events wrap the SessionError in output.
+  const error = part.state.error ?? asRecord(part.state.output)?.error;
+  const v2Error = asRecord(error);
+  const text = typeof error === 'string' ? error : v2Error?.type === 'tool.execution' ? v2Error.message : undefined;
+  if (typeof text !== 'string') return undefined;
+  try {
+    // Only the Happier tool's structured failure text is part of the MCP result.
+    const failure = asRecord(JSON.parse(text));
+    return normalizeString(failure?.errorCode) && typeof failure?.error === 'string' ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
   const title = normalizeString(part.state.title);
   const metadata = asRecord(part.state.metadata);
-  if (isHappierActionExecuteTool(part.tool) && typeof part.state.output === 'string' && metadata?.truncated !== true) {
+  const actionText = isHappierActionExecuteTool(part.tool)
+    ? readNativeHappierActionError(part) ?? part.state.output
+    : undefined;
+  if (typeof actionText === 'string' && metadata?.truncated !== true) {
     return {
-      content: [{ type: 'text', text: part.state.output }],
+      content: [{ type: 'text', text: actionText }],
       ...(title ? { title } : {}),
       ...(metadata ? { metadata } : {}),
     };

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cli/src/mcp/runtime/projectMcpToolNames';
 import { readHappierActionToolResultCandidates } from '../../../../../../protocol/src/actions/happierActionToolResult.js';
+import { projectOpenCodeExternalSessionMessage } from '../../surfaces/sessions/external/messages.js';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { normalizeOpenCodeV2Message } from './openCodeV2Wire.js';
 import { createOpenCodeServerRuntimeState, readOpenCodeToolPart } from './state.js';
-import { publishOpenCodeToolPartRuntimeEvents } from './toolEvents.js';
+import { buildOpenCodeToolResultOutput, publishOpenCodeToolPartRuntimeEvents } from './toolEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 
 async function fixture() {
@@ -61,6 +62,63 @@ describe('OpenCode tool-event identity publication', () => {
     const result = f.events[1];
     if (result?.kind !== 'tool-result') throw new Error('Expected the OpenCode tool result');
     expect(readHappierActionToolResultCandidates(result.output, operand)).toContainEqual(receipt);
+  });
+
+  it.each([
+    {
+      dialect: 'v1',
+      errorText: '{"errorCode":"not_authenticated","error":"not_authenticated","requestId":"3fbe100d-4e9e-4abb-b052-8989fa4d02a3"}',
+      input: '{"limit":10,"includeRows":true}',
+    },
+    {
+      dialect: 'v2',
+      errorText: '{"errorCode":"invalid_parameters","error":"invalid_parameters","requestId":"7995f88b-64ab-47c3-98c2-464eca01be61","details":{"issues":[{"code":"custom","path":["limit"],"message":"Invalid input"}]}}',
+      input: '{"query":{"v":1,"storage":"active","includeInactive":true,"scope":"all_accessible","attention":"any","audiences":{"include":[],"exclude":[]},"tagIds":{"include":[],"exclude":[]}},"limit":20}',
+    },
+  ])('preserves the native typed Action refusal in live and external $dialect history', async ({ dialect, errorText, input }) => {
+    const f = await fixture();
+    const operand = { actionId: 'session.list', input };
+    const { sessionID, messageID, callID } = f.args.part;
+    const tool = 'happier_action_execute';
+    const nativeError = { type: 'tool.execution', message: errorText };
+    const message = dialect === 'v1'
+      ? { info: { id: messageID, role: 'assistant', sessionID, parentID: 'native-user', time: { created: 1 } },
+          parts: [{ type: 'tool', sessionID, messageID, callID, tool,
+            state: { error: errorText, input: operand, status: 'error', time: { start: 1, end: 2 } } }] }
+      : normalizeOpenCodeV2Message({ sessionId: sessionID, precedingUserMessageId: 'native-user',
+          raw: { id: messageID, type: 'assistant', time: { created: 1 }, content: [{ type: 'tool', id: callID, name: tool,
+            state: { status: 'error', input: operand, error: nativeError } }] },
+        });
+    // The V2 live event adapter supplies the structured error inside the observed output.
+    const livePart = dialect === 'v1' ? message?.parts[0] : {
+      type: 'tool', sessionID, messageID, callID, tool,
+      state: { status: 'error', input: operand, output: { error: nativeError } },
+    };
+    const part = readOpenCodeToolPart(livePart);
+    if (!part || !message) throw new Error('Expected the native OpenCode refusal');
+    await publishOpenCodeToolPartRuntimeEvents({ ...f.args, part: { ...part, tool: `${f.server}_action_execute` } });
+
+    const output = { content: [{ type: 'text', text: errorText }] };
+    expect.soft(f.events).toMatchObject([
+      { kind: 'tool-call', toolName: 'mcp__happier__action_execute', toolInput: operand },
+      { kind: 'tool-result', isError: true, output },
+    ]);
+    const result = f.events[1];
+    if (result?.kind !== 'tool-result') throw new Error('Expected the native refusal result');
+    expect.soft(readHappierActionToolResultCandidates(result.output, operand)).toContainEqual(JSON.parse(errorText));
+
+    const external = projectOpenCodeExternalSessionMessage(message, sessionID);
+    expect(external.items.map(item => item.raw)).toContainEqual(expect.objectContaining({
+      content: expect.objectContaining({ data: expect.objectContaining({ type: 'tool-result', isError: true, output }) }),
+    }));
+  });
+
+  it('does not republish untyped OpenCode error text or a foreign tool error as an Action result', () => {
+    const part = { sessionID: 'native-session', callID: 'call-1' };
+    expect(buildOpenCodeToolResultOutput({ ...part, tool: 'happier_action_execute',
+      state: { status: 'error', error: 'Native transport failed' } })).toEqual({});
+    expect(buildOpenCodeToolResultOutput({ ...part, tool: 'another_action_execute',
+      state: { status: 'error', error: '{"errorCode":"foreign_error","error":"foreign_error"}' } })).toEqual({});
   });
 
   it('publishes one canonical call then result when live and history observations overlap alias resolution', async () => {

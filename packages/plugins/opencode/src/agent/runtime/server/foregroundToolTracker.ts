@@ -10,6 +10,7 @@ export type OpenCodeToolPart = Readonly<{
     status: string;
     input?: unknown;
     output?: unknown;
+    error?: unknown;
     title?: string;
     metadata?: unknown;
   }>;
