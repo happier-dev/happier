@@ -30,7 +30,7 @@ import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/ma
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createReviewedMachineSetupBackend, prepareMachineSetupPlanV1 } from '@/machines/setup/prepareMachineSetupPlan';
 import { resolveMachineSetupNativeEffects, type MachineSetupNativeEffectsInput } from '@/machines/setup/machineSetupNativeEffects';
-import { checkElevatedMachineSetupPlan, runElevatedEffect,
+import { checkElevatedMachineSetupPlan, checkElevatedMachineSetupPlanResult, runElevatedEffect,
   type MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { createReachabilityProviderHost, type HomeRelayRoleTarget } from './reachabilityProviderHost';
 import { applyMachineHomeRelayAccess, canReviewMachineHomeRelaySelection, readMachineHomeRelayAccess,
