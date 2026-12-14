@@ -3108,21 +3108,33 @@ fi
 if [ "$control_stdin" = 1 ]; then
   (
     exec 8>&- 9>&-
-    if [ "$explicit_tty" != 1 ]; then
-      # Keep one FIFO writer open for the framed script and all following
-      # control lines. Closing the writer between them makes the remote
-      # lifeline reader observe EOF and cancel before control input arrives.
+    if [ "$explicit_tty" = 1 ]; then
+      while IFS= read -r control_line; do
+        printf '%s\n' "$control_line" > "$custody_pipe"
+      done
+    else
+      # Keep one FIFO writer open from the script frame through control EOF.
       exec 7> "$custody_pipe"
       printf '%s\n%s' "$remote_script_bytes" "$remote_script" >&7
+      # The relay can be blocked on caller stdin even after SSH goes away.
+      # Keep its exact PID so cancelling this writer also reaps the relay.
+      control_copy_pid=
+      control_copy_cancelled=0
+      stop_control_copy() {
+        control_copy_cancelled=1
+        [ -n "$control_copy_pid" ] || return 0
+        executor_signal_pid controller_input_relay_cleanup "$control_copy_pid"
+        wait "$control_copy_pid" || :
+        exit 0
+      }
+      trap stop_control_copy HUP INT TERM
+      cat <&5 >&7 &
+      control_copy_pid=$!
+      [ "$control_copy_cancelled" = 0 ] || stop_control_copy
+      wait "$control_copy_pid" || exit $?
+      trap - HUP INT TERM
+      exec 7>&-
     fi
-    while IFS= read -r control_line; do
-      if [ "$explicit_tty" = 1 ]; then
-        printf '%s\n' "$control_line" > "$custody_pipe"
-      else
-        printf '%s\n' "$control_line" >&7
-      fi
-    done
-    [ "$explicit_tty" = 1 ] || exec 7>&-
     executor_signal_pid controller_input_eof "$$"
   ) <&5 &
   control_input_pid=$!

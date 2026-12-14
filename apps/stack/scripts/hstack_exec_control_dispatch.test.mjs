@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { constants } from 'node:fs';
+import { chmod, mkdir, open, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
@@ -40,7 +43,7 @@ function waitForText(state, text, timeoutMs = 5_000) {
   });
 }
 
-test('control dispatch keeps the framed remote script writer open for later input', { timeout: 15_000 }, async t => {
+async function assertControlDispatch(t, { cancel = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-control-dispatch-' });
   const bin = fixture.path('bin');
   const machineHome = fixture.path('machine-home');
@@ -89,9 +92,29 @@ target_1_cli_home=${JSON.stringify(machineHome)}
 target_1_remote_path='/usr/bin:/bin'
 `, 'utf8');
 
+  const firstLine = 'first-control-request\n';
+  const rest = '  later \\ control packet  \n'.repeat(1024);
+  const bytes = Buffer.byteLength(firstLine + rest);
+  const digest = createHash('sha256').update(firstLine).update(rest).digest('hex');
+  let callerInput;
+  if (cancel) {
+    // Keep an upstream writer open independently of ChildProcess.stdin.
+    const inputPath = fixture.path('caller-input');
+    const fifo = spawnSync('mkfifo', [inputPath], { encoding: 'utf8' });
+    assert.equal(fifo.status, 0, fifo.stderr);
+    callerInput = await open(inputPath, constants.O_RDWR);
+    t.after(() => callerInput.close());
+  }
   const child = spawn(join(repoRoot, 'apps/stack/bin/hstack-exec'), [
     '--control-stdin', '--allow-target', '--target=fake', '--', 'node', '-e',
-    'console.log("READY"); process.stdin.once("data", chunk => { console.log("BODY:" + chunk.toString().trim()); process.exit(0); }); setInterval(() => {}, 1000);',
+    `const hash = require('node:crypto').createHash('sha256');
+      let received = 0;
+      console.log('READY');
+      process.stdin.on('data', chunk => {
+        received += chunk.length;
+        hash.update(chunk);
+        if (received === ${bytes}) console.log('BODY:' + hash.digest('hex'));
+      });`,
   ], {
     cwd: repoRoot,
     env: (() => {
@@ -106,7 +129,7 @@ target_1_remote_path='/usr/bin:/bin'
       TMPDIR: fixture.root,
       };
     })(),
-    stdio: ['pipe', 'pipe', 'pipe'],
+    stdio: [callerInput?.fd ?? 'pipe', 'pipe', 'pipe'],
   });
   t.after(() => {
     if (!child.killed && child.exitCode === null) child.kill('SIGTERM');
@@ -115,11 +138,21 @@ target_1_remote_path='/usr/bin:/bin'
   const state = { output: '', error: '' };
   child.stdout.on('data', chunk => { state.output += chunk; });
   child.stderr.on('data', chunk => { state.error += chunk; });
+  const closed = once(child, 'close');
+  const writeControl = text => callerInput ? callerInput.writeFile(text) : child.stdin.write(text);
+  await writeControl(firstLine);
   await waitForText(state, 'READY\n');
-  child.stdin.write('reload-request\n');
-  await waitForText(state, 'BODY:reload-request\n');
-  child.stdin.end();
-  const [status, signal] = await new Promise(resolvePromise => child.once('close', (...args) => resolvePromise(args)));
+  await writeControl(rest);
+  await waitForText(state, `BODY:${digest}\n`);
+  if (cancel) child.kill('SIGTERM');
+  else child.stdin.end();
+  const [status, signal] = await closed;
   assert.equal(signal, null, state.error);
   assert.equal(status, 130, state.error);
-});
+}
+
+test('control dispatch preserves the first line and later input, then cancels on EOF',
+  { skip: process.platform === 'win32', timeout: 15_000 }, t => assertControlDispatch(t));
+
+test('cancelling control dispatch closes the transport while caller input stays open',
+  { skip: process.platform === 'win32', timeout: 15_000 }, t => assertControlDispatch(t, { cancel: true }));
