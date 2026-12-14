@@ -244,6 +244,13 @@ Before changing production behavior:
 
 ## Testing: contract value, not test volume
 
+### New packets in lane worktrees
+
+- Start each new packet in its own sparse checkout with `node scripts/workspaces/laneWorktree.mjs create <lane> --sparse=<component> --sparse=scripts/testing --sparse=apps/stack`. Include the folders your packet needs. Finish packets already in the shared checkout there.
+- Run RED and GREEN together with the [exact-tree runner](docs/testing.md#run-tests-against-an-exact-tree). Use it for new runs in place of private archive recipes.
+- Submit the tested GREEN patch with `commitFromPrivateIndex.mjs --patch-file`, verify it on origin, then release your lane worktree. After three days without a landing, park the patch before releasing the checkout.
+- For live preview, use the next shared cut or an approved test bed with your lane overlay. Keep preview edits in the lane worktree.
+
 ### Behavior-change rule
 
 - Any production behavior change requires TDD: write or update the relevant test first, verify RED for the intended reason, implement minimal GREEN, then refactor with tests green.

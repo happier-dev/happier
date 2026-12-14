@@ -170,23 +170,29 @@ can read their declarations in the same captured tree.
 
 ### Routed development worktrees
 
-Create a detached sibling checkout with `node scripts/workspaces/laneWorktree.mjs
-create <lane> --sparse=<repo-directory>` from the coordinating checkout. It
-prints the absolute path. Use `list` to see registration and release state.
-Route a check with `./apps/stack/bin/hstack-exec --repo="$lane_path" -- <command>`.
-Existing nested checkouts can still be closed out by their owner.
+Start each new packet in a detached sparse worktree. Run this from the
+coordinating checkout and include any additional folders the packet needs.
 
-If preparation fails to parse or import another lane's uncommitted source,
-create a sparse lane worktree from a committed base that carries your
-prerequisites. The lane worktree command uses the coordinating checkout's
-current HEAD and prints its path and base. Sparse lanes include tracked pnpm
-patches and shared installer tooling. Include the workspace source directories
-your check needs, then apply only your lane's patch with
-`git -C "$lane_path" apply "$lane_patch"`. From the coordinating checkout,
-repeat the original check through `hstack-exec --repo="$lane_path"`. The
-executor prepares the worker replica and admits its matching dependency
-install. For work that depends on a peer's uncommitted changes, obtain that
-prerequisite packet or use the shared checkout.
+```bash
+node scripts/workspaces/laneWorktree.mjs create <lane> \
+  --sparse=apps/ui --sparse=scripts/testing --sparse=apps/stack
+```
+
+The command reports the checkout path and its committed base. Keep your edits
+and patches there. Ask peers for prerequisite patches when needed. Packets
+already under way in the shared checkout finish there.
+
+Run the packet's [exact RED and GREEN checks](#run-tests-against-an-exact-tree)
+from the lane directory. For other routed checks use
+`./apps/stack/bin/hstack-exec --repo="$lane_path" -- <command>` from the
+coordinating checkout. For live previews use the next shared cut or an approved
+test bed with your declared lane overlay.
+
+Submit the tested GREEN patch with `node scripts/git/commitFromPrivateIndex.mjs
+--message-file <file> --patch-file <green.patch>` in its own systemd user unit
+from the coordinating checkout. Verify the commit on origin, then run
+`node scripts/workspaces/laneWorktree.mjs release "$lane_path"`. After three
+days without a landing, park the patch before releasing the checkout.
 
 Ordinary commit packets can prepare against the current ref while earlier
 tickets wait to publish. The gate releases a preparation slot when the
@@ -2191,11 +2197,12 @@ preparation and the remaining bodies is still required.
 
 ## Run tests against an exact tree
 
-From the repository root, name the commit or tree and paths relative to the
-component you want to test.
+Run this from your lane worktree. Use the launcher from the coordinating
+checkout by absolute path so sparse worktrees can use its tooling. Name the
+recorded base and give test paths relative to the component.
 
 ```bash
-node scripts/testing/runExactTree.mjs --base origin/v0.3 --component apps/ui \
+node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --component apps/ui \
   --red-patch /tmp/tests.patch --patch /tmp/tests-and-fix.patch \
   --test sources/path/to/example.test.ts
 ```
