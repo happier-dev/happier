@@ -15,6 +15,7 @@ import {
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
+import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import { useServicesOpenInBrowser } from './useServicesOpenInBrowser';
 
 export type SessionHeaderRunningProgramsPillProps = Readonly<{
@@ -75,19 +76,6 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         status,
         ...(row.port !== undefined ? { ports: [row.port] } : {}),
         ...(openTarget ? { browserOpenTarget: openTarget } : {}),
-    };
-}
-
-function toBackgroundProgramItem(program: SessionBackgroundProgramV1): SessionRunningProgramItem {
-    return {
-        id: program.id,
-        name: program.label,
-        command: program.command,
-        pid: program.pid,
-        ...(program.uptimeMs !== undefined ? { uptimeMs: program.uptimeMs } : {}),
-        status: program.status,
-        ...(program.terminalId && program.restartTerminalKey ? { canRestart: true } : {}),
-        ports: [...new Set(program.ports?.map(binding => binding.port))],
     };
 }
 
@@ -164,19 +152,13 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         [effectiveBackgroundPrograms],
     );
     const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
-        const backgroundByInventoryId = new Map<string, SessionBackgroundProgramV1>();
-        for (const program of effectiveBackgroundPrograms) {
-            for (const binding of program.ports ?? []) {
-                if (binding.inventoryId) backgroundByInventoryId.set(binding.inventoryId, program);
-            }
-        }
+        const backgroundByRowId = matchBackgroundProgramsToInventoryRows(effectiveBackgroundPrograms, rows);
         const programs: SessionRunningProgramItem[] = [];
         const matched = new Map<string, { row: ServiceRow; item: SessionRunningProgramItem }>();
         for (const row of rows) {
             const item = toProgramItem(row);
             if (!item) continue;
-            const inventoryId = inventoryIdFromTarget(row.target);
-            const background = inventoryId ? backgroundByInventoryId.get(inventoryId) : undefined;
+            const background = backgroundByRowId.get(row.id);
             if (!background) {
                 programs.push(item);
                 continue;

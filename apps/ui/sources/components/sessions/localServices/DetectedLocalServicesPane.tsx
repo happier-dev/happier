@@ -60,6 +60,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
 import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
 import { ServiceStatusDot } from './ServiceStatusDot';
+import { SessionRunningProgramRow } from './SessionRunningProgramsPill';
+import { matchBackgroundProgramsToInventoryRows, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
     formatServiceRowDisplayAddress,
@@ -549,6 +551,14 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     );
 
     const sections = React.useMemo(() => groupLocalServiceRowsBySection(rows), [rows]);
+    const backgroundPrograms = props.inventoryState.backgroundPrograms;
+    const unlistedPrograms = React.useMemo(() => {
+        if (scope !== 'machine' || !backgroundPrograms?.length) return [];
+        const represented = new Set([...matchBackgroundProgramsToInventoryRows(backgroundPrograms, rows).values()]);
+        return backgroundPrograms.filter(program => !represented.has(program)).map(toBackgroundProgramItem);
+    }, [backgroundPrograms, rows, scope]);
+    const hasPrograms = unlistedPrograms.length > 0;
+    const hasKnownRows = hasLauncherTargets || hasPrograms;
     // The running server people open to make traffic: the first open action the Servers list offers.
     const onOpenServiceInBrowser = props.onOpenServiceInBrowser;
     const openApp = React.useMemo((): LocalServiceOpenApp | null => {
@@ -567,7 +577,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     // line never says "nothing running" over a Running group, nor "1 running" over a row that is still starting.
     const runningCount = React.useMemo(() => sections
         .filter((entry) => entry.section === 'running' || entry.section === 'elsewhere')
-        .reduce((count, entry) => count + entry.rows.length, 0), [sections]);
+        .reduce((count, entry) => count + entry.rows.length, unlistedPrograms.length), [sections, unlistedPrograms.length]);
     const machineName = props.machine?.name ?? null;
     // Only a machine we know about and cannot reach is offline; an unknown one (a shared Session)
     // keeps today's behaviour rather than claiming an outage.
@@ -622,10 +632,10 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     // One decision for the header and the body: neither says "nothing running" while the other still scans.
     const launcherPending = props.launcherState != null && launcherState.updatedAt === null
         && launcherState.refreshStatus !== 'error';
-    const scanPending = (viewModel.status === 'loading' || launcherPending) && !hasLauncherTargets;
+    const scanPending = (viewModel.status === 'loading' || launcherPending) && !hasKnownRows;
     const availability = props.availability ?? 'available';
     const offered = availability === 'available';
-    const scanUnknown = scanPending || ((viewModel.status === 'error' || launcherState.refreshStatus === 'error') && !hasLauncherTargets);
+    const scanUnknown = scanPending || ((viewModel.status === 'error' || launcherState.refreshStatus === 'error') && !hasKnownRows);
     const headerLine = React.useMemo(() => buildHeaderLine({
         offered,
         offline,
@@ -827,7 +837,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     ) : null;
 
     // What the person can see or do: rows that are neither running nor startable are not shown.
-    const hasRows = sections.length > 0;
+    const hasRows = sections.length > 0 || hasPrograms;
     useCurrentUiContextLocalCommands([
         ...(offered && !detailRow && props.onChangeScope ? [
             { key: 'scope:workspace', title: t('localServices.scope.workspace'), invoke: () => props.onChangeScope?.('workspace') },
@@ -892,9 +902,9 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         />;
     } else if ((viewModel.status === 'empty' || viewModel.status === 'unavailable'
         && launcherState.updatedAt !== null && launcherState.refreshStatus === 'idle')
-        && launcherState.refreshStatus !== 'error' && !hasLauncherTargets) {
+        && launcherState.refreshStatus !== 'error' && !hasKnownRows) {
         inventoryState = emptyCard;
-    } else if ((viewModel.status === 'error' || viewModel.status === 'unavailable' || launcherState.refreshStatus === 'error') && !hasLauncherTargets) {
+    } else if ((viewModel.status === 'error' || viewModel.status === 'unavailable' || launcherState.refreshStatus === 'error') && !hasKnownRows) {
         const diagnosticCopy = launcherState.refreshError
             ? resolveReasonCopy({ reasonCode: launcherState.refreshError, kind: 'localServiceLauncher' })
             : firstInventoryDiagnosticCopy(viewModel.diagnostics, props.machine?.homeDir);
@@ -979,6 +989,20 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                                     </View>
                                 )))
                                 : emptyCard}
+                            {hasPrograms ? (
+                                <View testID={`${testID}-programs`}>
+                                    <CollectionListGroupLabel
+                                        title={t('localServices.runningPrograms.title')}
+                                        count={unlistedPrograms.length}
+                                        first={sections.length === 0}
+                                    />
+                                    <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
+                                        {unlistedPrograms.map((program, index) => (
+                                            <SessionRunningProgramRow key={program.id} disconnected={offline} index={index} program={program} />
+                                        ))}
+                                    </ItemGroup>
+                                </View>
+                            ) : null}
                         </>}
                         {props.footer && (
                             <RetainedPanelSurface isActive={!offlineState} mode="content">

@@ -315,7 +315,7 @@ type ProgramRowProps = Pick<PopoverBodyProps, 'disconnected' | 'onOpenPreview' |
     dismissStopFailure?: () => void;
 }>;
 
-function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
+export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
     const { program, index } = props;
     const { theme } = useUnistyles();
     const styles = stylesheet;

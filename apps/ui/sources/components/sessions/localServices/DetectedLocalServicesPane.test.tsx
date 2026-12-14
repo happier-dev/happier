@@ -108,6 +108,19 @@ function inHeaderHost(children: React.ReactNode): React.ReactElement {
 const MACBOOK_ONLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'reachable' as const };
 const MACBOOK_OFFLINE = { name: 'MacBook Pro', homeDir: null, reachability: 'unreachable' as const };
 
+it('lists a non-listening Session worker in Machine Services', async () => {
+    const inventoryState = applyLocalServiceInventorySnapshot(buildLocalServiceInventoryState({ rows: [] }), {
+        v: 1, machineId: 'machine-a', generatedAt: 4_000, refreshState: 'idle', entries: [], diagnostics: [],
+        backgroundPrograms: [{ id: 'bg:session-b:3011:start-123', sessionId: 'session-b',
+            workspacePath: '/work', pid: 3011, command: 'node queue.js', label: 'Queue worker', status: 'running', ports: [] }],
+    });
+    const screen = await renderScreen(<DetectedLocalServicesPane
+        inventoryState={inventoryState} launcherState={launcherStateWith([])} scope="machine"
+        machine={MACBOOK_ONLINE} testID="machine-programs" />);
+    expect(screen.getTextContent()).toContain('Queue worker');
+    expect(screen.getTextContent()).toContain('PID 3011');
+});
+
 it('renders the remote Services specimen with sharing instead of a private Open', async () => {
     const screen = await renderScreen(<ServicesSpecimen phone={false} remote />);
     expect(screen.getTextContent()).toContain('web');
