@@ -14,6 +14,14 @@ export type TelemetryCollectorSelectionV1 =
     | Readonly<{ kind: 'collector_required'; recovery: 'choose_collector' }>
     | Readonly<{ kind: 'collector_required'; recovery: 'deploy_collector'; teamId: string; requireExplicitDestination: true }>;
 
+/** Runtime targets that support a Happier-managed telemetry collector (own server, Vercel, Cloudflare Workers). */
+export function supportsManagedTelemetryCollectorV1(
+    runtimeTargetLink: Pick<DeploymentTargetLinkHeaderV1, 'source' | 'targetKind'> | null | undefined,
+): boolean {
+    if (!runtimeTargetLink || runtimeTargetLink.source.kind !== 'plugin') return true;
+    return runtimeTargetLink.targetKind === 'vercel' || runtimeTargetLink.targetKind === 'cloudflare-workers';
+}
+
 /** Setup preselection, shared by the host Action and its presenters. Admission remains with the bindings writer. */
 export function resolveTelemetryCollectorSelectionV1(input: TelemetryCollectorSelectionInputV1): TelemetryCollectorSelectionV1 {
     if (input.collector !== undefined) return { kind: 'selected', machineId: input.collector?.machineId ?? null };

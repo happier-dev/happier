@@ -5,6 +5,8 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { applyEnvironmentSecretBindingsPatchV1, DeploymentBindingsPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { randomUUID } from 'node:crypto';
 import { createEnvironmentTelemetrySetForHost } from './setForHost';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -36,6 +38,9 @@ function run(
     selected?: true;
     publiclyServed?: true;
     incumbentSecretRef?: string;
+    incumbent?: {
+      bindings: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['bindings']>;
+    };
     childInvoke?: (request: { input: unknown }) => Promise<unknown>;
     rotateOn?: Pick<Parameters<typeof createEnvironmentTelemetrySetForHost>[0], 'credentials' | 'serverHttpBaseUrl' | 'savedSecretOperationContext'>;
   },
@@ -52,7 +57,9 @@ function run(
   }
   const content = DeploymentEnvironmentContentV1Schema.parse({
     ...detail.content,
-    bindings: [
+    ...(platform?.incumbent ? { telemetryCollector: { machineId: 'collector',
+      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(rowKey) } } : {}),
+    bindings: platform?.incumbent?.bindings ?? [
       {
         ...createDeploymentVariableBindingV1({
           phase: 'runtime',
@@ -150,7 +157,7 @@ function run(
     },
     context,
   );
-  return { result, invoked, domainReads };
+  return { result, invoked, domainReads, revision: detail.environment.revision };
 }
 const pinOf = (key: Uint8Array) => ({
   machineId: 'collector',
@@ -363,6 +370,216 @@ describe('Vercel collector exporter', () => {
       details: { state: 'private_only' } });
     expect(privateOnly.invoked).toEqual([]);
   });
+
+  it('preserves the typed provider refusal and saved revision when Vercel rejects the exporter pair, then repairs on equal-On retry until acknowledged', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    detail.environment.owner = { kind: 'account', accountId: 'owner' };
+    detail.environment.telemetryMachineId = 'collector';
+    detail.environment.runtimeTargetLinkId = 'platform-link';
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: 'platform-link',
+      environmentId: detail.environment.id,
+      targetKind: 'vercel',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+    });
+    const endpointBinding = {
+      ...createDeploymentVariableBindingV1({
+        phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT', source: { kind: 'value', value: 'https://collector.example.test/' },
+      }),
+      managedBy: 'telemetry' as const,
+    };
+    const headerBinding = {
+      ...createDeploymentVariableBindingV1({
+        phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
+        source: { kind: 'secret', ref: 'happier:shared-secret:v1:resource-id', resourceRevision: 37 },
+      }),
+      managedBy: 'telemetry' as const,
+      valueFormat: 'otelAuthorizationHeader' as const,
+    };
+    let currentBindings: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['content']['bindings']> = [headerBinding];
+    let currentPin: { machineId: string; installationKeyFingerprint: string } | undefined;
+    let ownedVariables: Array<{ key: string; providerId: string; desiredRevision: number }> = [];
+    let rejectProvider = true;
+    const invoked: unknown[] = [];
+    const set = createEnvironmentTelemetrySetForHost({
+      credentials: { token: 't', encryption: null, credentialProvenance: 'stored_session' } as never,
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      readEnvironment: async () => ({
+        environment: detail.environment,
+        content: DeploymentEnvironmentContentV1Schema.parse({
+          ...detail.content,
+          ...(currentPin ? { telemetryCollector: currentPin } : {}),
+          bindings: currentBindings,
+        }),
+        targetLinks: [targetLink],
+      }),
+      readRuntimeTargetLinkContent: async link => {
+        expect(link.id).toBe('platform-link');
+        return { ownedVariables };
+      },
+      readProject: async () => ({ name: 'Project' }),
+      readMachine: async () => ({
+        encryptionMode: 'plain',
+        deploymentApp: collectorApp,
+        installationPublicKey: Buffer.from(rowKey).toString('base64'),
+        metadata: { rolesV1: { active: ['happier.telemetry/telemetry'] } },
+      }),
+      publicCollectorDomain: {
+        async get({ domainId, environmentId }) {
+          const privateOrigin = { ...origin, telemetryCollector: { ...origin.telemetryCollector, machineId: 'collector' } };
+          const domain = DeploymentDomainHeaderV1Schema.parse({
+            v: 1, id: domainId, environmentId, targetLinkId: selectedDomain.targetLinkId,
+            state: 'active', revision: 1, ...documentRef, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+            placements: [privateOrigin, { ...privateOrigin, listener: 'public', placement: { ...origin.placement, nativeServer: 'https' } }],
+          });
+          return { ok: true as const, environmentId, domain, revision: domain.revision };
+        },
+        async open(artifactId) {
+          return {
+            artifactId, header: { kind: 'deployment-domain.v1' as const, title: 'Collector' },
+            body: JSON.stringify({ hostname: 'collector.example.test', target: { kind: 'telemetry' } }),
+            revision: { headerVersion: 1, bodyVersion: 1 },
+          };
+        },
+      },
+    });
+    const context = {
+      hostReviewedChild: {
+        invoke: async (call: { input: { expectedRevision: number; set: unknown[]; telemetryCollector?: typeof currentPin } }) => {
+          invoked.push(call.input);
+          const nextRevision = call.input.expectedRevision + 1;
+          const patch = DeploymentBindingsPatchV1Schema.parse({ set: call.input.set, remove: [] });
+          currentBindings = applyEnvironmentSecretBindingsPatchV1([], patch, randomUUID);
+          if (call.input.telemetryCollector) currentPin = call.input.telemetryCollector;
+          detail.environment.revision = nextRevision;
+          if (rejectProvider) {
+            ownedVariables = [];
+            return {
+              ok: true,
+              result: {
+                ok: true,
+                environmentId: detail.environment.id,
+                revision: nextRevision,
+                providerVariables: {
+                  v: 1,
+                  persisted: true,
+                  variables: [],
+                  failures: [
+                    { key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'provider_request_failed' },
+                    { key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'provider_request_failed' },
+                  ],
+                },
+              },
+            };
+          }
+          ownedVariables = [
+            'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_PROTOCOL', 'OTEL_EXPORTER_OTLP_HEADERS',
+            'OTEL_SERVICE_NAME', 'OTEL_RESOURCE_ATTRIBUTES', 'OTEL_METRICS_EXPORTER',
+          ].map(key => ({ key, providerId: `provider-${key}`, desiredRevision: nextRevision }));
+          return {
+            ok: true,
+            result: {
+              ok: true,
+              environmentId: detail.environment.id,
+              revision: nextRevision,
+              providerVariables: { v: 1, persisted: true, variables: [], failures: [] },
+            },
+          };
+        },
+      },
+    } as unknown as ActionExecutorContext;
+
+    const firstRevision = detail.environment.revision;
+    const refused = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: firstRevision,
+      collector: { machineId: 'collector' },
+      publicCollectorDomain: selectedDomain,
+    }, context);
+    expect(refused).toMatchObject({
+      ok: false,
+      errorCode: 'provider_request_failed',
+      details: {
+        revision: firstRevision + 1,
+        providerVariables: {
+          persisted: true,
+          failures: [
+            { key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'provider_request_failed' },
+            { key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'provider_request_failed' },
+          ],
+        },
+      },
+    });
+    expect(invoked).toHaveLength(1);
+    expect(currentBindings.some(b => b.purpose === 'variable' && b.name === endpointBinding.name)).toBe(true);
+
+    // Retry with identical On inputs at the saved revision repairs the missing provider write.
+    rejectProvider = false;
+    const repaired = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: firstRevision + 1,
+      collector: { machineId: 'collector' },
+      publicCollectorDomain: selectedDomain,
+    }, context);
+    expect(repaired).toMatchObject({ ok: true, revision: firstRevision + 2, state: 'redeploy_required' });
+    expect(invoked).toHaveLength(2);
+
+    // Once all telemetry keys are acknowledged at the current revision, equal-On is a no-op.
+    const settled = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: firstRevision + 2,
+      collector: { machineId: 'collector' },
+      publicCollectorDomain: selectedDomain,
+    }, context);
+    expect(settled).toMatchObject({ ok: true, revision: firstRevision + 2, state: 'redeploy_required' });
+    expect(invoked).toHaveLength(2);
+  });
+
+  it('refuses managed collector setup on Cloudflare Pages', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    detail.environment.owner = { kind: 'account', accountId: 'owner' };
+    detail.environment.telemetryMachineId = null;
+    detail.environment.runtimeTargetLinkId = 'pages-link';
+    const pagesLink = createDeploymentTargetLinkHeaderV1({
+      id: 'pages-link',
+      environmentId: detail.environment.id,
+      targetKind: 'cloudflare-pages',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' } },
+    });
+    const invoked: unknown[] = [];
+    const set = createEnvironmentTelemetrySetForHost({
+      credentials: { token: 't', encryption: null, credentialProvenance: 'stored_session' } as never,
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      readEnvironment: async () => ({
+        environment: detail.environment,
+        content: DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [] }),
+        targetLinks: [pagesLink],
+      }),
+      readProject: async () => ({ name: 'Project' }),
+      readMachine: async () => { throw new Error('unexpected machine read'); },
+    });
+    const context = {
+      hostReviewedChild: { invoke: async (call: { input?: unknown }) => { invoked.push(call.input); return { ok: true, result: { ok: true } }; } },
+    } as unknown as ActionExecutorContext;
+
+    const refused = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: detail.environment.revision,
+      collector: { machineId: 'collector' },
+    }, context);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    expect(invoked).toEqual([]);
+  });
 });
 
 describe('Cloudflare collector exporter', () => {
@@ -507,6 +724,29 @@ describe('Cloudflare collector exporter', () => {
           source: { kind: 'value', value: 'https://collector.example.test/' } }),
       ]),
     })]);
+  });
+
+  it('retries Worker activation when On inputs are unchanged after allocation', async () => {
+    const destination = {
+      owned: [{ type: 'traces', slug: 'happier-traces' }, { type: 'logs', slug: 'happier-logs' }],
+      configured: [{ type: 'traces', slug: 'happier-traces', name: 'Happier traces' },
+        { type: 'logs', slug: 'happier-logs', name: 'Happier logs' }],
+      failures: [],
+    };
+    const installed = run({ encryptionMode: 'plain' }, [],
+      { targetKind: 'cloudflare-workers', selected: true, publiclyServed: true }, { ...destination, configured: [] });
+    await expect(installed.result).resolves.toMatchObject({ ok: true, state: 'redeploy_required' });
+    const patch = DeploymentBindingsPatchV1Schema.parse({
+      set: (installed.invoked[0] as { set: unknown }).set, remove: [],
+    });
+    const bindings = applyEnvironmentSecretBindingsPatchV1([], patch, randomUUID);
+
+    const repeat = run({ encryptionMode: 'plain' }, [], {
+      targetKind: 'cloudflare-workers', incumbent: { bindings },
+    }, destination);
+    await expect(repeat.result).resolves.toMatchObject({ ok: true, revision: repeat.revision + 1, state: 'wrangler_required' });
+    expect(repeat.invoked).toHaveLength(1);
+    expect(repeat.invoked[0]).toMatchObject({ set: patch.set });
   });
 
   it.each([

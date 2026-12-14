@@ -141,7 +141,11 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       appAuthoredSampling: props.appAuthoredSampling,
       readCaptureStatus,
       eventsEndpoint,
-      setTelemetry: input => createDeploymentActions(lifetime, environment.projectSourceId).setTelemetry(environment, input),
+      setTelemetry: (input, expectedRevision) => createDeploymentActions(lifetime, environment.projectSourceId).setTelemetry(
+        expectedRevision === undefined ? environment : { ...environment, revision: expectedRevision },
+        input,
+      ),
+      onRevisionChanged: props.onChanged,
       setBindings: input => createDeploymentActions(lifetime, environment.projectSourceId).setBindings(input),
       onSaved: props.onChanged,
       onApproval: props.onApproval,

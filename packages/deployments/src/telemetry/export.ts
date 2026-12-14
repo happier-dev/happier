@@ -5,6 +5,6 @@ export {
     encodeTelemetryAuthorizationHeaderV1,
     buildTelemetrySamplingVariablesV1,
 } from '@happier-dev/deployment-protocol/v1';
-export { resolveTelemetryCollectorSelectionV1,
+export { resolveTelemetryCollectorSelectionV1, supportsManagedTelemetryCollectorV1,
     type TelemetryCollectorSelectionInputV1, type TelemetryCollectorSelectionV1 } from './collectorSelection.js';
 export { readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from './collectorKeyPins.js';

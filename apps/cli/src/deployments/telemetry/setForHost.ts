@@ -12,7 +12,7 @@ import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetLinkContentV1, DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
-import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments/telemetry';
+import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1, supportsManagedTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -36,7 +36,7 @@ type Host = Readonly<{
     serverHttpBaseUrl: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readEnvironment(request: { environmentId: string; context: ActionExecutorContext }): Promise<Environment>;
-    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations'> | null>;
+    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
     readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
         installationPublicKey?: string | null; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
@@ -114,7 +114,8 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const capabilities = resolveDeploymentTelemetryCapabilitiesV1({ ...current.content.telemetry, ...input.capabilities });
             const capabilitiesChanged = !sameStrictJsonValue(capabilities, previousCapabilities);
             const runtimeLink = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
-            const worker = runtimeLink?.source.kind === 'plugin' && runtimeLink.targetKind === 'cloudflare-workers';
+            const platformPlugin = runtimeLink?.source.kind === 'plugin';
+            const worker = platformPlugin && runtimeLink.targetKind === 'cloudflare-workers';
             const success = (revision: number, eventsPublicKey?: string): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,
                 environmentId: input.environmentId, revision, state: 'redeploy_required',
                 ...(eventsPublicKey ? { eventsPublicKey } : {}) });
@@ -139,6 +140,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             let collectorPin: DeploymentTelemetryCollectorPinV1 | null = null;
             let exporterEndpoint: EnvironmentVariableBindingInputV1['source'] = { kind: 'deploymentFact', fact: 'telemetryEndpoint' };
             if (machineId !== null) {
+                if (!supportsManagedTelemetryCollectorV1(runtimeLink)) return refuse('unsupported_action');
                 const machine = await host.readMachine(machineId, context);
                 if (!machine) return refuse('machine_unavailable', { role: 'telemetry', machineId });
                 if (!isMachineRoleActiveV1(machine.metadata, DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1)) {
@@ -182,9 +184,14 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const remove = owned.map(binding => ({ purpose: 'variable' as const, name: binding.name, phase: binding.phase }));
             if (machineId === null && previousMachineId === null && owned.length === 0
                 && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) {
-                if (!worker) return success(input.expectedRevision);
+                if (!platformPlugin) return success(input.expectedRevision);
                 const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context) : null;
-                if (linkContent && (linkContent.ownedTelemetryDestinations ?? []).length === 0) {
+                if (worker) {
+                    if (linkContent && (linkContent.ownedTelemetryDestinations ?? []).length === 0) {
+                        return success(input.expectedRevision);
+                    }
+                } else if (linkContent && !(linkContent.ownedVariables ?? []).some(variable =>
+                    TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === variable.key))) {
                     return success(input.expectedRevision);
                 }
             }
@@ -218,7 +225,14 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 const existing = TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.flatMap(name => owned.filter(binding =>
                     binding.name === name && binding.phase === 'runtime'));
                 if (!worker && machineId === previousMachineId && !input.rotate && !capabilitiesChanged && !pinChanged && owned.length === set.length
-                    && eventsPublicKey === undefined && sameBindingIntent(existing, set)) return success(input.expectedRevision);
+                    && eventsPublicKey === undefined && sameBindingIntent(existing, set)) {
+                    if (!platformPlugin) return success(input.expectedRevision);
+                    const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context) : null;
+                    const ownedVariables = linkContent?.ownedVariables ?? [];
+                    const acknowledged = linkContent !== null && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.every(name =>
+                        ownedVariables.some(variable => variable.key === name && variable.desiredRevision === current.environment.revision));
+                    if (acknowledged) return success(input.expectedRevision);
+                }
             }
             const child = context.hostReviewedChild ?? refuse('admission_unavailable');
             const replaced = new Set(set.filter(binding => binding.purpose === 'variable').map(binding => `${binding.phase}:${binding.name}`));
@@ -233,7 +247,16 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
             if (!saved.ok) return refuse(saved.error);
             createdSecret = undefined;
-            if (!worker) return success(saved.revision, eventsPublicKey ?? undefined);
+            if (!worker) {
+                const providerFailure = saved.providerVariables?.failures[0];
+                if (providerFailure) {
+                    return refuse(providerFailure.code, {
+                        revision: saved.revision,
+                        providerVariables: saved.providerVariables,
+                    });
+                }
+                return success(saved.revision, eventsPublicKey ?? undefined);
+            }
             const destination = saved.providerVariables?.telemetryDestination;
             if (!destination) return refuse('deployment_content_unavailable', { revision: saved.revision });
             const firstFailure = destination.failures[0];

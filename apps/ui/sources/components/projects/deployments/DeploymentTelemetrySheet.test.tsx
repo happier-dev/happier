@@ -816,4 +816,90 @@ describe('Environment telemetry sheet', () => {
       await account.dispose();
     }
   });
+
+  it('retains a partial provider refusal with its saved revision and retries against that revision without closing', async () => {
+    const { HappyError } = await import('@/utils/errors/errors');
+    const providerFailure = new HappyError('provider_request_failed', false, {
+      code: 'provider_request_failed',
+      details: {
+        revision: 8,
+        providerVariables: {
+          v: 1,
+          persisted: true,
+          variables: [],
+          failures: [
+            { key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'provider_request_failed' },
+            { key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'provider_request_failed' },
+          ],
+        },
+      },
+    });
+    const repaired = { ok: true as const, environmentId: 'production', revision: 9, state: 'redeploy_required' as const };
+    const setTelemetry = vi.fn<Parameters<typeof showDeploymentTelemetrySheet>[0]['setTelemetry']>()
+      .mockRejectedValueOnce(providerFailure)
+      .mockResolvedValueOnce(repaired);
+    const onSaved = vi.fn();
+    const screen = await open(setTelemetry, onSaved);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledTimes(1);
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(screen.findByTestId('project-deployments.telemetry.save')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.refused')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.sheet.refused.other'));
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      expect(screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'project-deployments.telemetry.refused')?.props.diagnosticCode)
+        .toBe('provider_request_failed');
+
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledTimes(2);
+      expect(setTelemetry.mock.calls[1]).toEqual([
+        {
+          collector: { machineId: 'collector-old' },
+          capabilities: { metrics: false, appLlmCost: true, exceptions: true, events: false },
+        },
+        8,
+      ]);
+      expect(onSaved).toHaveBeenCalledExactlyOnceWith(repaired);
+      expect(screen.findByTestId('project-deployments.telemetry.save')).toBeNull();
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+    }
+  });
+
+  it('omits managed Requests on Cloudflare Pages while keeping Product events available', async () => {
+    const base = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ id: 'pages-production', runtimeTargetLinkId: 'pages-link' }),
+    });
+    const pagesLink = createDeploymentTargetLinkHeaderV1({
+      id: 'pages-link',
+      environmentId: base.environment.id,
+      targetKind: 'cloudflare-pages',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' } },
+    });
+    const detail = { ...base, targetLinks: [{ targetLink: pagesLink }] };
+    const setTelemetry = vi.fn<Parameters<typeof showDeploymentTelemetrySheet>[0]['setTelemetry']>()
+      .mockResolvedValue({ ok: true, environmentId: 'pages-production', revision: 2, state: 'saved' });
+    const onSaved = vi.fn();
+    const screen = await open(setTelemetry, onSaved, { detail });
+    try {
+      expect(screen.findByTestId('project-deployments.telemetry.requests')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.exceptions')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.metrics')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.events')).not.toBeNull();
+      await act(async () => {
+        invokeTestInstanceHandler(screen.findByTestId('project-deployments.telemetry.events.switch'), 'onValueChange', true, 'events switch');
+      });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledExactlyOnceWith({ hostedEvents: true });
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+    }
+  });
 });

@@ -1677,7 +1677,7 @@ describe('installed deployment storage and target composition', () => {
             projectTargetAccounts: async () => { throw new Error('Invocation must not enumerate Accounts'); },
             assertTargetAccountMaterializable: async () => { throw new Error('Invocation must not enumerate Accounts'); },
         });
-        const nativeDomainKit = vercelActiveDomainAdd ? await createPluginTestkit({
+        const nativeDomainKit = vercelActiveDomainAdd ? await createVercelPluginTestkit({
             manifest: vercelDomainPlugin.manifest, module: vercelDomainPlugin,
             services: { http: createPluginHttpFixture({ async request(request) {
                 const path = new URL(request.url).pathname;
@@ -1687,9 +1687,10 @@ describe('installed deployment storage and target composition', () => {
                         gitBranch: null, customEnvironmentId: null, verified: true };
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
             } }) },
-        }) : null;
+        }, 'provider-account') : null;
         if (nativeDomainKit) onTestFinished(() => nativeDomainKit.dispose());
         const unsupportedSecretMutation = async (): Promise<never> => { throw new Error('Unexpected Secret mutation'); };
+        let rejectVercelTelemetry = vercelTelemetryRefused;
         const nativeVariablesKit = workerDestination ? await createPluginTestkit({
             manifest: cloudflarePlugin.manifest, module: cloudflarePlugin,
             services: { ...(workerAllocation ? { secrets: {
@@ -1726,7 +1727,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
             } }) },
-        }) : telemetryRemoteEndpoint ? await createPluginTestkit({
+        }) : telemetryRemoteEndpoint ? await createVercelPluginTestkit({
             manifest: vercelDomainPlugin.manifest, module: vercelDomainPlugin,
             services: { secrets: { readSavedSecret: async () => { nativeVariableSecretReads++; return vercelTelemetryOn ? collectorBearer : 'fixture-telemetry-token'; },
                 saveShared: unsupportedSecretMutation, status: unsupportedSecretMutation, get: unsupportedSecretMutation,
@@ -1737,7 +1738,7 @@ describe('installed deployment storage and target composition', () => {
                 if (vercelTelemetryOn && request.method === 'POST') {
                     const items = Array.isArray(body) ? body : [body];
                     for (const item of items) providerOrdering.push('POST-' + item.key);
-                    if (vercelTelemetryRefused && items.some(item => item.key === 'OTEL_EXPORTER_OTLP_HEADERS'))
+                    if (rejectVercelTelemetry && items.some(item => item.key === 'OTEL_EXPORTER_OTLP_HEADERS'))
                         return { status: 403, headers: {}, body: new TextEncoder().encode('{}') };
                 }
                 const response = request.method === 'DELETE' ? {} : request.method === 'GET' ? { envs: vercelTelemetryOn ? [] : [
@@ -1750,7 +1751,7 @@ describe('installed deployment storage and target composition', () => {
                     : { ...body, id: vercelTelemetryOn ? 'provider-' + body.key : body.key === 'MODE' ? 'provider-mode' : 'provider-headers', updatedAt: 10 } };
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(response)) };
             } }) },
-        }) : null;
+        }, 'provider-account') : null;
         if (nativeVariablesKit) onTestFinished(() => nativeVariablesKit.dispose());
         const runtime = await runWithServerHttpBaseUrl(sdkHomeUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
             // Observe only the physically admitted fixture plugin, independent of bundled dependencies.
@@ -2722,24 +2723,71 @@ describe('installed deployment storage and target composition', () => {
                     const writes: unknown[] = [];
                     vi.mocked(axios.request).mockImplementation(async request => {
                         if (!new URL(request.url!).pathname.endsWith('/bindings')) return previousHttp(request);
-                        writes.push(request.data);
+                        const write = DeploymentBindingsSetStorageInputV1Schema.parse(request.data);
+                        writes.push(write);
                         providerOrdering.push('home-link-cas');
+                        environment.environment.revision += 1;
+                        environment.environment.contentArtifactId = write.contentArtifactId;
+                        environment.environment.contentHeaderVersion = write.contentHeaderVersion;
+                        environment.environment.contentBodyVersion = write.contentBodyVersion;
+                        if (write.telemetryMachineId !== undefined) environment.environment.telemetryMachineId = write.telemetryMachineId;
+                        if (write.targetLinkContent) {
+                            row.targetLink.revision += 1;
+                            row.targetLink.contentArtifactId = write.targetLinkContent.contentArtifactId;
+                            row.targetLink.contentHeaderVersion = write.targetLinkContent.contentHeaderVersion;
+                            row.targetLink.contentBodyVersion = write.targetLinkContent.contentBodyVersion;
+                        }
                         return { status: 200, data: { ok: true, environmentId: environment.environment.id,
-                            revision: environment.environment.revision + 1 } };
+                            revision: environment.environment.revision } };
                     });
                     const action = 'deployments.environments.telemetry.set';
-                    const input = { serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+                    const initialRevision = environment.environment.revision;
+                    const input = { serverId: 'home', environmentId: environment.environment.id, expectedRevision: initialRevision,
                         collector: { machineId: collector.machineId }, publicCollectorDomain: collectorDomain };
                     const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
                     const confirmed = bindPresentUserActionConfirmationV1(action, input,
                         { ...context, surface: 'ui', actionRequestId: 'reviewed-vercel-telemetry-sync' });
                     const result = await executor.execute(action, input, confirmed);
-                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
                     expect(writes).toHaveLength(1);
                     if (vercelTelemetryRefused) {
+                        expect(result, JSON.stringify(result)).toMatchObject({
+                            ok: false,
+                            errorCode: 'provider_request_failed',
+                            details: {
+                                revision: initialRevision + 1,
+                                providerVariables: {
+                                    persisted: true,
+                                    failures: expect.arrayContaining([
+                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_ENDPOINT', code: 'provider_request_failed' }),
+                                        expect.objectContaining({ key: 'OTEL_EXPORTER_OTLP_HEADERS', code: 'provider_request_failed' }),
+                                    ]),
+                                },
+                            },
+                        });
                         expect(writes[0]).not.toHaveProperty('telemetrySyncAcknowledgement');
                         expect(providerOrdering).not.toContain('read-bearer-digest');
+
+                        // Retry at the saved revision repairs the missing provider exporter write and commits the ACK.
+                        rejectVercelTelemetry = false;
+                        const retryInput = { ...input, expectedRevision: initialRevision + 1 };
+                        const retryConfirmed = bindPresentUserActionConfirmationV1(action, retryInput,
+                            { ...context, surface: 'ui', actionRequestId: 'reviewed-vercel-telemetry-retry' });
+                        const retryResult = await executor.execute(action, retryInput, retryConfirmed);
+                        expect(retryResult, JSON.stringify(retryResult)).toMatchObject({
+                            ok: true,
+                            result: { ok: true, revision: initialRevision + 2, state: 'redeploy_required' },
+                        });
+                        expect(writes).toHaveLength(2);
+                        expect(writes[1]).toMatchObject({
+                            targetLinkContent: { targetLinkId: row.targetLink.id },
+                            telemetrySyncAcknowledgement: {
+                                telemetryMachineId: collector.machineId,
+                                telemetryTokenHash: createHash('sha256').update(collectorBearer).digest('hex'),
+                            },
+                        });
+                        expect(JSON.stringify(retryResult)).not.toContain(collectorBearer);
                     } else {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
                         expect(writes[0]).toMatchObject({ targetLinkContent: { targetLinkId: row.targetLink.id },
                             telemetrySyncAcknowledgement: { telemetryMachineId: collector.machineId,
                                 telemetryTokenHash: createHash('sha256').update(collectorBearer).digest('hex') } });

@@ -2,7 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { buildTelemetrySamplingVariablesV1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments';
+import {
+  buildTelemetrySamplingVariablesV1,
+  resolveTelemetryCollectorSelectionV1,
+  selectDeploymentRuntimeTargetLinkV1,
+  supportsManagedTelemetryCollectorV1,
+} from '@happier-dev/deployments';
 import type { DeploymentBindingsSetResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { buildDatabaseFindingBriefV1 } from '@happier-dev/plugins-database-workbench/finding-brief';
@@ -61,10 +66,12 @@ export type DeploymentTelemetrySheetInput = Readonly<{
   appAuthoredSampling?: boolean;
   readCaptureStatus?: TelemetryCaptureReads['status'];
   /** The Environment's `setTelemetry` Action callback (deploymentActions), at the revision this sheet read. */
-  setTelemetry: (input: DeploymentUiTelemetryInput) => Promise<DeploymentUiTelemetryResult>;
+  setTelemetry: (input: DeploymentUiTelemetryInput, expectedRevision?: number) => Promise<DeploymentUiTelemetryResult>;
   setBindings: (input: DeploymentUiBindingsInput) => Promise<DeploymentBindingsSetResultV1>;
   /** The Action settled: the Environment re-reads its revision and the tab says what applies next. */
   onSaved: (result: Extract<SaveResult, { ok: true }>) => void;
+  /** A partial refusal already committed a newer Home revision; the parent can refresh in the background while the sheet stays open for Retry. */
+  onRevisionChanged?: () => void;
   onApproval?: (artifactId: string) => void;
   eventsEndpoint?: ProductEventsEndpoint;
 }>;
@@ -72,6 +79,13 @@ export type DeploymentTelemetrySheetInput = Readonly<{
 const NO_MACHINES: readonly never[] = Object.freeze([]);
 type SaveResult = DeploymentUiTelemetryResult | DeploymentBindingsSetResultV1;
 type Refusal = Readonly<{ error: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }>;
+
+function readSavedRevision(details: unknown): number | null {
+  if (!details || typeof details !== 'object' || Array.isArray(details) || !('revision' in details)) return null;
+  return typeof details.revision === 'number' && Number.isInteger(details.revision) && details.revision >= 0
+    ? details.revision
+    : null;
+}
 
 function refusalText(error: string | null): string | null {
   if (error === null) return null;
@@ -103,6 +117,7 @@ export function DeploymentTelemetrySheet(
   };
   const environment = detail.environment;
   const setUp = Boolean(environment.telemetryMachineId);
+  const supportsManagedRequests = supportsManagedTelemetryCollectorV1(selectDeploymentRuntimeTargetLinkV1(detail));
   const [requests, setRequests] = React.useState(setUp);
   const allMachines =
     useMachineListForServer(lifetime.scope.serverId) ?? NO_MACHINES;
@@ -196,6 +211,8 @@ export function DeploymentTelemetrySheet(
   };
   const [saving, setSaving] = React.useState(false);
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
+  const [savedRevision, setSavedRevision] = React.useState<number | null>(null);
+  const currentRevision = savedRevision ?? environment.revision;
   const [publicDomainChoice, setPublicDomainChoice] = React.useState<{
     machineId: string;
     domain?: DeploymentUiTelemetryInput['publicCollectorDomain'];
@@ -237,6 +254,16 @@ export function DeploymentTelemetrySheet(
       props: { lifetime, brief },
     });
   };
+  const recordRefusal = (next: Refusal) => {
+    const nextRevision = readSavedRevision(next.details);
+    if (nextRevision !== null && nextRevision !== currentRevision) {
+      setSavedRevision(nextRevision);
+      props.onRevisionChanged?.();
+    }
+    setRefusal(next);
+  };
+  const invokeSetTelemetry = (input: DeploymentUiTelemetryInput) =>
+    savedRevision === null ? props.setTelemetry(input) : props.setTelemetry(input, savedRevision);
   const submit = async (press: () => Promise<SaveResult | null>) => {
     if (saving || !canManage) return;
     setSaving(true);
@@ -260,14 +287,14 @@ export function DeploymentTelemetrySheet(
         setConfirmingDelete(true);
       } else if (result.error === 'collector_public_domain_required' && collectorId) {
         setPublicDomainChoice({ machineId: collectorId });
-      } else setRefusal(result);
+      } else recordRefusal(result);
     } catch (error) {
       const outcome = readDeploymentActionError(error);
       if (outcome.kind === 'approval') {
         props.onClose();
         props.onApproval?.(outcome.artifactId);
       } else if (outcome.kind === 'refused') {
-        setRefusal({ error: outcome.code, details: outcome.failure?.details, failureCause: outcome.failure?.failureCause });
+        recordRefusal({ error: outcome.code, details: outcome.failure?.details, failureCause: outcome.failure?.failureCause });
       }
     } finally {
       setSaving(false);
@@ -276,10 +303,10 @@ export function DeploymentTelemetrySheet(
   const save = () => {
     if (!ready) return;
     if (!requests && !setUp) {
-      void submit(() => props.setTelemetry({ hostedEvents: events }));
+      void submit(() => invokeSetTelemetry({ hostedEvents: events }));
       return;
     }
-    void submit(() => props.setTelemetry({
+    void submit(() => invokeSetTelemetry({
       collector: requests && collectorId ? { machineId: collectorId } : null,
       ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } }
         : events || initial.events ? { capabilities: { events } } : {}),
@@ -319,7 +346,7 @@ export function DeploymentTelemetrySheet(
       return null;
     }
     return await props.setBindings({
-      environmentId: environment.id, expectedRevision: environment.revision, remove: [],
+      environmentId: environment.id, expectedRevision: currentRevision, remove: [],
       set: Object.entries(buildTelemetrySamplingVariablesV1(percent / 100)).map(([name, value]) => ({
         name, purpose: 'variable', phase: 'runtime', managedBy: 'telemetry', source: { kind: 'value', value },
       })),
@@ -430,7 +457,7 @@ export function DeploymentTelemetrySheet(
               title={t('deploymentTelemetry.sheet.rotate')}
               subtitle={t('deploymentTelemetry.sheet.rotateDescription')}
               disabled={saving}
-              onPress={() => { void submit(() => props.setTelemetry({ rotate: true })); }}
+              onPress={() => { void submit(() => invokeSetTelemetry({ rotate: true })); }}
             />
           ) : null}
           {setUp && canManage && environment.telemetryMachineId && liveDestinations?.length ? (
@@ -453,59 +480,63 @@ export function DeploymentTelemetrySheet(
           </ItemGroup>
         ) : null}
         <ItemGroup title={t('deploymentTelemetry.sheet.record')}>
-          <Item
-            testID="project-deployments.telemetry.requests"
-            title={t('deploymentTelemetry.sheet.requests')}
-            subtitle={t('deploymentTelemetry.sheet.requestsDescription')}
-            disabled={saving || !canManage}
-            rightElement={
-              <Switch
-                testID="project-deployments.telemetry.requests.switch"
-                value={requests}
-                onValueChange={change(setRequests)}
+          {supportsManagedRequests || setUp ? (
+            <>
+              <Item
+                testID="project-deployments.telemetry.requests"
+                title={t('deploymentTelemetry.sheet.requests')}
+                subtitle={t('deploymentTelemetry.sheet.requestsDescription')}
                 disabled={saving || !canManage}
+                rightElement={
+                  <Switch
+                    testID="project-deployments.telemetry.requests.switch"
+                    value={requests}
+                    onValueChange={change(setRequests)}
+                    disabled={saving || !canManage}
+                  />
+                }
               />
-            }
-          />
-          <Item
-            testID="project-deployments.telemetry.exceptions"
-            title={t('deploymentTelemetry.sheet.exceptions')}
-            subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.exceptionsDescription'), 'exceptions', exceptions)}
-            disabled={saving || !canManage || !requests}
-            rightElement={
-              <Switch
-                value={requests && exceptions}
-                onValueChange={change(setExceptions)}
+              <Item
+                testID="project-deployments.telemetry.exceptions"
+                title={t('deploymentTelemetry.sheet.exceptions')}
+                subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.exceptionsDescription'), 'exceptions', exceptions)}
                 disabled={saving || !canManage || !requests}
+                rightElement={
+                  <Switch
+                    value={requests && exceptions}
+                    onValueChange={change(setExceptions)}
+                    disabled={saving || !canManage || !requests}
+                  />
+                }
               />
-            }
-          />
-          <Item
-            testID="project-deployments.telemetry.llm"
-            title={t('deploymentTelemetry.sheet.llm')}
-            subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.llmDescription'), 'appLlmCost', appLlmCost)}
-            disabled={saving || !canManage || !requests}
-            rightElement={
-              <Switch
-                value={requests && appLlmCost}
-                onValueChange={change(setAppLlmCost)}
+              <Item
+                testID="project-deployments.telemetry.llm"
+                title={t('deploymentTelemetry.sheet.llm')}
+                subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.llmDescription'), 'appLlmCost', appLlmCost)}
                 disabled={saving || !canManage || !requests}
+                rightElement={
+                  <Switch
+                    value={requests && appLlmCost}
+                    onValueChange={change(setAppLlmCost)}
+                    disabled={saving || !canManage || !requests}
+                  />
+                }
               />
-            }
-          />
-          <Item
-            testID="project-deployments.telemetry.metrics"
-            title={t('deploymentTelemetry.sheet.metrics')}
-            subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.metricsDescription'), 'metrics', metrics)}
-            disabled={saving || !canManage || !requests}
-            rightElement={
-              <Switch
-                value={requests && metrics}
-                onValueChange={change(setMetrics)}
+              <Item
+                testID="project-deployments.telemetry.metrics"
+                title={t('deploymentTelemetry.sheet.metrics')}
+                subtitle={capabilitySubtitle(t('deploymentTelemetry.sheet.metricsDescription'), 'metrics', metrics)}
                 disabled={saving || !canManage || !requests}
+                rightElement={
+                  <Switch
+                    value={requests && metrics}
+                    onValueChange={change(setMetrics)}
+                    disabled={saving || !canManage || !requests}
+                  />
+                }
               />
-            }
-          />
+            </>
+          ) : null}
           <Item
             testID="project-deployments.telemetry.events"
             title={t('deploymentTelemetry.product.sheet.events')}
