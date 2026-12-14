@@ -36,7 +36,7 @@ describe('Account feature opt-outs', () => {
     });
 });
 
-it.each(['usage.compactBatch', 'machines.accessClassRead'] as const)(
+it.each(['usage.compactBatch', 'machines.accessClassRead', 'machines.restrictedChoice'] as const)(
     'keeps %s wire support out of Account preferences and rendered feature controls', featureId => {
         expect(getUiFeatureDefinition(featureId).settingsToggle).toBeUndefined();
         expect(resolveUiFeatureToggleEnabled({ featureToggles: { [featureId]: false } }, featureId)).toBe(true);

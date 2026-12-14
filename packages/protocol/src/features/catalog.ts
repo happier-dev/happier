@@ -292,6 +292,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines'],
     representation: 'client',
   },
+  'machines.restrictedChoice': {
+    description: 'Offer Restricted as a selectable Machine access class (choice only).',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['machines'],
+    representation: 'server',
+  },
   'machines.accessClassRead': {
     description: 'Machine Access class projection through the CORS-allowed read header.',
     defaultFailMode: 'fail_closed',

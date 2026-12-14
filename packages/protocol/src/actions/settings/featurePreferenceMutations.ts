@@ -242,6 +242,9 @@ export const UI_FEATURE_REGISTRY = {
     machines: {
         settingsToggle: undefined,
     },
+    'machines.restrictedChoice': {
+        settingsToggle: undefined,
+    },
     'machines.accessClassRead': {
         settingsToggle: undefined,
     },

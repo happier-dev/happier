@@ -150,7 +150,7 @@ function readController(id: StateId): Controller {
     inherited: [],
     canLeave: false,
     accessClass: {
-      own: null, reason: null, canChooseRestrictedForMe: false, restrictedForMe: false,
+      own: null, reason: null, restrictedChoiceEnabled: false, canChooseRestrictedForMe: false, restrictedForMe: false,
       toggleOperation: { kind: 'idle' }, setRestrictedForMe: noop, machineRestricted: false, setGrantAccessClass: noop,
     },
     loading: false,
@@ -158,7 +158,7 @@ function readController(id: StateId): Controller {
     audience: undefined,
     audienceNames: undefined,
     notice: undefined,
-    retryContent: async () => {},
+    retryContent: async () => false,
     approvalId: null,
     prepareKeys: noop,
   };

@@ -88,6 +88,22 @@ The last feature declaration received from the Home stays available for reload.
 Authenticated descriptors, diagnostic endpoint probes, and demo/test priming are not persisted
 by this path. This is cache custody, not another feature-decision owner or an availability gate.
 
+## Restricted Machine choice (unreleased 0.3)
+
+`machines.restrictedChoice` is a server-represented, fail-closed catalog feature
+that depends on `machines`. Per ORCH-RUNTIME-1213, PQ Round 7 Decision 2
+(2026-12-13 15:33 UTC), it defaults off until that decision's activation criteria
+are met. This is an owner-authorized
+rollout control under Tier-0 #8. No Home advertises it enabled by default in this change.
+
+The Home-scoped canonical feature decision controls the cloud default selector,
+the sharing grant selector and Restricted for me. It controls choices only:
+existing Restricted classes, labels and enforcement remain intact, and Restricted
+writes remain accepted by their existing API and Action contracts. Missing or
+malformed support keeps the choice unavailable on older Homes. An existing
+Restricted for me choice always retains its reason and control to return to Full,
+including while the feature is disabled.
+
 ## Dependencies
 
 - Dependencies are declared only in the protocol feature catalog.

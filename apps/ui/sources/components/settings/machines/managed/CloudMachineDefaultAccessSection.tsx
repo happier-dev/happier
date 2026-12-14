@@ -10,6 +10,7 @@ import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelec
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -36,6 +37,7 @@ type View = Readonly<{
 export function CloudMachineDefaultAccessSection() {
     const presented = useLayoutPresentationActive();
     const account = useActiveServerAccountScopeLifetime();
+    const restrictedChoiceEnabled = useFeatureEnabled('machines.restrictedChoice', { scopeKind: 'spawn', serverId: account?.scope.serverId });
     usePreferredLanguage();
     const fullDefaultLabel = t('settingsMachines.cloudAccessFullDefault');
     const fullDescription = t('settingsMachines.cloudAccessFullDescription');
@@ -43,11 +45,11 @@ export function CloudMachineDefaultAccessSection() {
     const restrictedDescription = t('settingsMachines.cloudAccessRestrictedDescription');
     const [view, setView] = React.useState<View | null>(null);
     const request = React.useRef<AbortController | null>(null);
-    const choices = React.useMemo(() => MachineAccessClassV1Schema.options.map(id => ({
+    const choices = React.useMemo(() => MachineAccessClassV1Schema.options.filter(id => id !== 'restricted' || restrictedChoiceEnabled).map(id => ({
         id,
         title: id === 'full' ? fullDefaultLabel : restrictedLabel,
         subtitle: id === 'full' ? fullDescription : restrictedDescription,
-    })), [fullDefaultLabel, fullDescription, restrictedLabel, restrictedDescription]);
+    })), [fullDefaultLabel, fullDescription, restrictedLabel, restrictedDescription, restrictedChoiceEnabled]);
 
     const update = React.useCallback(async (selection?: Readonly<{ next: MachineAccessClassV1; previous: View }>) => {
         if (!presented || !account?.isCurrent() || request.current) return;

@@ -216,11 +216,12 @@ function GrantAccessClassDetails(props: Readonly<{ row: MachineShareGrantRow; ac
         items={[
             { id: 'full', testID: `${testID}:full`, title: t('machines.sharing.accessClass.full'),
                 subtitle: t('machines.sharing.accessClass.fullDetail', { machine: props.machine }), checked: props.accessClass === 'full' },
-            { id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
-                subtitle: t('machines.sharing.accessClass.restrictedDetail'), checked: props.accessClass === 'restricted' },
+            ...(controller.accessClass.restrictedChoiceEnabled ? [{ id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
+                subtitle: t('machines.sharing.accessClass.restrictedDetail'), checked: props.accessClass === 'restricted' }] : []),
         ]}
         onSelect={id => { if (id === 'full' || id === 'restricted') controller.accessClass.setGrantAccessClass(row.grant, id); }}
         itemTrigger={{ title: t('machines.sharing.accessClass.grantLabel'),
+            detailFormatter: () => accessClassLabel(props.accessClass),
             itemProps: { testID, disabled: row.operation.kind === 'saving' || row.operation.kind === 'removing' } }} />;
 }
 

@@ -1,6 +1,7 @@
 import type { MachineWorkSummaryV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -107,6 +108,7 @@ export function describeMachineRemovalConsequences(input: Readonly<{ machine: st
 /** One Machine's permission projection; all reads and writes use canonical Actions. */
 export function useMachineShareController(input: Readonly<{ machineId: string; machineName: string; scope: ServerAccountScope | null; online?: boolean | null }>) {
     const { machineId, machineName, scope, online } = input;
+    const restrictedChoiceEnabled = useFeatureEnabled('machines.restrictedChoice', { scopeKind: 'spawn', serverId: scope?.serverId });
     const presentation = useLayoutPresentationSignal();
     const viewerProfile = useShareViewerProfile(scope);
     const principal = (ref: PrincipalRefV1, name: string | null) => presentSharePrincipal({ ref, name,
@@ -509,7 +511,9 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     if (ownAccessClass === 'restricted') {
         if (machineRestricted) {
             reason = t('machines.sharing.accessClass.reasonMachine', { machine: machineName });
-        } else if (!selfRestricted && restrictedBy) {
+        } else if (selfRestricted) {
+            reason = t('machines.sharing.accessClass.restrictedForMeDetail', { machine: machineName });
+        } else if (restrictedBy) {
             if (restrictedBy.principal.kind === 'account') {
                 const owner = response?.custodian.displayName.trim();
                 reason = owner ? t('machines.sharing.accessClass.reasonDirect', { owner }) : t('machines.sharing.accessClass.reasonRestricted');
@@ -525,7 +529,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const accessClass = {
         own: ownAccessClass,
         reason,
-        canChooseRestrictedForMe: grantSources.length > 0 && !machineRestricted && state.phase === 'ready',
+        restrictedChoiceEnabled,
+        canChooseRestrictedForMe: (restrictedChoiceEnabled || selfRestricted) && grantSources.length > 0 && !machineRestricted && state.phase === 'ready',
         restrictedForMe: selfRestricted,
         toggleOperation: toggleOperation ?? IDLE,
         /** Write every applicable grant: the stricter contribution wins, so clearing only one may leave access Restricted. */

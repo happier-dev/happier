@@ -6,6 +6,8 @@ import { MachineRetentionDefaultsV1Schema } from '@happier-dev/protocol/account/
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, CloudMachineDefaultAccessV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -163,10 +165,14 @@ function detailOf(screen: Awaited<ReturnType<typeof render>>, testID: string): u
 }
 
 describe('MachineDefaultsView', () => {
-  it('saves Restricted inline and requires confirmation to return to Full', async () => {
+  it.each([false, true])('gates the Restricted cloud choice without relabeling its saved default (enabled=%s)', async enabled => {
+    const features = createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, restrictedChoice: { enabled } } } });
+    primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready', features } });
+    harness.answer(home, '/v1/features', { body: features });
+    harness.answer(home, '/v1/features/authenticated', { body: features });
 
     const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
-    let stored: MachineAccessClassV1 = 'full';
+    let stored: MachineAccessClassV1 = enabled ? 'full' : 'restricted';
     harness.answer(home, path, { select: () => ({ body: { cloudMachineDefaultAccess: stored } }) });
     harness.answer(home, `PUT ${path}`, { select: input => {
       stored = CloudMachineDefaultAccessV1Schema.parse(input).cloudMachineDefaultAccess;
@@ -175,7 +181,7 @@ describe('MachineDefaultsView', () => {
     const screen = await render();
     const selectId = 'settings.machineDefaults.cloudAccess.select';
     await waitForHomeGovernance(() => {
-      expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Full');
+      expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain(enabled ? 'Full' : 'Restricted');
     });
     const selectAccess = async (choice: MachineAccessClassV1) => {
       // This harness renders the Settings sheet without the app's overlay portal.
@@ -185,6 +191,12 @@ describe('MachineDefaultsView', () => {
       expect(menu!.props.items).toContainEqual(expect.objectContaining({ id: choice }));
       await act(async () => menu!.props.onSelect(choice));
     };
+    if (!enabled) {
+      const menu = screen.findAll(node => node.props?.testID === selectId && Array.isArray(node.props.items))[0];
+      expect(menu!.props.items.map((item: { id: string }) => item.id)).toEqual(['full']);
+      expect(stored).toBe('restricted');
+      return;
+    }
     await selectAccess('restricted');
     await waitForHomeGovernance(() => {
       expect(stored).toBe('restricted');
