@@ -79,17 +79,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const logout = React.useCallback(async () => {
         trackLogout();
         storage.setState({ sessionArchiveOperations: {} });
-        // Preserve device-local flags across logout — the user is signing out of
-        // an account but the device itself has still seen the brand hero and
-        // still has prior auth experience. Clearing these would force returning
-        // users back into the first-time welcome copy after every logout.
-        const { brandHeroSeenAt, hasCompletedAuthOnce } = loadLocalSettings();
+        // Preserve onboarding and confirmation acknowledgements that belong to the device.
+        const { brandHeroSeenAt, hasCompletedAuthOnce, primaryModifierConfirmationBypassAcknowledged } = loadLocalSettings();
         await clearPersistence();
-        if (brandHeroSeenAt != null || hasCompletedAuthOnce) {
+        if (brandHeroSeenAt != null || hasCompletedAuthOnce || primaryModifierConfirmationBypassAcknowledged) {
             saveLocalSettings({
                 ...localSettingsDefaults,
                 brandHeroSeenAt,
                 hasCompletedAuthOnce,
+                primaryModifierConfirmationBypassAcknowledged,
             });
         }
         await TokenStorage.removeCredentials();

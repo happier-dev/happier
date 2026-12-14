@@ -40,7 +40,7 @@ export type SelectableRowProps = Readonly<{
     destructive?: boolean;
 
     variant?: SelectableRowVariant;
-    onPress?: () => void;
+    onPress?: (event?: unknown) => void;
     onHover?: () => void;
     onMouseDownCapture?: (event: unknown) => void;
 

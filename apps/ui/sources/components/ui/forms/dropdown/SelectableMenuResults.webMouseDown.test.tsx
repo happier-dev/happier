@@ -75,6 +75,111 @@ vi.mock('@/components/ui/text/Text', () => {
 });
 
 describe('SelectableMenuResults (web mouse down activation)', () => {
+    it('preserves a pointer click modifier when mouse down did not activate the row', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const onPressItem = vi.fn();
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => {
+                root.render(
+                    <SelectableMenuResults
+                        categories={[{ id: 'general', title: 'General', items: [{ id: 'stop', title: 'Stop' }] }]}
+                        selectedIndex={0}
+                        onSelectionChange={() => {}}
+                        onPressItem={onPressItem}
+                        rowVariant="slim"
+                    />,
+                );
+            });
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true, metaKey: true, detail: 1 }));
+            });
+            expect(onPressItem).toHaveBeenCalledWith(
+                expect.objectContaining({ id: 'stop' }),
+                true,
+            );
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
+    it('does not treat a keyboard click with Ctrl held as a modifier press', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const onPressItem = vi.fn();
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => {
+                root.render(
+                    <SelectableMenuResults
+                        categories={[{ id: 'general', title: 'General', items: [{ id: 'stop', title: 'Stop' }] }]}
+                        selectedIndex={0}
+                        onSelectionChange={() => {}}
+                        onPressItem={onPressItem}
+                        rowVariant="slim"
+                    />,
+                );
+            });
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true, detail: 0 }));
+            });
+            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'stop' }));
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
+    it('waits for a modified click and cancels when release happens outside the row', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const onPressItem = vi.fn();
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+
+        try {
+            await act(async () => {
+                root.render(
+                    <SelectableMenuResults
+                        categories={[{ id: 'general', title: 'General', items: [{ id: 'stop', title: 'Stop' }] }]}
+                        selectedIndex={0}
+                        onSelectionChange={() => {}}
+                        onPressItem={onPressItem}
+                        rowVariant="slim"
+                    />,
+                );
+            });
+
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true, metaKey: true }));
+            });
+
+            await act(async () => {
+                document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+            });
+            expect(onPressItem).not.toHaveBeenCalled();
+
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true, metaKey: true }));
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true, metaKey: true, detail: 1 }));
+            });
+            expect(onPressItem).toHaveBeenCalledTimes(1);
+            expect(onPressItem).toHaveBeenCalledWith(
+                expect.objectContaining({ id: 'stop' }),
+                true,
+            );
+        } finally {
+            await act(async () => {
+                root.unmount();
+            });
+            container.remove();
+        }
+    });
+
     it('activates a menu item on mouse down before the follow-up click and does not double-fire', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const onPressItem = vi.fn();
