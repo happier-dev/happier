@@ -1517,19 +1517,6 @@ describe('Action Spec Registry', () => {
     for (const spec of listActionSpecs()) {
       expect(Object.prototype.hasOwnProperty.call(spec.surfaces, 'api')).toBe(true);
       expect(typeof spec.surfaces.api).toBe('boolean');
-      expect(spec.surfaces.api, spec.id).toBe(
-        !isInternalActionId(spec.id)
-          && !PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1.some(hook => hook.id === spec.id && hook.sideEffectClass !== 'read')
-          && !isPluginProvenanceOnlyActionId(spec.id)
-          && !isHumanSecretApiExcludedActionId(spec.id)
-          && spec.id !== 'billing.checkout.open'
-          && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
-          && !['computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
-            'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'account.signIns.list', 'account.signIns.revoke',
-            'account.signIns.revokeLegacy'].includes(spec.id)
-          && (spec.requiredAuthority === 'account_automation'
-            || ['approval.request.decide', 'session.permission.respond', 'session.user_action.answer'].includes(spec.id)),
-      );
       expect(Object.prototype.hasOwnProperty.call(spec.surfaces, 'plugin')).toBe(true);
       expect(typeof spec.surfaces.plugin).toBe('boolean');
       expect(spec.surfaces.plugin, spec.id).toBe(
@@ -1555,12 +1542,6 @@ describe('Action Spec Registry', () => {
     expect(PUBLIC_ACTION_IDS).not.toContain('automation.conversation.targets.list');
     expect(PUBLIC_ACTION_IDS).toContain('approval.request.decide');
     expect(PUBLIC_ACTION_IDS).toContain('plugins.install');
-    for (const actionId of PUBLIC_ACTION_IDS) {
-      expect(getActionSpec(actionId).requiredAuthority, actionId).toBe(
-        ['approval.request.decide', 'session.user_action.answer'].includes(actionId)
-          ? 'present_user' : 'account_automation',
-      );
-    }
 
     for (const [actionId, requiredAuthority] of [
       ['account.apiTokens.create', 'present_user'],

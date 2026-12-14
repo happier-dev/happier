@@ -145,6 +145,7 @@ describe('buildPluginProjectionV2', () => {
         const manifest = { ...original, contributes: { ...original.contributes,
             actions: (original.contributes.actions ?? []).map(action => action.id === 'clear'
                 ? { ...action, confirmVerb: { key: 'actions.clear', fallback: 'Clear' }, irreversible: true as const,
+                    personOnly: true as const,
                     toolExposure: { agent: 'direct' as const, mcp: 'discoverable_only' as const } } : action),
         } };
         const loaded: LoadedPlugin = {
@@ -163,6 +164,7 @@ describe('buildPluginProjectionV2', () => {
         expect(projection.actionsById[`${manifest.id}/clear`]).not.toHaveProperty('confirmationWhen');
         expect(projection.actionsById[`${manifest.id}/clear`]).toMatchObject({
             confirmVerb: { key: 'actions.clear', fallback: 'Clear' }, irreversible: true,
+            personOnly: true,
             toolExposure: { agent: 'direct', mcp: 'discoverable_only' },
         });
         expect(projection.actionsById[`${manifest.id}/restore`]).not.toHaveProperty('confirmationWhen');

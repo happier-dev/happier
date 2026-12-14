@@ -8,7 +8,7 @@ export { validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/ex
 export { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 export { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 export { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-export { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+export { createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 export { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 export { ComposerAttachmentResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1';
 export { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';

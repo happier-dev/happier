@@ -47,6 +47,7 @@ export type TargetActionHostAccessDecision = Readonly<{
 export type NormalizedTargetActionPolicy = Readonly<{
   qualifiedId: string;
   occurrenceId: string;
+  personOnly?: PluginActionPresentUserGatePolicy['personOnly'];
   dangerLevel: PluginActionDangerLevelV2;
   scopes: readonly string[];
   surfaces: readonly string[];

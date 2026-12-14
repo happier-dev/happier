@@ -58,6 +58,8 @@ import { verifyCurrentExternalActionPrincipal, verifyExternalActionMachineRpcExe
 } from "@/app/auth/externalActionExecutionAuthorization";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionCreationApiTokenIdInTx, type SessionCreationExecutionAuthorization } from "@/app/session/create/apiTokenSessionCreationAuthorization";
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionCreateRequestSchema } from '@/app/session/create/sessionCreateRequest';
@@ -96,12 +98,24 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             if (binding.actionId === 'discussion.second_opinion.start' && nativeProof && 'sharedMetadata' in request.body) {
                 const source = nativeProof.sourceExecution;
                 if (source.externalActionExecution.authorization.token !== creationHeader
-                    || !sameStrictJsonValue(source.externalActionExecution.authorization.binding, binding)
-                    || !await verifyExternalActionMachineRpcExecution(source.externalActionExecution, {
-                        method: source.method, requestId: source.requestId, params: source.params,
-                        originalActionEnvelope: source.originalActionEnvelope,
-                        resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
-                    })) return reply.code(401).send({ error: 'invalid_token' });
+                    || !sameStrictJsonValue(source.externalActionExecution.authorization.binding, binding)) {
+                    return reply.code(401).send({ error: 'invalid_token' });
+                }
+                let authorizationFailure: ActionExecuteFailure | undefined;
+                const verified = await verifyExternalActionMachineRpcExecution(source.externalActionExecution, {
+                    method: source.method, requestId: source.requestId, params: source.params,
+                    originalActionEnvelope: source.originalActionEnvelope,
+                    resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                    onRefusal: (_phase, failure) => { authorizationFailure = failure; },
+                });
+                if (!verified) {
+                    if (authorizationFailure) {
+                        const { statusCode, payload } = projectExternalActionHttpError(
+                            ExternalActionHttpErrorCodeSchema.parse(authorizationFailure.errorCode));
+                        return reply.code(statusCode).send(payload);
+                    }
+                    return reply.code(401).send({ error: 'invalid_token' });
+                }
                 const { creationAuthorizationProof: _proof, ...body } = request.body;
                 sessionCreationAuthorization = { binding, modelBirth: { body, proof: nativeProof, env: await readRequestHomeEnv(request) } };
             } else if (binding.actionId === 'deployments.prepare' && nativeProof && 'sharedMetadata' in request.body) {

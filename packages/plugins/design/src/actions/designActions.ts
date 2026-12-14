@@ -444,6 +444,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 }
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
+const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
     run(value: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue>;
@@ -460,21 +461,31 @@ export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema
 
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: string, input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
-    options: { settings?: boolean; personOnly?: boolean; surfaces?: DesignAccountAction['surfaces']; confirmUnlock?: boolean } = {}): DesignAccountAction {
+    options: {
+        settings?: boolean;
+        personOnly?: boolean;
+        surfaces?: DesignAccountAction['surfaces'];
+        confirmUnlock?: boolean;
+        confirmInUi?: boolean;
+        confirmation?: DesignAccountAction['confirmation'];
+        confirmVerb?: DesignAccountAction['confirmVerb'];
+    } = {}): DesignAccountAction {
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces
-        ?? (options.personOnly ? ['ui', 'cli', 'mcp'] : ['ui', 'cli', 'mcp', 'agent', 'plugin']);
+        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...userAndAgentSurfaces, 'plugin']);
     return {
         title, execution: accountExecution, scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
-        ...(write ? { confirmation: {
+        ...(write ? { confirmation: options.confirmation ?? {
             title: `${title}?`,
-            body: options.personOnly ? 'Restore the selected snapshot as the current version.' : 'Save these changes to your Home.',
-            confirmLabel: options.personOnly ? 'Restore' : 'Save',
+            body: 'Save these changes to your Home.',
+            confirmLabel: 'Save',
         } } : {}),
-        ...(options.personOnly ? { personOnly: true as const, confirmVerb: 'Restore' }
-            : write ? { confirmationWhen: { presentUserUi: options.confirmUnlock ? { op: 'eq', path: 'allowLocked', value: true } : false } } : {}),
+        ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
+        ...(options.personOnly ? { personOnly: true as const } : {}),
+        ...(write && !options.personOnly && !options.confirmInUi
+            ? { confirmationWhen: { presentUserUi: options.confirmUnlock ? { op: 'eq', path: 'allowLocked', value: true } : false } } : {}),
         ...(options.settings ? { hostAccess: [accountStorageId] } : {}),
         inputSchema: designActionJsonSchema(input),
         run(value: JsonValue, context: PluginAccountActionContext) {
@@ -486,7 +497,6 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
 }
 
 const action = defineDesignAccountAction;
-const copySurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
 
 function nextWorkRevision(basis: OpenWork): number {
     return 'artifact' in basis ? basis.artifact.revision.bodyVersion + 1 : 1;
@@ -560,7 +570,7 @@ export const designActions = {
             ref: target, source: ref, ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
-    }, { surfaces: [...copySurfaces] }),
+    }, { surfaces: [...userAndAgentSurfaces] }),
     [ids.copyToAccount]: action(ids.copyToAccount, 'Save Design copy to Happier Home', z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -580,7 +590,7 @@ export const designActions = {
         }
         const saved = await createDesignWork(context, contents);
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };
-    }, { surfaces: [...copySurfaces] }),
+    }, { surfaces: [...userAndAgentSurfaces] }),
     [ids.read]: {
         ...action(ids.read, 'Read Design work', z.strictObject({
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
@@ -913,5 +923,13 @@ export const designActions = {
         const historical = decodeDesignWorkContent(previous.artifact, previous.bytes);
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
-    }, { personOnly: true }),
+    }, {
+        confirmInUi: true,
+        confirmVerb: 'Restore',
+        confirmation: {
+            title: 'Restore Design version?',
+            body: 'Restore the selected snapshot as the current version.',
+            confirmLabel: 'Restore',
+        },
+    }),
 };

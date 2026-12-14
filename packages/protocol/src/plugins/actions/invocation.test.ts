@@ -56,6 +56,19 @@ it('preserves an unavailable current-intent presentation cause', async () => {
     .toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable', data });
 });
 
+it('admits person-only Actions from ingress authority without re-deriving presence on replay', async () => {
+  const gate = createPluginActionPresentUserGate({ resolve: () => ({ status: 'resolved', action: {}, policy: {
+    qualifiedId: 'acme.test/actions/decide', occurrenceId: 'current', dangerLevel: 'safe', scopes: ['global'],
+    surfaces: ['ui', 'agent', 'mcp', 'api'], personOnly: true, authorization: currentIntentAuthorizationFacts(),
+  } }) });
+  for (const surface of ['agent', 'mcp', 'api']) {
+    expect(await gate.admit({ input: {}, surface, invocationSurface: surface, invocationAuthority: 'account_automation' }))
+      .toMatchObject({ status: 'unavailable', code: 'present_user_required' });
+  }
+  expect(await gate.admit({ input: {}, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' }))
+    .toMatchObject({ status: 'admitted' });
+});
+
 it.each(['fingerprint', 'presenter'] as const)('retains a typed current-intent %s exception without disclosing content', async phase => {
   const gate = createPluginActionPresentUserGate({
     resolve: () => ({ status: 'resolved', action: {}, policy: {

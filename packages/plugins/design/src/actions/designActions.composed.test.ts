@@ -3,11 +3,46 @@ import { DesignFrameV1Schema, DesignWorkV1Schema, editLayers, restoreDesignWork 
 import { resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { generateDesignCode } from '../artifacts/designCode.js';
-import { executeCanvasEditDecisionV1 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { createPluginActionPresentUserGate, executeCanvasEditDecisionV1 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { manifest } from '../manifest.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 
 describe('inline Design scene', () => {
+    it('exposes person-only Design decisions on every caller surface without changing their authority', () => {
+        for (const id of [DESIGN_ACTION_IDS.proposalsDecide, DESIGN_ACTION_IDS.mixHandoff]) {
+            const action = manifest.contributes.actions.find(candidate => candidate.id === id);
+            expect(action, id).toBeDefined();
+            expect(action?.personOnly, id).toBe(true);
+            expect(action?.surfaces, id).toEqual(expect.arrayContaining(['ui', 'cli', 'agent', 'mcp', 'plugin']));
+        }
+    });
+    it.each([DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply])(
+        'requires agent approval by default and respects the Account waiver for %s', async (id) => {
+            const action = manifest.contributes.actions.find(candidate => candidate.id === id);
+            if (!action) throw new Error(`Missing Design Action ${id}`);
+            const authorize = (approvalRequiredByActionSettings?: boolean) => createPluginActionPresentUserGate({
+                resolve: () => ({ status: 'resolved', action, policy: {
+                    ...action, qualifiedId: `${DESIGN_PLUGIN_ID}/actions/${id}`, occurrenceId: 'design-test',
+                    approvalRequiredByActionSettings,
+                    authorization: {
+                        generation: { targetGeneration: '1', desiredGeneration: '1', appliedGeneration: '1' },
+                        resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [],
+                    },
+                } }),
+                requestCurrentIntent: async ({ invocationSurface, fingerprint }) => invocationSurface === 'ui'
+                    ? { status: 'approved', fingerprint, artifactId: 'design-approval' }
+                    : { status: 'deferred', artifactId: 'design-approval' },
+            });
+            const agent = { surface: 'agent', invocationSurface: 'agent', invocationAuthority: 'account_automation', input: {} } as const;
+            expect(await authorize().admit(agent)).toMatchObject({ status: 'deferred', artifactId: 'design-approval' });
+            expect(await authorize(false).admit(agent)).toMatchObject({ status: 'admitted' });
+            expect(await authorize().admit({ ...agent, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' }))
+                .toMatchObject({ status: 'admitted', artifactId: 'design-approval' });
+        },
+    );
+
     it('applies the exact committed proposal to a replacement Blob and preserves the original on decline', async () => {
         const nodes = { desktop: { kind: 'frame', title: 'Desktop', children: [] }, mobile: { kind: 'frame', title: 'Mobile', children: [] } };
         const frame = (frameId: string) => ({ frameId, frameRevision: 3, styles: {}, stylesheet: '',

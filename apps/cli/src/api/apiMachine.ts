@@ -1986,7 +1986,7 @@ export class ApiMachineClient {
             resolveHomeServerIdentityId: async signal => (await resolveCurrentMachineExecutionOriginContext(signal))?.serverIdentityId ?? null,
             resolveCustodianAccountId: (signal) => runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.getAccountId(signal)),
             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
-            verifyMachineAdmission: async ({ context, method, signal, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncSourceExecution, workspaceSyncTargetRouting, workspaceSyncSourceWriterTargetRouting, workspaceSyncSeedRouting, callerInputAuthorization }) => {
+            verifyMachineAdmission: async ({ context, method, signal, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncSourceExecution, workspaceSyncTargetRouting, workspaceSyncSourceWriterTargetRouting, workspaceSyncSeedRouting, callerInputAuthorization, onFailure }) => {
                 const installation = readInstallationIdentityIfExistsSync();
                 if (!installation || !workspaceSyncSourceRouting && !workspaceSyncTargetRouting && !workspaceSyncSourceWriterTargetRouting && !workspaceSyncSeedRouting
                     && installation.installationId !== context.installationId) return false;
@@ -2013,7 +2013,7 @@ export class ApiMachineClient {
                     privateKey: installation.privateKey, daemonToken: this.token,
                     serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
                     ...(signal ? { signal } : {}),
-                });
+                }, onFailure);
             },
         };
         // Socket and signed direct ingress share the same installed Machine boundary.

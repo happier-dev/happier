@@ -98,6 +98,7 @@ function readAdmittedTargetDefinition(target: ResolvedActionAdmittedTarget): Tar
     const declaration = target.declaration;
     return Object.freeze({
         id: declaration.id,
+        ...(declaration.personOnly ? { personOnly: declaration.personOnly } : {}),
         dangerLevel: declaration.dangerLevel,
         ...(declaration.readOnly === undefined ? {} : { readOnly: declaration.readOnly }),
         ...(declaration.approvalScope === undefined ? {} : { approvalScope: declaration.approvalScope }),

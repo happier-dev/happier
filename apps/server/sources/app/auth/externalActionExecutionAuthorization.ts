@@ -6451,14 +6451,19 @@ export async function verifyExternalActionDomainExecutionRequest(
     // All root-credential paths use their admitted root ceiling, including qualified
     // effects absent from the built-in catalog. The signed-child purpose above
     // must pin the effect and HTTP route before selecting that ceiling.
-    if (!verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog
-        && (!credentialAction.success || !resolveCredentialActionAdmissionV1({
-        spec: getActionSpec(credentialAction.data),
-        authority: verified.effectiveAuthority, grant: 'grant' in verified.binding ? verified.binding.grant : null,
-        // Codec preparation retains the admitted Session proposal; it cannot
-        // confer the human authority required by the actual mutation route.
-        surface: isDiscussionActionHttpPreparation(verified, proof)
-            ? readExternalActionSessionProposalSurface(verified.binding) : undefined }).ok)) return refuse('credential_action_admission');
+    if (!verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) {
+        if (!credentialAction.success) return refuse('credential_action_admission');
+        const admission = resolveCredentialActionAdmissionV1({
+            spec: getActionSpec(credentialAction.data),
+            authority: verified.effectiveAuthority, grant: 'grant' in verified.binding ? verified.binding.grant : null,
+            // Codec preparation retains the admitted Session proposal; it cannot
+            // confer the human authority required by the actual mutation route.
+            surface: isDiscussionActionHttpPreparation(verified, proof)
+                ? readExternalActionSessionProposalSurface(verified.binding) : undefined });
+        if (!admission.ok) return refuse('credential_action_admission', {
+            ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+        });
+    }
     if (setupMachineReadId) {
         const admitted = await readAdmittedExternalActionMachineInTx(db, verified.binding, setupMachineReadId,
             setupMachineReadId === verified.binding.machineId ? verified.binding.installationId : undefined);
@@ -7192,8 +7197,8 @@ export async function verifyExternalActionMachineRpcExecution(
         onRefusal?: ExternalActionExecutionRequestProof['onRefusal'];
         resolveCurrentSessionMachine?: ExternalActionExecutionRequestProof['resolveCurrentSessionMachine'] }>,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
-    const refuse = (phase: ExternalActionAuthorizationRefusalPhase) => {
-        request.onRefusal?.(phase);
+    const refuse = (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
+        request.onRefusal?.(phase, failure);
         return null;
     };
     if (!request.requestId) return refuse('proof_shape');
@@ -7566,10 +7571,13 @@ export async function verifyExternalActionMachineRpcExecution(
             || backupReceiverChild && execution.effectActionId === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action
                 && (!isDeploymentBackupConfigureNativeAdmissionV1(binding.deploymentNativeAdmission)
                     || destination.installationId !== binding.deploymentNativeAdmission.receiverInstallationId)
-            || !principal || !await hasCurrentExecutionMachineAdmission(binding) || !bindingAction.success
-            || !resolveCredentialActionAdmissionV1({ spec: getActionSpec(bindingAction.data), authority: principal.authority,
-                grant: 'grant' in binding ? binding.grant : null }).ok
-            || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild, authorizationToken: execution.authorization.token,
+            || !principal || !await hasCurrentExecutionMachineAdmission(binding) || !bindingAction.success) return null;
+        const admission = resolveCredentialActionAdmissionV1({ spec: getActionSpec(bindingAction.data), authority: principal.authority,
+            grant: 'grant' in binding ? binding.grant : null });
+        if (!admission.ok) return refuse('credential_action_admission', {
+            ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+        });
+        if (!verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild, authorizationToken: execution.authorization.token,
                 requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
                 target: execution.target, installationId: execution.installationId, event: request.event ?? SOCKET_RPC_EVENTS.CALL,
                 method: request.method, requestId: request.requestId, ...(request.params === undefined ? {} : { params: request.params }),
@@ -7833,8 +7841,13 @@ export async function verifyExternalActionMachineRpcExecution(
         ? PublicActionIdSchema.safeParse(readExternalActionCredentialActionId(binding)) : effect;
     if (!credentialAction.success) return refuse('credential_action_admission');
     if (!readinessPurpose && !await hasCurrentExecutionMachineAdmission(binding, machine)) return refuse('machine_admission_after_principal');
-    if (!binding.handoffAdmission && !resolveCredentialActionAdmissionV1({ spec: getActionSpec(credentialAction.data),
-        authority: principal.authority, grant: 'grant' in binding ? binding.grant : null }).ok) return refuse('credential_action_admission');
+    if (!binding.handoffAdmission) {
+        const admission = resolveCredentialActionAdmissionV1({ spec: getActionSpec(credentialAction.data),
+            authority: principal.authority, grant: 'grant' in binding ? binding.grant : null });
+        if (!admission.ok) return refuse('credential_action_admission', {
+            ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+        });
+    }
     if (abortSessionId && execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId) {
         return refuse('resolved_target');
     }
@@ -7870,12 +7883,16 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     const effect = parseExternalActionEffectAction(verified.binding, verified.effectActionId);
     const credentialAction = verified.binding.handoffContinuation
         ? PublicActionIdSchema.safeParse(readExternalActionCredentialActionId(verified.binding)) : effect;
-    if (!effect.success || !credentialAction.success || !resolveCredentialActionAdmissionV1({
+    if (!effect.success || !credentialAction.success) return refuseExternalActionExecutionRequest('credential_action_admission', proof);
+    const admission = resolveCredentialActionAdmissionV1({
         spec: getActionSpec(credentialAction.data),
         authority: verified.effectiveAuthority, grant: 'grant' in verified.binding ? verified.binding.grant : null,
         // This verifies the admitted proposal, not a native effect. Human
         // execution floors remain enforced by the domain and RPC owners.
-        surface: readExternalActionSessionProposalSurface(verified.binding) }).ok) return refuseExternalActionExecutionRequest('credential_action_admission', proof);
+        surface: readExternalActionSessionProposalSurface(verified.binding) });
+    if (!admission.ok) return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
+        ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+    });
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
     const verification = readCurrentnessBody();
     return verification.success ? { ...publicVerified, currentnessResponse: verification.data.nativePurpose

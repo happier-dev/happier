@@ -4,6 +4,7 @@ import {
   ManagedPluginWebhookRequestV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -669,6 +670,7 @@ export type MachineRpcAdmissionBoundary = Readonly<{
     input: Readonly<{
       context: SocketRpcMachineAdmissionContextV1;
       method: string;
+      onFailure?: (failure: MachineRpcAdmissionVerificationFailure) => void;
       custodySubjectAccountId?: string;
       workspaceSyncSourceRouting?: WorkspaceSyncSourceRoutingV1;
       workspaceSyncSourceExecution?: WorkspaceSyncSourceExecutionV1;
@@ -1200,6 +1202,13 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
     if (input.signal?.aborted) return failed('request_cancelled');
     if (response.status < 200 || response.status >= 300) {
       stage = 'response_status';
+      if (response.status === 403 && onFailure) {
+        const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+        if (refusal.success) {
+          onFailure({ stage, status: response.status, actionFailure: projectExternalActionHttpFailureV1(refusal.data) });
+          return null;
+        }
+      }
       if (response.status === 409 && onFailure) {
         const actionFailure = ActionExecuteFailureSchema.safeParse(response.data);
         if (actionFailure.success && actionFailure.data.errorCode === 'requester_account_material_unavailable'
@@ -2080,12 +2089,14 @@ export async function authorizeMachineRpcRequest(
         !writerTargetRouting &&
         !seedRouting &&
         !custodyRequest?.success;
+      let admissionFailure: MachineRpcAdmissionVerificationFailure | undefined;
       const verifiedAdmission = source === 'authenticated_home_socket' || custodianDirectPeerSkip ? null
         : nativeSessionResume && request.verifyMachineAdmissionCurrent
         ? await request.verifyMachineAdmissionCurrent()
         : await machine.verifyMachineAdmission({
           context,
           method: request.method,
+          onFailure: failure => { admissionFailure = failure; },
           ...(sourceRouting
             ? { workspaceSyncSourceRouting: sourceRouting }
             : {}),
@@ -2121,8 +2132,11 @@ export async function authorizeMachineRpcRequest(
             : {}),
           ...(request.signal ? { signal: request.signal } : {}),
         });
-      if (source !== 'authenticated_home_socket' && !custodianDirectPeerSkip && !verifiedAdmission)
+      if (source !== 'authenticated_home_socket' && !custodianDirectPeerSkip && !verifiedAdmission) {
+        if (admissionFailure?.actionFailure) return { ...admissionFailure.actionFailure,
+          failureCause: projectActionFailureCauseV1(admissionFailure.actionFailure, 'rpc.admission') };
         return forbidden('machine_currentness');
+      }
       const privateRecovery = rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER
         && context.actorAccountId !== context.custodianAccountId
         && !sourceRouting && !targetRouting && !writerTargetRouting && !seedRouting

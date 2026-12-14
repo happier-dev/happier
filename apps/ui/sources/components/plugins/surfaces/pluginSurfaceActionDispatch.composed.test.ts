@@ -473,6 +473,7 @@ const CLIENT_ACTION_AUTHORIZATION = Object.freeze({
 
 function createClientTargetAction(input: Readonly<{
     identity: PluginContributionIdentityV1;
+    personOnly?: true;
     approvalScope?: PluginProjectedActionV2['approvalScope'];
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
     confirmationWhen?: PluginProjectedActionV2['confirmationWhen'];
@@ -505,6 +506,7 @@ function createClientTargetAction(input: Readonly<{
         },
         ...(input.accountPlacement ? {} : { executionOrigin }),
         dangerLevel,
+        ...(input.personOnly ? { personOnly: input.personOnly } : {}),
         ...(input.sessionTarget ? { sessionTarget: input.sessionTarget } : {}),
         ...(input.confirmationWhen ? { confirmationWhen: input.confirmationWhen } : {}),
         ...(dangerLevel === 'safe'
@@ -540,6 +542,7 @@ function publishClientActionAvailabilityFixture(
 
 function createClientActionActivation(input: Readonly<{
     pluginId?: string;
+    personOnly?: true;
     pluginVersion?: string;
     accountAvailabilityStartsCold?: true;
     approvalScope?: PluginProjectedActionV2['approvalScope'];
@@ -584,6 +587,7 @@ function createClientActionActivation(input: Readonly<{
     });
     const baseAction = createClientTargetAction({
         identity: { pluginId, localId },
+        personOnly: input.personOnly,
         approvalScope: input.approvalScope,
         dangerLevel: input.dangerLevel,
         surfaces: input.surfaces,
@@ -632,6 +636,7 @@ function createClientActionActivation(input: Readonly<{
     const accountDeclaration = input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : input.accountPlacement ? {
         schemaVersion: 2, id: pluginId, version: '1.2.3', displayName: 'Account author fixture', runtime: { apiVersion: 1 },
         contributes: { actions: [{ id: action.id, title: action.title, scopes: action.scopes, surfaces: action.surfaces,
+            ...(action.personOnly ? { personOnly: action.personOnly } : {}),
             ...(action.approvalScope ? { approvalScope: action.approvalScope } : {}),
             execution: action.execution, dangerLevel: action.dangerLevel, placementBindings: action.placementBindings,
             ...(action.confirmation ? { confirmation: action.confirmation } : {}), inputSchema: input.inputSchema ?? {},
@@ -642,6 +647,7 @@ function createClientActionActivation(input: Readonly<{
     } : undefined);
     const projectedAction = Object.freeze({
         ...action,
+        ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
         ...(input.inputHints ? { inputHints: input.inputHints } : {}),
         occurrenceId: input.occurrenceId ?? `occurrence-${pluginId}`,
         authorization: {
@@ -13301,4 +13307,40 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
         nestedActionConfirmation.onShow = null;
         await activation.composition.unload(); accountLifetime.retire(); clearPluginAccountAvailabilityProjection();
     }
+});
+
+describe('mounted person-only Action admission', () => {
+    it.each([
+        ['account', false], ['account', true], ['client', false], ['client', true],
+    ] as const)('admits the owning person and refuses delegated callers for %s (readOnly=%s)', async (placement, readOnly) => {
+        const lifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+        const effects = vi.fn(async () => ({ completed: true }));
+        const activation = createClientActionActivation({ pluginId: 'acme.person-only', localId: 'export',
+            personOnly: true, accountPlacement: placement === 'account', accountLifetime: lifetime,
+            surfaces: ['ui', 'agent'], readOnly,
+            ...(placement === 'account' ? { accountHandler: effects } : { handler: effects }) });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: activation.action.pluginId,
+            contributionId: 'person-only-page' };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
+            callerBinding: { pluginId: activation.action.pluginId, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: activation.action.occurrenceId, pluginVersion: '1.2.3' },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action) });
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface, true);
+            try {
+                await expect(carrier.api.executeAction({ pluginId: activation.action.pluginId, localId: activation.action.id }, {}))
+                    .resolves.toEqual({ completed: true });
+            } finally { await carrier.dispose(); }
+            expect(effects).toHaveBeenCalledOnce();
+            expect(await dispatchPluginSurfaceAction({ action: { pluginId: activation.action.pluginId, localId: activation.action.id },
+                input: {}, invocationSurface: 'agent', clientAction: {},
+                hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
+                resolveContributedAction: resolveExactClientAction(activation.action) }))
+                .toMatchObject({ ok: false, reason: 'present_user_required' });
+            expect(effects).toHaveBeenCalledOnce();
+        } finally { host.dispose?.(); await activation.composition.unload(); }
+    });
 });

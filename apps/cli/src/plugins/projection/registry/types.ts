@@ -427,6 +427,7 @@ type ResolvedActionDefinitionBase = Readonly<
 >;
 
 type ResolvedActionPresentation = Readonly<{
+    personOnly?: PluginActionContributionV2['personOnly'];
     availability?: PluginActionContributionV2['availability'];
     /** Authored contribution surfaces retained by the canonical Action projection. */
     contributionSurfaces?: PluginActionContributionV2['surfaces'];

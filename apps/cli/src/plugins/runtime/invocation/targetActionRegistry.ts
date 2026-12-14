@@ -114,6 +114,7 @@ function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
 
 export type TargetActionDefinition = Readonly<{
     id: string;
+    personOnly?: PluginActionPresentUserGatePolicy['personOnly'];
     dangerLevel: PluginActionDangerLevelV2;
     readOnly?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['readOnly'];
     approvalScope?: import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2['approvalScope'];
@@ -510,6 +511,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             if (next.has(key)) throw new Error(`Duplicate target action '${registration.pluginId}/actions/${registration.localId}'`);
             const definition: TargetActionDefinition = Object.freeze({
                 id: registration.definition.id,
+                ...(registration.definition.personOnly ? { personOnly: registration.definition.personOnly } : {}),
                 dangerLevel: registration.definition.dangerLevel,
                 ...(registration.definition.approvalScope === undefined ? {} : { approvalScope: registration.definition.approvalScope }),
                 ...(registration.definition.readOnly === undefined ? {} : { readOnly: registration.definition.readOnly }),
@@ -1404,6 +1406,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
                     occurrenceId: registration.occurrenceId, dangerLevel: registration.definition.dangerLevel,
+                    ...(registration.definition.personOnly ? { personOnly: registration.definition.personOnly } : {}),
                     ...(registration.definition.confirmationWhen === undefined ? {} : { confirmationWhen: registration.definition.confirmationWhen }),
                     sourceCustody: registration.sourceCustody,
                     scopes: registration.definition.scopes, surfaces: registration.definition.surfaces,

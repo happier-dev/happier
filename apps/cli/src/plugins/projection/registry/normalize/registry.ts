@@ -308,11 +308,11 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
       // contributed Actions. It is intentionally independent from an
       // author-declared presentation surface, so manifests never grow a
       // parallel `api` declaration that can drift from the public ingress.
-      // A person-only Action needs a person, which an API token is not; this
-      // one decision covers SDK, HTTP and PAT-backed MCP `action_execute`.
-      api: definition.personOnly !== true,
+      // Invocation admission retains person-only authority independently of discovery.
+      api: true,
       plugin: definition.surfaces.includes('plugin'),
     },
+    ...(definition.personOnly ? { personOnly: true as const } : {}),
     ...(definition.contextualDefaults ? { contextualDefaults: definition.contextualDefaults } : {}),
     ...(definition.sessionTarget ? { sessionTarget: definition.sessionTarget } : {}),
     ...(definition.widgetMetric ? { widgetMetric: definition.widgetMetric } : {}),
@@ -329,6 +329,7 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
     hostAccess: definition.hostAccess,
     priority: definition.priority,
   } satisfies Omit<ActionDefinitionV1, 'execution' | 'inputSchema' | 'inputHints' | 'outputSchema'> & Readonly<{
+    personOnly?: PluginActionContributionV2['personOnly'];
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
     approvalScope?: PluginActionContributionV2['approvalScope'];
     approvalInputCustody?: PluginActionContributionV2['approvalInputCustody'];

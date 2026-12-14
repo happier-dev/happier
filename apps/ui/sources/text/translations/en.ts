@@ -15690,7 +15690,7 @@ const enSettingsActions = {
     requiredByAgentPolicy:
       'Approval is required by policy for the agent. This action always asks first.',
     presentUserRequired:
-      'This operation requires you to be present in Happier. API tokens and trusted plugins can discover it, but cannot run it.',
+      'Open Happier to do this yourself. API tokens and trusted plugins can discover this action, but cannot run it.',
   },
   targets: {
     session_header: {

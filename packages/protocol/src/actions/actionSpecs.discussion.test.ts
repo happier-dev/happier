@@ -42,6 +42,7 @@ const ACCESS_WRITE_ACTION_IDS = [
 
 const MANAGEMENT_ACTION_IDS = [
   'discussion.second_opinion.start',
+  'discussion.attachment.remove',
   'discussion.create',
   'discussion.rename',
   'discussion.archive',
@@ -264,8 +265,8 @@ describe('Home Discussion Action catalog rows', () => {
         surface: 'api', hasExternalCredential: true }), actionId)
         .toEqual({ ok: false, errorCode: 'present_user_required' });
       expect(spec.surfaces.plugin, actionId).toBe(true);
-      expect(PUBLIC_ACTION_IDS, actionId).not.toContain(actionId);
-      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(false);
+      expect(PUBLIC_ACTION_IDS, actionId).toContain(actionId);
+      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
     }
   });
 

@@ -8,12 +8,13 @@ permission check and a confirmation dialog five times.
 
 In unreleased 0.3 source, bundled UI Actions explicitly declare `agent` and
 `plugin` so agents and plugin callers can invoke the same intent. A UI Action
-with a person-only requirement declares `personOnly: true` and omits `agent`.
-The host also withholds its implicit `api` surface from such an Action, so API
-tokens (SDK, HTTP and token-backed MCP `action_execute`) receive
-`plugin_action_unavailable`.
-The database row download uses that exception because it needs a person-selected
-file destination. Agents can use `rows/export` to obtain the content.
+with a person-only requirement declares `personOnly: true`. Catalog exposure
+and invocation authority are separate. The host retains the API surface for
+SDK, HTTP and token-backed MCP calls; admission returns a typed refusal when
+the caller cannot act.
+Person-only requirements, token scopes and operator authorization remain with
+their existing owners. A database row download still needs a person-selected
+file destination; agents can use `rows/export` to obtain the content.
 `definePlugin` preserves the authored surfaces. All callers go through the
 existing Action availability, settings and approval policy.
 
@@ -1354,8 +1355,9 @@ schemas; `actionApprovalClassification.ts` reads that declaration. Adding an
 Action no longer requires a separate approval-ID census. The closed `ACTION_IDS`
 list and its literal union derive from `ACTION_ID_FAMILIES_V1`.
 
-API admission remains derived by the canonical normalizer. An authored
-`surfaces.api: false` can retain an exclusion; it cannot grant API authority.
+API exposure remains derived by the canonical normalizer. An authored
+`surfaces.api: false` can retain an exclusion. Exposure does not grant API
+authority: the existing permission, approval and token-scope owners admit each call.
 In development source, plugin Settings administration is available through UI,
 Agent and MCP Actions. List, non-secret reads and secret status are safe;
 set, reset and secret binding/removal ask first by default through Actions

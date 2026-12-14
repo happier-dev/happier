@@ -36,7 +36,7 @@ const adoption = {
   outputSchema: CommunityIndexAdoptionReceiptV1Schema,
 } as const;
 const moderation = {
-  approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', agent: false,
+  approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', agent: false, mcp: true,
   outputSchema: CommunityIndexModerationReceiptV1Schema,
 } as const;
 const publication = {
@@ -102,7 +102,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
     })) }), requiredAuthority: 'present_user' as const },
-  homeDomainActionRow({ ...presentUserReport, id: ids.appeal, title: 'Appeal Store listing restriction',
+  homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
     description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.',
     cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,
     inputSchema: lazyZodSchema(() => z.strictObject({
@@ -110,7 +110,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     })) }),
   homeDomainActionRow({ id: ids.reports, title: 'List Community Index reports',
     description: 'Read open Community Index reports as a Home operator.', cliPath: ['operator', 'community-index', 'reports', 'list'],
-    approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false,
+    approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false, mcp: true,
     method: 'GET', path: `${operator}/reports`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexReportsV1Schema }),
   homeDomainActionRow({ ...moderation, id: ids.restrict, title: 'Restrict Store listing',
     description: 'Remove a Community listing from discovery and direct reads with an audited reason.',

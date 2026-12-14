@@ -296,7 +296,8 @@ export function enableAuthentication(app: Fastify) {
                 if (authorizationFailure?.errorCode === 'requester_account_material_unavailable') {
                     return reply.code(409).serializer(JSON.stringify).send({ ...authorizationFailure, code: authorizationFailure.errorCode });
                 }
-                if (authorizationFailure?.errorCode === 'approval_stale'
+                if (authorizationFailure?.errorCode === 'present_user_required'
+                    || authorizationFailure?.errorCode === 'approval_stale'
                     || authorizationFailure?.errorCode === 'workflow_requester_confirmation_required') {
                     const { statusCode, payload } = projectExternalActionHttpError(authorizationFailure.errorCode);
                     return reply.code(statusCode).serializer(JSON.stringify).send(payload);

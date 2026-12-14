@@ -5064,6 +5064,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 occurrenceId: current.occurrenceId,
                 sourceCustody: current.sourceCustody,
                 dangerLevel: definition.dangerLevel,
+                ...(definition.personOnly ? { personOnly: definition.personOnly } : {}),
                 scopes: definition.scopes,
                 surfaces: definition.surfaces,
                 hostAccessRequests: admittedTarget.hostAccessRequests,

@@ -172,7 +172,7 @@ export const designPreviewActions = {
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision };
-        }, { personOnly: true, settings: true }),
+        }, { confirmInUi: true, settings: true }),
         confirmVerb: 'Publish',
         confirmation: { title: 'Publish this Design preview?', body: 'Save a frozen copy of this version so you can create a public link.',
             confirmLabel: 'Publish', variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },

@@ -115,7 +115,7 @@ export function homeDomainActionRow<
   const isExternalMcpRead = spec.safety === 'safe' && spec.sideEffectClass === 'read'
     && HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1.has(spec.id);
   const mcpToolName = spec.mcp === false ? undefined
-    : spec.mcpToolName ?? (isExternalMcpRead ? spec.id.replaceAll('.', '_') : undefined);
+    : spec.mcpToolName ?? (spec.mcp === true || isExternalMcpRead ? spec.id.replaceAll('.', '_') : undefined);
   // Authored fields describe the domain's safe approval reading. Schema
   // completion is input grammar, not a demand to disclose bearers, versions,
   // pagination or retry keys in that reading.

@@ -34,6 +34,46 @@ import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
 describe('mounted caller admission through the real contributed Action RPC', () => {
+    it('consumes the admitted person context for a person-only mounted UI press', async () => {
+        const pluginId = 'acme.person-press';
+        const machineId = 'person-machine';
+        const manifest = createPluginManifestV2Fixture({ id: pluginId, contributes: {
+                ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Decision' } }],
+                    views: [{ id: 'decisions', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+                actions: [{ id: 'decide', title: 'Decide', personOnly: true, scopes: ['global'],
+                    surfaces: ['ui', 'agent', 'cli', 'mcp', 'plugin'], dangerLevel: 'safe', placementBindings: [],
+                    execution: { target: 'daemon' } }],
+            } });
+        const manifestSelection = normalizePluginManifestV2(manifest);
+        // Account release selection is the Home/network boundary; the mount and Action admission stay real.
+        const sourceCustody = { kind: 'account_release' as const, pluginId, version: manifestSelection.version,
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest,
+            files: { 'daemon.mjs': `let effects = 0; export function activate(api) {
+                api.actions.register('decide', () => ({ decision: 'accepted', effects: ++effects }));
+            }` },
+        }], runtimeOptions: { resolveCurrentMachineId: () => machineId } });
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
+                resolveAccountPluginExecutionSelection: async () => ({ kind: 'available', sourceCustody,
+                    manifest: manifestSelection, custodyId: 'person-release', release: null }),
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_person-home', machineId }),
+            });
+            const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+            if (!execute || !occurrenceId) throw new Error('Expected admitted mounted Action');
+            expect(await execute({ machineId, qualifiedActionId: `${pluginId}/decide`,
+                expectedContributorOccurrenceId: occurrenceId, executionSurface: 'ui', input: {}, presentUserIntent: 'confirmed',
+                invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+                    pluginId, contributionLocalId: 'decisions', occurrenceId, sourceCustody,
+                } },
+            }, { signal: new AbortController().signal, callerAuthority: 'present_user' }))
+                .toEqual({ ok: true, result: { decision: 'accepted', effects: 1 } });
+        } finally { await fixture.dispose(); }
+    });
+
     it('keeps an Agent client Action delegated when its nested Machine read uses the Account transport', async () => {
         const pluginId = 'acme.requester';
         const machineId = 'machine-1';

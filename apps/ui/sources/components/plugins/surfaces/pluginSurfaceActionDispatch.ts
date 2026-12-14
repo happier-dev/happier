@@ -1222,7 +1222,7 @@ function isActiveOwnMountedAction(
     context: ActionExecutorContext | undefined,
     action: PluginUiActionProjection,
 ): boolean {
-    return action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
+    return (action.personOnly === true || (action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen))
         && isDirectActiveMountedUi(input, context)
         && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
 }
@@ -1700,7 +1700,7 @@ async function executeClientContributedAction(
     // Browser Account Actions prefer an own Machine through the incumbent relay;
     // otherwise execution stays local, including native HTTP hosts.
     const hostContext = input.hostAction?.context;
-    const activeOwnMountedUi = projectedAction.execution.target === 'account'
+    const activeOwnMountedUi = (projectedAction.execution.target === 'account' || projectedAction.personOnly === true)
         && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
     const hostTarget = hostContext?.externalActionTarget;
     const explicitMachine = input.contributedAction !== undefined || hostTarget?.kind === 'machine'
@@ -1752,13 +1752,18 @@ async function executeClientContributedAction(
     let automationAccount: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let declarationAuthority = invocationAuthority;
     try {
-        if (!preparedInput.isReadOnly && !input.readObservation && !automationInvocation) {
+        const needsAutomationAdmission = !preparedInput.isReadOnly && !input.readObservation && !automationInvocation;
+        if (activeOwnMountedUi && (projectedAction.personOnly === true
+            || (needsAutomationAdmission && !automationContext.actionAutomationPort))) {
+            automationAccount = await captureLazyActionAccountContext(authority.serverId, input.signal);
+            if (automationAccount.accountId === initial.registration.accountLifetime?.scope.accountId) {
+                declarationAuthority = resolveInvocationAuthority({ credential: automationAccount.credentialAuthorityKind, surface: 'ui' });
+            }
+        }
+        if (needsAutomationAdmission) {
             let port = automationContext.actionAutomationPort;
             if (!port) {
-                automationAccount = await captureLazyActionAccountContext(authority.serverId, input.signal);
-                if (activeOwnMountedUi && automationAccount.accountId === initial.registration.accountLifetime?.scope.accountId) {
-                    declarationAuthority = resolveInvocationAuthority({ credential: automationAccount.credentialAuthorityKind, surface: 'ui' });
-                }
+                automationAccount ??= await captureLazyActionAccountContext(authority.serverId, input.signal);
                 port = createUiActionAutomationPortV1(automationAccount);
                 automationContext.serverIdentityId = automationAccount.serverIdentityId;
                 automationContext.runtimeAccountId = automationAccount.accountId;
@@ -1827,6 +1832,7 @@ async function executeClientContributedAction(
                     qualifiedId: invocation.qualifiedId,
                     occurrenceId: current.action.occurrenceId,
                     dangerLevel: current.action.dangerLevel,
+                    ...(current.action.personOnly === true ? { personOnly: true as const } : {}),
                     scopes: current.action.scopes,
                     surfaces: current.action.surfaces,
                     ...(current.action.confirmation === undefined
@@ -1866,7 +1872,7 @@ async function executeClientContributedAction(
                 input: handlerInput.input,
                 surface: invocationSurface,
                 invocationSurface,
-                invocationAuthority,
+                invocationAuthority: declarationAuthority,
                 ...(input.hostAction?.context ? { reviewedChildContext: input.hostAction.context } : {}),
                 ...(initial.binding.sessionId === undefined
                     ? {}

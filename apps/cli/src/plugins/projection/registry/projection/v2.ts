@@ -816,6 +816,7 @@ function buildActionsById(
             title: localizedPresentation?.title ?? action.definition.title,
             ...(action.definition.confirmVerb === undefined ? {} : { confirmVerb: action.definition.confirmVerb }),
             ...(action.definition.irreversible === undefined ? {} : { irreversible: action.definition.irreversible }),
+            ...(action.definition.personOnly ? { personOnly: action.definition.personOnly } : {}),
             description: localizedPresentation?.description ?? readOptionalString(action.definition.description),
             ...(action.definition.icon ? { icon: action.definition.icon } : {}),
             scopes: resolveActionScopes(action),

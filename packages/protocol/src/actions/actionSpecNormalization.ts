@@ -10,7 +10,6 @@ import {
   ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
   ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
   ACTION_ID_FAMILIES_V1,
-  DECISION_ACTION_IDS,
   MCP_APP_RESOURCE_READ_ACTION_ID_V1,
   MCP_APP_TOOL_CALL_ACTION_ID_V1,
   SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
@@ -21,7 +20,6 @@ import type { SignedRootActionId } from './actionSpecs.js';
 import { retainClientActionInput, withClientActionInput } from './clientActionInput.js';
 import { readDatabaseActionPermissionChangingV1 } from './databaseActionMetadata.js';
 import {
-  TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
   canRequestPresentUserApprovalForActionInputV1,
 } from './presentUserApprovalAuthority.js';
 import type {
@@ -291,10 +289,7 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
         || spec.id === 'account.security.get'),
       api: runtimeBacked && spec.surfaces.api !== false && !isInternal
         && !isPluginProvenanceOnly
-        && !isHumanSecretApiExcluded
-        && (requiredAuthority === 'account_automation'
-          || (DECISION_ACTION_IDS as readonly string[]).includes(spec.id)
-          || (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(spec.id)),
+        && !isHumanSecretApiExcluded,
       plugin: runtimeBacked && !isPluginSurfaceExcluded,
     },
   };

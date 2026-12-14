@@ -1,4 +1,4 @@
-export { PLUGIN_MANIFEST, manifest, activate } from './manifest.js';
+export { PLUGIN_MANIFEST, manifest, activate, collectionMigrations } from './manifest.js';
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
 export { DesignPreviewListResultSchema } from './actions/designPreviewContracts.js';
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';

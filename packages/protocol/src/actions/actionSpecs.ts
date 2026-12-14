@@ -71,7 +71,6 @@ import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEnc
 import type { AutomationV3HostedEscrowSettingSchema } from '../automations/automationApiV3.js';
 import type { WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1, WorkBoardActionOutputSchemasV1 } from '../boards/actionsV1.js';
-import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from './decisionAuthority.js';
 export type WorkspaceFilesReplaceActionOutput = z.infer<typeof WorkspaceFilesReplaceActionOutputSchema>;
 import { SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
 import { WORKSPACE_ACTION_SPECS, WORKSPACE_ACTION_INPUT_SCHEMAS, WORKSPACE_ACTION_OUTPUT_SCHEMAS, type WorkspaceActionId } from './workspaceActionFamily.js';
@@ -1684,32 +1683,13 @@ type ResultRequiredActionsWithoutSchema = {
 }[ResultRequiredActionId];
 type ResultRequiredActionsMustHaveSchema = AssertNever<ResultRequiredActionsWithoutSchema>;
 
-type ResolveCanonicalActionRequiredAuthority<TSpec> = TSpec extends Readonly<{
-  requiredAuthority: infer TRequiredAuthority extends ActionRequiredAuthority;
-}>
-  ? TRequiredAuthority
-  : TSpec extends Readonly<{ id: infer TActionId extends ActionId }>
-    ? TActionId extends PresentUserRequiredActionId
-      ? 'present_user'
-      : 'account_automation'
-    : never;
-
-type AccountAutomationActionId = CanonicalActionSpecDefinition extends infer TSpec
-  ? TSpec extends Readonly<{ id: infer TActionId extends ActionId }>
-    ? ResolveCanonicalActionRequiredAuthority<TSpec> extends 'account_automation'
-      ? TActionId
-      : never
-    : never
-  : never;
-
 type DeclaredApiExcludedActionId = {
   [Id in keyof CanonicalActionSpecBucketsById]: CanonicalActionSpecBucketsById[Id] extends Readonly<{
     surfaces: Readonly<{ api: false }>;
   }> ? Id : never;
 }[keyof CanonicalActionSpecBucketsById];
 
-export type PublicActionId = Exclude<Extract<SignedRootActionId,
-  AccountAutomationActionId | typeof DECISION_ACTION_IDS[number] | typeof TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS[number]>,
+export type PublicActionId = Exclude<SignedRootActionId,
   PluginProvenanceOnlyActionId | DeclaredApiExcludedActionId | UnbackedRuntimeActionId>;
 
 export type PluginInvocableActionSpecDefinition = Extract<

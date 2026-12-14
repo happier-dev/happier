@@ -1,122 +1,56 @@
 import { describe, expect, it } from 'vitest';
-import {
-  API_TOKEN_FULL_GRANT_V1,
-  ActionsSettingsV1Schema,
-} from '@happier-dev/protocol';
-import {
-  createActionExecutor,
-  type ActionExecutorDeps,
-  type ActionExecutorContext,
-} from '@happier-dev/protocol/actions';
-import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
-import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
-import { createExternalActionRuntime } from './externalActionRuntime.testkit';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 
-// The daemon's generic `action.invoke` owner is the one path every external
-// entry reaches: SDK and HTTP API tokens, and the external MCP `action_execute`
-// tool (a PAT-backed MCP call is stamped `api` by the daemon ingress).
-function createGenericInvokeExecutor(
-  personOnly: boolean,
-  onInvoked: () => void,
-) {
-  const runtime = createExternalActionRuntime(
-    'global',
-    'acme.external',
-    onInvoked,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    'safe',
-    undefined,
-    {
-      surfaces: personOnly
-        ? ['ui', 'cli', 'plugin']
-        : ['ui', 'cli', 'plugin', 'mcp', 'agent'],
-      placementBindings: [],
-      ...(personOnly ? { personOnly: true as const } : {}),
-    },
-  );
-  const lease = {
-    registry: runtime,
-    source: 'ephemeral',
-    durableRevision: -1,
-    release: async () => {},
-  } satisfies PluginRuntimeRegistryLease;
-  const allSurfaces = Object.keys(ActionSurfaceSchema.shape);
-  return createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) =>
-      ActionsSettingsV1Schema.parse({
-        v: 1,
-        ...context.actionsSettings,
-        approvalWaivedSurfaces: { 'action.invoke': allSurfaces },
-      }),
-    invokeContributedAction: createDaemonExternalActionContributedInvoker({
-      acquireRuntimeRegistryLease: async () => lease,
-    }),
-  } as unknown as ActionExecutorDeps);
-}
-
-const fullAccessToken = {
-  accountId: 'account-1',
-  principalId: 'principal-1',
-  credentialId: '11111111-1111-4111-8111-111111111111',
-  grant: API_TOKEN_FULL_GRANT_V1,
-};
-const invocation = {
-  action: { pluginId: 'acme.external', localId: 'inspect' },
-  input: {},
-};
-
+// The real Client Action ingress stamps delegated authority; the test never
+// manufactures an ActionExecutorContext or a credential principal.
 describe('person-only contributed Action admission', () => {
-  it('refuses API-token, MCP and agent callers before the handler runs', async () => {
-    for (const context of [
-      { surface: 'api', externalActionCredential: fullAccessToken },
-      { surface: 'mcp' },
-      { surface: 'agent' },
-    ] as const) {
-      let invoked = 0;
-      const executor = createGenericInvokeExecutor(true, () => {
-        invoked += 1;
+  it('refuses a delegated Agent Client Action while its ordinary sibling still runs', async () => {
+    const pluginId = 'acme.external';
+    const machineId = 'machine-1';
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
+      manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [
+        { id: 'inspect', title: 'Inspect', personOnly: true, scopes: ['global'],
+          surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'], placementBindings: [], dangerLevel: 'safe',
+          execution: { target: 'daemon' } },
+        { id: 'ordinary', title: 'Ordinary', scopes: ['global'],
+          surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'], placementBindings: [], dangerLevel: 'safe',
+          execution: { target: 'daemon' } },
+        { id: 'caller', title: 'Client caller', scopes: ['global'], surfaces: ['ui', 'agent', 'mcp'],
+          placementBindings: [], dangerLevel: 'safe', execution: { target: 'client',
+            client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } },
+      ] } }),
+      files: { 'daemon.mjs': `let effects = 0; export function activate(api) {
+        api.actions.register('inspect', () => ({ effects: ++effects }));
+        api.actions.register('ordinary', () => ({ effects: ++effects }));
+      }` },
+    }], runtimeOptions: { resolveCurrentMachineId: () => machineId } });
+    try {
+      const handlers = new Map<string, RpcHandler>();
+      registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+        resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
+        resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_person-only', machineId }),
       });
-      await expect(
-        executor.execute('action.invoke', invocation, context),
-        context.surface,
-      ).resolves.toMatchObject({
-        ok: false,
-        errorCode: 'plugin_action_unavailable',
-      });
-      expect(invoked, context.surface).toBe(0);
-    }
-  });
-
-  it('still runs for the present person on UI and for ordinary Actions on every external path', async () => {
-    let invoked = 0;
-    await expect(
-      createGenericInvokeExecutor(true, () => {
-        invoked += 1;
-      }).execute('action.invoke', invocation, {
-        surface: 'ui',
-        authority: 'present_user',
-      }),
-    ).resolves.toMatchObject({ ok: true, result: { surface: 'ui' } });
-    expect(invoked).toBe(1);
-    for (const context of [
-      { surface: 'api', externalActionCredential: fullAccessToken },
-      { surface: 'mcp' },
-      { surface: 'agent' },
-    ] as const) {
-      await expect(
-        createGenericInvokeExecutor(false, () => {
-          invoked += 1;
-        }).execute('action.invoke', invocation, context),
-        context.surface,
-      ).resolves.toMatchObject({
-        ok: true,
-        result: { surface: context.surface },
-      });
-    }
-    expect(invoked).toBe(4);
+      const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+      const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+      const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
+      const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+      if (!execute || !occurrenceId || !sourceCustody || !materializationRef) throw new Error('Expected admitted Client Action');
+      for (const executionSurface of ['agent', 'mcp'] as const) {
+        const invoke = (localId: string) => execute({ machineId, qualifiedActionId: `${pluginId}/${localId}`,
+          expectedContributorOccurrenceId: occurrenceId, executionSurface, input: {},
+          invocation: { kind: 'clientPluginAction', clientActionBinding: {
+            pluginId, contributionLocalId: 'caller', occurrenceId, sourceCustody, materializationRef,
+          } },
+        }, { signal: new AbortController().signal, callerAuthority: 'present_user' });
+        expect(await invoke('inspect'), executionSurface).toEqual({ ok: false, code: 'present_user_required',
+          actionHandlerInvocation: 'notStarted' });
+        expect(await invoke('ordinary'), executionSurface).toEqual({ ok: true,
+          result: { effects: executionSurface === 'agent' ? 1 : 2 } });
+      }
+    } finally { await fixture.dispose(); }
   });
 });

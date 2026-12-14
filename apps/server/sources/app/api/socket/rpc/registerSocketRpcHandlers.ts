@@ -15,7 +15,7 @@ import { isLiveCliApprovalOriginMethod } from '@happier-dev/protocol/approvals/a
 import type { Server, Socket } from "socket.io";
 
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -761,7 +761,7 @@ function writeSocketRegisteredRpcMethods(socket: Socket, methods: ReadonlySet<st
 type RpcExecutionRefusalReason = ExternalActionAuthorizationRefusalPhase | 'deployment_archive_sender' | 'execution_sender';
 
 function buildForbiddenRpcResponse(
-    reason?: MachineAccessRefusalCode | SessionRpcCredentialRefusal, phase?: string, nativeErrorReason?: RpcExecutionRefusalReason,
+    reason?: MachineAccessRefusalCode | SessionRpcCredentialRefusal | ActionExecuteFailure['errorCode'], phase?: string, nativeErrorReason?: RpcExecutionRefusalReason,
     machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1,
 ): Readonly<{
     ok: false; error: string; errorCode: string; failureCause?: ActionFailureCauseV1; effectAttempted?: false;
@@ -1611,10 +1611,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ])
                 : undefined;
             let executionRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
+            let executionFailure: ActionExecuteFailure | undefined;
             const verifiedExternalAction = externalActionExecution?.success
                 ? await verifyExternalActionMachineRpcExecution(externalActionExecution.data, {
                     method,
-                    onRefusal: phase => { executionRefusal = phase; },
+                    onRefusal: (phase, failure) => { executionRefusal = phase; executionFailure = failure; },
                     resolveCurrentSessionMachine: input => resolveCurrentSessionMachineFromServer({ io: params.io, presence: params.sessionPublisherPresence, ...input }),
                     ...(callerRequestId === undefined ? {} : { requestId: callerRequestId }),
                     ...(callParams === undefined ? {} : { params: callParams }),
@@ -1672,7 +1673,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 logDeploymentChildRefusal('external_action_execution');
                 const refusal = !verifiedExternalAction ? executionRefusal
                     : deploymentArchiveChild && !verifiedArchiveSender ? 'deployment_archive_sender' : 'execution_sender';
-                callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.execution', refusal));
+                callback?.(buildForbiddenRpcResponse(executionFailure?.errorCode, 'rpc.admission.execution', refusal));
                 return;
             }
             if (originalActionEnvelope) {

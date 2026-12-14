@@ -489,6 +489,7 @@ export type PluginActionPresentUserAuthorizationFacts = Readonly<
 export type PluginActionPresentUserGatePolicy = Readonly<{
   qualifiedId: string;
   occurrenceId: string;
+  personOnly?: true;
   dangerLevel: PluginActionDangerLevelV2;
   scopes: readonly string[];
   surfaces: readonly string[];
@@ -649,6 +650,11 @@ function evaluatePresentUserPolicy(
   args: Readonly<{ surface: string; invocationSurface: string; invocationAuthority?: ActionRequiredAuthority; sessionId?: string; input?: unknown }>,
 ): Readonly<{ outcome: 'visible' | 'disabled' | 'denied' | 'unavailable'; code: string; requiresCurrentIntent: boolean }> {
   const requiresCurrentIntent = pluginActionRequiresPresentUserIntent(policy, args.invocationSurface, args.input, args.invocationAuthority);
+  // The host ingress already admitted this authority. Never reconstruct person
+  // presence from the replay's transport surface or partial caller context.
+  if (policy.personOnly && args.invocationAuthority !== 'present_user') {
+    return Object.freeze({ outcome: 'denied', code: 'present_user_required', requiresCurrentIntent });
+  }
   if (!policy.surfaces.includes(args.surface)) {
     return Object.freeze({
       outcome: 'unavailable',

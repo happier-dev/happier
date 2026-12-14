@@ -70,6 +70,7 @@ export function resolveCatalogTargetActionPolicy(params: Readonly<{
   availability?: ResolvedTargetAction['availability'];
   confirmation?: ResolvedTargetAction['confirmation'];
   confirmationWhen?: ResolvedTargetAction['confirmationWhen'];
+  personOnly?: ResolvedTargetAction['personOnly'];
   resolveHostPolicy: ResolveTargetActionHostPolicy;
 }>): ResolvedTargetAction {
   const action = Object.freeze({
@@ -79,6 +80,7 @@ export function resolveCatalogTargetActionPolicy(params: Readonly<{
     occurrenceId: params.occurrenceId,
     sourceCustody: params.sourceCustody,
     dangerLevel: params.dangerLevel,
+    ...(params.personOnly ? { personOnly: params.personOnly } : {}),
     scopes: params.scopes,
     surfaces: params.surfaces,
     hostAccess: params.hostAccessRequests.map(({ request, required }) => ({
@@ -202,6 +204,7 @@ export function fingerprintTargetActionPolicy(action: NormalizedTargetActionPoli
   return createHash('sha256').update(stable({
     qualifiedId: action.qualifiedId,
     dangerLevel: action.dangerLevel,
+    ...(action.personOnly ? { personOnly: action.personOnly } : {}),
     scopes: action.scopes,
     surfaces: action.surfaces,
     hostAccess: action.hostAccess,
@@ -285,6 +288,7 @@ export function resolvePresentUserGatePolicy(
     qualifiedId: action.qualifiedId,
     occurrenceId: action.occurrenceId,
     dangerLevel: action.dangerLevel,
+    ...(action.personOnly ? { personOnly: action.personOnly } : {}),
     scopes: action.scopes,
     surfaces: action.surfaces,
     ...(action.confirmation === undefined ? {} : { confirmation: action.confirmation }),

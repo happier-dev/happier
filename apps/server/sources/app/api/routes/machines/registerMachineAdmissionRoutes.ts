@@ -5,6 +5,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
@@ -99,10 +101,20 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     proof, publicKey: encodeBase64(receiver.installationPublicKey, 'base64url') })) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
+            let authorizationFailure: ActionExecuteFailure | undefined;
             const verified = await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
                     method: packet.method, requestId: packet.requestId, params: packet.params,
-                    originalActionEnvelope: packet.originalActionEnvelope, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
-            if (!verified || context.actorAccountId !== (verified.deploymentChildSigner?.custodianAccountId ?? verified.binding.accountId)) {
+                    originalActionEnvelope: packet.originalActionEnvelope, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                    onRefusal: (_phase, failure) => { authorizationFailure = failure; } });
+            if (!verified) {
+                if (authorizationFailure) {
+                    const { statusCode, payload } = projectExternalActionHttpError(
+                        ExternalActionHttpErrorCodeSchema.parse(authorizationFailure.errorCode));
+                    return reply.code(statusCode).send(payload);
+                }
+                return reply.code(403).send({ error: 'access_denied' });
+            }
+            if (context.actorAccountId !== (verified.deploymentChildSigner?.custodianAccountId ?? verified.binding.accountId)) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
             if (verified.sessionAgentReadinessAdmission) {

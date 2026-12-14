@@ -135,7 +135,7 @@ const HOME_POLICY_FIELDS = [
 function createHomeGovernanceActionSpecs() {
   return Object.freeze([
   homeDomainActionRow({
-    id: 'home.public_profiles.restrict', approval: { result: 'required', flow: 'deferred' },
+    id: 'home.public_profiles.restrict', mcp: true, approval: { result: 'required', flow: 'deferred' },
     approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Restrict a public profile',
     description: 'Remove one Account’s public profile from this Home with an audited reason. The Home rechecks the operator’s authority.',
@@ -147,7 +147,7 @@ function createHomeGovernanceActionSpecs() {
     inputHints: { fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
   }),
   homeDomainActionRow({
-    id: 'home.public_profiles.restore', approval: { result: 'required', flow: 'deferred' },
+    id: 'home.public_profiles.restore', mcp: true, approval: { result: 'required', flow: 'deferred' },
     approvalPresentation: HOME_ACCOUNT_APPROVAL,
     title: 'Restore a public profile',
     description: 'Lift one Account’s public-profile restriction with an audited reason. Deleted disclosure is not republished; the Home rechecks the operator’s authority.',
@@ -159,7 +159,7 @@ function createHomeGovernanceActionSpecs() {
     inputHints: { fields: [ACCOUNT_ID_FIELD, approvalField('reason', 'Reason', { required: true })] },
   }),
   homeDomainActionRow({
-    id: 'home.public_profiles.handle_reclaim', approval: { result: 'required', flow: 'deferred' },
+    id: 'home.public_profiles.handle_reclaim', mcp: true, approval: { result: 'required', flow: 'deferred' },
     approvalPresentation: HOME_ACCOUNT_APPROVAL,
     irreversible: true,
     title: 'Reclaim a public-profile handle',
@@ -568,7 +568,7 @@ function createHomeGovernanceActionSpecs() {
     },
   }),
   homeDomainActionRow({
-    id: 'home.settings.get', approval: {result: 'required'},
+    id: 'home.settings.get', mcp: true, approval: {result: 'required'},
     title: 'Get Home settings',
     description: 'Read the effective server configuration of this Home with each value\'s source. Secrets report presence only.',
     safety: 'safe',
