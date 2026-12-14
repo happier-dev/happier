@@ -391,7 +391,7 @@ export default {
           points: [
             '<span><b>One-switch Bot Pause</b>. Skip new schedules, triggers, and Channel messages for one Bot while its active turn finishes.</span>',
             '<span><b>Before-Action deploy checks</b>. Attach a check Workflow before Production deploys; on failure, refuse automatically or ask a person.</span>',
-            '<span><b>Weekly Memory upkeep</b>. A scheduled habit keeps each Bot\'s notes tidy and current without manual pruning.</span>',
+            '<span><b>Weekly Memory upkeep</b>. A scheduled Automation keeps each Bot\'s notes tidy and current without manual pruning.</span>',
           ],
           pic: {
             r11: 'bots/auto-A1-rc',

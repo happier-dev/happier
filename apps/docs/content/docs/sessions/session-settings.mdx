@@ -112,10 +112,10 @@ See [Prompts](/extending/prompts) and
 ## Memory upkeep for new Bots (development integration)
 
 The development Account preference **Memory upkeep for new Bots** defaults on.
-Normal Bot creation uses it once to install the weekly memory-upkeep habit,
-independently of whether the Session uses memory. The habit is visible in
+Normal Bot creation uses it once to install the weekly memory-upkeep Automation,
+independently of whether the Session uses memory. The Automation is visible in
 **Triggers** and can be paused there. Changing the preference does not install,
-remove or change habits on existing Bots, including Sessions later promoted to
+remove or change Automations on existing Bots, including Sessions later promoted to
 Bots or resumed Bots.
 
 The preference uses the existing Account-settings Actions. Its visual settings
@@ -145,9 +145,9 @@ message's menu and choose **Show steps** to inspect that turn. Approvals,
 questions, and credential requests stay visible. This setting changes the
 transcript view. The Agent's tool permissions still apply.
 
-Agent and MCP changes ask first by default. You can disable that confirmation
-for Agent or MCP calls in approval settings. The Session preference is
-development integration, not a claim of released availability.
+You can also change it from the CLI with `happier session view tools set` or by
+asking Voice. The Session preference is development integration, not a claim of
+released availability.
 
 ## Confidential credential requests (development)
 

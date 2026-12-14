@@ -1084,7 +1084,7 @@ export default {
       type: 'tabs',
       id: 'cards',
       eyebrow: 'AUTOMATION & TEAM STANDARDS',
-      title: 'Panels, auto-review habits, and one quiet inbox.',
+      title: 'Panels, automatic reviews, and one quiet inbox.',
       lede: 'See how Happier runs specialist panels, checks every turn automatically, and notifies you only when a decision is needed.',
       items: [
         {
@@ -1099,13 +1099,13 @@ export default {
           pic: { ...ROUND2, crop: PANELS, alt: 'Review steps: CodeRabbit didn’t finish, DeepSec found 2 findings and a Bot found 1, then Claude, Codex and the session each report their own double-check results.' },
         },
         {
-          id: 'habits', label: 'Auto-review habits',
+          id: 'habits', label: 'Automatic reviews',
           title: 'Automatically review code after every agent turn.',
           text: 'Turn on automatic post-turn reviews so a fresh read-only model checks your coding agent\'s diff the moment it finishes editing.',
           points: [
             'Trigger a fresh read-only reviewer automatically after every turn that edits files',
             'Catch regressions immediately while the coding session still has full context',
-            'Start a review from a finished turn, or set up a habit for all launch profiles or one you choose',
+            'Start a review from a finished turn, or review automatically for all launch profiles or one you choose',
           ],
           pic: { lab: 'reviews/session-finished', size: [2880, 1880], crop: AFTER_TURN, alt: 'A finished turn: 9 changed files haven’t been reviewed, with Review them and Review after each turn.' },
         },

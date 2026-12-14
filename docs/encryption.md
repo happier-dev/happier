@@ -3346,9 +3346,12 @@ Explicit Saved Secret references retain their existing
 requester-custody acquisition and refusal rules.
 
 The Source owner in `app/projects/sources/projectSourceService.ts` admits reads
-from current Account, Team and group membership. Management belongs to the
-creator or current Team administration; an audience grant supplies view/use,
-not edits or Machine authority. Strict writes select supported credential-free
+from current Account, Team and group membership. `owner` is the only ownership
+fact. The owning Account manages its Source. A Team's `manageSettings` capability
+manages a Source that the Team owns or that its audience names through the Team or
+one of its Groups. Changing the owner or the Project session defaults requires
+management of the current owner. Creating a Team Source gives no lasting authority.
+An audience grant supplies view/use, not edits or Machine authority. Strict writes select supported credential-free
 locator fields, and stored readers drop nested unknown fields. Metadata edits
 and exact attachment intents use the Source revision CAS.
 Creation reuses the existing actor-scoped request identity and RepeatKey retention;
@@ -8875,12 +8878,11 @@ analytics Data Views.
    View target. A replacement device needs a new operator enrollment.
 5. Pin the exact Vercel Source, repository, provider project and Environment.
    For a SQL View, pin the qualified connection and verified saved query
-   revision and content digest. For a native analytics View, pin its Environment
-   and set the target's `ownerAccountId` to the Account namespace that owns the
-   events. Use the Project Source's owner for an Account Source and the Source's
-   creator for a Team Source. The Team Source creator can differ from the Account
-   that owns and arms the View. Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL`
-   on the isolated worker for native analytics runs.
+   revision and content digest. For a native analytics View, set `binding.projectId`
+   to the Project Source ID and `target.environmentId` to the exact Environment
+   ID. `binding.accountId` identifies the Account that owns and arms the View.
+   Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for
+   native analytics runs.
 6. Issue a replacement Vercel token or database login with the access needed
    for the reviewed effect. Revoke the Home-readable credential at its
    provider and remove the old Saved Secret. Enter the replacement through the

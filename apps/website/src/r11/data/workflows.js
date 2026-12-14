@@ -330,7 +330,7 @@ const wfrGroupOf = (s) => (s.session ? 'habits' : WFR_GROUP.servers.includes(s.k
 const WFR_TABS = [
   ['code', 'plan', 'Code and reviews'],
   ['servers', 'server', 'Servers and data'],
-  ['habits', 'sessions', 'Session habits'],
+  ['habits', 'sessions', 'Session Automations'],
 ];
 const WFR_TRIG = { clock: 'clock', sessions: 'chat', pointer: 'play', tag: 'tag', 'm:github': 'm:github', 'm:sentry': 'm:sentry' };
 const wfrTrig = (t) => { const g = WFR_TRIG[t.g] || 'play'; return g.startsWith('m:') ? auiMark(g.slice(2), 14) : auiIcon(g, 14); };
@@ -352,7 +352,7 @@ const wfrCard = (s) => `<article class="wfr__card">
         : ''}</summary>
       <div class="wfr__map" data-wfr-map-body aria-live="polite"></div>
     </details>
-    <footer class="wfr__cf"><span>${wfrSum(s)}</span><span>${s.session ? 'Habit for one session' : 'Opens as a draft'}</span></footer>
+    <footer class="wfr__cf"><span>${wfrSum(s)}</span><span>${s.session ? 'Automation for one session' : 'Opens as a draft'}</span></footer>
   </article>`;
 const recipesHTML = () => {
   const by = Object.fromEntries(WFR_TABS.map(([k]) => [k, WORKFLOW_STARTERS.filter((s) => wfrGroupOf(s) === k)]));
@@ -997,9 +997,9 @@ export default {
     {
       type: 'custom',
       id: 'recipes',
-      eyebrow: 'STARTERS & SESSION HABITS',
-      title: 'Start from a recipe, or give any session a&nbsp;habit.',
-      lede: `${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and you can test the current draft or the saved copy in place. Inside a session, habits keep the work moving after every turn.`,
+      eyebrow: 'STARTERS & SESSION AUTOMATIONS',
+      title: 'Start from a recipe, or give any session an&nbsp;Automation.',
+      lede: `${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and you can test the current draft or the saved copy in place. Inside a session, Automations keep the work moving after every turn.`,
       html: recipesHTML(),
       mount: mountRecipes,
     },

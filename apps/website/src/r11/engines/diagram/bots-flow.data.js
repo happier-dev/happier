@@ -50,7 +50,7 @@ export default {
     items: [
       { title: 'Memory you can read, and undo.', line: 'Tell it something once and it shows exactly what it remembered. One press takes it back.',
         pic: { src: LAB + 'living-A-390', w: 876, h: 954, crop: [42, 262, 372, 230], lab: true } },
-      { title: 'Habits that start off.', line: 'A template suggests schedules and triggers. Each one waits until you turn it on.',
+      { title: 'Automations that start off.', line: 'A template suggests schedules and triggers. Each one waits until you turn it on.',
         pic: { src: LAB + 'living-A-390', w: 876, h: 954, crop: [462, 380, 372, 230], lab: true } },
       { title: 'A face you will spot in a busy list.', line: 'Every Bot gets a body and a colour, and reacts while it works: Lively, Reactions only or Still.',
         faces: ['scout', 'atlas', 'pip', 'cleo', 'nova', 'fern'] },

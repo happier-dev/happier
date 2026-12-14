@@ -76,12 +76,22 @@ headers, including for encrypted Accounts. The same typed facts are available
 in the CLI or agent’s approval preview.
 
 The purge deletes the Account’s own deployment records and their access grants.
-For a Team-owned Source created by the Account, the purge can clear its own
-retained deployment graph once the Source and all its Environments are retired
-and no other Account can read the Source through its current audience. When the
-Team is archived, the Source creator or an Environment author can clear the
-whole retired graph during their own erasure. Authors can erase in either order.
-Team archival withdraws Team-derived access. Direct grants can still allow access.
+A Team-owned Source belongs to the Team, so erasing the Account that created it
+keeps the Source, its history and its hosted analytics. Erasure removes that
+Account's direct grants and its attribution as setup publisher.
+
+The person's own Environments and deployment defaults on a Team Source can block
+their erasure. They clear when every Environment on the Source is deleted and one
+of these holds:
+
+- The Source is deleted and the erasing Account created all its Environments.
+- The Team is archived and no other Account can read the Source. An Environment
+  author then clears the whole retired graph, and authors can erase in either order.
+
+If the Account holds only the deployment defaults, the Environments don't have
+to be deleted: the Source must be deleted, or the Team archived with no other
+reader. Otherwise erasure is refused with `source_sharing`. Archiving a Team
+withdraws Team-derived access, but a direct grant can still allow reading.
 
 The purge requires the same native cleanup and dependency checks for the whole
 retained graph. Other authors keep their Accounts, Artifacts, and Machines until
@@ -104,7 +114,9 @@ shows that the private details were removed. Failed private-object cleanup
 leaves Account erasure pending so it can be retried.
 
 For Hosted Product Analytics, retirement closes ingest admission before clearing
-the Account or Environment partition. ClickHouse enforces a write deadline on
+the partition of each retiring Environment. A partition is identified by its Project
+Source and Environment, so it doesn't follow the Source's creator. Deleting an
+Environment also clears its partition. ClickHouse enforces a write deadline on
 each new insert. If an insert loses its response, erasure waits for its terminal
 query record or for the deadline to pass with no matching running query on the
 same single-node store. The configured user needs visibility into its own
