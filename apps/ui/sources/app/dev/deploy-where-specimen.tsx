@@ -43,9 +43,12 @@ export default function DeployWhereSpecimenDevScreen() {
     });
   }, [scene]);
 
+  // The route's effects run before the modal provider above it registers, so a linked scene opens one commit later.
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => { setMounted(true); }, []);
   React.useEffect(() => {
-    if (isDevRouteEnabled() && autoOpen) open();
-  }, [autoOpen, open]);
+    if (isDevRouteEnabled() && autoOpen && mounted) open();
+  }, [autoOpen, mounted, open]);
 
   if (!isDevRouteEnabled()) return null;
   return (

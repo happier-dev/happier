@@ -770,12 +770,14 @@ function ChecksRows(props: SectionProps) {
           />
         );
       })}
-      <DeploymentTabState
+      {/* Before the first deploy nothing runs that could answer, so Health alone speaks; an unanswered read is a
+          failure only once something is deployed (UI-FIDELITY-R5 D4). */}
+      {runtimeTargetLink?.activeDeploymentId ? <DeploymentTabState
         result={checks.result}
         testID={props.testID}
         errorTitle={t('projects.deployments.checksErrorTitle')}
         emptyTitle={t('projects.deployments.checksNoServices')}
-      />
+      /> : null}
     </>
   );
 }

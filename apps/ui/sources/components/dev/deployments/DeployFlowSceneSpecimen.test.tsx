@@ -320,12 +320,13 @@ describe('DeployFlowSceneSpecimen', () => {
   });
 
   it('mounts f-e1, f-e3, f-e6, f-e7, f-e9 without duplicate inner header and with real log lines', async () => {
-    const cases: ReadonlyArray<Readonly<{ scene: 'f-e1' | 'f-e3' | 'f-e6' | 'f-e7' | 'f-e9'; expectedLog: string }>> = [
-      { scene: 'f-e1', expectedLog: 'Compiled successfully in 16.9s' },
-      { scene: 'f-e3', expectedLog: 'Cancel requested by you' },
-      { scene: 'f-e6', expectedLog: 'connection to vps-ams lost' },
-      { scene: 'f-e7', expectedLog: 'Running "vercel build"' },
-      { scene: 'f-e9', expectedLog: 'Health: database unreachable' },
+    const { t } = await import('@/text');
+    const cases: ReadonlyArray<Readonly<{ scene: 'f-e1' | 'f-e3' | 'f-e6' | 'f-e7' | 'f-e9'; expectedLog: string; head: Readonly<{ title: string; subtitle?: string }> }>> = [
+      { scene: 'f-e1', expectedLog: 'Compiled successfully in 16.9s', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }), subtitle: t('newApp.deploy.liveMachineDeploys', { builder: 'vps-ams', what: 'main', version: 'b81e0d4' }) } },
+      { scene: 'f-e3', expectedLog: 'Cancel requested by you', head: { title: t('projects.deployments.deployCanceledLine'), subtitle: t('projects.deployments.deployCanceledBody', { name: 'storefront' }) } },
+      { scene: 'f-e6', expectedLog: 'connection to vps-ams lost', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }) } },
+      { scene: 'f-e7', expectedLog: 'Running "vercel build"', head: { title: t('newApp.deploy.liveDeploying', { name: 'storefront' }) } },
+      { scene: 'f-e9', expectedLog: 'Health: database unreachable', head: { title: t('projects.deployments.deployFailedTitle') } },
     ];
     for (const entry of cases) {
       const setChrome = vi.fn();
@@ -338,6 +339,8 @@ describe('DeployFlowSceneSpecimen', () => {
         }, { timeout: 10_000 });
       });
       expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
+      // The sheet's head is what the card reports about its own run, never a title the specimen types (UI-FIDELITY-R5 D11).
+      expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject(entry.head);
       expect(screen.getTextContent()).not.toContain('Waiting for more output');
       expect(screen.getTextContent()).not.toContain('Nothing changed.');
       await screen.unmount();
@@ -449,9 +452,9 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(checkAgainButtons).toHaveLength(1);
     expect(checkAgainButtons[0]?.props.size).toBe('small');
     expect(checkAgainButtons[0]?.props.display).toBe('ghost');
-    // Deploy log is passed via footer lead so it is underlined regular weight and centred on phone (Fix 9).
+    // The card's own Deploy log link is the only one: the sheet's footer never says it a second time (UI-FIDELITY-R5 D11).
     const lastChrome = setChrome.mock.calls.at(-1)?.[0];
-    expect(lastChrome?.footer?.props?.lead?.props?.testID).toBe('deploy-scene.deployLog');
+    expect(lastChrome?.footer?.props?.lead).toBeUndefined();
     expect(lastChrome?.footer?.props?.noteAction).toBeUndefined();
     await e16.unmount();
   });

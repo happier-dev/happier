@@ -963,7 +963,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
       expect(frame()).toMatchObject({ step: 'configure', handedOff: false, status: translate('newApp.deploy.askOther'),
         secondary: { testID: 'project-deployments.draft.deployAsk.discard' },
-        primary: { title: 'Deploy', disabled: false, loading: false } });
+        primary: { title: translate('newApp.deploy.deployWithTheseAction'), disabled: false, loading: false } });
       await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.details');
       await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts).map(node => node.props.actionId))
         .toEqual(['deployments.deploy']));
@@ -1048,15 +1048,18 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         // What the press answers (risks, then the services that start) stands as the ask's items without a press on
         // Technical details (f-d12). It is said once: no banner, no footer repeat, and it says the Environment is already
         // saved, so nothing claims the press has not changed anything (UI-FIDELITY-R3 R3-5, R3-6).
-        // Every item has one anatomy (UI-FIDELITY-R4 R4-8): the service it is about, then what it does or lacks.
-        const { HappierDecisionBlock } = await import('@happier-dev/plugin-ui/presentation');
+        // Every item has one anatomy (UI-FIDELITY-R5 D2): what it is about and does, then the consequence or remedy.
+        const { HappierDecisionBlock, joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
         const ask = screen.findAllByType(HappierDecisionBlock).find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
         expect(ask.props.items.map((item: { title: string; detail?: string; tone?: string }) => [item.title, item.detail ?? null, item.tone ?? null]))
           .toEqual([
-            ['web', translate('projects.deployments.review.risk.privileged'), 'warning'],
+            [joinHappierFacts('web', translate('projects.deployments.review.risk.privileged')), translate('newApp.deploy.askRemedy.privileged'), 'warning'],
             ['web', null, null],
           ]);
-        expect(ask.props.footnote).toBe(translate('newApp.deploy.askSaved', { name: 'Production' }));
+        // The press answers the question it stands under, and the saved line names that same button (UI-FIDELITY-R5 D7).
+        const press = translate('newApp.deploy.deployWithTheseAction');
+        expect(frame().primary.title).toBe(press);
+        expect(ask.props.footnote).toBe(translate('newApp.deploy.askSaved', { name: 'Production', action: press }));
         expect(frame().status).toBeNull();
         expect(screen.findByTestId('project-deployments.draft.deployAsk.summary')).toBeNull();
         expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
@@ -1170,8 +1173,11 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
       await act(async () => { void frame().press(); });
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
-      // The ask opens where the press left the sheet, so it comes into view once: the next Deploy press answers what was shown.
-      await settle(() => expect(revealed).toEqual(['project-deployments.draft.deployAsk.host']));
+      // The ask opens where the press left the sheet; its host reveals it with the footer that answers it (the composed
+      // NewAppScreen.deployAsk test proves when). What the frame hands the host scrolls the ask itself, and only while it asks.
+      expect(revealed).toEqual([]);
+      await act(async () => frame().revealAsk!());
+      expect(revealed).toEqual(['project-deployments.draft.deployAsk.host']);
       // What it scrolls is the sheet's own body: the nearest scroller holding the ask is that list, not a second surface.
       let scroller = screen.root.findAll(node => node.props.testID === 'project-deployments.draft.deployAsk.host'
         && typeof node.type === 'string')[0]?.parent ?? null;
@@ -1202,6 +1208,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(deployed).toEqual([]);
       expect(frame().step).toBe('configure');
       expect(frame().secondary).toBeNull();
+      expect(frame().revealAsk).toBeNull();
       // Nothing is left saved: the footer no longer says the press made something.
       expect(frame().created).toBe(false);
       expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
@@ -1293,6 +1300,124 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
       expect(createdProjectKeys.length).toBeGreaterThanOrEqual(2);
       expect(createdProjectKeys[createdProjectKeys.length - 1]).not.toBe(createdProjectKeys[0]);
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it.each([
+    // The Home's own refusals (deploymentRoutes sends them typed), then a response that never arrives.
+    { refusal: 'permission', answer: { status: 403, body: { ok: false, error: 'deployment_access_denied' } }, code: 'deployment_access_denied' },
+    { refusal: 'changed revision', answer: { status: 409, body: { ok: false, error: 'deployment_conflict' } }, code: 'deployment_conflict' },
+    { refusal: 'lost connection', answer: { dispatchThenFail: true }, code: null },
+  ] as const)('a Discard refused by $refusal says the Environment is still saved and offers Try again and Open environment (UI-FIDELITY-R5 D5)', async ({ refusal, answer, code }) => {
+    const serverId = await homes.addHome({ name: `Deploy discard refused ${refusal}`, serverUrl: `https://draft-steps-discard-refused-${refusal.replace(' ', '-')}.test`,
+      accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const deleted: unknown[] = [];
+    const opened: unknown[] = [];
+    let refuse = true;
+    let revision = 1;
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const parsed = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = parsed;
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      const saved = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+        id: 'created-environment', projectSourceId: 'created-project', revision: 1, serverId: `srv_${'9'.repeat(32)}`, controllerMachineId: 'runtime' }) });
+      // The content the press saved is readable, as its own Create left it.
+      const content = await account.createArtifactDocument({ artifactId: saved.environment.contentArtifactId,
+        header: { kind: 'deployment-environment.v1', title: 'Production' }, body: JSON.stringify(saved.content) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { select: () => ({ body: {
+        ok: true, environment: { ...saved.environment, revision, contentHeaderVersion: content.revision.headerVersion,
+          contentBodyVersion: content.revision.bodyVersion }, targetLinks: saved.targetLinks.map(item => ({ ...item.targetLink, environmentId: 'created-environment' })) } }) });
+      homes.answer(serverId, 'POST /v1/deployments/environments/created-environment/delete', { select: body => {
+        deleted.push(body);
+        if (refuse) return answer;
+        return { body: { ok: true, environmentId: 'created-environment', revision: 2, detached: false } };
+      } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      const steps: DeploymentDraftSteps = {
+        onFrame: (next) => { frames.push(next); },
+        onExit: () => {},
+        onDeploying: () => {},
+        onOpenEnvironment: () => {},
+      };
+      const actions = {
+        ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { actionId: 'deployments.deploy', actionArgs: input,
+              deploymentReview: DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+                environment: { id: 'created-environment', name: 'Production' },
+                revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: 'runtime',
+                services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
+                  healthcheck: 'configured', ports: [], mounts: [] }],
+                risks: [{ kind: 'privileged', service: 'web' }],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        },
+      };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} serverId={serverId}
+          projectChoice={projectChoice} source={null} sourceRevision={1}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={(...args) => { opened.push(args); }} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Field notes'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => { void frame().press(); });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      // Someone else changed it meanwhile, so the revision the press saved is no longer the current one.
+      if (refusal === 'changed revision') revision = 4;
+      await act(async () => frame().secondary!.press());
+      await settle(() => expect(deleted).toHaveLength(1));
+      const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused')?.props;
+      await settle(() => expect(notice()).toBeDefined());
+      // It says what was refused and that the Environment stands, never that saving failed or that nothing was created.
+      expect(notice()).toMatchObject({ title: translate('newApp.deploy.discardFailed') });
+      if (code) expect(notice()!.diagnosticCode).toBe(code);
+      expect(notice()!.reason).toContain(refusal === 'lost connection'
+        ? translate('newApp.deploy.discardUnconfirmed', { name: 'Production' })
+        : translate('newApp.deploy.discardStillSaved', { name: 'Production', project: 'Field notes' }));
+      expect(frame()).toMatchObject({ refused: false, created: true });
+      expect(frame().secondary).toBeNull();
+      // The way on is the Environment itself; Deploy is not offered again beside it.
+      expect(frame().primary).toMatchObject({ title: translate('projects.deployments.openEnvironment'), disabled: false });
+      await act(async () => frame().press());
+      expect(opened).toEqual([['created-environment', { projectSourceId: 'created-project', tab: 'overview' }]]);
+      // Try again discards what is saved now, and a lost answer is asked for with the same request.
+      refuse = false;
+      await settle(() => expect(notice()?.action?.disabled).not.toBe(true));
+      await act(async () => { await notice()!.action!.onPress(); });
+      await settle(() => expect(deleted).toHaveLength(2));
+      expect(deleted[1]).toMatchObject({ environmentId: 'created-environment', expectedRevision: revision, removeEmptyProject: true });
+      if (refusal === 'lost connection') expect(deleted[1]).toEqual(deleted[0]);
+      await settle(() => expect(notice()).toBeUndefined());
+      expect(frame()).toMatchObject({ step: 'configure', created: false });
+      expect(frame().primary.title).toBe(translate('newApp.deploy.deploy'));
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });

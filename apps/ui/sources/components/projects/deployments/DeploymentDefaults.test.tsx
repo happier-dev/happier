@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { act, renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
@@ -57,23 +57,10 @@ it('selects an online owned remote Machine on the Settings Home when no local da
     const { LlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
     const home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({ deploySuggestionRunnerV1: null }) });
     const scope = (await captureLazyActionAccountContext(home.scope.serverId));
-    const remoteMachine = {
-        id: 'remote-online-1',
-        seq: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        active: true,
-        activeAt: Date.now(),
-        revokedAt: null,
-        metadata: { host: 'remote.local', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/u', happyHomeDir: '/home/u/.happier', happyLibDir: '/home/u/.happier/lib' },
-        metadataVersion: 1,
-        daemonState: null,
-        daemonStateVersion: 0,
-    };
-    storage.setState({
-        machineListByServerId: { [home.scope.serverId]: [remoteMachine] },
-        machineListStatusByServerId: { [home.scope.serverId]: 'idle' },
-    });
+    // The Home's own machine list is what the setting reads; its inventory owner publishes it.
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope.accountLifetime.scope, [createMachineFixture({ id: 'remote-online-1',
+        installationId: 'remote-installation', activeAt: Date.now() })]);
     function Harness() {
         const execution = useMountedActionExecution(scope.accountLifetime.scope);
         return <DeploySuggestionRunnerSetting serverId={scope.serverId} execution={execution} testIDPrefix="remote-runner" />;

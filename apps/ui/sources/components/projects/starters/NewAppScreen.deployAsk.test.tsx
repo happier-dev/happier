@@ -1,0 +1,175 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1, listeners: new Set<() => void>() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+  Dimensions: {
+    get: () => ({ width: viewport.width, height: viewport.height, scale: 1, fontScale: 1 }),
+    addEventListener: (_event: string, listener: () => void) => {
+      viewport.listeners.add(listener);
+      return { remove: () => viewport.listeners.delete(listener) };
+    },
+  },
+}));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+const routerMock = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => routerMock.module);
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { NewAppScreen } = await import('./NewAppScreen');
+// The screen loads this step on demand; loading it here keeps its first import out of the flow's waits.
+await import('./NewAppDeploySteps');
+const { newAppDialogPresentation } = await import('./newAppPresentation');
+const { CustomModal } = await import('@/modal/components/CustomModal');
+const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { resolveActionsSettingsV1FromState } = await import('@/sync/domains/settings/actionsSettings');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { t } = await import('@/text');
+await import('@/sync/ops/actions/defaultActionExecutor');
+
+afterEach(() => standardCleanup());
+
+describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card)', () => {
+  it('shows the whole ask once its footer stands and again as a phone sheet, then says where the running app goes (UI-FIDELITY-R5 D1, D3)', async () => {
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Deploy ask', serverUrl: 'https://new-app-deploy-ask.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+      id: 'created-environment', projectSourceId: 'created-project', revision: 1, serverId: homeId, controllerMachineId: 'runtime' }) });
+    const environment = detail.environment;
+    const link = detail.targetLinks[0]!.targetLink;
+    const deployed: unknown[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: {
+        ok: true, environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+              DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: environment.id, projectSourceId: environment.projectSourceId, revision: 1, runtimeTargetLinkId: link.id };
+        } });
+      // The Machine's review: the real receiving executor prepares it, refuses the unreviewed press with it and admits the
+      // reviewed one; only the native preparation and the rollout itself are the daemon's, behind this boundary.
+      let prepared = DeploymentDeployInputV1Schema.parse({ serverId: homeId, environmentId: environment.id,
+        expectedRevision: environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+        requestKey: 'prepared-request', contentArtifactId: environment.contentArtifactId,
+        contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion });
+      const review = DeploymentReviewV1Schema.parse({ inspection: 'complete', environment: { id: environment.id, name: 'Production' },
+        revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: 'runtime',
+        services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: null,
+          healthcheck: 'absent', ports: [], mounts: [] }],
+        risks: [{ kind: 'missing_reboot_restart_policy', service: 'web' }],
+        target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+      const { createUiActionAutomationPortV1 } = await import('@/sync/ops/actions/actionAutomations');
+      const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
+        actionAutomations: createUiActionAutomationPortV1(account),
+        resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: environment.id } }),
+        prepareDeploymentAction: async ({ input }) => ({ input: 'contentArtifactId' in input ? input : prepared, preview: review }),
+        deploymentAction: async (_actionId, input) => {
+          deployed.push(input);
+          return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'running' };
+        },
+      }));
+      const boundary = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime',
+        installationId: 'runtime-installation', actionId: 'deployments.deploy', tokenEpoch: 0,
+        deploymentSource: { id: environment.projectSourceId, revision: 1 },
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        execute: async (input, transport) => {
+          // The Home's issuer names the candidate it published for this press; the preparation reviews that one.
+          const publication = transport.authorization.binding.deploymentCandidatePublication;
+          if (publication && deployed.length === 0) prepared = { ...prepared, contentArtifactId: publication.contentArtifactId };
+          if (!('authentication' in transport.authorization.binding)) throw new Error('Expected Home Account admission');
+          const result = await receiver.execute('deployments.deploy', input, {
+            surface: transport.invocation.surface,
+            authority: transport.invocation.authority === 'present_user'
+              ? resolveInvocationAuthority({ credential: transport.authorization.binding.authentication.kind,
+                surface: transport.invocation.surface, actionId: 'deployments.deploy' }) : transport.invocation.authority,
+            actionCaller: transport.invocation.caller,
+            actionsSettings: resolveActionsSettingsV1FromState({ settings: await account.readSettings() }),
+            presentUserConfirmation: transport.invocation.presentUserConfirmation,
+            serverId, serverIdentityId: homeId, runtimeAccountId: account.accountId,
+            externalActionTarget: transport.target, externalActionExecutionAuthorization: transport.authorization,
+            originalActionEnvelope: transport.envelope, actionRequestId: transport.requestId,
+            signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1 }) =>
+              boundary.signApprovalInput({ authorizationToken: transport.authorization.token, actionId, input, target,
+                ...(requesterConfirmation ? { requesterConfirmation } : {}), ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+          });
+          return result.ok ? result.result : result;
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+
+      // The DOM's own scroll is the platform boundary; each entry keeps what the sheet's footer held when it ran.
+      const reveals: boolean[] = [];
+      let footerShowsDiscard = () => false;
+      const config = { id: 'new-app', type: 'custom' as const, component: NewAppScreen, props: {}, ...newAppDialogPresentation() };
+      const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={config as never} />, {
+        createNodeMock: element => (element.props as { testID?: unknown }).testID === 'project-deployments.draft.deployAsk.host'
+          ? { scrollIntoView: () => { reveals.push(footerShowsDiscard()); } } : null,
+      });
+      const shown = (id: string) => screen.findByTestId(id);
+      footerShowsDiscard = () => shown('project-deployments.draft.deployAsk.discard') !== null;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const type = (id: string, value: string) => act(async () => {
+        screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!.props.onChangeText(value);
+      });
+      await settle(() => expect(shown('newApp.built.compose'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('newApp.built.compose');
+      await screen.pressByTestIdAsync('newApp.continue');
+      await settle(() => expect(shown('project-deployments.draft.continue')?.props.disabled, screen.getTextContent()).toBe(false));
+      await screen.pressByTestIdAsync('project-deployments.draft.continue');
+      await settle(() => expect(shown('project-deployments.draft.project.newName')).not.toBeNull());
+      await type('project-deployments.draft.project.newName', 'storefront');
+      await type('project-deployments.draft.composeDocument', 'services:\n  web:\n    image: nginx\n');
+      await settle(() => expect(shown('project-deployments.draft.deploy')?.props.disabled).toBe(false));
+      expect(reveals).toEqual([]);
+      await screen.pressByTestIdAsync('project-deployments.draft.deploy');
+      await settle(() => expect(shown('project-deployments.draft.deployAsk'), screen.getTextContent()).not.toBeNull());
+      // The footer grows by Discard after the ask opens, which would cover the ask's last line: it is shown once the footer stands.
+      await settle(() => expect(reveals).toEqual([true]));
+
+      // The same open dialog becomes the phone's sheet: shorter and narrower, so the ask is brought back into view.
+      await act(async () => {
+        Object.assign(viewport, { width: 390, height: 844 });
+        for (const listener of [...viewport.listeners]) listener();
+      });
+      await settle(() => expect(reveals.length).toBeGreaterThan(1));
+      expect(reveals.every(Boolean)).toBe(true);
+
+      await screen.pressByTestIdAsync('project-deployments.draft.deploy');
+      await settle(() => expect(deployed, screen.getTextContent()).toHaveLength(1));
+      // A Compose app has no branch to name, so the running head says what went where.
+      await settle(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveDeploying', { name: 'storefront' })));
+      expect(screen.getTextContent()).toContain(t('newApp.deploy.setupTitle', { name: 'Production', target: 'tester.local' }));
+      await screen.unmount();
+    } finally { account.dispose(); storage.setState(previous); Object.assign(viewport, { width: 1440, height: 900 }); }
+  });
+});

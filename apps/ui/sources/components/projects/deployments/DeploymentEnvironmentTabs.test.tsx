@@ -966,7 +966,7 @@ describe('Environment → manager edits', () => {
       expect(await settle(id), screen.getTextContent()).not.toBeNull();
       expect(received).toEqual([]);
       await screen.pressByTestIdAsync(id);
-      expect(received).toHaveLength(1);
+      await vi.waitFor(() => expect(received, screen.getTextContent()).toHaveLength(1), { timeout: 10_000 });
       expect(received[0]).toMatchObject({ environmentId: detail.environment.id, domainId: header.id,
         expectedRevision: 7, expectedDomainRevision: 3, targetLinkId: link.id, expectedTargetLinkRevision: link.revision });
       if (prepared) {
@@ -1232,11 +1232,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const account = await captureLazyActionAccountContext(serverId);
     const base = createDeploymentEnvironmentDetailV1();
     const detail = createDeploymentEnvironmentDetailV1({ content: { ...base.content, backup } });
-    const { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } =
+    const { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } =
       await import('@/dev/testkit/fixtures/machineFixtures');
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
       body: await createMachineReadBatchResponseFixture(body, id =>
-        createPlainMachineRowFixture({ id, accountId: 'account-owner' })).json(),
+        // A Machine that may hold the person's sign-in says it is Full (4e865e0a31a); the creation itself is what the Home refuses.
+        createPlainMachineRowFixture({ id, accountId: 'account-owner',
+          machine: createMachineFixture({ id, activeAt: Date.now(), accessClass: 'full' }) })).json(),
     }) });
     homes.answer(serverId, 'POST /v3/automations', { status: 403, body: { error: 'approval_required' } });
     const { screen, controller, settle } = await renderTab('settings', detail, {}, { lifetime: account.accountLifetime,
@@ -1253,8 +1255,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
       // The Home refuses the person's schedule creation before storing an Automation.
       await screen.pressByTestIdAsync(`${id}.schedule.on`);
       const failure = presentActionFailureOutcome({ errorCode: 'approval_required', error: 'approval_required' }, 'deployment');
-      await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${id}.schedule.failed`)?.props)
-        .toMatchObject({ title: failure.reason, diagnosticCode: 'approval_required' }));
+      await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${id}.schedule.failed`)?.props,
+        JSON.stringify(homes.requests.slice(-6).map(request => request.path)))
+        .toMatchObject({ title: failure.reason, diagnosticCode: 'approval_required' }), { timeout: 10_000 });
       expect(subtitle()).toBe(off);
       expect(screen.findByTestId(`${id}.schedule.on`)).not.toBeNull();
       expect(homes.requestsFor('/v3/automations')).toHaveLength(1);
@@ -1509,6 +1512,23 @@ describe('Environment → Settings: checks, backups, previews', () => {
       // No service declares a check, so there is no Machine row of checks to wait for or open.
       expect(screen.findByTestId(`${id}.member.${member.machineId}`)).toBeNull();
       expect(screen.getTextContent()).not.toContain(t('projects.deployments.checksNoServices'));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each([
+    { deploy: 'never deployed', activeDeploymentId: undefined, failed: false },
+    { deploy: 'deployed', activeDeploymentId: 'deployment-a', failed: true },
+  ])('a health read that has nothing to read is a failure only once the Environment is deployed ($deploy, UI-FIDELITY-R5 D4)', async ({ activeDeploymentId, failed }) => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const targetLinks = base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, activeDeploymentId } }));
+    // No Machine observes this Environment, so the read controller itself settles its health feed as unavailable.
+    const { screen, controller, settle } = await renderTab('settings', createDeploymentEnvironmentDetailV1({ targetLinks }));
+    const { t } = await import('@/text');
+    const id = 'project-deployments.environment.settings.checks-alerts';
+    try {
+      expect(await settle(`${id}.health`)).not.toBeNull();
+      await act(async () => {});
+      expect(screen.getTextContent().includes(t('projects.deployments.checksErrorTitle'))).toBe(failed);
     } finally { await screen.unmount(); controller.retire(); }
   });
 

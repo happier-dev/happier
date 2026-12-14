@@ -16,7 +16,6 @@ import {
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
-  HappierPressable,
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
@@ -44,13 +43,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import {
   DeploymentEnvironmentDraft,
   type DeploymentDraftFrame,
 } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import {
   DeploymentFirstDeployCardView,
+  type DeploymentFirstDeployFramedHead,
   type DeploymentFirstDeployPhase,
 } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
@@ -78,6 +77,7 @@ import {
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 export type DeployFlowSceneId =
@@ -180,12 +180,8 @@ type FirstDeploySceneConfig = Readonly<{
   liveUrl: string | null;
   pendingDomain?: boolean;
   durationMs: number;
-  title: string;
-  subtitle: string;
   note: string | null;
-  showDeployLogAction?: boolean;
   secondaryLabel: string | null;
-  cancelLabel?: string | null;
   primaryLabel: string | null;
   showDots: boolean;
 }>;
@@ -210,12 +206,9 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 4,
     liveUrl: null,
     durationMs: 41_000,
-    title: 'Deploying storefront',
-    subtitle: 'vps-ams deploys main at b81e0d4 · 0:41',
     note: 'You can close this; it keeps going',
-    cancelLabel: 'Cancel deploy',
-    secondaryLabel: 'Close',
-    primaryLabel: null,
+    secondaryLabel: 'Open environment',
+    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e3': {
@@ -234,8 +227,6 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 9,
     liveUrl: null,
     durationMs: 62_000,
-    title: 'Deploy canceled',
-    subtitle: 'storefront is saved. Deploy it when you’re ready.',
     note: 'Nothing changed on vps-ams',
     secondaryLabel: 'Open environment',
     primaryLabel: 'Done',
@@ -257,12 +248,9 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 21,
     liveUrl: null,
     durationMs: 192_000,
-    title: 'Deploying storefront',
-    subtitle: 'vps-ams deploys main at b81e0d4 · 3:12',
     note: 'You can close this; it keeps going',
-    cancelLabel: 'Cancel deploy',
-    secondaryLabel: 'Close',
-    primaryLabel: null,
+    secondaryLabel: 'Open environment',
+    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e7': {
@@ -280,12 +268,9 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 11,
     liveUrl: null,
     durationMs: 38_000,
-    title: 'Deploying storefront',
-    subtitle: 'Vercel builds main at b81e0d4 · 0:38',
     note: 'You can close this; it keeps going',
-    cancelLabel: 'Cancel deploy',
-    secondaryLabel: 'Close',
-    primaryLabel: null,
+    secondaryLabel: 'Open environment',
+    primaryLabel: 'Done',
     showDots: true,
   },
   'f-e9': {
@@ -304,10 +289,8 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 9,
     liveUrl: null,
     durationMs: 117_000,
-    title: 'Couldn’t deploy storefront',
-    subtitle: 'The new version didn’t pass its health check. Nothing new is serving.',
     note: 'The fix and Deploy again are on the environment',
-    secondaryLabel: 'Close',
+    secondaryLabel: null,
     primaryLabel: 'Open environment',
     showDots: true,
   },
@@ -325,10 +308,7 @@ const FIRST_DEPLOY_SCENES: Record<
     logLines: VERCEL_LOG_LINES,
     liveUrl: 'https://storefront-fathom.vercel.app',
     durationMs: 120_000,
-    title: 'storefront is live',
-    subtitle: 'Production on Vercel',
     note: null,
-    showDeployLogAction: true,
     secondaryLabel: 'Open environment',
     primaryLabel: 'Done',
     showDots: true,
@@ -349,10 +329,7 @@ const FIRST_DEPLOY_SCENES: Record<
     logLineStart: 4,
     liveUrl: null,
     durationMs: 180_000,
-    title: 'storefront is live',
-    subtitle: 'Production on vps-ams',
     note: null,
-    showDeployLogAction: true,
     secondaryLabel: 'Open environment',
     primaryLabel: 'Done',
     showDots: true,
@@ -372,10 +349,7 @@ const FIRST_DEPLOY_SCENES: Record<
     liveUrl: 'https://storefront-fathom.vercel.app',
     pendingDomain: true,
     durationMs: 120_000,
-    title: 'storefront is live',
-    subtitle: 'Production on Vercel',
     note: null,
-    showDeployLogAction: true,
     secondaryLabel: 'Open environment',
     primaryLabel: 'Done',
     showDots: true,
@@ -719,6 +693,10 @@ function createFixtureReadLogs(lines: readonly string[]): DeploymentReadLogs {
   });
 }
 
+/** A fixture deploy has nothing to stop: the press is answered with a refusal, never left waiting. */
+const cancelSpecimenDeploy: NonNullable<React.ComponentProps<typeof DeploymentFirstDeployCardView>['cancel']> =
+  async () => ({ ok: false, error: 'deployment_unavailable' });
+
 function FirstDeploySceneModal(
   props: CustomModalInjectedProps & Readonly<{ scene: Exclude<DeployFlowSceneId, 'f-c1' | 'f-d1' | 'f-e12'> }>,
 ) {
@@ -770,6 +748,11 @@ function FirstDeploySceneModal(
     return null;
   }, [props.scene, theme.colors.text.tertiary]);
 
+  // The sheet's head is the card's own run heading, else the result over what went where, as Deploy an app says it.
+  const [runHead, setRunHead] = React.useState<DeploymentFirstDeployFramedHead | null>(null);
+  const title = runHead?.title ?? t(config.state === 'succeeded' ? 'newApp.deploy.liveTitle' : 'newApp.deploy.liveDeploying', { name: 'storefront' });
+  const subtitle = runHead?.lead ?? t('newApp.deploy.setupTitle', { name: 'Production', target: config.builder.name });
+
   const handlePhase = React.useCallback((_phase: DeploymentFirstDeployPhase, _liveAddress: string | null) => {}, []);
 
   React.useEffect(() => {
@@ -780,8 +763,8 @@ function FirstDeploySceneModal(
       phonePresentation: 'sheet',
       scrollHost: 'bounded',
       bodyScroll: 'auto',
-      title: config.title,
-      subtitle: config.subtitle,
+      title,
+      subtitle,
       ...(config.showDots
         ? {
             headerTop: (
@@ -797,21 +780,7 @@ function FirstDeploySceneModal(
       footer: (
         <ModalCardFooterActions
           note={config.note}
-          lead={config.showDeployLogAction ? (
-            <HappierPressable testID="deploy-scene.deployLog" accessibilityRole="button" onPress={NOOP}>
-              <Text variant="meta" style={styles.deployLogLink}>Deploy log</Text>
-            </HappierPressable>
-          ) : undefined}
         >
-          {config.cancelLabel ? (
-            <RoundButton
-              testID="deploy-scene.cancel"
-              size="small"
-              display="inverted"
-              title={config.cancelLabel}
-              onPress={onClose}
-            />
-          ) : null}
           {config.secondaryLabel ? (
             <RoundButton
               testID="deploy-scene.secondary"
@@ -831,7 +800,7 @@ function FirstDeploySceneModal(
         </ModalCardFooterActions>
       ),
     });
-  }, [config, onClose, props.scene, setChrome]);
+  }, [config, onClose, props.scene, setChrome, subtitle, title]);
 
   return (
     <CorePluginUiPresentationScope>
@@ -856,6 +825,8 @@ function FirstDeploySceneModal(
           runCaption={runCaption}
           onOpenEnvironment={onClose}
           onPhase={handlePhase}
+          onFramedHead={setRunHead}
+          cancel={cancelSpecimenDeploy}
           onAddAddress={onClose}
         />
       </View>
@@ -1655,9 +1626,4 @@ const styles = StyleSheet.create((theme) => ({
   machineSelectName: { color: theme.colors.text.primary },
   machineSelectRight: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 0 },
   machineSelectStatus: { color: theme.colors.text.secondary },
-  deployLogLink: {
-    ...Typography.default('regular'),
-    color: theme.colors.text.secondary,
-    textDecorationLine: 'underline',
-  },
 }));

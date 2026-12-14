@@ -43,6 +43,7 @@ import { Text } from '@/components/ui/text/Text';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
@@ -952,6 +953,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       ]
     : null;
   const deploySecondary = step === 'deploy' ? deployFrame?.secondary ?? null : null;
+  // The deploy ask is revealed by the footer that answers it, once that footer is drawn: Discard makes it taller, so an
+  // earlier reveal left the ask's last lines under it (UI-FIDELITY-R5 D1).
+  const revealDeployAsk = step === 'deploy' ? deployFrame?.revealAsk ?? null : null;
   const deploySecondaryRef = React.useRef(deploySecondary);
   deploySecondaryRef.current = deploySecondary;
   const primaryRef = React.useRef(primary);
@@ -1138,7 +1142,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const handoffPhase = deployFrame?.handoff?.phase ?? null;
     const bandTitle = runHead?.title ?? (name && handoffPhase === 'live' ? t('newApp.deploy.liveTitle', { name })
       : name && handoffPhase === 'deploying' ? t('newApp.deploy.liveDeploying', { name }) : t('newApp.title'));
-    const bandSubtitle = runHead ? runHead.lead ?? '' : deployFrame?.route ?? '';
+    // A Compose, image or catalog run has no branch to say in its lead, so its head says what went where instead (R5 D3).
+    const bandSubtitle = runHead?.lead ?? deployFrame?.route ?? '';
     body = (
       <View testID="newApp.deploy">
         {header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription)}
@@ -1459,7 +1464,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                 complete={deployHandedOff}
               />
             ),
-            footer: (
+            footer: <>
               <ModalCardFooterActions
                 note={footerNoteForDialog}
                 noteAction={footerNoteActionForDialog}
@@ -1484,13 +1489,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   />
                 ) : null}
               </ModalCardFooterActions>
-            ),
+              <DeployAskReveal reveal={revealDeployAsk} phone={phone} />
+            </>,
           }
         : null,
     [
       dialog,
       deploySecondary?.title,
       deploySecondary?.testID,
+      revealDeployAsk,
+      phone,
       deployStep,
       deployHandedOff,
       footerNote,
@@ -1563,6 +1571,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   />
                 ) : null}
               </View>
+              <DeployAskReveal reveal={revealDeployAsk} phone={phone} />
             </PagePinnedBar>
           </KeyboardStickyFooter>
         )}
@@ -1570,6 +1579,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     </ServerCredentialAccountScopeBindingProvider>
   );
 });
+
+/**
+ * Drawn with the footer that answers the deploy ask: it reveals the ask once that footer stands, and again when the card
+ * becomes a phone's sheet (or leaves it), which recomposes the body above the ask.
+ */
+function DeployAskReveal(props: Readonly<{ reveal: (() => void) | null; phone: boolean }>) {
+  const { reveal, phone } = props;
+  const phoneSheet = useIsBottomSheet();
+  React.useLayoutEffect(() => { reveal?.(); }, [reveal, phone, phoneSheet]);
+  return null;
+}
 
 function NewAppCatalogReadFailure(props: Readonly<{
   read: ReturnType<typeof useStarterList>;

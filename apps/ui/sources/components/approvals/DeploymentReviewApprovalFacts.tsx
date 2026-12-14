@@ -676,22 +676,25 @@ export function describeDeploymentMachineReviewItems(approval: DeploymentReviewA
     const risks = RISK_KINDS.flatMap((kind): HappierDecisionBlockItem[] => {
       const services = [...new Set(review.risks.filter(risk => risk.kind === kind).map(risk => risk.service))];
       if (services.length === 0 && !(kind === 'inspection_unknown' && review.inspection === 'unknown')) return [];
-      const what = t(`projects.deployments.review.risk.${kind}`);
-      // One anatomy for every item (UI-FIDELITY-R4 R4-8): the service it is about, then what it does; an inspection that
-      // could not name a service says only what happened.
+      // One anatomy for every item (f-d11, UI-FIDELITY-R5 D2): the service and the fact about it lead ("web · Opens a port
+      // to other Machines"), then what that means or how to change it. An inspection that could not name a service says
+      // only what happened.
       return [{ id: `${key}.risk.${kind}`, tone: 'warning', glyph: reviewGlyph(kind === 'non_loopback_publish' ? 'globe' : 'shield'),
-        ...(services.length > 0 ? { title: services.join(', '), detail: what } : { title: what }) }];
+        title: joinHappierFacts(services.join(', ') || null, t(`projects.deployments.review.risk.${kind}`)),
+        detail: t(`newApp.deploy.askRemedy.${kind}`) }];
     });
     const storage = (review.storage?.warnings ?? []).map((warning, warningIndex): HappierDecisionBlockItem => ({
-      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'), title: warning.service,
-      detail: warning.kind === 'writable_source'
+      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'),
+      title: warning.kind === 'writable_source'
         ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
         : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
+      detail: t(`newApp.deploy.askRemedy.${warning.kind}`),
     }));
-    const services = review.services.map((service): HappierDecisionBlockItem => {
-      const detail = describeService(service);
-      return { id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'), title: service.name, ...(detail ? { detail } : {}) };
-    });
+    const services = review.services.map((service): HappierDecisionBlockItem => ({
+      id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
+      title: joinHappierFacts(service.name, describeService(service) || null),
+      ...(service.healthcheck === 'absent' ? { detail: t('projects.deployments.overviewStatus.noHealthCheckDetail') } : {}),
+    }));
     return [...risks, ...storage, ...services];
   });
 }

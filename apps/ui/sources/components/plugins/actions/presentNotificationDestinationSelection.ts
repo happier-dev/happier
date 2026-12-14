@@ -12,6 +12,8 @@ type NotificationDestinationSelectionV1 = ReturnType<typeof NotificationDestinat
 export async function presentNotificationDestinationSelection(params: Readonly<{
     host: Pick<PluginContributedActionHostFacts, 'serverId' | 'machineId' | 'accountLifetime'>;
     channelId?: string;
+    /** What the chosen channel is for ("Send alerts to"); "Send to" when the caller has no name of its own for it. */
+    title?: string;
     target?: MachineTargetV1;
     signal?: AbortSignal;
     isCurrent: () => boolean;
@@ -33,11 +35,11 @@ export async function presentNotificationDestinationSelection(params: Readonly<{
         let settle: (value: NotificationDestinationSelectionV1 | string | null) => void = () => {};
         const selected = new Promise<NotificationDestinationSelectionV1 | string | null>(resolve => { settle = resolve; });
         const form = createActionInputForm({
-            presentation: { title: t('common.choose'), description: null, inputHints: {
+            presentation: { title: params.title ?? t('workflows.triggers.then.sendTo'), description: null, inputHints: {
                 fields: channelId === undefined
-                    ? [{ path: 'channelId', title: t('common.choose'), widget: 'select', required: true,
+                    ? [{ path: 'channelId', title: t('workflows.triggers.then.channel'), widget: 'select', required: true,
                         optionsSourceId: 'notifications.channels.available' }]
-                    : [{ path: 'channel', title: t('common.choose'), widget: 'json', required: true,
+                    : [{ path: 'channel', title: t('workflows.triggers.then.channel'), widget: 'json', required: true,
                         inputType: NOTIFICATION_DESTINATION_INPUT_TYPE_V1 }],
                 submitLabel: t('common.done'),
             } },

@@ -2,7 +2,7 @@ import type { SupportedLanguage } from '../_all';
 
 export type Copy = Readonly<{ accountDescription: string; projectDescription: string; useAccount: string; useBuiltin: string;
     sectionDeploys: string; resetBuiltin: string; resetAccount: string;
-    retention: string; clearToInherit: string; projectTitle: string; alertChannels: string; accountLink: string;
+    retention: string; clearToInherit: string; projectTitle: string; alertChannels: string; alertsTo: string; accountLink: string;
     triggersTitle: string; triggersDescription: string; askedAtSetup: string;
     linkConnectedAccounts: string; linkSavedSecrets: string; linkCatalogSources: string; linkBackupStorage: string;
     linksTitle: string; linksDescription: string }>;
@@ -17,6 +17,7 @@ export const deploymentDefaultsTranslations = {
         linkConnectedAccounts: 'Connected Accounts',
         linkSavedSecrets: 'Saved Secrets',
         linkCatalogSources: 'App catalogs',
+        alertsTo: 'Send alerts to',
         linkBackupStorage: 'Backup storage',
         linksTitle: 'What your deploys use',
         linksDescription: 'Accounts, secrets, app catalogs and storage that environments draw on, each managed on its own page.',

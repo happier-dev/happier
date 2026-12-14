@@ -94,6 +94,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
           machineId: resolved.values.controllerMachineId
             ?? (accountLifetime ? resolveUiAccountActionFallbackMachineId(accountLifetime.scope) : null),
           accountLifetime },
+        title: t('projects.deployments.defaultsEditor.alertsTo'),
         ...(index === undefined ? {} : { channelId: preferences.alertChannels?.[index]?.channelId }),
         isCurrent: () => accountLifetime?.isCurrent() === true,
       });

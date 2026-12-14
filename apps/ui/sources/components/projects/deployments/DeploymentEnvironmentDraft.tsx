@@ -161,7 +161,9 @@ type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<Cre
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
 type PlatformLinkInput = Parameters<Actions['link']>[0];
 type PlatformLinkRetry = Readonly<{ saved: SavedEnvironment; input: PlatformLinkInput }>;
-type DraftOutcome = DeploymentActionOutcome & Readonly<{ retryLink?: PlatformLinkRetry }>;
+/** A Discard of the Environment the ask's press saved; Try again sends the same request, so a lost answer is not a second one. */
+type SavedDiscard = Readonly<{ saved: SavedEnvironment; createdProject: boolean; requestKey: string }>;
+type DraftOutcome = DeploymentActionOutcome & Readonly<{ retryLink?: PlatformLinkRetry; discard?: SavedDiscard }>;
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
   recovery?: DeploymentTargetLinkProvisionedResultV1['recovery'], attemptedLink?: PlatformLinkInput): DraftOutcome {
@@ -356,6 +358,8 @@ export type DeploymentDraftFrame = Readonly<{
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   /** After the press (`deploying`): the Environment's deploy card is the step; live, it names the address it went live at. */
   handoff: Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }> | null;
+  /** Brings Deploy's ask into view while it asks; the host calls it once the footer that answers the ask is drawn. */
+  revealAsk?: (() => void) | null;
   /** A quieter action beside the primary (the live card's Open environment). */
   secondary: Readonly<{ title: string; testID: string; press: () => void }> | null;
   press: () => void;
@@ -464,7 +468,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // When Deploy's carried review must ask (R7 #2): every fact Setup did not show, named in one line (SEC-BATCH-7 L1/L2);
     // Use <Environment> asks because that Environment's own settings were never on Setup.
     const [deployAsk, setDeployAsk] = React.useState<Readonly<{ facts: readonly DeployReviewFact[]; existing: boolean;
-      environmentId: string; revision?: number; createdProject?: boolean }> | null>(null);
+      environmentId: string; projectSourceId?: string; revision?: number; createdProject?: boolean }> | null>(null);
     const [deployAskOpen, setDeployAskOpen] = React.useState(false);
     // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
     const [placeStop, setPlaceStop] = React.useState<string | null>(null);
@@ -570,7 +574,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const reviewingDeploy = stepReview?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1;
     // Once the press saved the Environment and its deploy asks, Setup reads back what was saved: the ask answers it,
     // and nothing on Setup can change what is about to run (UI-FIDELITY-R3 R3-6 ruling).
-    const setupReadOnly = stepped && reviewingDeploy;
+    // While a Discard is on its way the declined deploy reports nothing and Setup keeps reading back what was saved.
+    const discardingRef = React.useRef(false);
+    const [discarding, setDiscarding] = React.useState(false);
+    const setupReadOnly = stepped && (reviewingDeploy || discarding);
     // Stepped fresh Compose pre-publishes its contentArtifactId in mode: 'preview', so the committed confirmation's
     // preview omits deploymentReview. Carry the preview's review into the confirmation so creation facts and live
     // port/container_name collision checks stay intact.
@@ -602,7 +609,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const refusedDomainKey = catalogTemplate?.variables.find(variable => variable.key === refusedVariableKey)?.valueFrom?.domainKey;
     const partial = refusal?.kind === 'refused' ? refusal.progress : undefined;
     const partialEnvironment = partial?.environmentId !== undefined;
-    const createOutcomeUnknown = refusal?.kind === 'refused' && isActionOutcomeUnknownErrorCodeV1(refusal.code);
+    // A refused Discard is about an Environment that is known to exist, whatever its answer: never an unconfirmed Create.
+    const refusedDiscard = refusal?.kind === 'refused' ? refusal.discard ?? null : null;
+    const createOutcomeUnknown = refusal?.kind === 'refused' && refusedDiscard === null && isActionOutcomeUnknownErrorCodeV1(refusal.code);
     // A retained dialog that steps aside for another destination comes back on Back or on its entry with the person's
     // writing (docs/app-shell-panes.md), never with an unconfirmed Create: that attempt and its spent invocation go,
     // so the next open reviews and creates again (PAGE-ACCEPT-176 R20-D8).
@@ -1050,7 +1059,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               const facts = readDeployReviewNews({ actionId, input, preview }, { ...setupFacts,
                 ...(reviewedProviderNotice ? { renderedProviderNotice: reviewedProviderNotice } : {}) });
               if (facts.length === 0) return Promise.resolve(true);
-              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId, revision: createdRevision,
+              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId, projectSourceId: createdProjectSourceId,
+                revision: createdRevision,
                 createdProject: createdNewProject });
               // A Machine's inspected review (services, risks, ports) stands as the ask's items; its full record and the
               // other asks' facts wait behind Technical details (lab f-d12).
@@ -1081,7 +1091,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             if (deployed.kind === 'approval') {
               if (stepped) setRefusal(deployed);
               else onApprovalRequested(deployed.artifactId);
-            } else {
+            } else if (!discardingRef.current) {
               setRefusal(refusedDeploy(deployed, createdEnvironment));
             }
             return;
@@ -1255,7 +1265,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       onPress: () => {
         void save();
       },
-      disabled: stepReview ? false : createOutcomeUnknown ? saving : partialEnvironment ? saving : !valid || !actions || saving,
+      disabled: stepReview ? false : discarding ? true : createOutcomeUnknown ? saving : partialEnvironment ? saving : !valid || !actions || saving,
       loading: saving && !stepReview,
       testID: 'project-deployments.draft.save',
     };
@@ -1356,25 +1366,49 @@ export const DeploymentEnvironmentDraft = React.memo(
     const discardable = stepped && reviewingDeploy && deployAsk !== null && !deployAsk.existing && !onPlatform
       && deployAsk.revision !== undefined && deleteEnvironment !== undefined;
     const discardTitle = discardable ? t('newApp.deploy.askDiscard') : null;
-    const discardSaved = useEventCallback(async () => {
-      const ask = deployAsk;
-      if (!discardable || !ask || ask.revision === undefined || !deleteEnvironment) return;
-      answerStepConfirmation(false);
+    const discardSaved = useEventCallback(async (discard: SavedDiscard) => {
+      if (!deleteEnvironment || discardingRef.current) return;
+      const { saved } = discard;
+      discardingRef.current = true;
+      setDiscarding(true);
+      if (stepReview) answerStepConfirmation(false);
       const result = await deleteEnvironment({
-        environmentId: ask.environmentId,
-        expectedRevision: ask.revision,
-        requestKey: randomUUID(),
+        environmentId: saved.environmentId,
+        expectedRevision: saved.revision,
+        requestKey: discard.requestKey,
         teardownDeploymentIds: [],
-        ...(ask.createdProject ? { removeEmptyProject: true } : {}),
+        ...(discard.createdProject ? { removeEmptyProject: true } : {}),
       }, { confirmed: true })
         .catch((error: unknown) => readDeploymentActionError(error));
-      if ('ok' in result && result.ok && ask.createdProject) {
+      discardingRef.current = false;
+      setDiscarding(false);
+      if ('ok' in result && result.ok && discard.createdProject) {
         props.projectChoice?.resetNewProjectRequestKey?.();
         savedPastedSourceRef.current = null;
         setSavedPastedSource(null);
       }
-      // Deleted, nothing the declined deploy left (its refusal naming the saved Environment) still stands.
-      setRefusal(!('ok' in result) ? result : result.ok ? null : readDeploymentActionResult(result, 'refused'));
+      // Deleted, nothing is left to say. Refused or unanswered, the Environment is still there: the refusal names it as a
+      // refused Deploy does (UI-FIDELITY-R5 D5).
+      const outcome = !('ok' in result) ? result : result.ok ? null : readDeploymentActionResult(result, 'refused');
+      setRefusal(outcome?.kind === 'refused' ? { ...refusedDeploy(outcome, saved), discard } : outcome);
+    });
+    const pressDiscard = useEventCallback(() => {
+      const ask = deployAsk;
+      if (!discardable || !ask || ask.revision === undefined) return;
+      void discardSaved({ saved: { environmentId: ask.environmentId, revision: ask.revision,
+        ...(ask.projectSourceId ? { projectSourceId: ask.projectSourceId } : {}) },
+        createdProject: ask.createdProject === true, requestKey: randomUUID() });
+    });
+    // Try again sends the same request. An Environment that changed since is read first, so it discards the one the person
+    // was just told about; one that can't be read is refused again for the same reason.
+    const retryDiscard = useEventCallback(async () => {
+      if (!refusedDiscard) return;
+      const { saved } = refusedDiscard;
+      const current = refusal?.kind === 'refused' && refusal.code === 'deployment_conflict' && props.lifetime && saved.projectSourceId
+        ? await readWizardEnvironmentDeploy(props.lifetime, { environmentId: saved.environmentId, projectSourceId: saved.projectSourceId })
+          .catch(() => null) : null;
+      await discardSaved(current && current.revision !== saved.revision
+        ? { ...refusedDiscard, saved: { ...saved, revision: current.revision }, requestKey: randomUUID() } : refusedDiscard);
     });
     const toWhere = useEventCallback(() => {
       if (createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
@@ -1401,7 +1435,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
-        ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : reviewingDeploy ? t('newApp.deploy.deploy')
+        ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : reviewingDeploy ? t('newApp.deploy.deployWithTheseAction')
             : createOutcomeUnknown || partialEnvironment ? saveAction.title
             : platformSetup?.primary ?? alwaysOn.chargeTitle(true) ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
@@ -1455,17 +1489,18 @@ export const DeploymentEnvironmentDraft = React.memo(
       const items = approval ? describeDeploymentMachineReviewItems(approval) : [];
       return items.length > 0 ? items : null;
     }, [reviewingDeploy, stepReview, deployAsk]);
-    // The ask opens in place where the press left the sheet, often below the fold: it comes into view once on entry, so
-    // the next Deploy press answers what the person has seen (UI-FIDELITY-R4 R4-1).
+    // The ask opens in place where the press left the sheet, often below the fold: the host brings it into view with the
+    // footer that answers it, so the next press answers what the person has seen (UI-FIDELITY-R4 R4-1, R5 D1).
     const askShown = !reviewingCheckout && Boolean(stepReview) && deployAskLine !== null;
     const askHostRef = React.useRef<View>(null);
     const askScrollSource = usePopoverScrollSourceRef();
     const askReducedMotion = useReducedMotionPreference();
-    React.useEffect(() => {
-      if (askShown) revealInScrollSource(askHostRef.current, askScrollSource, { reducedMotion: askReducedMotion });
-    }, [askShown, askScrollSource, askReducedMotion]);
+    const revealAsk = useEventCallback(() => {
+      revealInScrollSource(askHostRef.current, askScrollSource, { reducedMotion: askReducedMotion });
+    });
     // The Environment is saved before a Machine can say what it runs (R3-6): the ask says so once, under its items.
-    const askSavedNote = askMachineItems && !deployAsk?.existing ? t('newApp.deploy.askSaved', { name: name.trim() }) : null;
+    const askSavedNote = askMachineItems && !deployAsk?.existing ? t('newApp.deploy.askSaved', { name: name.trim(),
+      action: t('newApp.deploy.deployWithTheseAction') }) : null;
     // A Machine review's ask stands whole in the sheet (lead, items, saved note): the footer repeats none of it (R3-5).
     const footerStatus = askMachineItems ? null
       : deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
@@ -1514,11 +1549,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
         : discardTitle ? { title: discardTitle,
-          testID: 'project-deployments.draft.deployAsk.discard', press: () => { void discardSaved(); } } : null,
+          testID: 'project-deployments.draft.deployAsk.discard', press: pressDiscard } : null,
+      revealAsk: askShown ? revealAsk : null,
       press: pressStep, back: backStep, toWhere,
     }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview,
-      discardTitle, discardSaved, handoffRoute, handoffCard, runHead]);
+      discardTitle, pressDiscard, askShown, revealAsk, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
@@ -1577,7 +1613,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     }) : null;
     // The shared deployment failure presenter gives the reason (any refusal but a taken name) and the technical details.
     const platformOutcome = platformRefusal?.failure ? presentActionFailureOutcome(platformRefusal.failure, 'deployment') : null;
-    const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal
+    const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal && !refusedDiscard
       ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure}
         environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
@@ -1591,6 +1627,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Every stop after the press made the Environment names it as saved, by its name (R4 D4), as DeploymentPartialProgress does.
     const savedEnvironment = partialEnvironment
       ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() || t('projects.deployments.newEnvironment') }) : null;
+    const discardName = name.trim() || t('projects.deployments.newEnvironment');
     const withSaved = (reason: string | undefined) => [reason, savedEnvironment].filter(Boolean).join(' ') || undefined;
     const draftRefusal = refusal?.kind === 'refused' ? refusal : null;
     const refusalRecovery = draftRefusal ? readDeploymentRefusalRecovery(draftRefusal.code,
@@ -1657,6 +1694,18 @@ export const DeploymentEnvironmentDraft = React.memo(
                 .filter(line => line.value !== platformRefusal.code && line.value !== platformRefusalReason)
                 .map(line => `${line.label}: ${line.value}`).join('\n') || null}
             />
+          ) : refusal && refusal.kind === 'refused' && refusedDiscard ? (
+            // A refused Discard: why, and that the Environment stands. Open environment is the footer's primary, as after
+            // every stop once something exists; Try again is here (UI-FIDELITY-R5 D5).
+            <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
+              title={t('newApp.deploy.discardFailed')}
+              reason={isActionOutcomeUnknownErrorCodeV1(refusal.code)
+                ? t('newApp.deploy.discardUnconfirmed', { name: discardName })
+                : [refusal.code === 'deployment_conflict' ? t('newApp.deploy.discardChanged')
+                  : refusal.reason === 'other' ? null : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition),
+                t('newApp.deploy.discardStillSaved', { name: discardName, project: appName })].filter(Boolean).join(' ')}
+              action={{ label: t('newApp.retry'), onPress: retryDiscard, disabled: discarding, busy: discarding }}
+              diagnosticCode={refusal.code} />
           ) : refusal && refusal.kind === 'refused' && stepped ? (
             // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices
             // it names are the ones on Setup beneath it.
@@ -2547,7 +2596,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           // technical details wait behind Technical details, and the footer's Deploy answers it.
           : reviewingDeploy && stepReview && deployAskLine ? (
             <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
-              <View ref={askHostRef} testID="project-deployments.draft.deployAsk.host">
+              <View ref={askHostRef} testID="project-deployments.draft.deployAsk.host" style={styles.askHost}>
               <HappierDecisionBlock
                 theme={pluginTheme}
                 divided
@@ -2836,6 +2885,8 @@ const styles = StyleSheet.create((theme) => ({
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s14, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
+  /** The ask's own rule stands clear of the field above it (f-d11, f-d12). */
+  askHost: { marginTop: theme.space.s20 },
   askDetails: { flexDirection: 'row', paddingTop: theme.space.s8 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
   // Each card is as tall as what it holds: a short Machine card beside a long code card is not stretched into an

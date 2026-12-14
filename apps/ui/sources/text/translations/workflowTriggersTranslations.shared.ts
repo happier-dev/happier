@@ -438,6 +438,7 @@ export const en = {
         title: 'Title',
         sendTo: 'Send to',
         sendToDefault: 'Your notification settings',
+        channel: 'Channel',
         sendToFailed: 'Couldn’t load where to send it',
         workflow: 'Workflow',
         choose: 'Choose…',

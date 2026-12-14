@@ -40,6 +40,14 @@ afterEach(() => standardCleanup());
 const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { NewAppScreen } = await import('./NewAppScreen');
+const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
+
+/** The dialog footer's actions; the deploy ask's reveal is drawn beside them (UI-FIDELITY-R5 D1). */
+function footerActions(footer: unknown) {
+  return React.Children.toArray((footer as React.ReactElement<{ children?: React.ReactNode }>).props.children)
+    .find((child): child is React.ReactElement<React.ComponentProps<typeof ModalCardFooterActions>> =>
+      React.isValidElement(child) && child.type === ModalCardFooterActions)!;
+}
 
 describe('New app registry gallery', () => {
   it('renders safely and cannot advance without an available starter selection', async () => {
@@ -74,7 +82,7 @@ describe('the start subtitle and footer (lab f-b1)', () => {
       const phoneDialog = await renderScreen(<NewAppScreen onClose={() => {}} setChrome={setChrome} />);
       const lastChrome = setChrome.mock.calls.at(-1)?.[0];
       expect(lastChrome?.subtitle).toBe('Your code, something already built, or an app from the catalog.');
-      expect(lastChrome?.footer?.props?.note).toBe('Nothing is created yet');
+      expect(footerActions(lastChrome?.footer).props.note).toBe('Nothing is created yet');
       await phoneDialog.unmount();
     } finally {
       viewport.width = 1440;
@@ -539,10 +547,7 @@ it('keeps the draft across a real close for the app session with Kept from befor
     try {
       await waitForHomeGovernance(() => expect(second.findByTestId('newApp.code.address')?.props.value).toBe('storefront'));
       const latest = chromes[chromes.length - 1]!;
-      const footer = latest.footer as React.ReactElement<{
-        note?: string | null;
-        noteAction?: { label: string; testID?: string; onPress: () => void } | null;
-      }>;
+      const footer = footerActions(latest.footer);
       expect(footer.props.note).toBe('Kept from before you closed');
       expect(footer.props.noteAction?.label).toBe('Start over');
       await act(async () => {
