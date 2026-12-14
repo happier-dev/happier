@@ -1,13 +1,19 @@
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createCodexExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+
+vi.mock(import('node:fs'), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, createWriteStream: vi.fn(fs.createWriteStream) };
+});
 
 it('discovers and accounts a compressed-only rollout once, then replays a replacement without duplicating observations', async () => {
   const homePath = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')));
@@ -75,6 +81,8 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
   await expect(contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] }))
     .resolves.toEqual({ ok: true, value: { outcome: 'source_replaced' } });
   const maxSerializedBytes = Buffer.byteLength(JSON.stringify(original)) - 1;
+  const writes = vi.mocked(createWriteStream);
+  writes.mockClear();
   const first = await contribution.readAccounting?.({ ...request, maxSerializedBytes });
   if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Missing bounded archive page');
   expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
@@ -84,6 +92,39 @@ it('resumes bounded archive pages using the plain rollout’s legacy observation
   expect([...first.value.observations, ...last.value.observations]).toEqual(original.value.observations);
   await expect(contribution.readAccounting?.({ ...request, cursor: last.value.nextCursor }))
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  expect(writes.mock.results.map(result => result.value.bytesWritten)).toEqual([Buffer.byteLength(records)]);
+});
+
+it('collects every compressed accounting file while keeping only the last scratch view', async () => {
+  const homePath = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')));
+  roots.push(homePath);
+  const directory = join(homePath, 'archived_sessions');
+  await mkdir(directory);
+  const inferenceIds = Array.from({ length: 16 }, (_, index) => `inference-${index}`);
+  const files = await Promise.all(inferenceIds.map(async (inferenceId, index) => {
+    const records = [
+      { type: 'session_meta', payload: { id: inferenceId }, timestamp: '2026-01-01T00:00:00.000Z' },
+      { type: 'token_usage_record', timestamp: '2026-01-01T00:00:01.000Z', payload: {
+        thread_id: inferenceId, response_id: inferenceId, model: 'gpt-5.4',
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      } },
+    ].map(record => JSON.stringify(record) + '\n').join('');
+    await writeFile(join(directory, `rollout-${String(index).padStart(2, '0')}.jsonl.zst`), zstdCompressSync(records));
+    return Buffer.byteLength(records);
+  }));
+  const writes = vi.mocked(createWriteStream);
+  writes.mockClear();
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const result = await contribution.readAccounting?.(accountingRequest(homePath));
+  if (!result?.ok || result.value.outcome !== 'advanced') throw new Error('Missing accounting result');
+  expect(result.value.observations.map(row => row.inferenceId)).toEqual(inferenceIds);
+  expect(writes.mock.results.map(result => result.value.bytesWritten)).toEqual(files);
+  const scratchSizes = await Promise.all(writes.mock.calls.map(([path]) =>
+    stat(path).then(info => info.size, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return 0;
+    })));
+  expect(scratchSizes.filter(Boolean)).toEqual([files.at(-1)]);
 });
 
 async function unavailableHostOperation(): Promise<never> {

@@ -42,14 +42,15 @@ export async function readCodexCompressedRolloutPrefix(
 }
 
 type ReadView = {
+  filePath: string;
   identity: string;
   ready: Promise<string>;
   readers: number;
-  retired: boolean;
   interrupted: boolean;
 };
 
 const views = new Map<string, ReadView>();
+let retainedViews = new Set<ReadView>();
 let viewDirectory: Promise<string> | undefined;
 
 function getViewDirectory(): Promise<string> {
@@ -76,10 +77,15 @@ async function removeView(filePath: string): Promise<void> {
   await rm(filePath, { force: true }).catch(reportCleanupFailure);
 }
 
-function releaseRetiredView(view: ReadView): void {
-  if (view.retired && view.readers === 0) {
-    void view.ready.then(removeView, () => {});
-  }
+async function retireIdleView(view: ReadView): Promise<void> {
+  if (view.readers !== 0 || retainedViews.has(view)) return;
+  if (views.get(view.filePath) === view) views.delete(view.filePath);
+  await view.ready.then(removeView, () => {});
+}
+
+async function releaseView(view: ReadView): Promise<void> {
+  view.readers--;
+  await retireIdleView(view);
 }
 
 async function materializeView(
@@ -120,7 +126,7 @@ async function materializeView(
 async function useCompressedView(
   filePath: string,
   bounds: CodexExternalSessionInvocationBounds,
-  releases: (() => void)[],
+  acquired: ReadView[],
 ): Promise<string> {
   for (;;) {
     throwIfCodexExternalSessionInvocationStopped(bounds);
@@ -129,24 +135,20 @@ async function useCompressedView(
     let producesView = false;
     if (!view || view.identity !== identity) {
       producesView = true;
-      if (view) {
-        view.retired = true;
-        releaseRetiredView(view);
-      }
-      const created: ReadView = { identity, readers: 0, retired: false, interrupted: false,
+      const created: ReadView = { filePath, identity, readers: 0, interrupted: false,
         ready: Promise.resolve().then(() => materializeView(filePath, created, bounds)) };
+      views.set(filePath, created);
+      if (view) {
+        retainedViews.delete(view);
+        void retireIdleView(view);
+      }
       view = created;
-      views.set(filePath, view);
       void created.ready.catch(() => {
         if (views.get(filePath) === created) views.delete(filePath);
       });
     }
     const selected = view;
     selected.readers++;
-    const release = () => {
-      selected.readers--;
-      releaseRetiredView(selected);
-    };
     try {
       const remaining = bounds.deadlineAtMs === undefined ? Infinity : bounds.deadlineAtMs - Date.now();
       const deadlineSignal = Number.isFinite(remaining) && remaining <= 2_147_483_647
@@ -155,10 +157,11 @@ async function useCompressedView(
         : bounds.signal ?? deadlineSignal;
       const ready = signal ? await awaitWithAbortSignal(selected.ready, signal) : await selected.ready;
       throwIfCodexExternalSessionInvocationStopped(bounds);
-      releases.push(release);
+      acquired.push(selected);
       return ready;
     } catch (error) {
-      release();
+      // Cancellation can return before a materialization has settled.
+      void releaseView(selected);
       throwIfCodexExternalSessionInvocationStopped(bounds);
       // A caller whose predecessor stopped can become the next producer.
       if (producesView || !selected.interrupted) throw error;
@@ -168,8 +171,8 @@ async function useCompressedView(
 
 /**
  * Transcript paging and accounting need a seekable uncompressed byte view.
- * Keep one completed view per source version for the life of this process.
- * Retire a replaced view after its last reader releases it.
+ * Keep the most recently acquired stream set for sequential pages. Other views
+ * remain readable only until their final reader releases them.
  */
 export async function withCodexCompressedRolloutReadView<TStream extends Readonly<{ filePath: string }>, TResult>(
   streams: readonly TStream[],
@@ -177,18 +180,23 @@ export async function withCodexCompressedRolloutReadView<TStream extends Readonl
   read: (streams: readonly TStream[]) => Promise<TResult>,
 ): Promise<TResult> {
   if (!streams.some(stream => isCodexCompressedRolloutPath(stream.filePath))) return await read(streams);
-  const releases: (() => void)[] = [];
+  const acquired: ReadView[] = [];
+  let retiring: Promise<void>[] = [];
   try {
     const readable: TStream[] = [];
     for (const stream of streams) {
       throwIfCodexExternalSessionInvocationStopped(bounds);
       const filePath = isCodexCompressedRolloutPath(stream.filePath)
-        ? await useCompressedView(stream.filePath, bounds, releases) : stream.filePath;
+        ? await useCompressedView(stream.filePath, bounds, acquired) : stream.filePath;
       readable.push(filePath === stream.filePath ? stream : { ...stream, filePath });
     }
+    throwIfCodexExternalSessionInvocationStopped(bounds);
+    const previous = retainedViews;
+    retainedViews = new Set(acquired.filter(view => views.get(view.filePath) === view));
+    retiring = [...previous].map(retireIdleView);
     return await read(readable);
   } finally {
-    for (const release of releases) release();
+    await Promise.all([...retiring, ...acquired.map(releaseView)]);
   }
 }
 

@@ -1,9 +1,10 @@
+import { createWriteStream } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { projectCodexExternalSessionTranscriptPageToAgent } from './models.js';
@@ -17,6 +18,11 @@ import {
   CodexContentSearchYield,
   type CodexContentSearchProgress,
 } from './transcriptSource.js';
+
+vi.mock(import('node:fs'), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, createWriteStream: vi.fn(fs.createWriteStream) };
+});
 
 function jsonl(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -682,16 +688,25 @@ describe('Codex external transcript cursor generations', () => {
     }
   });
 
-  it.each(['2026-07-23T07:59:59.500Z', '2026-07-23T08:00:01.500Z'])('keeps missing-timestamp fallback paging and search ordinals consistent across streams (%s)', async (childTimestamp) => {
+  it.each([
+    { childTimestamp: '2026-07-23T07:59:59.500Z', compressed: false },
+    { childTimestamp: '2026-07-23T08:00:01.500Z', compressed: false },
+    { childTimestamp: '2026-07-23T08:00:01.500Z', compressed: true },
+  ])('keeps paging and search ordinals consistent across a rollout family ($childTimestamp, compressed=$compressed)', async ({ childTimestamp, compressed }) => {
     const fixture = await createFixture();
     try {
-      const rootPath = join(fixture.dayDir, `rollout-2026-07-23T08-00-00-${fixture.remoteSessionId}.jsonl`);
+      const suffix = compressed ? '.jsonl.zst' : '.jsonl';
+      const rootPath = join(fixture.dayDir, `rollout-2026-07-23T08-00-00-${fixture.remoteSessionId}${suffix}`);
       const native = rollout({ remoteSessionId: fixture.remoteSessionId, timestamp: '2026-07-23T08:00:00.000Z', messages: ['before unsupported', 'after unsupported'] }).split('\n');
       native.splice(2, 0, '{malformed native json}');
       native.splice(1, 0, JSON.stringify({ type: 'event_msg', timestamp: '2026-07-23T08:00:00.000Z', payload: { type: 'collab_agent_spawn_end', new_thread_id: '22222222-2222-2222-2222-222222222222' } }));
-      await writeFile(rootPath, native.join('\n'));
-      const childPath = join(fixture.dayDir, 'rollout-child-thread.jsonl');
-      await writeFile(childPath, rollout({ remoteSessionId: '22222222-2222-2222-2222-222222222222', rootSessionId: fixture.remoteSessionId, timestamp: childTimestamp, messages: ['child output'] }));
+      const rootRecords = native.join('\n');
+      const childPath = join(fixture.dayDir, `rollout-child-thread${suffix}`);
+      const childRecords = rollout({ remoteSessionId: '22222222-2222-2222-2222-222222222222', rootSessionId: fixture.remoteSessionId, timestamp: childTimestamp, messages: ['child output'] });
+      await writeFile(rootPath, compressed ? zstdCompressSync(rootRecords) : rootRecords);
+      await writeFile(childPath, compressed ? zstdCompressSync(childRecords) : childRecords);
+      const writes = vi.mocked(createWriteStream);
+      writes.mockClear();
       const complete = await pageCodexExternalSessionTranscript({ ...sourceParams(fixture), direction: 'older', maxBytes: 64 * 1024, maxItems: 20 });
       expect(complete.items).toHaveLength(5);
       for (const maxItems of [1, 2]) {
@@ -711,6 +726,10 @@ describe('Codex external transcript cursor generations', () => {
         const search = await searchCodexExternalTranscript({ ...sourceParams(fixture), query, ripgrep: { run: async () => ({ exitCode: 0, stdout: `${rootPath}\0${childPath}\0`, stderr: '' }) } });
         expect(search.match?.messageIndex).toBe(complete.items.findIndex((item) => readTranscriptItemMessage(item) === query));
         expect(search.partial).toBe(true);
+      }
+      if (compressed) {
+        expect(writes.mock.results.map(result => result.value.bytesWritten).sort((a, b) => a - b))
+          .toEqual([Buffer.byteLength(rootRecords), Buffer.byteLength(childRecords)].sort((a, b) => a - b));
       }
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
