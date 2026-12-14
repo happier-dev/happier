@@ -3910,6 +3910,34 @@ test('worker disk reservations leave a fitting second request queued until the f
   await resumed.release();
 });
 
+test('an overdue disk-only waiter preserves its turn without blocking jobs that reserve no disk',
+  { ...linux, timeout: 5000 }, async t => {
+  const diskOptions = request => ({ ...request, commandClass: request.resourceClass ?? request.className,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes: 22_500_000_000 }) });
+  const { root } = await fixture(t, {
+    admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+    checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)),
+  });
+  const options = { className: 'validation', minimumFreeBytes: 20_000_000_000 };
+  const running = await (await acquire(root, 10, t, options)).admit();
+  const oldest = await acquire(root, 10, t, { ...options, arrivedAt: Date.now() - headReservationDelayMs });
+  const later = await acquire(root, 10, t, options);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+
+  const compiler = await (await acquire(root, 10, t, {
+    className: 'compilation', minimumFreeBytes: 22_000_000_000, noWait: true,
+  })).admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+
+  await running.release();
+  const oldestSlot = await oldest.admit(async () => {
+    assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  });
+  await oldestSlot.release();
+  await (await later.admit()).release();
+  await compiler.release();
+});
+
 test('focused validation reserves disk scratch until its slot releases', linux, async t => {
   const diskOptions = request => ({ ...request, commandClass: request.className,
     observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes: 22_500_000_000 }) });

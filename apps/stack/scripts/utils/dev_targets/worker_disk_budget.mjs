@@ -28,6 +28,13 @@ const measuredValidationScratchBytes = 1_931_718_656;
 // Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
 const measuredEntryLoadScratchBytes = 1_400_000_000;
 
+export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0) {
+  const diskClass = resolveAdmissionDiskClass(commandClass);
+  if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
+  if (diskClass === 'validation') return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  return requiredAdditionalBytes;
+}
+
 function directory(path) {
   try { return lstatSync(path).isDirectory(); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -154,8 +161,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   }
   // The same catalog owns memory and disk demand.
   commandClass = resolveAdmissionDiskClass(commandClass);
-  if (commandClass === 'gate-entry-loads') requiredAdditionalBytes = Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
-  if (commandClass === 'validation') requiredAdditionalBytes = Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
   const roots = { repoDir, cacheBaseDir, scratchRoot };
@@ -170,7 +176,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   const fits = (fs, reservedBytes) => fs.availableBytes > 0
     && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
   const fitsAlone = filesystems.every(fs => fits(fs, 0));
-  const admitted = fitsAlone && filesystems.every(fs => fits(fs, reservations.get(fs.device) ?? 0));
+  const admitted = fitsAlone && (requiredAdditionalBytes === 0 || filesystems.every(fs => fits(fs, reservations.get(fs.device) ?? 0)));
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
     requiredAdditionalBytes,
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),

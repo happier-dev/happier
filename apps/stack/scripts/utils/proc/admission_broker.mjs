@@ -9,7 +9,7 @@ import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
-import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -571,6 +571,7 @@ export function createAdmissionBroker({ root,
   // requests in arrival order so newer short jobs cannot keep taking their release.
   const overdue = (item, now) => now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
+  const waitingOnlyForDisk = item => item?.waitingForDisk && !item.waitingForMemory && !item.waitingForCpu;
   const reload = item => {
     const resourceClass = item.resourceClass ?? item.className;
     // The shared checkout server prepares repo-dev readiness under the
@@ -692,7 +693,8 @@ export function createAdmissionBroker({ root,
     const hostFloorWaiting = Boolean(head && !hostMemoryFloorFits(head));
     const waitingForMemory = Boolean(head && (hostFloorWaiting
       || (unreservedMemoryKiB === undefined ? head.waitingForMemory !== false : floorKiB > unreservedMemoryKiB)));
-    const active = Boolean(head && (waitingForMemory || head.headPriority > 0 || protectedTurn(head, Date.now())));
+    const active = Boolean(head && !waitingOnlyForDisk(head)
+      && (waitingForMemory || head.headPriority > 0 || protectedTurn(head, Date.now())));
     const pledged = active && headPledge?.item === head;
     return {
       active,
@@ -794,6 +796,7 @@ export function createAdmissionBroker({ root,
     const budget = slotResourceBudget(observation);
     orderWaiting();
     const head = selectServiceHead(observation.pressure, now);
+    const turn = protectedWaiter(now);
     const reservation = headReservation(head, budget.unreservedMemoryKiB);
     // Only catalog symbols and numeric resource facts leave this private queue.
     // Never expose request env, paths, PIDs or an arbitrary caller label.
@@ -819,7 +822,7 @@ export function createAdmissionBroker({ root,
         ...(headPledge?.item === head && headPledge.lastHostBoundAdmissionKiB !== undefined
           ? { lastHostBoundAdmissionKiB: headPledge.lastHostBoundAdmissionKiB } : {}) } : null,
       waitingByClassAndFloor: [...buckets.values()],
-      unreservedCpuCores: protectedWaiter(now) ? 0
+      unreservedCpuCores: turn && !waitingOnlyForDisk(turn) ? 0
         : Math.max(0, budget.unreservedCpuCores - reservation.cpuCores),
       queuedCpuCores: waiting.reduce((sum, item) => sum + (item.slot ? 0 : accountedCpuCores(item, item.floorOptions?.[0]?.workers)), 0),
       unreservedMemoryKiB: Math.max(0, budget.unreservedMemoryKiB - reservation.memoryKiB),
@@ -1414,7 +1417,9 @@ export function createAdmissionBroker({ root,
       if (firstProtected && (firstProtected.blocked || firstProtected.settled || firstProtected.socket.destroyed)) {
         return drain({ memoryObserved });
       }
-      if (firstProtected && serviceComparison(item, firstProtected) > 0) {
+      if (firstProtected && serviceComparison(item, firstProtected) > 0
+        && !(waitingOnlyForDisk(firstProtected)
+          && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0))) {
         if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
         continue;
       }
