@@ -930,6 +930,9 @@ function failureStatus(error: unknown, now: number): SourceFailureStatusV1 {
     const status = githubResponseSourceStatus(error.response, now);
     if (status !== null) return status;
   }
+  if (isPluginError(error) && error.code !== 'none' && /^[a-z][a-z0-9_.:-]*$/iu.test(error.code)) {
+    return Object.freeze({ state: 'backingOff', code: error.code, nextRetryAt: null });
+  }
   return Object.freeze({ state: 'backingOff', code: 'admissionUnavailable', nextRetryAt: null });
 }
 

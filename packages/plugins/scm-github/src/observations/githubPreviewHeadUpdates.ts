@@ -1,4 +1,4 @@
-import { computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
@@ -68,9 +68,9 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
         serverId: template.serverId, previewTemplateEnvironmentId: template.environmentId,
         ...(cursor ? { cursor } : {}),
       }, { signal: context.signal });
-      if (isPluginActionApprovalRequestCreated(page)) throw new Error('deployment_access_denied');
-      if (!page.ok) throw new Error(page.error);
-      if (page.coverage === 'partial') throw new Error('deployment_unavailable');
+      if (isPluginActionApprovalRequestCreated(page)) throw new PluginError({ code: 'deployment_access_denied' });
+      if (!page.ok) throw new PluginError({ code: page.error });
+      if (page.coverage === 'partial') throw new PluginError({ code: 'deployment_unavailable' });
       const servingByEnvironment = new Map(page.servingDeployments?.map(receipt => [receipt.environmentId, receipt]));
       const eligible = page.items.flatMap((child) => {
         const serving = servingByEnvironment.get(child.id);
@@ -85,8 +85,8 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
         const result = await context.services.actions.execute('deployments.receipts.get', {
           serverId: template.serverId, environmentId: child.id, deploymentId: serving.id, projection: 'previewHead',
         }, { signal: context.signal });
-        if (isPluginActionApprovalRequestCreated(result)) throw new Error('deployment_access_denied');
-        if (!result.ok) throw new Error(result.error);
+        if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'deployment_access_denied' });
+        if (!result.ok) throw new PluginError({ code: result.error });
         const head = result.previewHead;
         if (!head || head.templateEnvironmentId !== template.environmentId || head.pullRequestId !== child.previewPullRequestId
           || !sameScmHostingRepositoryIdentity(head.repository, identity)) return null;

@@ -1763,6 +1763,131 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect('seenPreviewSyncIds' in (ordinaryCheckpoints.read(ordinaryRow.id)!.value.payload.cursor as Record<string, unknown>)).toBe(false);
   });
 
+  it('retains the checkpoint and reports the authored Deployment refusal code when preview environment listing fails', async () => {
+    const previewDef = {
+      ...definition({ automationId: 'preview-list-refusal', sourceSelectorId: sourceSelectorA,
+        eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+    };
+    const previewRow = checkpointRow({ automationId: previewDef.automationId,
+      sourceSelectorId: previewDef.sourceSelectorId, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const checkpoints = createCheckpointCollection([previewRow]);
+    const admissions: AutomationEventAdmitInput[] = [];
+    const statuses: AutomationEventSourceStatusReport[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [previewDef]);
+      if (action === 'automation.event.source.status.report') {
+        statuses.push(input as AutomationEventSourceStatusReport);
+        return {};
+      }
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'unexpected', checkpointSafe: true }] };
+      }
+      if (action === 'deployments.environments.list') {
+        return { ok: false, error: 'deployment_access_denied' };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const http = { request: vi.fn(async ({ url }: { url: string }) => {
+      expect(new URL(url).pathname).toBe('/repos/acme/widgets/events');
+      return { status: 304, headers: {}, body: new Uint8Array() };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
+    await observer.runCycle(sourceAttemptContext(
+      observer,
+      observerBackgroundContext({ actions, collection: checkpoints.collection, http }),
+    ));
+
+    expect(admissions).toHaveLength(0);
+    expect(checkpoints.put).not.toHaveBeenCalled();
+    expect(checkpoints.read(previewRow.id)?.revision).toBe(1);
+    expect(statuses.filter((status) => status.kind === 'source').at(-1)).toEqual({
+      kind: 'source',
+      automationId: previewDef.automationId,
+      triggerId: previewDef.triggerId,
+      triggerRevision: previewDef.triggerRevision,
+      eventRef: previewDef.eventRef,
+      sourceSelectorId: previewDef.sourceSelectorId,
+      state: 'backingOff',
+      code: 'deployment_access_denied',
+      lastObservedAt: null,
+      lastDispositionAt: null,
+      nextRetryAt: null,
+      observedDelta: 0,
+      admittedDelta: 0,
+      skippedDelta: 0,
+    });
+  });
+
+  it('retains the checkpoint and reports the authored Deployment refusal code when preview receipt reading fails', async () => {
+    const previewDef = {
+      ...definition({ automationId: 'preview-receipt-refusal', sourceSelectorId: sourceSelectorA,
+        eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle }),
+      deploymentPreview: { serverId: 'srv_preview', environmentId: 'preview-template' },
+    };
+    const previewRow = checkpointRow({ automationId: previewDef.automationId,
+      sourceSelectorId: previewDef.sourceSelectorId, eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
+    const checkpoints = createCheckpointCollection([previewRow]);
+    const admissions: AutomationEventAdmitInput[] = [];
+    const statuses: AutomationEventSourceStatusReport[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [previewDef]);
+      if (action === 'automation.event.source.status.report') {
+        statuses.push(input as AutomationEventSourceStatusReport);
+        return {};
+      }
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'unexpected', checkpointSafe: true }] };
+      }
+      if (action === 'deployments.environments.list') {
+        return {
+          ok: true, nextCursor: null, coverage: 'complete',
+          items: [{ id: 'env-0', purpose: 'preview', serverId: 'srv_preview',
+            previewTemplateEnvironmentId: 'preview-template', previewPullRequestId: '900',
+            runtimeTargetLinkId: 'link-0', previewTargetLinkId: 'template-link', projectSourceId: 'source',
+            contentArtifactId: 'env-0', contentHeaderVersion: 1, contentBodyVersion: 1 }],
+          servingDeployments: [{ id: 'deploy-0', environmentId: 'env-0', targetLinkId: 'link-0',
+            operation: 'deploy', state: 'succeeded', contentArtifactId: 'deploy-0', contentHeaderVersion: 1, contentBodyVersion: 1 }],
+        };
+      }
+      if (action === 'deployments.receipts.get') {
+        return { ok: false, error: 'deployment_content_unavailable' };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const http = { request: vi.fn(async ({ url }: { url: string }) => {
+      expect(new URL(url).pathname).toBe('/repos/acme/widgets/events');
+      return { status: 304, headers: {}, body: new Uint8Array() };
+    }) };
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
+    await observer.runCycle(sourceAttemptContext(
+      observer,
+      observerBackgroundContext({ actions, collection: checkpoints.collection, http }),
+    ));
+
+    expect(admissions).toHaveLength(0);
+    expect(checkpoints.put).not.toHaveBeenCalled();
+    expect(checkpoints.read(previewRow.id)?.revision).toBe(1);
+    expect(statuses.filter((status) => status.kind === 'source').at(-1)).toEqual({
+      kind: 'source',
+      automationId: previewDef.automationId,
+      triggerId: previewDef.triggerId,
+      triggerRevision: previewDef.triggerRevision,
+      eventRef: previewDef.eventRef,
+      sourceSelectorId: previewDef.sourceSelectorId,
+      state: 'backingOff',
+      code: 'deployment_content_unavailable',
+      lastObservedAt: null,
+      lastDispositionAt: null,
+      nextRetryAt: null,
+      observedDelta: 0,
+      admittedDelta: 0,
+      skippedDelta: 0,
+    });
+  });
+
   it('does not admit a historical opening for a closed PR when the Preview source resumes', async () => {
     const def = definition({ automationId: 'preview-reenabled', sourceSelectorId: sourceSelectorA,
       eventLocalId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle });
