@@ -47,6 +47,10 @@ type MachineReviewController = Readonly<{
   facts: readonly ConsentFact[];
 }>;
 
+function canApproveMachine(controller: MachineReviewController | undefined): boolean {
+  return Boolean(controller?.approvable && controller.open);
+}
+
 type SheetProps = Readonly<{
   name: string;
   candidates: readonly MachineAdministrationCandidateV1[];
@@ -223,6 +227,7 @@ export function PluginInstallOnMachinesSheet(
   const [controllers] = React.useState(() => ({ current: new Map<string, MachineReviewController>() }));
   const [summary, setSummary] = React.useState({
     approvable: 0,
+    firstApprovableMachine: '',
     open: 0,
     superseded: 0,
   });
@@ -234,14 +239,18 @@ export function PluginInstallOnMachinesSheet(
       if (controller) controllers.current.set(artifactId, controller);
       else controllers.current.delete(artifactId);
       const values = [...controllers.current.values()];
+      const firstApprovable = review?.rows.find(
+        (row) => row.kind === 'approval' && canApproveMachine(controllers.current.get(row.artifactId)),
+      );
       const next = {
-        approvable: values.filter((value) => value.approvable && value.open)
-          .length,
+        approvable: values.filter(canApproveMachine).length,
+        firstApprovableMachine: firstApprovable?.targetLabel.machine ?? '',
         open: values.filter((value) => value.open).length,
         superseded: values.filter((value) => value.superseded).length,
       };
       setSummary((previous) =>
         previous.approvable === next.approvable &&
+        previous.firstApprovableMachine === next.firstApprovableMachine &&
         previous.open === next.open &&
         previous.superseded === next.superseded
           ? previous
@@ -255,7 +264,7 @@ export function PluginInstallOnMachinesSheet(
           : shared,
       );
     },
-    [],
+    [controllers, review],
   );
   const close = React.useCallback(() => {
     onClosed();
@@ -285,9 +294,7 @@ export function PluginInstallOnMachinesSheet(
   const install = React.useCallback(async () => {
     if (deciding) return;
     // The set is read at the press: only rows shown now, still open and approvable by this person.
-    const eligible = [...controllers.current.values()].filter(
-      (controller) => controller.approvable && controller.open,
-    );
+    const eligible = [...controllers.current.values()].filter(canApproveMachine);
     if (eligible.length === 0) return;
     setDeciding(true);
     try {
@@ -339,7 +346,7 @@ export function PluginInstallOnMachinesSheet(
       const label =
         summary.approvable === 1
           ? t('capabilities.store.softwarePage.installOnOne', {
-              machine: firstApprovableMachine(review),
+              machine: summary.firstApprovableMachine,
             })
           : t('capabilities.store.softwarePage.installOnMany', {
               count: summary.approvable,
@@ -387,7 +394,6 @@ export function PluginInstallOnMachinesSheet(
     install,
     needsApproval,
     phase,
-    review,
     reviewAgain,
     reviewNote,
     running,
@@ -534,13 +540,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s16,
   },
 }));
-
-function firstApprovableMachine(review: PluginInstallReviewSet | null): string {
-  return (
-    review?.rows.find((row) => row.kind === 'approval')?.targetLabel.machine ??
-    ''
-  );
-}
 
 /** Show the outcome returned by the Machine. */
 function MachineSettledResult(

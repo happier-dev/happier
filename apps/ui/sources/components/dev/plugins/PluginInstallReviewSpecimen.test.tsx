@@ -5,8 +5,11 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
+import type { ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { createApprovalChecksSceneFixture } from '@/dev/testkit/fixtures/approvalAutomaticChecksFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -16,6 +19,10 @@ installApprovalCommonModuleMocks({
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({ renderCustomModals: true }).module;
+    },
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock();
     },
 });
 const account = createProviderSettingsAccountHarness();
@@ -89,51 +96,70 @@ it('reads a fact once only when every Machine that reported facts reported it id
     expect(readSharedConsentFacts([[identity('2.4.0'), access], []])).toEqual([]);
 });
 
-it('reviews one Machine’s pending check consent and returns it to the mixed bulk install without implicitly approving it', async () => {
-    await account.restore({ serverIdentityId: 'srv_bulk_home', machines: [] });
-    const serverId = account.serverId;
-    const ownerAccountId = 'account-a';
-    const now = Date.now();
-    const rows: PluginInstallReviewRow[] = ['checked', 'ordinary', 'unevaluated'].map(machineId => {
-        const id = `bulk-consent-${machineId}`;
-        const input = { machineId, source: { kind: 'marketplace', sourceId: 'acme-catalog', pluginId: 'acme.storage-sync', version: '2.4.0' } };
-        const checks = machineId === 'checked'
-            ? createApprovalChecksSceneFixture('aconsent', { serverId, accountId: ownerAccountId, nowMs: now, asker: 'person' }).approval.automaticChecks
-            : undefined;
-        const request = ApprovalRequestV2Schema.parse({
-            v: 2, status: 'open', createdAtMs: now, updatedAtMs: now, createdBy: { surface: 'system' }, requestedSurface: 'ui',
-            actionId: 'plugins.install', actionArgs: input, summary: 'Install Storage Sync',
-            executionOriginV1: buildApprovalExecutionOriginV1({ actionId: 'plugins.install', input, targetSessionId: null,
-                context: { surface: 'ui', authority: 'present_user', serverId, serverIdentityId: 'srv_bulk_home',
-                    runtimeAccountId: ownerAccountId, actionRequestId: id, actionCaller: { kind: 'host' },
-                    externalActionTarget: { kind: 'machine', machineId } } }),
-            ...(checks ? { automaticChecks: { ...checks, humanApprovalRequired: true,
-                selected: checks.selected.map(selected => ({ ...selected, actionIds: ['plugins.install'] })) } } : {}),
-            preview: { actionId: 'plugins.install', actionArgs: input, summary: 'Install Storage Sync',
-                ...(machineId === 'unevaluated' ? {} : { pluginInstall: {
-                    permissionsDisclosure: 'daemonEvaluated', pendingReview: { kind: 'reviewRequired', reviewKind: 'installation',
-                        pendingChangeId: `candidate-${machineId}`, reason: 'firstInstall', currentVersion: null, authorityExpansion: [],
-                        review: createPluginInstallationReviewFixture({ pluginId: 'acme.storage-sync', displayName: 'Storage Sync', version: '2.4.0' }) },
-                } }),
-            },
-        });
-        account.home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
-            id, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), title: request.summary,
-            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: now, updatedAt: now, isDecrypted: true,
-        }, ownerAccountId));
-        return { kind: 'approval', artifactId: id, serverId, target: { serverIdentityId: 'srv_bulk_home', machineId },
-            targetLabel: { machine: machineId, server: 'Home' } };
+const bulkOwner = 'account-a';
+const bulkHome = 'srv_bulk_home';
+
+function buildBulkInstallRequest(input: Readonly<{
+    id: string; machineId: string; now: number; checks?: ApprovalAutomaticChecksV1; unevaluated?: boolean;
+}>): ApprovalRequestV2 {
+    const { id, machineId, now, checks, unevaluated } = input;
+    const actionArgs = { machineId, source: { kind: 'marketplace', sourceId: 'acme-catalog', pluginId: 'acme.storage-sync', version: '2.4.0' } };
+    return ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: now, updatedAtMs: now, createdBy: { surface: 'system' }, requestedSurface: 'ui',
+        actionId: 'plugins.install', actionArgs, summary: 'Install Storage Sync',
+        executionOriginV1: buildApprovalExecutionOriginV1({ actionId: 'plugins.install', input: actionArgs, targetSessionId: null,
+            context: { surface: 'ui', authority: 'present_user', serverId: account.serverId, serverIdentityId: bulkHome,
+                runtimeAccountId: bulkOwner, actionRequestId: id, actionCaller: { kind: 'host' },
+                externalActionTarget: { kind: 'machine', machineId } } }),
+        ...(checks ? { automaticChecks: { ...checks, humanApprovalRequired: true,
+            selected: checks.selected.map(selected => ({ ...selected, actionIds: ['plugins.install'] })) } } : {}),
+        preview: { actionId: 'plugins.install', actionArgs, summary: 'Install Storage Sync',
+            ...(unevaluated ? {} : { pluginInstall: {
+                permissionsDisclosure: 'daemonEvaluated', pendingReview: { kind: 'reviewRequired', reviewKind: 'installation',
+                    pendingChangeId: `candidate-${machineId}`, reason: 'firstInstall', currentVersion: null, authorityExpansion: [],
+                    review: createPluginInstallationReviewFixture({ pluginId: 'acme.storage-sync', displayName: 'Storage Sync', version: '2.4.0' }) },
+            } }),
+        },
     });
+}
+
+function storeBulkInstallRequest(id: string, machineId: string, request: ApprovalRequestV2): PluginInstallReviewRow {
+    const serverId = account.serverId;
+    account.home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+        id, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), title: request.summary,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: request.createdAtMs, updatedAt: request.updatedAtMs, isDecrypted: true,
+    }, bulkOwner));
+    return { kind: 'approval', artifactId: id, serverId, target: { serverIdentityId: bulkHome, machineId },
+        targetLabel: { machine: machineId, server: 'Home' } };
+}
+
+async function openBulkInstallReview(rows: PluginInstallReviewRow[], now: number) {
     const candidates = rows.map(row => ({ target: row.target, displayName: row.targetLabel.machine, serverLabel: 'Home',
         availability: 'online' as const, observation: 'live' as const, observedAt: now }));
     const screen = await renderScreen(<ModalProvider><PluginInstallOnMachinesSheet name="Storage Sync" candidates={candidates}
         initialTarget={rows[0]!.target} review={{ pluginId: 'acme.storage-sync', rows }} run={async () => undefined}
         onClosed={() => undefined} onClose={() => undefined} /></ModalProvider>);
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.submit');
+    return screen;
+}
+
+it('reviews one Machine’s pending check consent and returns it to the mixed bulk install without implicitly approving it', async () => {
+    await account.restore({ serverIdentityId: bulkHome, machines: [] });
+    const serverId = account.serverId;
+    const now = Date.now();
+    const rows = ['checked', 'ordinary', 'unevaluated'].map(machineId => {
+        const id = `bulk-consent-${machineId}`;
+        const checks = machineId === 'checked'
+            ? createApprovalChecksSceneFixture('aconsent', { serverId, accountId: bulkOwner, nowMs: now, asker: 'person' }).approval.automaticChecks
+            : undefined;
+        return storeBulkInstallRequest(id, machineId, buildBulkInstallRequest({ id, machineId, now, checks, unevaluated: machineId === 'unevaluated' }));
+    });
+    const screen = await openBulkInstallReview(rows, now);
     // The no-check neighbor stays eligible while consent holds only the checked Machine.
     await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.installOnMachines.outcome.ordinary')).not.toBeNull());
     expect(screen.findByTestId('settings.plugins.installOnMachines.install')?.props.disabled).toBe(false);
     expect(screen.findByTestId('settings.plugins.installOnMachines.outcome.checked')).toBeNull();
+    expect.soft(screen.getTextContent()).toContain('capabilities.store.softwarePage.installOnOne(machine=ordinary)');
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.install');
     await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody('bulk-consent-ordinary') ?? 'null')).toMatchObject({
         decision: { kind: 'approve' },
@@ -169,9 +195,71 @@ it('reviews one Machine’s pending check consent and returns it to the mixed bu
     // The canonical Artifact update reaches the existing row; the next bulk press includes this Machine.
     await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.installOnMachines.outcome.checked')).not.toBeNull());
     expect(screen.findByTestId('settings.plugins.installOnMachines.install')?.props.disabled).toBe(false);
+    expect(screen.getTextContent()).toContain('capabilities.store.softwarePage.installOnOne(machine=checked)');
     await screen.pressByTestIdAsync('settings.plugins.installOnMachines.install');
     await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody('bulk-consent-checked') ?? 'null')).toMatchObject({
         decision: { kind: 'approve' }, automaticChecks: { humanDecision: { kind: 'approve' }, consents: [{ decision: 'skip' }] },
     }));
     await screen.unmount();
+});
+
+it('keeps a failed check out of bulk install and offers its explicit override in Review', async () => {
+    await account.restore({ serverIdentityId: bulkHome, machines: [] });
+    const serverId = account.serverId;
+    const now = Date.now();
+    const overrideId = 'bulk-override-checked';
+    const ordinaryId = 'bulk-override-ordinary';
+    const checks = createApprovalChecksSceneFixture('achecking', { serverId, accountId: bulkOwner, nowMs: now, asker: 'person' }).approval.automaticChecks;
+    const checking = buildBulkInstallRequest({ id: overrideId, machineId: 'checked', now, checks });
+    const continuation = createAutomaticApprovalContinuation({
+        actionAutomations: {
+            select: async () => { throw new Error('The saved selection should be reused'); },
+            wait: async () => ({ state: 'failed', errorCode: 'workflow_failed' }),
+            settle: async () => undefined,
+        },
+        approvalsUpdate: async ({ request }) => {
+            expect(decideApprovalRequestTransition(checking, request)).toEqual({ ok: true, changed: true });
+            return { ok: true };
+        },
+    }, async () => { throw new Error('A failed check should wait for an override'); });
+    const outcome = await continuation.resume(overrideId, checking, { surface: 'ui', serverId });
+    expect(outcome).toMatchObject({ kind: 'pending', request: { status: 'open', automaticChecks: {
+        phase: 'override', results: [{ outcome: 'failed', reason: 'workflow_failed' }],
+    } } });
+    if ('ok' in outcome || outcome.kind !== 'pending') throw new Error('Expected to produce an open override request');
+    const screen = await openBulkInstallReview([
+        storeBulkInstallRequest(overrideId, 'checked', ApprovalRequestV2Schema.parse(outcome.request)),
+        storeBulkInstallRequest(ordinaryId, 'ordinary', buildBulkInstallRequest({ id: ordinaryId, machineId: 'ordinary', now })),
+    ], now);
+    try {
+        const prefix = 'settings.plugins.installOnMachines';
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`${prefix}.review.checked`)).not.toBeNull();
+            expect(screen.findByTestId(`${prefix}.outcome.ordinary`)).not.toBeNull();
+        });
+        expect.soft(screen.findByTestId(`${prefix}.outcome.checked`) === null).toBe(true);
+        expect.soft(screen.findByTestId(`${prefix}.withheld.checked`) !== null).toBe(true);
+        expect.soft(screen.getTextContent()).toContain('workflows.triggers.checks.overrideTitle');
+        expect.soft(screen.getTextContent()).toContain('capabilities.store.softwarePage.installOnOne(machine=ordinary)');
+        await screen.pressByTestIdAsync(`${prefix}.install`);
+        await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(ordinaryId) ?? 'null')).toMatchObject({
+            decision: { kind: 'approve' },
+        }));
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.install`)?.props.loading).not.toBe(true));
+        const approvalWrites = () => account.home.requestsFor(`/v1/artifacts/${overrideId}`).filter(request => request.method === 'POST');
+        expect.soft(approvalWrites()).toHaveLength(0);
+        const afterFooter = JSON.parse(account.home.artifacts(serverId).readPlainBody(overrideId) ?? 'null');
+        expect.soft(afterFooter?.decision).toBeUndefined();
+        expect(afterFooter).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
+        await screen.pressByTestIdAsync(`${prefix}.review.checked`);
+        await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:override')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.triggers.checks.approveAnyway');
+        await screen.pressByTestIdAsync('approvals.approve');
+        await vi.waitFor(() => expect(JSON.parse(account.home.artifacts(serverId).readPlainBody(overrideId) ?? 'null')).toMatchObject({
+            status: 'approved', decision: { kind: 'approve' }, automaticChecks: { phase: 'passed' },
+        }));
+        expect(approvalWrites()).toHaveLength(1);
+    } finally {
+        await screen.unmount();
+    }
 });

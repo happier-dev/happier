@@ -952,10 +952,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     automaticChecksExecutionAccountName,
     /** The status the page names (an answer recorded here counts) and, when its effect failed, why. */
     displayStatus, executionFailure,
-    /** Its Approve control is shown and enabled right now: the same reading that enables the button. */
-    approvable: Boolean(decisionBar) && !secretPrompt && !approveDisabled && !consent && !checking,
-    /** Why Approve is withheld for this request (unreachable Home, unrepresentable or unrunnable request), or null. */
-    approveWithheldReason,
+    /** The host can offer ordinary one-press approval without answering a check. */
+    approvable: Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
+    /** Why the host leaves ordinary approval for Review, if there is a reason to show. */
+    approveWithheldReason: approveWithheldReason ?? (override
+      ? t('workflows.triggers.checks.overrideTitle', { workflow: t('workflows.triggers.checks.aCheckLead') }) : null),
     /** Waits for the one person who asked (C7); a host deciding several requests at once leaves it out. */
     awaitsRequester: requesterConfirmation !== null,
     /** The one decision controller, for a host that presents the decision in its own chrome. */
