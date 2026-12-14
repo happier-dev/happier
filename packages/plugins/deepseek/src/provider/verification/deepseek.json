@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.deepseek/deepseek",
-  "reviewedAt": "2026-12-09",
+  "reviewedAt": "2026-12-14",
   "sources": [
     { "id": "balance-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/get-user-balance/", "accessedAt": "2026-10-27", "revision": "current-2026-10-27" },
     { "id": "models-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/list-models/", "accessedAt": "2026-12-09", "revision": "current-2026-12-09" },
@@ -14,7 +14,10 @@
     { "id": "fim-guide", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/fim_completion/", "accessedAt": "2026-10-23", "revision": "current-2026-10-23" },
     { "id": "fim-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/create-completion/", "accessedAt": "2026-10-23", "revision": "current-2026-10-23" },
     { "id": "current-models", "kind": "official-doc", "url": "https://api-docs.deepseek.com/quick_start/pricing/", "accessedAt": "2026-10-23", "revision": "DeepSeek-V4-Pro-0813" },
-    { "id": "pro-tokenizer", "kind": "official-doc", "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/tokenizer.json", "accessedAt": "2026-10-23", "revision": "current-2026-10-23" }
+    { "id": "pro-tokenizer", "kind": "official-doc", "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/main/tokenizer.json", "accessedAt": "2026-10-23", "revision": "current-2026-10-23" },
+    { "id": "responses-guide", "kind": "official-doc", "url": "https://api-docs.deepseek.com/guides/responses_api/", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "responses-api", "kind": "official-doc", "url": "https://api-docs.deepseek.com/api/create-response/", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "cg-124", "kind": "repository-history", "locator": "packages/plugins/deepseek/src/provider/contribution.test.ts", "accessedAt": "2026-12-09", "revision": "eff13aa4e6101df2d8ed3fca5b5343962ea0eb55" }
   ],
   "facts": [
     { "path": "usageSources.balance", "sourceIds": ["balance-api"], "status": "verified" },
@@ -54,6 +57,12 @@
     { "path": "legacyProfileMigrations.deepseek.retainedEnvironmentVariables.API_TIMEOUT_MS", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "legacyProfileMigrations.deepseek.retainedEnvironmentVariables.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "websiteUrl", "sourceIds": ["v4-release"], "status": "verified" },
-    { "path": "inlineCompletion.native-fim", "sourceIds": ["fim-guide", "fim-api"], "status": "verified" }
+    { "path": "inlineCompletion.native-fim", "sourceIds": ["fim-guide", "fim-api"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.baseUrl", "sourceIds": ["responses-guide", "cg-124"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.protocol", "sourceIds": ["responses-api", "cg-124"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.capabilities.reasoningControls", "sourceIds": ["responses-guide", "responses-api", "cg-124"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.capabilities.statefulResponses", "sourceIds": ["responses-api", "cg-124"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.capabilities.streaming", "sourceIds": ["responses-guide", "cg-124"], "status": "verified" },
+    { "path": "endpointTemplates.deepseek-openai-responses.capabilities.toolRoundTrips", "sourceIds": ["responses-api", "cg-124"], "status": "verified" }
   ]
 }

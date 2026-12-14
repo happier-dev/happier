@@ -1,11 +1,17 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.zai/zai",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-14",
   "sources": [
     { "id": "coding-faq", "kind": "official-doc", "url": "https://docs.z.ai/devpack/faq", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "chat-api", "kind": "official-doc", "url": "https://docs.z.ai/api-reference/llm/chat-completion", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
-    { "id": "legacy-source", "kind": "repository-history", "locator": "packages/plugins/claude/src/protocol/profiles.ts", "accessedAt": "2026-07-12", "revision": "HEAD-before-provider-migration" }
+    { "id": "legacy-source", "kind": "repository-history", "locator": "packages/plugins/claude/src/protocol/profiles.ts", "accessedAt": "2026-07-12", "revision": "HEAD-before-provider-migration" },
+    { "id": "coding-models", "kind": "official-doc", "url": "https://docs.z.ai/devpack/faq", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "glm-5.3", "kind": "official-doc", "url": "https://docs.z.ai/guides/llm/glm-5.3", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "glm-5.3-flash", "kind": "official-doc", "url": "https://docs.z.ai/guides/vlm/glm-5.3-flash", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "glm-5.4", "kind": "official-doc", "url": "https://docs.z.ai/guides/llm/glm-5.4", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "chat-reasoning", "kind": "official-doc", "url": "https://docs.z.ai/api-reference/llm/chat-completion", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "cg-125", "kind": "repository-history", "locator": ".project/reviews/2026-10-09-providers-audit/lanes/cap-longtail-b-1209.md", "accessedAt": "2026-12-10", "revision": "CG-125-H63q-9e245006b6d" }
   ],
   "facts": [
     { "path": "catalog.source", "sourceIds": ["coding-faq"], "status": "verified" },
@@ -35,6 +41,10 @@
     { "path": "legacyProfileMigrations.zai.retainedEnvironmentVariables.ANTHROPIC_DEFAULT_OPUS_MODEL", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "legacyProfileMigrations.zai.retainedEnvironmentVariables.ANTHROPIC_DEFAULT_SONNET_MODEL", "sourceIds": ["legacy-source"], "status": "verified" },
     { "path": "legacyProfileMigrations.zai.retainedEnvironmentVariables.API_TIMEOUT_MS", "sourceIds": ["legacy-source"], "status": "verified" },
-    { "path": "websiteUrl", "sourceIds": ["coding-faq"], "status": "verified" }
+    { "path": "websiteUrl", "sourceIds": ["coding-faq"], "status": "verified" },
+    { "path": "catalog.staticModels.glm-5.3", "sourceIds": ["coding-models", "glm-5.3", "cg-125"], "status": "verified" },
+    { "path": "catalog.staticModels.glm-5.3-flash", "sourceIds": ["coding-models", "glm-5.3-flash", "cg-125"], "status": "verified" },
+    { "path": "catalog.staticModels.glm-5.4", "sourceIds": ["coding-models", "glm-5.4", "cg-125"], "status": "verified" },
+    { "path": "endpointTemplates.zai-openai-chat.capabilities.reasoningControls", "sourceIds": ["chat-reasoning", "glm-5.3"], "status": "verified" }
   ]
 }

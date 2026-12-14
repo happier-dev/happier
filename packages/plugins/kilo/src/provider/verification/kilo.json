@@ -1,0 +1,42 @@
+{
+  "v": 1,
+  "contributionKey": "happier.agent.kilo/kilo-gateway",
+  "reviewedAt": "2026-12-14",
+  "sources": [
+    { "id": "gateway", "kind": "official-doc", "url": "https://kilo.ai/docs/gateway", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "gateway-api", "kind": "official-doc", "url": "https://kilo.ai/docs/gateway/api-reference", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "gateway-auth", "kind": "official-doc", "url": "https://kilo.ai/docs/gateway/authentication", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "key-setup", "kind": "official-doc", "url": "https://kilo.ai/docs/getting-started/setup-authentication", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "gateway-cloud-routes", "kind": "official-doc", "url": "https://kilo.ai/docs/contributing/architecture/cloud-security", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "gateway-catalog-client", "kind": "official-doc", "url": "https://github.com/Kilo-Org/kilocode/blob/v7.8.40/packages/kilo-gateway/src/api/models.ts#L191", "accessedAt": "2026-12-14", "revision": "v7.8.40" },
+    { "id": "gateway-billing", "kind": "official-doc", "url": "https://kilo.ai/docs/gateway/usage-and-billing", "accessedAt": "2026-12-14", "revision": "current-2026-12-14" },
+    { "id": "cg-146", "kind": "repository-history", "locator": ".project/reviews/2026-10-09-providers-audit/lanes/cap-longtail-b-1209.md", "accessedAt": "2026-12-10", "revision": "CG-146-H63q-133b7e84c9d-e73d3d3cd7d-2a0b44fca31" },
+    { "id": "cg-106", "kind": "repository-history", "locator": "packages/plugins/kilo/src/provider/contribution.ts", "accessedAt": "2026-12-09", "revision": "ce787aba41fc62ab1e5a9f1d801a5e34bfb251d5" }
+  ],
+  "facts": [
+    { "path": "catalog.probes.kilo-gateway-chat.openai-models", "sourceIds": ["gateway-api", "gateway-catalog-client", "cg-146"], "status": "verified" },
+    { "path": "catalog.source", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "credential.keyUrl", "sourceIds": ["key-setup"], "status": "verified" },
+    { "path": "credential.kind", "sourceIds": ["gateway-auth"], "status": "verified" },
+    { "path": "credential.required", "sourceIds": ["gateway-auth", "gateway-cloud-routes"], "status": "verified" },
+    { "path": "credential.transports.kilo-gateway-http-bearer", "sourceIds": ["gateway-auth", "gateway-cloud-routes", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-chat.baseUrl", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-chat.capabilities.statefulResponses", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-chat.capabilities.streaming", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-chat.capabilities.toolRoundTrips", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-chat.protocol", "sourceIds": ["gateway-api", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-messages.baseUrl", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-messages.capabilities.statefulResponses", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-messages.capabilities.streaming", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-messages.capabilities.toolRoundTrips", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-messages.protocol", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-responses.baseUrl", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "verified" },
+    { "path": "endpointTemplates.kilo-gateway-responses.capabilities.statefulResponses", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-responses.capabilities.streaming", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-responses.capabilities.toolRoundTrips", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "experimental" },
+    { "path": "endpointTemplates.kilo-gateway-responses.protocol", "sourceIds": ["gateway-cloud-routes", "cg-146"], "status": "verified" },
+    { "path": "kind", "sourceIds": ["gateway"], "status": "verified" },
+    { "path": "usageSources.account-credits", "sourceIds": ["gateway-billing", "cg-106"], "status": "experimental" },
+    { "path": "websiteUrl", "sourceIds": ["gateway"], "status": "verified" }
+  ]
+}
