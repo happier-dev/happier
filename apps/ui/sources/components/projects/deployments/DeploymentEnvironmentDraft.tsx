@@ -673,10 +673,26 @@ export const DeploymentEnvironmentDraft = React.memo(
         : (hasCatalogApp ? { from: 'catalogApp' }
         : definitionKind ? { from: definitionKind } : { kind: 'repository' }),
     [copiedDefinition, hasCatalogApp, definitionKind]);
+    // Stepped there is no Review: Setup's named press creates and deploys, and what it answers (the controller's own facts,
+    // a refusal, what already exists) shows on Setup under its result (lab deploy-target-step-1129 dt8).
+    const draftStep: DeploymentDraftStep = stepped ? handoffPhase && !stepReview ? 'deploying' : formStep
+      : stepReview || prepared || partialEnvironment || createOutcomeUnknown ? 'review' : formStep;
+    const whereScope = props.lifetime?.scope;
+    // The same observed root Compose fact drives Where and the Ask an agent row in both draft layouts.
+    const composeRepository = draftStep !== 'review' && !props.copyFrom && !storedDefinition
+      && !hasCatalogApp && source?.repository ? source : null;
+    const whereProjectRefs = useProjectAccountRows(rows => areServerAccountScopesEqual(rows?.scope, whereScope)
+      ? readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) : undefined, composeRepository !== null);
+    const rootCompose = React.useMemo(() => {
+      if (!composeRepository || !whereScope || !whereProjectRefs) return 'unknown';
+      const facts = projectSourceRepositoryFacts(whereScope.serverId, [composeRepository], whereProjectRefs).get(composeRepository.id);
+      return facts?.status === 'observed' ? facts.observation.rootFiles.compose : 'unknown';
+    }, [composeRepository, whereScope, whereProjectRefs]);
     const explicitPlatformTarget = pickedTargetKey !== null && pickedTargetKey !== OWN_SERVER_TARGET && pickedTargetKey !== CONNECT_SERVER_TARGET
       ? { id: pickedTargetKey, targetClass: 'platform' as const } : undefined;
     const recommendation = resolvePublishTargetRecommendation({
       definition,
+      repositoryRootCompose: rootCompose,
       targets: [{ id: OWN_SERVER_TARGET, targetClass: 'ownServer', availability: allMachines == null || chosenPresence === 'unknown' ? 'unknown'
         : chosenPresence === 'online' ? 'available' : 'unavailable',
         accepts: OWN_SERVER_DEPLOYMENT_TARGET_V1.accepts, needs: OWN_SERVER_DEPLOYMENT_TARGET_V1.needs },
@@ -1186,25 +1202,9 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (stepped) props.onDiscard();
         router.push(PLUGINS_APP_ROUTE);
     };
-    // Stepped there is no Review: Setup's named press creates and deploys, and what it answers (the controller's own facts,
-    // a refusal, what already exists) shows on Setup under its result (lab deploy-target-step-1129 dt8).
-    const draftStep: DeploymentDraftStep = stepped ? handoffPhase && !stepReview ? 'deploying' : formStep
-      : stepReview || prepared || partialEnvironment || createOutcomeUnknown ? 'review' : formStep;
-    const whereScope = props.lifetime?.scope;
     const ownServerWhere = stepped && draftStep === 'where' && !props.copyFrom;
     const catalogProvidesCompose = ownServerWhere && props.catalogApp != null;
     const generatesComposeFromImage = ownServerWhere && definitionKind === 'image' && !catalogProvidesCompose;
-    // The repository's observed root Compose file speaks on Where (its tile) and on Configure (Ask an agent stands only
-    // while there is none, PAGE-ACCEPT-176 R8-D7); one read serves both steps.
-    const composeRepository = stepped && draftStep !== 'review' && !props.copyFrom && !storedDefinition
-      && props.catalogApp == null && definitionKind !== 'image' && source?.repository ? source : null;
-    const whereProjectRefs = useProjectAccountRows(rows => areServerAccountScopesEqual(rows?.scope, whereScope)
-      ? readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) : undefined, composeRepository !== null);
-    const rootCompose = React.useMemo(() => {
-      if (!composeRepository || !whereScope || !whereProjectRefs) return 'unknown';
-      const facts = projectSourceRepositoryFacts(whereScope.serverId, [composeRepository], whereProjectRefs).get(composeRepository.id);
-      return facts?.status === 'observed' ? facts.observation.rootFiles.compose : 'unknown';
-    }, [composeRepository, whereScope, whereProjectRefs]);
 
     // The recommender's own reason (P60 R3) stands on the place it recommends, in place of that place's generic line;
     // a more specific fact about this draft (a catalog's or image's Compose, Railpack, no root Compose) still leads.

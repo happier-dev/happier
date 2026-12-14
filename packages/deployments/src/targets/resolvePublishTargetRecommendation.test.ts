@@ -42,6 +42,23 @@ describe('Publish target recommendation from owner facts', () => {
             corrections: [{ targetId: 'server', kind: 'prepare_repository' }],
         });
     });
+    it('recommends an available own server from an observed root Compose file and keeps platform alternatives', () => {
+        const facts = {
+            definition: { kind: 'repository' },
+            repositoryRootCompose: 'present',
+            targets: [
+                { ...platform, accepts: ['server'], needs: ['repository', 'stateless'] },
+                { ...server, accepts: ['compose'] },
+            ],
+        } as const;
+        expect(resolvePublishTargetRecommendation(facts)).toMatchObject({
+            target: { id: 'server', targetClass: 'ownServer' },
+            offeredTargetIds: ['platform', 'server'],
+            evidence: ['repository_compose'],
+            uncertainty: ['project_shape_unknown', 'platform_source_capability_unknown'],
+            corrections: [],
+        });
+    });
     it('keeps the linked target and its unavailable reason ahead of a compatible server recommendation', () => {
         const existing = { id: 'platform', targetClass: 'platform' } as const;
         expect(resolvePublishTargetRecommendation({ definition: { kind: 'stored' }, existingTarget: existing,

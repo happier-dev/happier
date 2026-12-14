@@ -7,6 +7,7 @@ type Target = NonNullable<DeploymentTargetRecommendationV1['target']>;
 export type PublishTargetRecommendationInput = Readonly<{
     deploy?: DeployShapeV1;
     definition: Readonly<{ kind: 'repository'; compose?: unknown }> | Readonly<{ kind: 'stored' }> | Readonly<{ from: unknown }> | null;
+    repositoryRootCompose?: 'present' | 'absent' | 'unknown';
     targets: readonly (Target & Readonly<{ availability: DeploySuggestionCatalogV1['targets'][number]['availability'];
         accepts?: Readonly<DeploymentTargetContributionV1['accepts']>;
         needs?: Readonly<DeploymentTargetContributionV1['needs']>;
@@ -44,6 +45,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     const sourceKind = readDeploymentDefinitionSourceKindV1(input.definition);
     const stored = sourceKind === 'stored';
     const compose = input.definition !== null && 'compose' in input.definition && input.definition.compose !== undefined;
+    const repositoryCompose = compose || (sourceKind === 'repository' && input.repositoryRootCompose === 'present');
     const evidence: DeploymentTargetRecommendationV1['evidence'] = [];
     const uncertainty: DeploymentTargetRecommendationV1['uncertainty'] = [];
     const corrections: DeploymentTargetRecommendationV1['corrections'] = [];
@@ -53,7 +55,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     if (stored) evidence.push('stored_definition');
     else if (!input.deploy) {
         uncertainty.push('project_shape_unknown');
-        if (compose) evidence.push('repository_compose');
+        if (repositoryCompose) evidence.push('repository_compose');
     }
     const outputs: readonly DeployShapeV1['output'][] | null = input.deploy ? [input.deploy.output]
         : stored ? ['compose', 'container'] : compose ? ['compose'] : null;
@@ -85,7 +87,7 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     if (servers.some(target => target.availability === 'unknown')) uncertainty.push('machine_availability_unknown');
     for (const target of servers) {
         if (target.availability === 'unavailable') corrections.push({ targetId: target.id, kind: 'choose_machine' });
-        if (!stored && !compose && !input.deploy) corrections.push({ targetId: target.id, kind: 'prepare_repository' });
+        if (!stored && !repositoryCompose && !input.deploy) corrections.push({ targetId: target.id, kind: 'prepare_repository' });
     }
     for (const target of input.targets) {
         if (target.targetClass === 'platform' && target.availability === 'unavailable') corrections.push({ targetId: target.id, kind: 'repair_target' });
@@ -96,7 +98,8 @@ export function resolvePublishTargetRecommendation(input: PublishTargetRecommend
     if (preferred?.targetClass === 'ownServer' && !input.targets.some(target => target.id === preferred.id)) {
         corrections.push({ targetId: preferred.id, kind: 'choose_machine' });
     }
-    const recommended = stored || input.deploy ? compatible.find(target => target.availability === 'available') : undefined;
+    const recommended = compatible.find(target => target.availability === 'available'
+        && (stored || input.deploy || (repositoryCompose && target.targetClass === 'ownServer')));
     return {
         target: preferred ?? (recommended ? { id: recommended.id, targetClass: recommended.targetClass } : null),
         compatibleTargetIds: compatible.map(target => target.id),
