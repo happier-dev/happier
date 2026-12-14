@@ -162,7 +162,13 @@ test.describe('UI e2e: armed Agent composer alignment', () => {
       await expect(authChip).toHaveAttribute('data-auth-source', 'connected');
       await expect(authChip).toContainText('Work');
       await authChip.click();
-      await expect(page.getByTestId('agent-input-content-popover').locator('[aria-disabled="true"]').filter({ hasText: 'Work' })).toBeVisible();
+      // Armed continuations allow choosing the target account.
+      const workAccount = page.getByRole('option', { name: 'Claude subscription · Work', exact: true });
+      await expect(workAccount).toBeVisible();
+      await expect(workAccount).toHaveAttribute('aria-selected', 'true');
+      await expect(workAccount).toBeEnabled();
+      await workAccount.click();
+      await expect(authChip).toContainText('Work');
       await page.keyboard.press('Escape');
       await expect(usageBadge).toHaveAttribute('aria-label', sourceUsageLabel);
       await usageBadge.click();

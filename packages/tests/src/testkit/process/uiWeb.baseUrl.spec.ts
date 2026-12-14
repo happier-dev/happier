@@ -686,7 +686,7 @@ describe('startUiWeb baseUrl resolution', () => {
     }
   }, 10_000);
 
-  it('passes --clear to expo export when requested', async () => {
+  it('clears Metro when rebuilding an export so its manifest matches the export environment', async () => {
     vi.resetModules();
     const { startUiWeb } = await import('./uiWeb');
 
@@ -696,7 +696,6 @@ describe('startUiWeb baseUrl resolution', () => {
         testDir,
         env: {
           HAPPIER_E2E_UI_WEB_MODE: 'export',
-          HAPPIER_E2E_EXPO_CLEAR: '1',
           HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `uiweb-clear-${Date.now()}`,
           EXPO_PUBLIC_POSTHOG_KEY: 'phc-clear-export',
         },
