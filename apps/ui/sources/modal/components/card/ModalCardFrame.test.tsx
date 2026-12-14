@@ -4,6 +4,7 @@ import Color from 'color';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { flattenTestStyle } from '@/dev/testkit';
 import { SheetDismissProvider } from './sheetDragDismiss';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
@@ -572,6 +573,29 @@ describe('ModalCardFrame', () => {
         expect(screen.findByTestId('sheet-head-band')).toBeTruthy();
         expect(screen.findByTestId('modal-card-header-close-slot')?.findAllByProps({ testID: 'modal-card-close' }).length)
             .toBeGreaterThan(0);
+    });
+
+    // DEPLOY R5 D10: a phone flow that a tap outside may not close draws no grabber, and its Back and Close stood about
+    // 10 under the sheet's edge instead of the lab's 28: the question head is measured under the grabber's 17.
+    it('keeps a phone flow head under the grabber\'s room whether or not its sheet draws one', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const aboveHead = async (presentation: 'card' | 'sheet', header: 'question' | 'band', dismissable: boolean) => {
+            const screen = await renderScreen(React.createElement(SheetDismissProvider,
+                { isBottomSheet: presentation === 'sheet', onDismiss: dismissable ? vi.fn() : null },
+                React.createElement(ModalCardFrame, { children: React.createElement('Child'), header, title: 'How should it run?',
+                    onClose: vi.fn(), presentation, testID: 'flow' })));
+            const zone = screen.findByTestId('flow.grabber') ?? screen.findByTestId('flow.grabber-room');
+            const heightPx = zone ? [zone, zone.props.children].map((node) => flattenTestStyle(node.props.style))
+                .reduce((sum, style) => sum + Number(style.paddingTop ?? 0) + Number(style.paddingBottom ?? 0) + Number(style.height ?? 0), 0) : 0;
+            const drawn = screen.findByTestId('flow.grabber') !== null;
+            await screen.unmount();
+            return { drawn, heightPx };
+        };
+        expect(await aboveHead('sheet', 'question', true)).toEqual({ drawn: true, heightPx: 17 });
+        expect(await aboveHead('sheet', 'question', false)).toEqual({ drawn: false, heightPx: 17 });
+        // A centred card and a band head carry their own inset.
+        expect(await aboveHead('card', 'question', false)).toEqual({ drawn: false, heightPx: 0 });
+        expect(await aboveHead('sheet', 'band', false)).toEqual({ drawn: false, heightPx: 0 });
     });
 
     it('keeps the title band for a card that asks for none of the question head', async () => {

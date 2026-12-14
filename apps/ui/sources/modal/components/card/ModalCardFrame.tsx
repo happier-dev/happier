@@ -486,7 +486,10 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 aside !== null ? { paddingLeft: MODAL_CARD_ASIDE_WIDTH_PX, minHeight: Math.min(asideHeight, dimensions.maxHeight) } : null,
             ]}>
                 <SheetDragHandlersProvider panHandlers={dismiss ? drag.panHandlers : null}>
-                {dismiss ? <SheetGrabber panHandlers={drag.panHandlers} {...(props.testID ? { testID: `${props.testID}.grabber` } : {})} /> : null}
+                {dismiss ? <SheetGrabber panHandlers={drag.panHandlers} {...(props.testID ? { testID: `${props.testID}.grabber` } : {})} />
+                    // A phone flow's head is measured under the grabber (`HAPPIER_MODAL_HEADER_METRICS.question.compact`).
+                    : sheet && hasHeader && props.header === 'question'
+                        ? <SheetGrabber panHandlers={null} {...(props.testID ? { testID: `${props.testID}.grabber-room` } : {})} /> : null}
                 {hasHeader ? (
                     <SheetDragZone>
                     <ModalCardHeader

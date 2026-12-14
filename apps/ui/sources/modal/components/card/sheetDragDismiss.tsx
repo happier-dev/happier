@@ -135,15 +135,18 @@ const GRABBER_PAD_BOTTOM_PX = 6;
 /** The height the grabber's zone takes above a dismissible sheet's content, so a body sized to the sheet fits under it. */
 export const SHEET_GRABBER_ZONE_PX = GRABBER_PAD_TOP_PX + GRABBER_HEIGHT_PX + GRABBER_PAD_BOTTOM_PX;
 
-/** The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control. */
+/**
+ * The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control.
+ * `panHandlers: null`: the zone alone, for a head measured under it on a sheet a drag may not close.
+ */
 export function SheetGrabber(props: Readonly<{
-    panHandlers: SheetPanHandlers;
+    panHandlers: SheetPanHandlers | null;
     testID?: string;
 }>): React.ReactElement {
     return (
         <View {...props.panHandlers}>
             <View testID={props.testID} style={styles.zone} accessible={false} aria-hidden importantForAccessibility="no-hide-descendants">
-                <View style={styles.grabber} />
+                <View style={[styles.grabber, props.panHandlers === null ? { opacity: 0 } : null]} />
             </View>
         </View>
     );
