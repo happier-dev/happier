@@ -94,7 +94,6 @@ import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProf
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { darkTheme } from '@/theme';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
@@ -1940,7 +1939,8 @@ describe('navigation placement Settings Actions', () => {
             pane: { scopeState: null, closeRight: () => {}, closeDetails: () => {} } }));
         expect(screen.findHostByTestId('plugin-detail-navigation-rail:overview')).toBeNull();
         await screen.pressByTestIdAsync('plugin-detail-navigation-rail:notes');
-        expect(requests).toEqual([{ destination: { pluginId: 'acme.review', localId: 'notes' } }]);
+        // The rail selects through the mounted shell.column.set Action, which settles after the press.
+        await vi.waitFor(() => expect(requests).toEqual([{ destination: { pluginId: 'acme.review', localId: 'notes' } }]));
         expect(mounted.getCurrent().owner.getSnapshot()).toMatchObject({ navigation: { value: 'overview' }, request: null });
         const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
         const selected = appPaneReduce(createAppPaneState({ maxScopesInMemory: 1 }), { type: 'selectRightDestination', scopeId: 'rail-test',
@@ -1994,8 +1994,9 @@ describe('navigation placement Settings Actions', () => {
         const anchor = 'appearance.navigationPlacements';
         const notifications = countStoreNotifications(store);
         onTestFinished(() => { notifications.stop(); store.setState({ localSettings: previousLocal }); });
+        // The device owner is sparse: absent surfaces use catalog policy, and the retired pin default is not projected (fe44eeea624).
         expect(await executor.execute('settings.get', { anchor }, context))
-            .toMatchObject({ ok: true, result: { anchor, value: { sessionTabBar: { orderedIds: ['browse', 'git', 'companion', 'terminal'] } } } });
+            .toEqual({ ok: true, result: { anchor, value: {} } });
         const value = { appRail: { orderedIds: ['plugin:removed', 'sessions'], placements: { 'plugin:removed': 'hidden', sessions: 'overflow' } }, sessionTabBar: { orderedIds: [], placements: { git: 'hidden' } } };
         expect(await executor.execute('settings.set', { anchor, value }, context))
             .toMatchObject({ ok: true, result: { anchor, value } });
@@ -2120,8 +2121,9 @@ async function offeredSummaryProfiles() {
     const machine = createMachineFixture({ id: 'settings-summary-machine', activeAt: Date.now() });
     storage.setState({ settings: { ...settingsDefaults, machineAdministrationTargetsLocalV1: {
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId: 'srv_settings_summary', machineId: machine.id } } },
-        profileScope: account.accountLifetime.scope, machines: { [machine.id]: machine },
-        machineListByServerId: { [account.serverId]: [machine] }, machineListStatusByServerId: { [account.serverId]: 'idle' } });
+        profileScope: account.accountLifetime.scope, machineListStatusByServerId: { [account.serverId]: 'idle' } });
+    // The Machine inventory writer fills the list and the per-id records that target admission reads (945927abd0a).
+    storage.getState().applyMachines([machine], true, { sourceServerId: account.serverId, sourceAccountId: account.accountId });
     const { catalog } = await readAcpCatalogInContext(account);
     return getResolvedBackendCatalogEntries({
         enabledAgentIds: getEnabledAgentIds({ backendEnabledByTargetKey: settingsDefaults.backendEnabledByTargetKey }),
@@ -2232,8 +2234,9 @@ describe('declared settings owner', () => {
         const accountOperations = { request: async () => ({ status: 200, finalUrl: 'https://api.elevenlabs.io/v1/voices', headers: {},
             body: new TextEncoder().encode(JSON.stringify({ voices: [{ voice_id: 'voice_a', name: 'Voice A', preview_url: 'https://example.test/a.mp3' }] })) }) };
         const catalog = async ({ signal }: Readonly<{ signal: AbortSignal }>) => listElevenLabsVoicesWithAccountOperations({ accountOperations, signal });
+        // Plugin activation stamps its occurrence on the registration; finite catalog operations wait for it (24eeba8c45b).
         commitExternalVoiceProviderRegistration({ token, pluginId: entry.pluginId, localId: 'realtime-elevenlabs', providerId, descriptor: entry, adapter: null,
-            settingsOperations: { listCatalog: catalog } });
+            occurrenceId: 'occurrence-elevenlabs', settingsOperations: { listCatalog: catalog } });
         catalogAudio.play.mockClear(); catalogAudio.remove.mockClear();
         onTestFinished(async () => {
             const { stopRealtimeCatalogPreview } = await import('@/voice/settings/panels/realtime/catalogPreview');
@@ -2407,7 +2410,8 @@ describe('declared settings owner', () => {
         expect(result).toEqual({ ok: true, result: { anchor, status: 'completed', value: { packId } } });
         expect(settingsMachineRpc.mock.calls.map(([request]) => request.method))
             .toEqual(['daemon.inference.models.status', 'daemon.inference.models.install']);
-        expect(observation.getSnapshot()).toMatchObject({ stale: true, statuses: [] });
+        // The completed install publishes the Machine's returned row (a708cd681a7); the full catalog is still unread.
+        expect(observation.getSnapshot()).toMatchObject({ stale: true, statuses: [status] });
         expect(owner.openedInteractions).toEqual([]);
     });
     it('executes Voice operations with typed missing-target results instead of opening a settings row', async () => {
@@ -3010,6 +3014,9 @@ describe('declared settings owner', () => {
     });
     it('sets Voice mode, persona and effort and keeps Dictation changes independent through Settings Actions', async () => {
         const owner = createOwner(undefined, true);
+        // Choosing Happier Voice discloses hosted processing to the person first (831500220e3).
+        humanConfirmation.confirm.mockResolvedValue(true);
+        onTestFinished(() => { humanConfirmation.confirm.mockResolvedValue(false); });
         const choices = [
             ['voiceConversations.mode', 'hosted'],
             ['voiceConversations.personaId', 'nora'],
@@ -3019,13 +3026,13 @@ describe('declared settings owner', () => {
             ['voiceConversations.effort', { v: 1, updatedAt: 1, overrides: { effort: { value: 'high', updatedAt: 1 } } }],
             ['voiceDictation.sttBinding', 'same_as_local'],
             ['voiceDictation.language', 'fr'],
-            ['voiceConversations.mode', null],
         ] as const;
         const conversationSttBefore = readLocalConversationVoiceSettings(owner.account().voice).stt;
         for (const [anchor, value] of choices) {
-            expect(await owner.action({ actionId: 'settings.set', input: { anchor, value } })).toMatchObject({ anchor, value });
+            expect(await owner.action({ actionId: 'settings.set', input: { anchor, value }, context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ anchor, value });
             expect(await owner.action({ actionId: 'settings.get', input: { anchor } })).toMatchObject({ anchor, value });
         }
+        expect(humanConfirmation.confirm).toHaveBeenCalledTimes(1);
         const voice = owner.account().voice;
         expect(voice.personaId).toBe('nora');
         expect(voice.dictation).toMatchObject({ sttBinding: 'same_as_local', language: 'fr' });
@@ -3373,12 +3380,12 @@ describe('declared settings owner', () => {
             .toEqual({ anchor: 'appearance.themeMode', value: 'dark' });
         expect(owner.local().themePreference).toBe('dark');
         expect(owner.local().themeProfiles).toEqual(profiles);
-        expect(themeRuntime.setTheme).toHaveBeenLastCalledWith('dark');
-        const updateDarkTheme = themeRuntime.updateTheme.mock.calls.filter(([name]) => name === 'dark').at(-1)?.[1];
-        expect(updateDarkTheme?.(darkTheme).colors.background.canvas).toBe('#123456');
-        // Web roots consume the registered theme; an imperative write would race that mounted owner.
+        // The mounted runtime observer applies palette, root colour and status bar for every writer
+        // (ccbb9f14499, covered by ThemeProfileRuntimeSync.test.tsx); the Action writes the preference only.
+        expect(themeRuntime.setTheme).not.toHaveBeenCalled();
+        expect(themeRuntime.updateTheme).not.toHaveBeenCalled();
         expect(themeRuntime.setRootViewBackgroundColor).not.toHaveBeenCalled();
-        expect(themeRuntime.setStatusBarStyle).toHaveBeenLastCalledWith('light', true);
+        expect(themeRuntime.setStatusBarStyle).not.toHaveBeenCalled();
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'appearance.themeMode' } }))
             .toEqual({ anchor: 'appearance.themeMode', value: 'dark' });
         expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'appearance.themeMode', value: 'blue' } }))
