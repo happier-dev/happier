@@ -236,14 +236,19 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(context.processor.onaudioprocess).not.toBeNull();
     expect(media.enqueueOutput(encodePcm16LeBase64(new Int16Array(4 * 24_000).fill(1_000)))).toBe(true);
     context.currentTime = 0.275;
-    expect(connection.beginOutputInterruptionCandidate()).toBe('ducked');
+    expect(connection.beginOutputInterruptionCandidate()).toBe('retained');
     expect(connection.playbackCursorMs()).toBe(275);
+    expect(context.sources).toHaveLength(1);
+    expect(context.sources[0]!.stop).toHaveBeenCalledOnce();
     connection.resolveOutputInterruptionCandidate('false_alarm');
-    expect(context.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 0.275, 0.015);
+    expect(context.sources).toHaveLength(2);
+    expect(context.sources[1]!.start).toHaveBeenCalledWith(0.275);
+    expect(context.sources[1]!.buffer?.samples.length).toBe(89_400);
     await connection.close({ code: 'user_stop' });
     expect(context.processor.onaudioprocess).toBeNull();
     expect(context.processor.disconnect).toHaveBeenCalledOnce();
     expect(context.sources[0]!.stop).toHaveBeenCalledOnce();
+    expect(context.sources[1]!.stop).toHaveBeenCalledOnce();
   });
 
 
