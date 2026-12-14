@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
 vi.mock('@/utils/web/reactDomCjs', async () => {

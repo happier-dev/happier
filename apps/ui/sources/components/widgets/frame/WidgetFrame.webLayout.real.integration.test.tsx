@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Dimensions, Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/m
 import { WidgetFrame } from './WidgetFrame';
 
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 const device = vi.hoisted(() => ({ appearance: 'light' as 'light' | 'dark' }));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -101,13 +103,82 @@ it.each(['light', 'dark'] as const)('keeps the held height when short phone capt
             expect(caption.top).toBeLessThan(title.bottom);
             expect(caption.left).toBeGreaterThan(title.left);
             expect(settled.rect(`${card.id}.data`).height).toBe(card.settled);
-            expect.soft(settled.rect(card.id).height, card.title).toBe(held.rect(card.id).height);
+            // jsdom 31 serializes an inline length to 3 decimals and Chromium floors it to 1/64 px, so a held height read
+            // from the browser comes back up to 1/64 px short through the bridge; a visible shift is a whole line.
+            expect.soft(settled.rect(card.id).height, card.title).toBeCloseTo(held.rect(card.id).height, 1);
         }
-        expect(settled.rect('below-cards').top).toBe(held.rect('below-cards').top);
+        expect(settled.rect('below-cards').top).toBeCloseTo(held.rect('below-cards').top, 1);
     } finally {
         await act(async () => root.unmount());
         container.remove();
         device.appearance = 'light';
+        dimensions.mockRestore();
+    }
+});
+
+// USAGE-DESIGN-ACCEPT-335-1213 (D7, D8, D9 on this flow): a Usage body with cached data names its source when it mounts.
+// A cold phone load must end where the same page resized from desktop does, with no held caption line left under it.
+it('ends a cold phone frame whose body reads at mount at the height of the same frame resized from desktop', async () => {
+    const viewport = { width: 1440, height: 900 };
+    const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ ...viewport, scale: 1, fontScale: 1 }));
+    const resizeListeners = new Set<() => void>();
+    const follow = vi.spyOn(Dimensions, 'addEventListener').mockImplementation(((_type: string, listener: () => void) => {
+        resizeListeners.add(listener);
+        return { remove: () => { resizeListeners.delete(listener); } };
+    }) as unknown as typeof Dimensions.addEventListener);
+    const { WidgetFrameBodyCaptionContext, useWidgetFrameBodyCaption } = await import('./widgetFrameBodyCaption');
+    function CachedBody() {
+        useWidgetFrameBodyCaption('Last 7 days');
+        return <View testID="work.data" style={{ height: 253 }} />;
+    }
+    // The area's wiring (WidgetArea): the lent caption is host state, held under the title until the body names it.
+    function Area() {
+        const [caption, setCaption] = React.useState<string | null>(null);
+        const body = React.useMemo(() => ({ kind: 'content' as const, children: (
+            <WidgetFrameBodyCaptionContext.Provider value={setCaption}><CachedBody /></WidgetFrameBodyCaptionContext.Provider>
+        ) }), []);
+        return <View>
+            <WidgetFrame testID="work" placement="companion" frameStyle="plain" pageSection sourceHeld title="Projects"
+                source={caption ?? undefined} bodyHeight="content" body={body} />
+            <View testID="below-work" style={{ height: 20 }} />
+        </View>;
+    }
+    const mount = () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        container.style.width = `${viewport.width}px`;
+        return { container, root: createRoot(container) };
+    };
+    const phone = { width: 390, height: 844 };
+    const resized = mount();
+    let cold: ReturnType<typeof mount> | null = null;
+    try {
+        await act(async () => resized.root.render(<Area />));
+        await measureWebLayout(resized.container, { viewport, settle: replay => act(replay) });
+        Object.assign(viewport, phone);
+        resized.container.style.width = `${phone.width}px`;
+        await act(async () => resizeListeners.forEach(listener => listener()));
+        const fromDesktop = await measureWebLayout(resized.container, { viewport: phone, settle: replay => act(replay) });
+
+        cold = mount();
+        // A browser lays out and paints the mounting render before it runs passive effects; act would run them first.
+        flushSync(() => cold!.root.render(<Area />));
+        const coldLoad = await measureWebLayout(cold.container, { viewport: phone, settle: replay => act(replay) });
+
+        const title = coldLoad.rect('work.title');
+        expect(coldLoad.rect('work.source').top).toBeLessThan(title.bottom);
+        expect(coldLoad.rect('work.data').height).toBe(253);
+        expect(coldLoad.rect('work').height).toBeCloseTo(fromDesktop.rect('work').height, 1);
+        expect(coldLoad.rect('below-work').top).toBeCloseTo(fromDesktop.rect('below-work').top, 1);
+    } finally {
+        await act(async () => resized.root.unmount());
+        resized.container.remove();
+        if (cold) {
+            const { root, container } = cold;
+            await act(async () => root.unmount());
+            container.remove();
+        }
+        follow.mockRestore();
         dimensions.mockRestore();
     }
 });
