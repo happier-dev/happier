@@ -4357,7 +4357,7 @@ const artifactsBrowserTranslations = { pt: {
                 removeConfirm: 'Remover arquivo',
                 trimTitle: ({ title }) => `Excluir as versões antigas de “${title}”?`,
                 removeBody: 'A mensagem fica e mostra que o arquivo foi removido. Ninguém poderá abri-lo depois.',
-                trimBody: 'A versão atual e os arquivos que ela usa ficam. O histórico recomeça a partir de agora.',
+                trimBody: 'A versão atual, os arquivos que ela usa e as versões fixadas por um projeto são mantidos.',
                 trimConfirm: 'Excluir versões',
                 freesLabel: 'Libera',
                 limitAfterLabel: 'Limite de artefatos depois',

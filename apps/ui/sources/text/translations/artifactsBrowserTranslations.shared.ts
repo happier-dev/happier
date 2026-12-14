@@ -750,7 +750,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
                 removeConfirm: 'Remove file',
                 trimTitle: ({ title }) => `Delete the old versions of “${title}”?`,
                 removeBody: 'The message stays and shows that the file was removed. Nobody can open it after this.',
-                trimBody: 'The current version and the files it uses stay. Its history starts again from now.',
+                trimBody: 'The current version, the files it uses, and any versions pinned by a Project stay.',
                 trimConfirm: 'Delete versions',
                 freesLabel: 'Frees',
                 limitAfterLabel: 'Artifact limit after',

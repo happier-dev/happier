@@ -4321,7 +4321,7 @@ const artifactsBrowserTranslations = { ja: {
                 removeConfirm: 'ファイルを削除',
                 trimTitle: ({ title }) => `「${title}」の古いバージョンを削除しますか？`,
                 removeBody: 'メッセージは残り、ファイルが削除されたことが表示されます。削除後は誰も開けません。',
-                trimBody: '現在のバージョンとそれが使うファイルは残ります。履歴はここから始まります。',
+                trimBody: '現在のバージョンとそれが使用するファイル、プロジェクトにピン留めされたバージョンは残ります。',
                 trimConfirm: 'バージョンを削除',
                 freesLabel: '解放される容量',
                 limitAfterLabel: '削除後のアーティファクトの上限',

@@ -71,7 +71,7 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.publish_from_file': ['Save a file as a document', 'Turn a file on a machine into a document in your account.'],
   'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.'],
   'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.'],
-  'artifact.revisions.trim': ['Clear old document versions', 'Delete a document’s retained versions and keep the current version and its file.'],
+  'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.'],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.'],
   'artifact.public_link.update': ['Update document link', 'Change the comment settings on an existing public link.'],

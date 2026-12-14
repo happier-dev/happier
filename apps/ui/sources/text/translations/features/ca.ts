@@ -4363,7 +4363,7 @@ const artifactsBrowserTranslations = { ca: {
                 removeConfirm: 'Treu el fitxer',
                 trimTitle: ({ title }) => `Vols suprimir les versions antigues de «${title}»?`,
                 removeBody: 'El missatge es queda i mostra que el fitxer s’ha tret. Ningú no el podrà obrir després.',
-                trimBody: 'La versió actual i els fitxers que fa servir es queden. El seu historial torna a començar ara.',
+                trimBody: 'Es conserven la versió actual, els fitxers que fa servir i les versions que hagi fixat un projecte.',
                 trimConfirm: 'Suprimeix les versions',
                 freesLabel: 'Allibera',
                 limitAfterLabel: 'Límit d’artefactes després',

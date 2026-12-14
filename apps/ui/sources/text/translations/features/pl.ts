@@ -4375,7 +4375,7 @@ const artifactsBrowserTranslations = { pl: {
                 removeConfirm: 'Usuń plik',
                 trimTitle: ({ title }) => `Usunąć stare wersje „${title}”?`,
                 removeBody: 'Wiadomość zostaje i pokazuje, że plik usunięto. Potem nikt go nie otworzy.',
-                trimBody: 'Bieżąca wersja i używane przez nią pliki zostają. Historia zaczyna się od teraz.',
+                trimBody: 'Bieżąca wersja, używane przez nią pliki i wersje przypięte przez projekt zostają zachowane.',
                 trimConfirm: 'Usuń wersje',
                 freesLabel: 'Zwalnia',
                 limitAfterLabel: 'Limit artefaktów potem',

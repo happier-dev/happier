@@ -4258,7 +4258,7 @@ const artifactsBrowserTranslations = { es: {
                 removeConfirm: 'Quitar archivo',
                 trimTitle: ({ title }) => `¿Eliminar las versiones antiguas de «${title}»?`,
                 removeBody: 'El mensaje se queda y muestra que el archivo se quitó. Nadie podrá abrirlo después.',
-                trimBody: 'La versión actual y los archivos que usa se quedan. Su historial empieza de nuevo ahora.',
+                trimBody: 'Se conservan la versión actual, los archivos que usa y las versiones que haya fijado un proyecto.',
                 trimConfirm: 'Eliminar versiones',
                 freesLabel: 'Libera',
                 limitAfterLabel: 'Límite de artefactos después',

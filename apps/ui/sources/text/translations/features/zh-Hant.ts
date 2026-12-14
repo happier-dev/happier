@@ -4287,7 +4287,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
                 removeConfirm: '移除檔案',
                 trimTitle: ({ title }) => `刪除「${title}」的舊版本？`,
                 removeBody: '訊息會保留，並顯示檔案已被移除。之後任何人都無法打開它。',
-                trimBody: '目前版本及其使用的檔案會保留。其歷史從現在重新開始。',
+                trimBody: '目前版本、它使用的檔案以及由專案釘選的版本都會保留。',
                 trimConfirm: '刪除版本',
                 freesLabel: '釋放',
                 limitAfterLabel: '之後的成品上限',
