@@ -23,7 +23,6 @@ import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/componen
 import { ModalProvider } from '@/modal/ModalProvider';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -83,7 +82,6 @@ vi.mock('@legendapp/list/react-native', async (original) => (await import('@/dev
     .createCapturingLegendListMock({ original: await original<Record<string, unknown>>() }).module);
 let httpBoundary: Awaited<ReturnType<typeof installWorkflowActionHttpBoundary>> | null = null;
 let automationDefinitionResponse: ((url: URL, init?: RequestInit) => Promise<Response | undefined>) | null = null;
-let projectAccountRowsFixture: Parameters<typeof createPlainProjectAccountRowListFixture>[0] | undefined;
 let machineRows: readonly FetchedMachineRow[] = [];
 let appliedSnapshot: typeof import('@/sync/domains/server/serverRuntime')['getActiveServerSnapshot'];
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
@@ -156,7 +154,9 @@ beforeEach(async () => {
         fixtureResponse: (actionId, input) => execute(actionId, input),
         machineRows: () => machineRows,
         automationDefinitions: async (url, init) => automationDefinitionResponse?.(url, init),
-        projectAccountRows: () => projectAccountRowsFixture });
+        // Every Home opens one Project. Its first census read already carries the row, as a real Home's does.
+        projectAccountRows: () => ({ workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: home.id, rootPath: '/repo',
+            label: 'P1', createdAtMs: 1, lastOpenedAtMs: null }] }) });
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await restoreConnectionToActiveServer(httpBoundary.credentials);
     // Core acquisition owns readiness and applies Account settings. Settle it before
@@ -191,7 +191,6 @@ afterEach(async () => {
     singleton?.dispose();
     singleton = undefined;
     automationDefinitionResponse = null;
-    projectAccountRowsFixture = undefined;
     windowSize.width = 800;
     storage.setState(previous);
     publishAppliedActiveServerSnapshot(previousAppliedSnapshot, previousRuntimeAvailable);
@@ -2505,11 +2504,7 @@ describe('workflow library summaries and filter', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const { useWorkflowLibraryView } = await import('./useWorkflowLibraryView');
-        const scope = storage.getState().profileScope!;
         const definitionKey = '10000000-0000-4000-8000-000000000091';
-        // The Home's census is answered over HTTP; the real producer builds the Project resolver from it.
-        projectAccountRowsFixture = { workspaceRefs: [{ id: 'w1', machineId: 'm1', serverId: scope.serverId, rootPath: '/repo',
-            label: 'P1', createdAtMs: 1, lastOpenedAtMs: null }] };
         await act(async () => {
             storage.getState().applyAuthoringMemory({
                 workflowProjectTargetsByDefinitionId: { [definitionKey]: { machineId: 'm1', directory: '/repo' } },
