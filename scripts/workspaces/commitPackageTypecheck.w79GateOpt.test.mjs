@@ -332,15 +332,15 @@ test('W77 C3: kickRollingHeadTypecheck omits redundant --rolling-prune-reports s
 
   const detached = [];
   const spawnMock = t.mock.method(childProcess, 'spawn', (_program, args) => {
-    detached.push(args.at(-1));
+    detached.push(args.slice(1));
     return { unref() {} };
   });
   syncBuiltinESMExports();
   try {
     kickRollingHeadTypecheck({ repo, env });
-    assert.ok(detached.includes('--rolling'));
-    assert.ok(detached.includes('--rolling-reports'));
-    assert.ok(!detached.includes('--rolling-prune-reports'),
+    assert.ok(detached.some(args => args[0] === '--rolling' && args.includes('--follow')));
+    assert.ok(detached.some(args => args[0] === '--rolling-reports'));
+    assert.ok(!detached.some(args => args[0] === '--rolling-prune-reports'),
       `expected --rolling-prune-reports not to be spawned on kick, got: ${JSON.stringify(detached)}`);
   } finally {
     spawnMock.mock.restore();

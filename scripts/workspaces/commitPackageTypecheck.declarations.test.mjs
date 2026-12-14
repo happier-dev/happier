@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -58,7 +60,14 @@ test('the rolling HEAD typecheck attributes a declaration-emit error (TS2883) to
   delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
   const posts = [];
   const logs = [];
-  const options = { repo, env, bootstrap: () => {}, remote: null, post: entry => posts.push(entry), boardPaths: [], log: line => logs.push(line) };
+  const compiler = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
+  const bootstrap = () => {
+    const modules = join(state, 'worktree', 'node_modules');
+    mkdirSync(modules, { recursive: true });
+    const installedCompiler = join(modules, 'typescript');
+    if (!existsSync(installedCompiler)) symlinkSync(compiler, installedCompiler, 'junction');
+  };
+  const options = { repo, env, bootstrap, remote: null, post: entry => posts.push(entry), boardPaths: [], log: line => logs.push(line) };
   const baseline = await rollingHeadTypecheckPass(options);
   assert.deepEqual(baseline.incomplete, [], logs.join('\n'));
   const introducing = await commit('export a non-portable inferred type', {

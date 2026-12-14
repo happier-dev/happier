@@ -1825,7 +1825,7 @@ test('a publication render sends the exact tree and receives one terminal result
       return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}\n` };
     },
   };
-  const rendered = await renderCommitPublicationOnWorker({ repo, toolingTree, tree, generatedPaths, transport,
+  const rendered = await renderCommitPublicationOnWorker({ repo, toolingTree, tree, generatedPaths, publication: {}, transport,
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } });
   assert.deepEqual(rendered, { generated });
   assert.deepEqual(transferred, [tree]);
@@ -2080,6 +2080,15 @@ test('a live rolling follower completes its worker turn and then batches the lat
   git('commit', '--quiet', '-m', 'fixture app workspaces');
   const sha = git('rev-parse', 'HEAD');
   const treeId = git('rev-parse', 'HEAD^{tree}');
+  const launcher = 'apps/stack/bin/hstack-exec';
+  const launcherPath = join(repo, launcher);
+  const originalLauncher = await readFile(launcherPath, 'utf8');
+  await write(launcher, originalLauncher.replace('#!/bin/sh\n', `#!/bin/sh
+if [ "$1" = --select-git-worker ]; then
+  printf '%s\\n' test-worker
+  exit 0
+fi
+`), 0o755);
   await write(BOARD_PATH, '# Rolling test board\n\n', 0o644);
   const ready = join(repo, '.git/old-worker-ready');
   const scratch = join(repo, '.git/scratch');
@@ -2091,15 +2100,15 @@ const { spawnSync } = require('node:child_process');
 const { writeFileSync } = require('node:fs');
 const argv = process.argv.slice(2);
 const command = argv.at(-1);
-const tree = /--tree=([0-9a-f]{40})/.exec(command)?.[1];
-if (!command.includes('--worker-rows') || !tree) {
+const trees = /--tree=([0-9a-f,]+)/.exec(command)?.[1].split(',');
+if (!command.includes('--worker-rows') || !trees) {
   const run = spawnSync(${JSON.stringify(join(bin, 'fixture-ssh'))}, argv, { stdio: 'inherit' });
   process.exit(run.status ?? 1);
 }
 const dirs = /--packages=([a-z0-9/,.-]+)/.exec(command)[1].split(',');
-const rows = { [tree]: Object.fromEntries(dirs.map(dir => [dir, []])) };
+const rows = Object.fromEntries(trees.map(tree => [tree, Object.fromEntries(dirs.map(dir => [dir, []]))]));
 const reply = () => console.log('HAPPIER_ROLLING_ROWS ' + JSON.stringify(rows));
-if (tree !== ${JSON.stringify(treeId)} || !command.includes('--scope=packages')) reply();
+if (!trees.includes(${JSON.stringify(treeId)}) || !command.includes('--scope=packages')) reply();
 else {
   writeFileSync(${JSON.stringify(ready)}, '');
   const fallback = setTimeout(() => {
