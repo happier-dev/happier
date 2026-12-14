@@ -100,6 +100,8 @@ function readBlockFacts(
         block.kind,
         block.name ?? '',
         workflowBlockReferenceLabel(block),
+        // What a named block runs; an unnamed one is already called that.
+        workflowBlockReferenceLabel({ ...block, name: undefined }),
       ]);
 }
 
@@ -198,8 +200,8 @@ export function WorkflowStepIoOverlay(
     props.pinScope?.workflowId ?? null,
   );
   const pins = props.pinScope === null ? NO_PINS : livePins;
-  const [kind, name, label] =
-    facts === null ? [null, '', ''] : (JSON.parse(facts) as [string, string, string]);
+  const [kind, name, label, runs] =
+    facts === null ? [null, '', '', ''] : (JSON.parse(facts) as [string, string, string, string]);
   const renderStepTab = props.renderStepTab;
 
   if (facts === null) return null;
@@ -281,7 +283,8 @@ export function WorkflowStepIoOverlay(
   );
   // Lab wc `io-*` head: the step's mark, its name over its kind, then its place among the numbered steps.
   const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
-  const kindLine = kindLabel !== null && (name.trim() !== '' || label !== kindLabel) ? kindLabel : null;
+  const kindLine = kindLabel === null || (name.trim() === '' && label === kindLabel) ? null
+    : runs === kindLabel || runs === label ? kindLabel : `${kindLabel} \u00b7 ${runs}`;
   const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
   // The step's number leads its name (lab `io-*` "2 Extract cards"), from the one ordinal owner.
   const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];

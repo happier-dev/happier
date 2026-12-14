@@ -230,6 +230,25 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(inputs).toContain('Fetch release board');
   });
 
+  it.each([
+    ['Tell me it failed', 'workflows.page.blocks.menuAction \u00b7 workflows.triggers.then.notifyMe'],
+    // With no name of its own, the head already names the Action: the kind stands alone.
+    [undefined, 'workflows.page.blocks.menuAction'],
+  ])('says what an Action named %s runs after its kind (lab io-blocks-errstep)', async (name, kindLine) => {
+    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', version: 1, defaults: {}, inputs: [], blocks: [
+      { kind: 'action', id: 'tell-me', ...(name === undefined ? {} : { name }), actionId: 'notifications.notify_me', input: {} },
+    ] } satisfies WorkflowDefinitionV1 & { name: string });
+    const screen = await renderScreen(
+      <WorkflowStepIoOverlay
+        draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} editable compact={false}
+        anchorRef={{ current: null }} renderStepTab={() => null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+        runDefinition={null} runHistory={emptyHistory} runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null}
+        onClose={vi.fn()} testIDPrefix="wf"
+      />,
+    );
+    expect(screen.findHostByTestId('wf-step-io-kind')?.props.children).toBe(kindLine);
+  });
+
   it('does not duplicate the Repeat group title above the Repeat mode control in WorkflowLoopOptions', async () => {
     const draft = { name: 'Weekly triage', ...twoStepDefinition };
     const loopBlock = twoStepDefinition.blocks[2];

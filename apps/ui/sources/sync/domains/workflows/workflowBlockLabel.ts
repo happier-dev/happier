@@ -33,7 +33,6 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
   }
 }
 
-/** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
 /**
  * The quiet line under a step's name on its card, in the List and on the Canvas: what the step runs, or its kind
  * when its name already says that. `null` when both would only repeat the name.
@@ -45,6 +44,7 @@ export function workflowBlockCardSubtitle(block: WorkflowBlock, shownName: strin
   return kind === shownName ? null : kind;
 }
 
+/** A kind's own noun ("Agent step", "Action", "Repeat"): what a named block is, said once beside its name. */
 export function workflowBlockKindLabel(kind: WorkflowBlock['kind']): string {
   switch (kind) {
     case 'step': return t('workflows.editor.addStep');
