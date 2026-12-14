@@ -448,27 +448,21 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             expect(strictParse.success && strictParse.data.role).toBe('use');
             expect(emitted.machineAdmission).not.toHaveProperty('accessClass');
 
-            // 6. Cross-person handoff refusal: stranger cannot mint a handoff root for broker's Session.
+            // 6. Cross-person handoff refusal (AG G2): reuse the exact admitted broker envelope with ONLY the bearer swapped.
             const crossPersonHandoff = await app.inject({
                 method: 'POST',
                 url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
                 headers: { authorization: `Bearer ${strangerToken}` },
                 payload: {
                     v: 1,
-                    machineId: strangerSource.machineId,
-                    envelope: ExternalActionRequestEnvelopeV1Schema.parse({
-                        v: 1,
-                        requestId: randomUUID(),
-                        target: { kind: 'machine', machineId: strangerSource.machineId },
-                        input: {
-                            sessionId: brokerSession.id,
-                            targetMachineId: guest.machineId,
-                            targetPath: '/tmp/cross-person',
-                        },
-                    }),
+                    machineId: brokerSource.machineId,
+                    envelope: handoffEnvelope,
                 },
             });
-            expect(crossPersonHandoff.statusCode, crossPersonHandoff.body).not.toBe(200);
+            expect(crossPersonHandoff.statusCode, crossPersonHandoff.body).toBe(403);
+            expect(crossPersonHandoff.json()).toMatchObject({ error: expect.any(String) });
+            expect(crossPersonHandoff.json()).not.toHaveProperty('token');
+            expect(crossPersonHandoff.json()).not.toHaveProperty('binding');
         } finally {
             await app.close();
         }
