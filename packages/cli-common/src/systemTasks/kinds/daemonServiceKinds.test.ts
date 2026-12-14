@@ -40,6 +40,11 @@ describe('daemonServiceKinds', () => {
     }
   });
 
+  it.each([['alpha', 'unsupported'], ['nightly', 'invalid_params']])('refuses channel %s with %s', (channel, code) => {
+    expect(() => parseDaemonServiceTaskParams({ target: { kind: 'local' }, channel }))
+      .toThrow(expect.objectContaining({ code }));
+  });
+
   it('runs daemon.service.status.v1 and returns the daemon service status snapshot', async () => {
     const snapshot: DaemonServiceStatusSnapshot = {
       serviceInstalled: true,

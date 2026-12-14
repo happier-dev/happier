@@ -12,6 +12,7 @@ import type { ManagedEnrollmentCorrelationV1, ManagedEnrollmentFullCorrelationV1
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { SavedSecretRefV1 } from '@happier-dev/protocol';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createManagedBootstrapTaskRunner } from './enrollmentTask';
@@ -53,7 +54,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   accountCredentials?: StoredCredentials;
   invocationAuthority?: ActionRequiredAuthority;
   signal?: AbortSignal;
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: PublicReleaseRingLabel;
   onEvent?: (event: InteractiveSystemTaskEventInput) => void;
   onTask?: (task: Readonly<{ taskId: string; kind: 'remote.ssh.bootstrapMachine.v1' }>) => void | Promise<void>;
   /** The task's current unanswered question, then `null` once it is answered, so the waiting surface can ask it. */

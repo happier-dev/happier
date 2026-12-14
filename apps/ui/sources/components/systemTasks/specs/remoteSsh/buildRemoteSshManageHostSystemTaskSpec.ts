@@ -1,5 +1,6 @@
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
     action:
@@ -28,9 +29,9 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
     identityPrivateKey?: string;
     knownHostsMode?: 'app' | 'system';
     serviceMode?: 'user' | 'none';
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     relayRuntime?: Readonly<{
-        channel?: 'stable' | 'preview' | 'dev';
+        channel?: PublicReleaseRingLabel;
         mode?: 'user' | 'system';
     }>;
     pairDevice?: boolean;
@@ -82,9 +83,7 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
             ...(params.relayRuntime
                 ? {
                     relayRuntime: {
-                        channel: params.relayRuntime.channel === 'preview' || params.relayRuntime.channel === 'dev'
-                            ? params.relayRuntime.channel
-                            : 'stable',
+                        channel: params.relayRuntime.channel ?? 'stable',
                         mode: params.relayRuntime.mode === 'system' ? 'system' : 'user',
                     },
                 }

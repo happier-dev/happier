@@ -10,6 +10,8 @@ import {
 } from '@happier-dev/cli-common/output';
 import type {
   parseRemotePersonalHomeApprovalInput,
+  PersonalHomeRuntimeTarget,
+  RelayRuntimeTaskChannel,
 } from '@happier-dev/cli-common/systemTasks';
 import type {
   cleanupPersonalHomeRelocationUpload,
@@ -18,6 +20,7 @@ import type {
   PersonalHomeRelocationSourceResult,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
+import { listPublicReleaseRingLabels, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskJsonValue, SystemTaskSpec, HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 
 import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
@@ -48,7 +51,7 @@ export type PersonalHomeCreateResult = Readonly<{
   homeServerIdentityId: string;
   canonicalServerUrl: string;
   accountCreated: boolean;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   descriptor?: HomeConnectionDescriptorV1;
   accountServiceLink: HomePostCreateLinkResult;
@@ -77,23 +80,20 @@ export type HomePostCreateLinkResult = HomeLinkAccountResult | Readonly<{
 
 export type HomeCommandDeps = Readonly<{
   createRunner: (runtime: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
   }>) => CliSystemTasksRunnerAdapter;
   resolvePath: (value: string) => string | null;
   isInteractiveTerminal: () => boolean;
   promptInput: (prompt: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<string>;
   sleep: (ms: number) => Promise<void>;
-  resolveDefaultChannel: () => 'stable' | 'preview' | 'dev';
+  resolveDefaultChannel: () => PublicReleaseRingLabel;
   resolveSelectedAccountServicePresentation?: typeof resolveCliSelectedAccountServicePresentation;
   readApprovalInput?: () => Promise<string>;
   prepareRelocationUpload?: typeof preparePersonalHomeRelocationUpload;
   consumeRelocationUpload?: typeof consumePersonalHomeRelocationUpload;
   cleanupRelocationUpload?: typeof cleanupPersonalHomeRelocationUpload;
-  createPersonalHome?: (runtime: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
-    mode: 'user' | 'system';
-  }>, options?: Readonly<{
+  createPersonalHome?: (runtime: PersonalHomeRuntimeTarget, options?: Readonly<{
     allowErasedRuntimeRecreate?: boolean;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{
@@ -276,9 +276,10 @@ function requirePath(value: string | undefined, label: string, deps: HomeCommand
 }
 
 
-function parseRuntimeChannel(value: string | null, defaultChannel: 'stable' | 'preview' | 'dev'): 'stable' | 'preview' | 'dev' {
+function parseRuntimeChannel(value: string | null, defaultChannel: PublicReleaseRingLabel): PublicReleaseRingLabel {
   if (value === null) return defaultChannel;
-  if (value === 'stable' || value === 'preview' || value === 'dev') return value;
+  const channel = listPublicReleaseRingLabels().find(label => label === value);
+  if (channel) return channel;
   throw Object.assign(new Error(`Unsupported Personal Home runtime channel: ${value}`), { code: 'invalid_runtime_target' });
 }
 
@@ -458,7 +459,7 @@ async function readPersonalHomePurpose(params: Readonly<{
   signal?: AbortSignal;
   sleep: (ms: number) => Promise<void>;
   runtime: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
   }>;
 }>): Promise<PersonalHomePurpose> {
@@ -485,7 +486,7 @@ async function readPersonalHomePurpose(params: Readonly<{
 function taskSpec(
   kind: string,
   purpose: PersonalHomePurpose,
-  runtime: Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>,
+  runtime: Readonly<{ channel: PublicReleaseRingLabel; mode: 'user' | 'system' }>,
   extra: Record<string, SystemTaskJsonValue> = {},
 ): SystemTaskSpec {
   return {
@@ -803,6 +804,11 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('Do not combine --this-computer with --ssh.'), { code: 'invalid_params' });
     }
     const linkAccountMode = parseLinkAccountMode(linkAccountModeFlag.value);
+    const { readRelayRuntimeTaskChannel } = await import('@happier-dev/cli-common/systemTasks');
+    const createTarget: PersonalHomeRuntimeTarget = {
+      channel: readRelayRuntimeTaskChannel(runtime.channel) || 'stable',
+      mode: runtime.mode,
+    };
     if (!yesFlag.present && !interactive) {
       throw Object.assign(
         new Error('Personal Home creation requires an interactive terminal or explicit --yes.'),
@@ -818,8 +824,8 @@ export async function handleHomeCommand(
           sshFlag.value
             ? `Create a Personal Home on remote SSH host ${sshFlag.value} with the fixed managed preset?`
             : 'Create a Personal Home on this computer with the fixed managed preset?',
-          `Mode: ${runtime.mode}`,
-          `Channel: ${runtime.channel}`,
+          `Mode: ${createTarget.mode}`,
+          `Channel: ${createTarget.channel}`,
           sshFlag.value
             ? `Storage: plaintext at rest on ${sshFlag.value}; continue only if you trust that remote host.`
             : 'Storage: plaintext on this computer; use only a machine you trust.',
@@ -842,14 +848,14 @@ export async function handleHomeCommand(
     }
     if (sshFlag.value) {
       const remoteData = await runTask({
-        runner: deps.createRunner(runtime),
+        runner: deps.createRunner(createTarget),
         spec: {
           protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
           kind: 'remote.ssh.manageHost.v1',
           params: {
             action: 'personalHome.create',
-            channel: runtime.channel,
-            relayRuntime: runtime,
+            channel: createTarget.channel,
+            relayRuntime: createTarget,
             pairDevice: interactive,
             // The creator always needs a Home credential. --link-account only
             // controls the separate Account Service publication performed after
@@ -901,7 +907,7 @@ export async function handleHomeCommand(
             }
             return {
               switchDefaultReleaseChannel: await confirmYesNo({
-                message: message || `Switch the remote default release channel to ${runtime.channel}?`,
+                message: message || `Switch the remote default release channel to ${createTarget.channel}?`,
                 deps,
                 ...(signal ? { signal } : {}),
               }),
@@ -942,8 +948,7 @@ export async function handleHomeCommand(
       });
       const result: PersonalHomeCreateResult = {
         ...createdFacts,
-        channel: runtime.channel,
-        mode: runtime.mode,
+        ...createTarget,
         accountServiceLink,
         invokingClientEnrollment,
         ...(pairing.kind === 'not_requested' ? {} : { pairing }),
@@ -976,7 +981,7 @@ export async function handleHomeCommand(
     if (!deps.createPersonalHome || !deps.reconcileCreatedHome) {
       throw Object.assign(new Error('Local Personal Home creation is unavailable in this build.'), { code: 'personal_home_create_unavailable' });
     }
-    const created = await deps.createPersonalHome(runtime, {
+    const created = await deps.createPersonalHome(createTarget, {
       allowErasedRuntimeRecreate: true,
       signal,
     });
@@ -1013,8 +1018,7 @@ export async function handleHomeCommand(
       homeServerIdentityId: created.homeServerIdentityId,
       canonicalServerUrl: created.canonicalServerUrl,
       accountCreated: created.accountCreated,
-      channel: runtime.channel,
-      mode: runtime.mode,
+      ...createTarget,
       ...(created.descriptor ? { descriptor: created.descriptor } : {}),
       accountServiceLink,
     };

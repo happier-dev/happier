@@ -2,6 +2,7 @@ import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 export type RemoteSshPromptResolution = Readonly<{
     hostTrust?: Readonly<{
@@ -19,7 +20,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
     webappUrl?: string;
     publicRelayUrl?: string;
     homeTarget?: ResolvedHomeTarget;
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     sshTarget?: string;
     sshUsername?: string;
     sshHost?: string;

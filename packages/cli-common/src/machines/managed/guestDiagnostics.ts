@@ -7,12 +7,13 @@ import { buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationComm
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DoctorSnapshotSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 /** Explicit finite read: the installed collector owns selection, redaction and tail budgets. */
 export async function readManagedGuestDiagnostics(input: Readonly<{
     machine: ManagedMachineFullV1; requesterAccountId: string | undefined; requestId?: string;
     transport: MachineProvisionerContributionV1['bootstrapTransport'];
-    channel: 'stable' | 'preview' | 'dev'; native?: Pick<ManagedNativeBootstrapIO, 'exec'>; signal?: AbortSignal;
+    channel: PublicReleaseRingLabel; native?: Pick<ManagedNativeBootstrapIO, 'exec'>; signal?: AbortSignal;
 }>): Promise<ManagedGuestDiagnosticsV1> {
     const unavailable = (code: string, phase: string, exitCode?: number): ManagedGuestDiagnosticsV1 => ({
         status: 'unavailable', code, phase,

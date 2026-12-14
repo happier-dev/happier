@@ -100,4 +100,10 @@ describe('cli.update.v1', () => {
   it('rejects an unknown channel', async () => {
     await expect(run(createCliUpdateHandler(), { channel: 'nightly' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
+
+  it('names alpha as unsupported before changing the installed CLI', async () => {
+    const updateManagedCli = vi.fn(async () => { throw new Error('must not update'); });
+    await expect(run(createCliUpdateHandler({ updateManagedCli }), { channel: 'alpha' })).rejects.toMatchObject({ code: 'unsupported' });
+    expect(updateManagedCli).not.toHaveBeenCalled();
+  });
 });

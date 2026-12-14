@@ -1,12 +1,13 @@
 import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
+import { listPublicReleaseRingLabels } from '@happier-dev/release-runtime/releaseRings';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
 
 type HappierRelays = NonNullable<DoctorSnapshot['localRelays']>;
 type HappierRelay = HappierRelays['relays'][number];
-type RelayRing = HappierRelay['releaseChannel'];
 type RelayScope = 'user' | 'system';
 
-const RELAY_RINGS: readonly RelayRing[] = ['stable', 'preview', 'dev'];
+/** Relays have no alpha runtime. Derived without a lazy import so every probe starts at once. */
+const RELAY_RINGS = listPublicReleaseRingLabels().filter((label) => label !== 'alpha');
 const RELAY_SCOPES: readonly RelayScope[] = ['user', 'system'];
 
 const relayHostEngine = createRelayHostEngine({

@@ -8,6 +8,7 @@ import {
   getFirstPartyComponentCatalogEntry,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
 } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { PersonalHomeRuntimeTarget } from '@happier-dev/cli-common/systemTasks';
 import { runPersonalHomeBootstrapFromSystemTasks } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/bootstrapSystemTasks';
 import { canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
@@ -33,7 +34,6 @@ import {
 import { runSystemTaskToCompletion } from '../systemTaskCliRunner';
 import type { handleSetupCommand } from '../setup';
 
-type RuntimeTarget = Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>;
 
 function custodyPath(serverUrl: string, serverIdentityId?: string): string {
   const key = createHash('sha256').update(`${serverUrl}\0${serverIdentityId ?? ''}`).digest('hex');
@@ -127,7 +127,7 @@ async function probeEndpoint(endpoint: string) {
 }
 
 export async function createLocalPersonalHome(
-  runtime: RuntimeTarget,
+  runtime: PersonalHomeRuntimeTarget,
   options: Readonly<{
     allowErasedRuntimeRecreate?: boolean;
     signal?: AbortSignal;

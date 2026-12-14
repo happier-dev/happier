@@ -1,12 +1,10 @@
 import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
-import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
-
-const LOCAL_RELAY_CHANNELS: readonly ('stable' | 'preview' | 'dev')[] = ['stable', 'preview', 'dev'];
+import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTasks';
 
 export type LocalRelayMatch = Readonly<{
   url: string;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   matchesCurrentChannel: boolean;
 }>;
 
@@ -27,16 +25,22 @@ function createLocalRelayLookupEngine() {
   });
 }
 
-function inferCurrentLocalRelayChannel(): 'stable' | 'preview' | 'dev' {
-  return getReleaseRingPublicLabel(resolveManagedCliReleaseChannelSync({
+function readCurrentReleaseRingLabel() {
+  return resolveManagedCliReleaseChannelSync({
     processEnv: process.env,
     argv: process.argv,
     argv0: process.argv0,
     execPath: process.execPath,
-  }).ringId);
+  }).label;
 }
 
-export async function readLocalRelayUrlForChannel(channel: 'stable' | 'preview' | 'dev'): Promise<string | null> {
+/** The relay channel a command means when it names none; a ring without a relay runtime is refused. */
+async function readCurrentLocalRelayChannel(): Promise<RelayRuntimeTaskChannel> {
+  const { readRelayRuntimeTaskChannel } = await import('@happier-dev/cli-common/systemTasks');
+  return readRelayRuntimeTaskChannel(readCurrentReleaseRingLabel()) || 'stable';
+}
+
+export async function readLocalRelayUrlForChannel(channel: RelayRuntimeTaskChannel): Promise<string | null> {
   const engine = createLocalRelayLookupEngine();
   try {
     const status = await engine.readStatus({
@@ -50,9 +54,10 @@ export async function readLocalRelayUrlForChannel(channel: 'stable' | 'preview' 
   }
 }
 
-async function listInstalledLocalRelays(): Promise<ReadonlyArray<Readonly<{ channel: 'stable' | 'preview' | 'dev'; url: string }>>> {
-  const result: Array<Readonly<{ channel: 'stable' | 'preview' | 'dev'; url: string }>> = [];
-  for (const channel of LOCAL_RELAY_CHANNELS) {
+async function listInstalledLocalRelays(): Promise<ReadonlyArray<Readonly<{ channel: RelayRuntimeTaskChannel; url: string }>>> {
+  const result: Array<Readonly<{ channel: RelayRuntimeTaskChannel; url: string }>> = [];
+  const { RELAY_RUNTIME_TASK_CHANNELS } = await import('@happier-dev/cli-common/systemTasks');
+  for (const channel of RELAY_RUNTIME_TASK_CHANNELS) {
     const url = await readLocalRelayUrlForChannel(channel);
     if (url) result.push({ channel, url });
   }
@@ -60,20 +65,20 @@ async function listInstalledLocalRelays(): Promise<ReadonlyArray<Readonly<{ chan
 }
 
 export async function resolveLocalRelay(params: Readonly<{
-  channel?: 'stable' | 'preview' | 'dev' | null;
+  channel?: RelayRuntimeTaskChannel | null;
 }> = {}): Promise<LocalRelayMatch | null> {
-  const currentChannel = inferCurrentLocalRelayChannel();
-  const targetChannel = params.channel ?? currentChannel;
+  const targetChannel = params.channel ?? await readCurrentLocalRelayChannel();
   const url = await readLocalRelayUrlForChannel(targetChannel);
   if (!url) return null;
   return {
     url,
     channel: targetChannel,
-    matchesCurrentChannel: targetChannel === currentChannel,
+    matchesCurrentChannel: targetChannel === readCurrentReleaseRingLabel(),
   };
 }
 
-export async function buildMissingLocalRelayError(channel: 'stable' | 'preview' | 'dev'): Promise<string> {
+export async function buildMissingLocalRelayError(explicitChannel: RelayRuntimeTaskChannel | null): Promise<string> {
+  const channel = explicitChannel ?? await readCurrentLocalRelayChannel();
   const others = (await listInstalledLocalRelays()).filter((entry) => entry.channel !== channel);
   const base = `No local relay installed on the ${channel} channel. Run \`happier relay host install --channel ${channel}\` first.`;
   if (others.length === 0) return base;

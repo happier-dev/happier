@@ -9,6 +9,7 @@ import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, renderSy
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
 import type { DaemonLocallyPersistedState } from '@/persistence';
@@ -1328,7 +1329,7 @@ describe('runDaemonServiceCliCommand', () => {
         await daemonOwner.kill();
       });
       let expectedServiceLabel = '';
-      let currentPublicReleaseChannel: 'stable' | 'preview' | 'dev' = 'stable';
+      let currentPublicReleaseChannel: PublicReleaseRingLabel = 'stable';
       let writeDaemonStateImpl: ((state: DaemonLocallyPersistedState) => void) | null = null;
       const happierHomeDir = `${homeDir}/.happier`;
       envScope.patch({

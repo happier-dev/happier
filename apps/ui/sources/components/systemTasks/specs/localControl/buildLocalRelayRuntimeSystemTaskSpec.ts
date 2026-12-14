@@ -3,6 +3,7 @@ import {
     createPersonalHomeRuntimeSpec,
     renderPersonalHomeRuntimeEnv,
 } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/runtimeSpec';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import type { LOCAL_RELAY_RUNTIME_ACTION_IDS } from '@/sync/ops/actions/homeRuntimeTaskActions';
@@ -15,7 +16,7 @@ export type LocalRelayRuntimePurpose = Readonly<{
 }>;
 
 export type LocalRelayRuntimeTaskOptions = Readonly<{
-    runtimeTarget?: Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>;
+    runtimeTarget?: Readonly<{ channel: PublicReleaseRingLabel; mode: 'user' | 'system' }>;
     purpose?: LocalRelayRuntimePurpose;
     anonymousSignupEnabled?: boolean;
     expectedPersonalHomeState?: Readonly<{

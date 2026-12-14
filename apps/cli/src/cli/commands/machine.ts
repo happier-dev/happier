@@ -2,6 +2,7 @@ import type { CommandContext } from '@/cli/commandRegistry';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { cmd, createOutputBuilder, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { parseCliHomeTargetArgs } from '@/server/homeTargetCliArgs';
 import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol';
 
@@ -112,7 +113,7 @@ function normalizeSshAuth(raw: string | null): 'agent' | 'keyfile' | 'password' 
   throw new Error(`Unsupported SSH auth mode: ${raw}`);
 }
 
-async function normalizeTaskChannel(args: readonly string[]): Promise<'stable' | 'preview' | 'dev'> {
+async function normalizeTaskChannel(args: readonly string[]): Promise<PublicReleaseRingLabel> {
   const { resolveManagedCliReleaseChannelSync } = await import('@happier-dev/cli-common/firstPartyRuntime');
   return resolveManagedCliReleaseChannelSync({
     args,

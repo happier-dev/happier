@@ -23,6 +23,8 @@ import {
   cleanupPersonalHomeRelocationUpload,
   PersonalHomeRelocationTransferCleanupError,
 } from '@happier-dev/cli-common/firstPartyRuntime';
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { handleHomeCliCommand, handleHomeCommand, type HomeCommandDeps } from './home';
@@ -299,6 +301,21 @@ describe('handleHomeCommand', () => {
 
     await expect(handleHomeCommand(['create'], deps)).rejects.toMatchObject({ code: 'confirmation_declined' });
     expect(prompt).toContain('Availability through Work Accounts: enabled (https://accounts.example.test).');
+  });
+
+  it('refuses an alpha CLI before it asks for confirmation or prepares a Home', async () => {
+    const env = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+    env.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
+    reloadConfiguration();
+    try {
+      // `--json` keeps the real default deps non-interactive, so neither outcome can install anything.
+      await expect(handleHomeCommand(['create', '--json'])).rejects.toMatchObject({ code: 'unsupported' });
+      await expect(handleHomeCommand(['create', '--json', '--channel', 'alpha'])).rejects.toMatchObject({ code: 'unsupported' });
+      await expect(handleHomeCommand(['create', '--json', '--channel', 'stable'])).rejects.toMatchObject({ code: 'interactive_required' });
+    } finally {
+      env.restore();
+      reloadConfiguration();
+    }
   });
 
   it('creates the Home without automatic publication when no Account Service can be verified before confirmation', async () => {
@@ -2137,7 +2154,7 @@ describe('handleHomeCommand', () => {
   });
 
   it('selects the existing live task composition with explicit runtime channel and mode', async () => {
-    const createRunner = vi.fn((runtime: Readonly<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }>) => createDeps([homeStatus, success('inspect', nonEmptyInspectionData)]).deps.createRunner(runtime));
+    const createRunner = vi.fn((runtime: Parameters<HomeCommandDeps['createRunner']>[0]) => createDeps([homeStatus, success('inspect', nonEmptyInspectionData)]).deps.createRunner(runtime));
     const deps: HomeCommandDeps = {
       ...createDeps([]).deps,
       createRunner,

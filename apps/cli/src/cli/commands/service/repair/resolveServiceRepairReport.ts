@@ -5,7 +5,8 @@ import {
   type HappierService,
 } from '@happier-dev/cli-common/happierRuntime';
 import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
-import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTasks';
+import { normalizePublicReleaseRingId, normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { listDaemonStatusesForAllKnownServers, type DaemonStatusEntry } from '@/daemon/multiDaemon';
@@ -25,10 +26,6 @@ import type {
   StackEntry,
 } from './types';
 
-type LocalRelayChannel = 'stable' | 'preview' | 'dev';
-
-const LOCAL_RELAY_CHANNELS: readonly LocalRelayChannel[] = ['stable', 'preview', 'dev'];
-
 function readInjectedDaemonStatus(raw: unknown): ServiceRepairDaemonStatusSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
   const snapshot = raw as Readonly<Record<string, unknown>>;
@@ -36,15 +33,9 @@ function readInjectedDaemonStatus(raw: unknown): ServiceRepairDaemonStatusSnapsh
   return snapshot as ServiceRepairDaemonStatusSnapshot;
 }
 
-function normalizeReleaseChannel(value: unknown): LocalRelayChannel | null {
-  const normalized = String(value ?? '').trim();
-  if (normalized === 'stable' || normalized === 'preview' || normalized === 'dev') {
-    return normalized;
-  }
-  if (normalized === 'publicdev') {
-    return 'dev';
-  }
-  return null;
+function normalizeReleaseChannel(value: unknown): RelayRuntimeTaskChannel | null {
+  const label = normalizePublicReleaseRingLabel(value);
+  return label && label !== 'alpha' ? label : null;
 }
 
 function normalizeReleaseChannelForComparison(value: unknown): string | null {
@@ -81,8 +72,9 @@ function createLocalRelayLookupEngine() {
 
 async function readLocalRelayInventory(currentReleaseChannel: string): Promise<readonly LocalRelayEntry[]> {
   const currentChannel = normalizeReleaseChannel(currentReleaseChannel);
+  const { RELAY_RUNTIME_TASK_CHANNELS } = await import('@happier-dev/cli-common/systemTasks');
   const engine = createLocalRelayLookupEngine();
-  const entries = await Promise.all(LOCAL_RELAY_CHANNELS.map(async (channel): Promise<LocalRelayEntry | null> => {
+  const entries = await Promise.all(RELAY_RUNTIME_TASK_CHANNELS.map(async (channel): Promise<LocalRelayEntry | null> => {
     const status = await engine.readStatus({
       target: { kind: 'local' },
       channel,

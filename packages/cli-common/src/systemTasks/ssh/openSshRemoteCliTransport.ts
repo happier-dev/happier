@@ -1,5 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { basename, posix } from 'node:path';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { parseJsonLinesBestEffort, runOpenSshRemoteCommand, safeBashSingleQuote, transferOpenSshFile, type OpenSshAuth } from '../../ssh/index.js';
 import { installRemoteFirstPartyComponent } from '../kinds/remoteFirstPartyPayloadInstaller.js';
 import type { SystemTaskSshConnectionConfig } from '../kinds/relayRuntimeKinds.js';
@@ -24,7 +25,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
   auth: OpenSshAuth;
   knownHostsMode: 'app' | 'system';
   knownHostsPath?: string;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
   signal?: AbortSignal;
   exec?: DedicatedDaemonBootstrapExec;
   emit?: InteractiveSystemTaskContext['emit'];

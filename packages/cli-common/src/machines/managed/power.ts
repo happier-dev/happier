@@ -6,6 +6,7 @@ import { ManagedMachineControllerError } from './controllerErrors.js';
 import { createManagedNativeBootstrapIO, resolveManagedNativeGuestStartup, startManagedNativeGuestDaemon } from './nativeBootstrap.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 
@@ -23,7 +24,7 @@ export async function executeManagedMachinePowerIntent(input: Readonly<{
     machine: ManagedMachineFullV1;
     invoke: ManagedNativeInvocation;
     io?: ManagedNativeInvocationIO;
-    guestStartup?: Readonly<{ channel: 'stable' | 'preview' | 'dev'; transport: MachineProvisionerContributionV1['bootstrapTransport'] }>;
+    guestStartup?: Readonly<{ channel: PublicReleaseRingLabel; transport: MachineProvisionerContributionV1['bootstrapTransport'] }>;
     waitForObservation?(): Promise<unknown>;
 }>): Promise<Readonly<{ result: ReturnType<typeof MachineProvisionerPowerResultV1Schema.parse>; observation?: ProviderObservationV1;
     guestStartupError?: ManagedMachineControllerError }>> {

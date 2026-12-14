@@ -12,6 +12,7 @@ import {
   resolveFirstPartyVersionInstallPath,
   resolveManagedCliReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
+import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
 
 import { projectPathFromModuleUrl } from '@/projectPath';
 import {
@@ -200,7 +201,7 @@ function resolveImmutableInstalledCurrentRoot(input: Readonly<{
   const resolveInstalledComponentPaths = input.dependencies
     .resolveInstalledComponentPaths
     ?? resolveInstalledFirstPartyComponentPaths;
-  for (const channel of ['stable', 'preview', 'publicdev'] as const) {
+  for (const channel of PUBLIC_RELEASE_RING_IDS) {
     let installedPaths;
     try {
       installedPaths = resolveInstalledComponentPaths({

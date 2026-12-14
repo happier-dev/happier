@@ -1,7 +1,23 @@
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskContext, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import type { LocalCliUpdateFact } from '../executors/cliUpdateFact.js';
 import { waitForMachineOnline } from '../executors/enrollMachineFlowExecutor.js';
+
+/** Local desktop setup shares one Home folder and terminal command, which the isolated alpha install does not use. */
+export type DaemonServiceTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+
+export function readDaemonServiceTaskChannel(raw: unknown): DaemonServiceTaskChannel {
+  const channel = normalizePublicReleaseRingLabel(raw);
+  if (channel === 'alpha') {
+    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for local setup and background service tasks.');
+  }
+  if (!channel) {
+    throw new SystemTaskExecutionError('invalid_params', `Unsupported channel: ${String(raw)}`);
+  }
+  return channel;
+}
 
 export type DaemonServiceTaskParams = Readonly<{
   target: Readonly<{
@@ -9,7 +25,7 @@ export type DaemonServiceTaskParams = Readonly<{
   }>;
   surface?: string;
   mode?: 'user';
-  channel?: 'stable' | 'preview' | 'dev' | 'publicdev';
+  channel?: DaemonServiceTaskChannel;
   /**
    * The Home whose own daemon and service to address (R10 D3). Daemons are per-server; without it
    * the CLI's globally active server is read, which is the terminal's choice, not the desktop's.
@@ -275,10 +291,7 @@ export function parseDaemonServiceTaskParams(params: unknown): DaemonServiceTask
   if (surface !== undefined && (typeof surface !== 'string' || surface.trim().length === 0)) {
     throw new SystemTaskExecutionError('invalid_params', 'surface must be a non-empty string when provided.');
   }
-  const normalizedChannel = typeof channel === 'string' ? channel.trim().toLowerCase() : '';
-  if (normalizedChannel && normalizedChannel !== 'stable' && normalizedChannel !== 'preview' && normalizedChannel !== 'dev' && normalizedChannel !== 'publicdev') {
-    throw new SystemTaskExecutionError('invalid_params', 'channel must be stable, preview, dev, or publicdev when provided.');
-  }
+  const taskChannel = typeof channel === 'string' && channel.trim() ? readDaemonServiceTaskChannel(channel) : undefined;
 
   return {
     target: {
@@ -286,7 +299,7 @@ export function parseDaemonServiceTaskParams(params: unknown): DaemonServiceTask
     },
     ...(surface === undefined ? {} : { surface: surface.trim() }),
     ...(normalizedMode === 'user' ? { mode: 'user' as const } : {}),
-    ...(normalizedChannel ? { channel: normalizedChannel as DaemonServiceTaskParams['channel'] } : {}),
+    ...(taskChannel ? { channel: taskChannel } : {}),
     ...(typeof relayUrl === 'string' ? { relayUrl: relayUrl.trim() } : {}),
     ...(typeof serverIdentityId === 'string' ? { serverIdentityId: serverIdentityId.trim() } : {}),
     ...(autostart === undefined ? {} : { autostart }),

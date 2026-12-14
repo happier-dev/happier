@@ -1,6 +1,7 @@
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { resolveManagedMachineEnrollmentAdminAccessV1, type ManagedMachineV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -27,7 +28,7 @@ export type DedicatedDaemonBootstrapExec = (request: Readonly<{
 
 export type DedicatedDaemonBootstrapInput = Readonly<{
   binaryPath: string;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
   exec: DedicatedDaemonBootstrapExec;
   createPromptId: () => string;
   emit: InteractiveSystemTaskContext['emit'];

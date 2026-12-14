@@ -297,7 +297,7 @@ export interface RemoteBootstrapMachineParams {
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
   enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
   requireLocalApproval?: boolean;
-  channel?: RemoteSshTaskChannel;
+  channel?: PublicReleaseRingLabel;
   serviceMode?: 'user' | 'none';
   knownHostsMode?: 'app' | 'system';
   relayRuntime?: Readonly<{

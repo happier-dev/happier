@@ -33,6 +33,18 @@ describe('buildRemoteSshManageHostSystemTaskSpec', () => {
         expect(spec.params).not.toHaveProperty('destinationDataDir');
     });
 
+    it('sends an alpha Relay channel to the task contract, which refuses it, instead of substituting stable', () => {
+        const spec = buildRemoteSshManageHostSystemTaskSpec({
+            action: 'relayRuntime.status',
+            channel: 'alpha',
+            sshTarget: 'ops@destination.test',
+            sshAuth: 'agent',
+            relayRuntime: { channel: 'alpha', mode: 'user' },
+        });
+
+        expect(spec).toMatchObject({ params: { channel: 'alpha', relayRuntime: { channel: 'alpha', mode: 'user' } } });
+    });
+
     it('preserves the coordinator-selected recovery action without adding a second task kind', () => {
         const spec = buildRemoteSshManageHostSystemTaskSpec({
             action: 'personalHome.relocate',

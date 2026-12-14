@@ -155,7 +155,7 @@ process.exit(Number(scenario.status ?? 0));
     };
 }
 
-function createParsedRemoteBootstrapParams(channel: 'stable' | 'preview' | 'dev' = 'stable'): RemoteBootstrapMachineParams {
+function createParsedRemoteBootstrapParams(channel: RemoteBootstrapMachineParams['channel'] = 'stable'): RemoteBootstrapMachineParams {
     return {
         ssh: {
             target: 'dev@example.test',

@@ -1,6 +1,7 @@
 import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { ResolvedHomeTarget } from '../../homeTarget/homeTarget.js';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedEnrollmentCorrelationV1, ManagedEnrollmentFullCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { DeploymentAppEnrollmentCorrelationV1Schema, type DeploymentAppEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -46,7 +47,7 @@ export type ManagedNativeBootstrapIO = Readonly<{
 type NativeTaskOptions = Parameters<typeof createRemoteNativeBootstrapMachineTaskKind>[0];
 export type ManagedNativePayloadInstallation = Readonly<{
   guestCli?: GuestCliIdentityV1;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
   homeUrl: string;
   os: 'linux' | 'darwin'; arch: 'x64' | 'arm64'; home: string;
   remoteHomeDir?: string; dedicatedIdentity: boolean;
@@ -85,7 +86,7 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   /** From the admitted Preset snapshot held by the keyholding host. */
   presetCredentialBroker?: ManagedMachinePresetContentV1['credentialBroker'];
   signal?: AbortSignal;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
 }>;
 
 /** Compose owns this daemon's image, foreground process and retained Home. */

@@ -464,7 +464,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
   auth: SshAuth;
   knownHostsPath?: string;
   knownHostsMode?: 'app' | 'system';
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: systemTasks.RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
   env?: Record<string, string>;
   selfHostRelayBinaryOverride?: string;
@@ -657,7 +657,7 @@ function createLiveRemoteCliTransport(params: Readonly<{
   ssh: SystemTaskSshConnectionConfig;
   auth: SshAuth;
   knownHostsMode: 'app' | 'system';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
   signal?: AbortSignal;
   emit?: Parameters<typeof systemTasks.createOpenSshRemoteCliTransport>[0]['emit'];
 }>) {
@@ -906,7 +906,7 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
   approveLocalAuthRequest?: systemTasks.RemoteSshBootstrapMachineDeps['approveLocalAuthRequest'];
   preparedCliPath?: string;
   prepareDedicatedBootstrap?: (input: Readonly<{ binaryPath: string; exec: ManagedNativeBootstrapIO['exec'];
-    context: Pick<systemTasks.InteractiveSystemTaskContext, 'emit' | 'prompt'>; channel: 'stable' | 'preview' | 'dev' }>) => Promise<void>;
+    context: Pick<systemTasks.InteractiveSystemTaskContext, 'emit' | 'prompt'>; channel: PublicReleaseRingLabel }>) => Promise<void>;
 }> = {}) {
   const baseKind = systemTasks.createRemoteSshBootstrapMachineTaskKind({
     ...options,
@@ -1024,7 +1024,7 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
           auth: auth as SshAuth,
           knownHostsPath,
           knownHostsMode,
-          channel: parsed.channel,
+          channel: systemTasks.readRelayRuntimeTaskChannel(parsed.channel) || 'stable',
           mode: parsed.relayRuntime?.mode ?? 'user',
           env: parsed.relayRuntime?.env,
           selfHostRelayBinaryOverride: parsed.relayRuntime?.selfHostRelayBinaryOverride,

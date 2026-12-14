@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveRelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js';
 import { resolvePersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
 import { resolveInstalledPersonalHomeSqliteMigrationPaths } from '../firstPartyRuntime/personalHome/stagedMigrationFrontier.js';
-import { createLocalPersonalHomeHost } from './localPersonalHomeHost.js';
+import { createLocalPersonalHomeHost, type LocalPersonalHomeHostTarget } from './localPersonalHomeHost.js';
 
 // The RelayHostEngine is the host-owned service/process boundary this composition
 // exists to sit on top of, so it is the only thing stubbed here. Every Personal
@@ -43,7 +43,7 @@ function createEngine(): EngineStub {
   };
 }
 
-function createHost(engine: EngineStub, overrides: Partial<{ channel: 'stable' | 'preview' | 'dev'; mode: 'user' | 'system' }> = {}) {
+function createHost(engine: EngineStub, overrides: Partial<Pick<LocalPersonalHomeHostTarget, 'channel' | 'mode'>> = {}) {
   return createLocalPersonalHomeHost({
     engine: engine as never,
     homeDir,

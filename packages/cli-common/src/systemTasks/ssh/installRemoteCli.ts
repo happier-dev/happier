@@ -1,5 +1,6 @@
 import { stripAnsi } from '../../output/stripAnsi.js';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { quoteRemotePathWithHomeExpansion } from '../../ssh/shellQuote.js';
 import type { InteractiveSystemTaskContext } from '../interactiveTaskKinds.js';
 import type { RemoteBootstrapMachineParams } from '../kinds/remoteSshBootstrapMachineKind.js';
@@ -25,12 +26,12 @@ export type PrepareManagedDedicatedBootstrap = (input: Readonly<{
   binaryPath: string;
   exec: DedicatedDaemonBootstrapExec;
   context: BootstrapContext;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
 }>) => Promise<void>;
 
 /** The same admitted bootstrap and installer lifecycle serves every SSH transport. */
 export async function installRemoteCli(input: Readonly<{
-  channel: 'stable' | 'preview' | 'dev';
+  channel: PublicReleaseRingLabel;
   purpose?: 'personal-home';
   signal?: AbortSignal;
   transport: RemoteCliInstallTransport;

@@ -50,7 +50,7 @@ function ensureLocalPersonalHomeHostRuntime(): Promise<void> {
     throw error;
   }));
 }
-import type { PersonalHomeSystemTaskOperations } from '../systemTasks/kinds/relayRuntimeKinds.js';
+import type { PersonalHomeSystemTaskOperations, RelayRuntimeTaskChannel } from '../systemTasks/kinds/relayRuntimeKinds.js';
 
 type RelayRuntimeKindsModule = typeof import('../systemTasks/kinds/relayRuntimeKinds.js');
 let relayRuntimeKindsPromise: Promise<RelayRuntimeKindsModule> | undefined;
@@ -76,7 +76,7 @@ export type LocalPersonalHomeHostTarget = Readonly<{
   /** Host-owned relay engine: local-only in the CLI, SSH-capable in bootstrap. */
   engine: RelayHostEngine;
   /** Public channel label as accepted by the relay runtime task params. */
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   /** Defaults to the current user's home directory. */
   homeDir?: string;

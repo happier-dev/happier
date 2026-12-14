@@ -7,7 +7,9 @@ import type { ServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
 import type {
   RelayRuntimeStatusSnapshot,
+  RelayRuntimeTaskChannel,
   RelayRuntimeTaskParams,
+  RelayRuntimeTaskRing,
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
@@ -220,22 +222,17 @@ function normalizeMode(raw: unknown): 'user' | 'system' {
   return String(raw ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
 }
 
-async function normalizeChannel(raw: unknown): Promise<'stable' | 'preview' | 'dev'> {
-  const { getReleaseRingPublicLabel, normalizePublicReleaseRingId } = await import('@happier-dev/release-runtime/releaseRings');
+async function normalizeChannel(raw: unknown): Promise<RelayRuntimeTaskChannel> {
+  const { readRelayRuntimeTaskChannel } = await import('@happier-dev/cli-common/systemTasks');
   const explicit = String(raw ?? '').trim();
-  if (explicit) {
-    const normalized = normalizePublicReleaseRingId(explicit);
-    if (!normalized) return 'stable';
-    return getReleaseRingPublicLabel(normalized);
-  }
+  if (explicit) return readRelayRuntimeTaskChannel(explicit) || 'stable';
   const { resolveManagedCliReleaseChannelSync } = await import('@happier-dev/cli-common/firstPartyRuntime');
-  const inferred = resolveManagedCliReleaseChannelSync({
+  return readRelayRuntimeTaskChannel(resolveManagedCliReleaseChannelSync({
     processEnv: process.env,
     argv: process.argv,
     argv0: process.argv0,
     execPath: process.execPath,
-  }).ringId;
-  return getReleaseRingPublicLabel(inferred);
+  }).ringId) || 'stable';
 }
 
 function resolveTestFirstPartyPayloadOverride(): Readonly<{ payloadRoot: string; versionId: string }> | null {
@@ -438,7 +435,7 @@ function createMemoizedResolveRemoteReleaseTarget(runner: Awaited<ReturnType<typ
 
 async function createLocalRelayHostEngine(params: Readonly<{
   resolveLocalInstallVersion?: (params: Readonly<{
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: RelayRuntimeTaskRing;
     mode: 'user' | 'system';
     serverBinaryPath: string;
   }>) => Promise<string | null>;
@@ -462,7 +459,7 @@ async function createLocalRelayHostEngine(params: Readonly<{
 }
 
 function resolveRelayRuntimeTaskParams(params: Readonly<{
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   ssh: SystemTaskSshConnectionConfig | null;
 }>): RelayRuntimeTaskParams {

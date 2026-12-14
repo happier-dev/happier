@@ -1,6 +1,7 @@
 import { parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildRemoteBootstrapCommand,
     buildDedicatedDaemonInvocationCommand,
@@ -75,7 +76,7 @@ export type RunNativeRemoteSshBootstrapTaskParams = Readonly<{
     resumeMachineId?: RemoteSshBootstrapMachineOptions['resumeMachineId'];
     onInstalled?: () => Promise<void>;
     resolveInstallPlan?: (params: Readonly<{
-        channel: 'stable' | 'preview' | 'publicdev';
+        channel: PublicReleaseRingId;
         os: 'linux' | 'darwin';
         arch: 'x64' | 'arm64';
         remoteHomeDir?: string;

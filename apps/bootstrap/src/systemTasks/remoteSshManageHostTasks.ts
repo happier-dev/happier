@@ -3,7 +3,9 @@ import {
   createOpenSshHappierJsonExecutor,
   createOpenSshRemoteCliTransport,
   parseStrictPersonalHomeTaskFinalResult,
+  type RelayRuntimeTaskChannel,
   type RelayRuntimeTaskParams,
+  type RemoteSshTaskChannel,
   type SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import { installRemoteCli } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
@@ -118,7 +120,7 @@ export async function installRemoteCliForManageHostDefault(params: Readonly<{
   ssh: SystemTaskSshConnectionConfig;
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   purpose?: 'personal-home';
   signal?: AbortSignal;
 }>): Promise<void> {
@@ -145,7 +147,7 @@ export async function runRemoteDaemonServiceCommandDefault(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   action: 'installOrUpdate' | 'start' | 'stop' | 'restart';
   serviceMode: 'user' | 'none';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   signal?: AbortSignal;
 }>): Promise<void> {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
@@ -178,7 +180,7 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
   action: 'status' | 'installOrUpdate' | 'start' | 'stop' | 'restart';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
   purpose?: Extract<RelayRuntimeTaskParams['purpose'], { kind: 'personal-home' }>;
   signal?: AbortSignal;
@@ -233,7 +235,7 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
   ssh: SystemTaskSshConnectionConfig;
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   mode: 'user' | 'system';
   args: readonly string[];
   input?: string;
@@ -302,7 +304,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
   ssh: SystemTaskSshConnectionConfig;
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RemoteSshTaskChannel;
   mode: 'user' | 'system';
   ensureRuntime(
     purpose: Extract<RelayRuntimeTaskParams['purpose'], { kind: 'personal-home' }>,

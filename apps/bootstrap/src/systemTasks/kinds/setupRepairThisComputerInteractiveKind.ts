@@ -1,10 +1,12 @@
 import {
   readBackgroundServiceSetupGuidance,
+  readDaemonServiceTaskChannel,
   resolveBackgroundServiceSetupReconciliationDisposition,
   runEnrollMachineFlow,
   SystemTaskExecutionError,
   type BackgroundServiceSetupGuidance,
   type BackgroundServiceSetupServiceTarget,
+  type DaemonServiceTaskChannel,
   type InteractiveSystemTaskKind,
   type LocalServerProfileScope,
   type EnrollMachineFlowExecutor,
@@ -32,7 +34,7 @@ export type SetupRepairThisComputerParams = Readonly<{
   /** The explicit Home's server identity (RV-11): tells apart profiles that share its URL. */
   activeServerIdentityId?: string;
   activeAccountId?: string;
-  channel?: 'stable' | 'preview' | 'dev' | 'publicdev';
+  channel?: DaemonServiceTaskChannel;
   surface?: string;
 }>;
 
@@ -89,11 +91,9 @@ function parseSetupRepairThisComputerParams(params: unknown): SetupRepairThisCom
   const activeLocalRelayUrl = readOptionalString('activeLocalRelayUrl');
   const activeServerIdentityId = readOptionalString('activeServerIdentityId');
   const activeAccountId = readOptionalString('activeAccountId');
-  const channel = readOptionalString('channel');
+  const rawChannel = readOptionalString('channel');
+  const channel = rawChannel === undefined ? undefined : readDaemonServiceTaskChannel(rawChannel);
   const surface = readOptionalString('surface');
-  if (channel !== undefined && channel !== 'stable' && channel !== 'preview' && channel !== 'dev' && channel !== 'publicdev') {
-    throw new SystemTaskExecutionError('invalid_params', `Unsupported channel: ${channel}`);
-  }
   // R3, same rule and same reason as `setup.thisComputer.v1`: a desktop surface must name the Home
   // it selected. Falling back to the CLI's own currently selected relay would repoint this
   // machine's daemon at whatever the terminal happened to be configured for. Every TS producer

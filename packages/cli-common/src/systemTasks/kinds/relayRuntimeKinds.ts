@@ -3,7 +3,7 @@ import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } f
 import { HomeOwnerClaimAccountIdV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { getReleaseRingPublicLabel, normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, listPublicReleaseRingLabels, normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -38,13 +38,15 @@ export interface SystemTaskSshConnectionConfig {
 }
 
 export type RelayRuntimeTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
-type RelayRuntimeTaskChannel = ReturnType<typeof getReleaseRingPublicLabel<RelayRuntimeTaskRing>>;
+export type RelayRuntimeTaskChannel = ReturnType<typeof getReleaseRingPublicLabel<RelayRuntimeTaskRing>>;
+/** Every channel a relay runtime can be installed on. */
+export const RELAY_RUNTIME_TASK_CHANNELS: readonly RelayRuntimeTaskChannel[] = listPublicReleaseRingLabels().filter(label => label !== 'alpha');
 
 export function readRelayRuntimeTaskRing(raw: unknown): RelayRuntimeTaskRing | '' {
   const label = normalizePublicReleaseRingLabel(raw);
   const ring = label && resolvePublicReleaseRingIdForLabel(label);
   if (ring === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable in the relay runtime task contract.');
+    throw new SystemTaskExecutionError('unsupported', 'Relays and Personal Homes are not available on the alpha channel yet. Choose another channel: --channel stable for `relay host` and `home` commands, or `relay set --local-channel stable` to use a local Relay.');
   }
   return ring;
 }

@@ -1,7 +1,7 @@
 import { reloadConfiguration } from '@/configuration';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { definitionList, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTasks';
 import {
   getActiveServerProfile,
   listServerProfiles,
@@ -9,7 +9,6 @@ import {
   type ServerProfile,
 } from '@/server/serverProfiles';
 import { buildMissingLocalRelayError, resolveLocalRelay } from '@/utils/localRelay';
-import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import {
   argvValue,
@@ -126,40 +125,30 @@ const RELAY_PROFILE_ENV_KEYS: readonly RelayProfileEnvKey[] = [
   'HAPPIER_WEBAPP_URL',
 ];
 
-function parseLocalChannelFlag(args: readonly string[]): Readonly<{ channel: 'stable' | 'preview' | 'dev' | null; rest: string[] }> {
+async function parseLocalChannelFlag(args: readonly string[]): Promise<Readonly<{ channel: RelayRuntimeTaskChannel | null; rest: string[] }>> {
+  const { RELAY_RUNTIME_TASK_CHANNELS } = await import('@happier-dev/cli-common/systemTasks');
+  const readChannel = (raw: string): RelayRuntimeTaskChannel => {
+    const value = raw.trim().toLowerCase();
+    const channel = RELAY_RUNTIME_TASK_CHANNELS.find(candidate => candidate === value);
+    if (!channel) throw new Error(`Invalid --local-channel value (expected ${RELAY_RUNTIME_TASK_CHANNELS.join('|')})`);
+    return channel;
+  };
   const rest: string[] = [];
-  let channel: 'stable' | 'preview' | 'dev' | null = null;
+  let channel: RelayRuntimeTaskChannel | null = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = String(args[index] ?? '');
     if (arg === '--local-channel') {
-      const value = String(args[index + 1] ?? '').trim().toLowerCase();
-      if (value !== 'stable' && value !== 'preview' && value !== 'dev') {
-        throw new Error('Invalid --local-channel value (expected stable|preview|dev)');
-      }
-      channel = value;
+      channel = readChannel(String(args[index + 1] ?? ''));
       index += 1;
       continue;
     }
     if (arg.startsWith('--local-channel=')) {
-      const value = arg.slice('--local-channel='.length).trim().toLowerCase();
-      if (value !== 'stable' && value !== 'preview' && value !== 'dev') {
-        throw new Error('Invalid --local-channel value (expected stable|preview|dev)');
-      }
-      channel = value;
+      channel = readChannel(arg.slice('--local-channel='.length));
       continue;
     }
     rest.push(arg);
   }
   return { channel, rest };
-}
-
-function inferCurrentLocalRelayChannel(): 'stable' | 'preview' | 'dev' {
-  return getReleaseRingPublicLabel(resolveManagedCliReleaseChannelSync({
-    processEnv: process.env,
-    argv: process.argv,
-    argv0: process.argv0,
-    execPath: process.execPath,
-  }).ringId);
 }
 
 function applyRelayProfileEnv(profile: ServerProfile): () => void {
@@ -234,10 +223,10 @@ async function redirectConsoleLogToStderr<T>(run: () => Promise<T>): Promise<T> 
 async function resolveLocalRelayArgIfRequested(args: readonly string[], options: CmdSetOptions = {}): Promise<string[]> {
   const hasLocalFlag = args.includes('--local') || args.some((arg) => arg === '--local-channel' || arg.startsWith('--local-channel='));
   if (!hasLocalFlag) return [...args];
-  const { channel, rest } = parseLocalChannelFlag(args);
+  const { channel, rest } = await parseLocalChannelFlag(args);
   const match = await resolveLocalRelay({ channel });
   if (!match) {
-    throw new Error(await buildMissingLocalRelayError(channel ?? inferCurrentLocalRelayChannel()));
+    throw new Error(await buildMissingLocalRelayError(channel));
   }
   const filtered = rest.filter((arg) => arg !== '--local');
   if (!options.silent && !wantsJson(filtered)) {
@@ -333,12 +322,12 @@ async function cmdAdd(args: string[]): Promise<void> {
 }
 
 async function cmdAuth(args: string[]): Promise<void> {
-  const { channel, rest } = parseLocalChannelFlag(args);
+  const { channel, rest } = await parseLocalChannelFlag(args);
   const passThrough = rest.filter((arg) => arg !== '--local');
   const json = wantsJson(passThrough);
   const match = await resolveLocalRelay({ channel });
   if (!match) {
-    throw new Error(await buildMissingLocalRelayError(channel ?? inferCurrentLocalRelayChannel()));
+    throw new Error(await buildMissingLocalRelayError(channel));
   }
   if (!json) {
     console.log(`Using local ${match.channel} relay at ${match.url}`);
@@ -367,12 +356,12 @@ async function cmdAuth(args: string[]): Promise<void> {
 }
 
 async function cmdStartDaemon(args: string[]): Promise<void> {
-  const { channel, rest } = parseLocalChannelFlag(args);
+  const { channel, rest } = await parseLocalChannelFlag(args);
   const passThrough = rest.filter((arg) => arg !== '--local');
   const json = wantsJson(passThrough);
   const match = await resolveLocalRelay({ channel });
   if (!match) {
-    throw new Error(await buildMissingLocalRelayError(channel ?? inferCurrentLocalRelayChannel()));
+    throw new Error(await buildMissingLocalRelayError(channel));
   }
   if (!json) {
     console.log(`Using local ${match.channel} relay at ${match.url}`);

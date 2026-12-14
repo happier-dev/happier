@@ -1,7 +1,9 @@
 import type { SystemTaskResult } from '@happier-dev/protocol';
 
+import type { RelayRuntimeTaskChannel } from '../systemTasks/kinds/relayRuntimeKinds.js';
+
 export type RelayRuntimeStatusData = Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: RelayRuntimeTaskChannel;
     mode: 'user' | 'system';
     installed: boolean;
     dataPresent: boolean;

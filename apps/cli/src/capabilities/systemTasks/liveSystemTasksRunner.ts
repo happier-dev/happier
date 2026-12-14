@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { SystemTaskJsonValue } from '@happier-dev/protocol';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
   REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1,
   SystemTaskSpecSchema,
@@ -193,7 +194,7 @@ export function getLiveSystemTasksRunnerAdapter(params: Readonly<{
   personalHomeOperations?: PersonalHomeSystemTaskOperations;
   loadPersonalHomeRelocationDestination?: PersonalHomeTaskKindDeps['loadRelocationDestination'];
   personalHomeRuntime?: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
   }>;
   setupThisComputer?: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue>;
@@ -215,7 +216,7 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
   personalHomeOperations?: PersonalHomeSystemTaskOperations;
   loadPersonalHomeRelocationDestination?: PersonalHomeTaskKindDeps['loadRelocationDestination'];
   personalHomeRuntime?: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
     mode: 'user' | 'system';
   }>;
   setupThisComputer?: (params: Record<string, unknown>) => Promise<SystemTaskJsonValue>;

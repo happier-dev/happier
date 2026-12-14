@@ -1528,10 +1528,7 @@ async function handleLocalRelayFlag(params: Readonly<{
   }
   const match = await resolveLocalRelay();
   if (!match) {
-    const currentChannel = getReleaseRingPublicLabel(
-      resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId,
-    );
-    throw new Error(await buildMissingLocalRelayError(currentChannel));
+    throw new Error(await buildMissingLocalRelayError(null));
   }
   if (!params.json) {
     console.log(`  (local relay on ${match.channel} channel: ${match.url})`);

@@ -19,6 +19,8 @@ import {
   convergeHappierHomeServicesOntoCli,
   createLocalHappierJsonExecutor,
   readCurrentHappierServices,
+  readDaemonServiceTaskChannel,
+  type DaemonServiceTaskChannel,
   type LocalServerProfileScope,
   type InteractiveSystemTaskContext,
   type InteractiveSystemTaskKind,
@@ -281,7 +283,7 @@ function createInstrumentedFlowExecutor(
 export type SetupThisComputerInteractiveParams = Readonly<{
   surface?: string;
   target?: string;
-  channel?: 'stable' | 'preview' | 'dev' | 'publicdev';
+  channel?: DaemonServiceTaskChannel;
   activeRelayUrl?: string;
   activeWebappUrl?: string;
   activeLocalRelayUrl?: string | null;
@@ -826,11 +828,7 @@ function parseSetupThisComputerInteractiveParams(params: unknown): SetupThisComp
     if (typeof record.channel !== 'string') {
       throw new SystemTaskExecutionError('invalid_params', 'Expected channel to be a string.');
     }
-    const channel = record.channel.trim().toLowerCase();
-    if (channel !== 'stable' && channel !== 'preview' && channel !== 'dev' && channel !== 'publicdev') {
-      throw new SystemTaskExecutionError('invalid_params', `Unsupported channel: ${record.channel}`);
-    }
-    parsed.channel = channel as SetupThisComputerInteractiveParams['channel'];
+    parsed.channel = readDaemonServiceTaskChannel(record.channel);
   }
   if ('activeRelayUrl' in record) {
     if (typeof record.activeRelayUrl !== 'string') {

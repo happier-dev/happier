@@ -7,6 +7,7 @@ import {
   type RelayRuntimeStatusSnapshot,
   type RelayRuntimeTaskParams,
   type PersonalHomeSystemTaskOperations,
+  type RelayRuntimeTaskChannel,
 } from '@happier-dev/cli-common/systemTasks';
 import {
   listInstalledVersionIdsNewestFirst,
@@ -60,7 +61,7 @@ export function createLocalRelayHostEngine(extraDeps: Partial<Pick<RelayHostEngi
  * dependency and policy so the CLI and hsetup hosts cannot drift.
  */
 function createLiveLocalPersonalHomeHost(params: Readonly<{
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
 }>) {
   return createLocalPersonalHomeHost({
@@ -71,21 +72,21 @@ function createLiveLocalPersonalHomeHost(params: Readonly<{
 }
 
 export async function createLivePersonalHomeSystemTaskOperations(params: Readonly<{
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
 }> = {}): Promise<PersonalHomeSystemTaskOperations> {
   return await createLiveLocalPersonalHomeHost(params).createSystemTaskOperations();
 }
 
 export async function createLivePersonalHomeOperations(params: Readonly<{
-  channel?: 'stable' | 'preview' | 'dev';
+  channel?: RelayRuntimeTaskChannel;
   mode?: 'user' | 'system';
 }> = {}): Promise<PersonalHomeOperations> {
   return await createLiveLocalPersonalHomeHost(params).createOperations();
 }
 
 export async function createLivePersonalHomeRelocationDestinationOwner(params: Readonly<{
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
 }>): Promise<PersonalHomeRelocationDestinationOwner> {
   return await createLiveLocalPersonalHomeHost(params).createRelocationDestinationOwner();

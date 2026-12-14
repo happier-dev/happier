@@ -8,6 +8,7 @@ import {
   type RelayHostEngineDeps,
   type RelayHostEngine,
   type RelayRuntimeStatusSnapshot,
+  type RelayRuntimeTaskChannel,
   type RelayRuntimeTaskParams,
   type PersonalHomeSystemTaskOperations,
   type SystemTaskSshConnectionConfig,
@@ -41,7 +42,7 @@ export type BootstrapLocalPersonalHomeTarget = Readonly<{
   /** Defaults to the bootstrap engine; tests and callers may supply their own. */
   engine?: RelayHostEngine;
   homeDir?: string;
-  channel: 'stable' | 'preview' | 'dev';
+  channel: RelayRuntimeTaskChannel;
   mode: 'user' | 'system';
 }>;
 

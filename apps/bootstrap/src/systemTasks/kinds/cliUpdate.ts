@@ -1,5 +1,5 @@
 import { systemTasks } from '@happier-dev/cli-common';
-import { updateManagedLocalFirstPartyComponent } from '@happier-dev/cli-common/systemTasks';
+import { readDaemonServiceTaskChannel, updateManagedLocalFirstPartyComponent } from '@happier-dev/cli-common/systemTasks';
 import { formatPinnedDaemonServiceRestartCommand, planServiceDaemonsRestartAfterCliUpdate, type FirstPartyAcquisitionOptions, type ManagedCliUpdateRestart, type ServiceDaemonBeforeCliUpdate } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveCliInvokerNameForPublicRing } from '@happier-dev/release-runtime/releaseRings';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
@@ -54,11 +54,7 @@ function parseCliUpdateParams(params: unknown): CliUpdateTarget {
   const record = params as Record<string, unknown>;
   const target: { releaseRing?: PublicReleaseRingId; relayUrl?: string; serverIdentityId?: string } = {};
   if (record.channel !== undefined) {
-    const channel = typeof record.channel === 'string' ? record.channel.trim().toLowerCase() : '';
-    if (channel !== 'stable' && channel !== 'preview' && channel !== 'dev' && channel !== 'publicdev') {
-      throw new systemTasks.SystemTaskExecutionError('invalid_params', `Unsupported channel: ${String(record.channel)}`);
-    }
-    target.releaseRing = normalizeBootstrapChannel(channel).releaseChannel;
+    target.releaseRing = normalizeBootstrapChannel(readDaemonServiceTaskChannel(record.channel)).releaseChannel;
   }
   if (record.relayUrl !== undefined) {
     if (typeof record.relayUrl !== 'string' || !record.relayUrl.trim()) {

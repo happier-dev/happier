@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/protocol';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import type { ManagedNativeInvocation } from './reconcile.js';
 import { ManagedMachineControllerError } from './controllerErrors.js';
@@ -44,7 +45,7 @@ function readNativeDaemonStartFailure(stdout: string): string | undefined {
 
 /** Reuse the installed identity; starting a retained guest never installs or pairs. */
 export async function startManagedNativeGuestDaemon(input: Readonly<{
-    native: ManagedNativeBootstrapIO; binaryPath: string; channel: 'stable' | 'preview' | 'dev';
+    native: ManagedNativeBootstrapIO; binaryPath: string; channel: PublicReleaseRingLabel;
     guestHome?: NativeGuestHome; signal?: AbortSignal; timeoutMs?: number;
 }>): Promise<void> {
     input.signal?.throwIfAborted();
