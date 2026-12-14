@@ -2963,6 +2963,49 @@ test('exact gate worktree jobs can hold four distinct turns at once', async t =>
   assert.deepEqual(queue(), []);
 });
 
+test('cold entry-load preparation preserves the execution request arrival', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'entry-load-arrival-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const probe = `
+    import childProcess from 'node:child_process';
+    import { EventEmitter } from 'node:events';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { pathToFileURL } from 'node:url';
+    const statuses = [76, 0, 0];
+    childProcess.spawn = (_path, args, options) => {
+      const row = {
+        className: args.find(arg => arg.startsWith('--class=')).slice(8),
+        arrival: options.env?.HAPPIER_COMMIT_GATE_ARRIVED_AT,
+      };
+      console.log(JSON.stringify(row));
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('close', statuses.shift()));
+      return child;
+    };
+    syncBuiltinESMExports();
+    await import(pathToFileURL(process.argv[1]));
+  `;
+  const tree = 'd'.repeat(40);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  delete env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR;
+  for (const supplied of [undefined, '1797232500000']) {
+    if (supplied) env.HAPPIER_COMMIT_GATE_ARRIVED_AT = supplied;
+    else delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', probe, entry, '--worker-runtime-entry-loads',
+      '--slug=fixture', '--ref=rolling-entryloads', `--base=${tree}`, `--tree=${tree}`,
+      `--tooling-tree=${tree}`, '--graphs=[]',
+    ], { env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const rows = run.stdout.trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.map(row => row.className), ['gate-entry-loads', 'dependency-install', 'gate-entry-loads']);
+    const [first, , next] = rows;
+    assert.match(first.arrival ?? '', /^\d+$/u);
+    assert.equal(next.arrival, first.arrival);
+    if (supplied) assert.equal(first.arrival, supplied);
+  }
+});
+
 test('an exact worker request reaches SSH stdin while overlap evidence can arrive before exit', async () => {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),

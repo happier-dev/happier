@@ -3119,6 +3119,10 @@ async function workerRuntimeEntryLoads(argv, entry) {
     return 0;
   }
 
+  const admissionEnv = {
+    ...process.env,
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now()),
+  };
   const runStage = async (stage, className) => {
     // Prefer a free slot as the first choice for a retained broker that only
     // observes the first path. Current brokers observe the whole pool.
@@ -3132,7 +3136,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
         `--identity-arg=${process.execPath}`,
         `--identity-arg=${stage === 'prepare' ? 'scripts/workspaces/commitPackageTypecheck.mjs' : 'scripts/workspaces/commitTreeEntryLoads.mjs'}`,
       ]);
-    const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
+    const child = spawn(command[0], command.slice(1), { stdio: 'inherit', env: admissionEnv });
     const [status] = await once(child, 'close');
     return status ?? 75;
   };

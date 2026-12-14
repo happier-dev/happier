@@ -944,6 +944,8 @@ before the same packet can take a second progress turn. When SSH disconnects
 or the worker refuses its disk floor, the gate releases the lock and renderer,
 then prepares the same publication on another eligible worker. A worker
 installation that cannot run the current tooling is replaced outside the lock.
+Cold entry-load workers release each stage’s admission and worktree lease before
+queuing the next stage. The first execution arrival survives dependency preparation.
 
 Action type map outputs, the SDK census and bundled manifests come from the
 resulting candidate tree. The gate drops submitted copies of outputs owned by a
