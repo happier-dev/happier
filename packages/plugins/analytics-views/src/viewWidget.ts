@@ -56,12 +56,12 @@ function documentBudget(document: ReturnType<typeof widgetDocument>) {
 
 type AnalyticsViewChart = Readonly<{
     style: 'line' | 'bar';
-    rows: Array<{ key: string; value: number; partial: boolean }>;
+    rows: ReadonlyArray<{ key: string; value: number; partial: boolean }>;
     hasMore: boolean;
 }>;
 
 function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart) {
-    const rows: AnalyticsViewChart['rows'] = [];
+    const rows: Array<AnalyticsViewChart['rows'][number]> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage and partial-period labels before filling rows.
     const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore

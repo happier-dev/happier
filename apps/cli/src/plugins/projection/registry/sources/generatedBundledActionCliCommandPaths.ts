@@ -27,6 +27,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"app.icon.set","path":["app","icon","set"],"visibility":"canonical","pattern":["app","icon","set"]},
   {"actionId":"session.retention.leaving.list","path":["session","retention","leaving","list"],"visibility":"canonical","pattern":["session","retention","leaving","list"]},
   {"actionId":"session.retention.leaving.dismiss","path":["session","retention","leaving","dismiss"],"visibility":"canonical","pattern":["session","retention","leaving","dismiss"]},
+  {"actionId":"session.retention.leaving.keep","path":["session","retention","leaving","keep"],"visibility":"canonical","pattern":["session","retention","leaving","keep"]},
   {"actionId":"session.retention.summary.get","path":["session","retention","summary","get"],"visibility":"canonical","pattern":["session","retention","summary","get"]},
   {"actionId":"session.export","path":["session","export"],"visibility":"canonical","pattern":["session","export"]},
   {"actionId":"memory.decision.save","path":["memory","decision","save"],"visibility":"canonical","pattern":["memory","decision","save"]},
