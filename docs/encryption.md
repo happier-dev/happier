@@ -8969,8 +8969,10 @@ when it commits the birth, and the enrolled guest signs when it commits. Home
 checks that installation against the managed allocation and compares the
 fingerprint with the current Account binding before storing the Session and
 its owner envelope in one transaction. Rejoins preserve the committed
-envelope. Bootstrap credentials remain subject to the existing shared
-admission gates. Plain and unenrolled births use their existing formats.
+envelope. The CLI's one Account envelope reader opens this OTHER envelope with
+the local content root, so resume, attach, memory, Fork, replay and Session
+lists read a managed Session like any other. Bootstrap credentials remain
+subject to the existing shared admission gates. Plain and unenrolled births use their existing formats.
 
 After Account recovery rotation, a signed-in CLI requester uses the current
 Account content root from its own persisted credential to seal an own-Machine

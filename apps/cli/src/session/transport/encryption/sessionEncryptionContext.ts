@@ -1,6 +1,7 @@
 import { admitReportedSessionMode } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 import { deriveSessionMutationEqualityTagV1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -294,10 +295,18 @@ function readSessionMetadataContent(params: Readonly<{
     };
   }
 
-  const resolved = resolveSessionEncryptionContext(
-    params.credentials,
-    params.rawSession,
-  );
+  let resolved: SessionEncryptionContextResolution;
+  try {
+    resolved = resolveSessionEncryptionContext(
+      params.credentials,
+      params.rawSession,
+    );
+  } catch (error) {
+    if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
+    // Metadata is read for whole lists and scans, where one Session this device cannot open
+    // stays one unreadable row. Opening that Session's key directly still names the re-link.
+    resolved = { ctx: null, failure: 'unopenable_envelope' };
+  }
   if (!resolved.ctx) {
     const readiness = params.recipientEnvelopeReadiness;
     let keyState: Extract<SessionContentAvailabilityInputV1, { mode: 'e2ee' }>['keyState'] = 'unknown';

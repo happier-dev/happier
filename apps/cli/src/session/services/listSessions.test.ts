@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 
-import { encodeBase64, encryptLegacy } from '@/api/encryption';
+import { randomBytes } from 'node:crypto';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encodeBase64, encryptLegacy, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import * as encryptionApi from '@/api/encryption';
 import { createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { evaluateFollowRulePreviewV1, type FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
@@ -136,6 +139,35 @@ describe('listSessions', () => {
         resetActiveAccountSettingsSnapshotForTests();
       }
     });
+  });
+
+  it('lists readable Sessions beside ones sealed to an Account content root this Machine never received', async () => {
+    const machineKey = new Uint8Array(32).fill(7);
+    const paired = { token: 'paired-before-content-root',
+      encryption: { type: 'dataKey' as const, publicKey: libsodiumPublicKeyFromSecretKey(machineKey), machineKey } };
+    const dataKey = new Uint8Array(32).fill(9);
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(11));
+    const boxEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session', dataKey, randomBytes,
+      recipientPublicKey: paired.encryption.publicKey });
+    const otherEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'session', dataKey, randomBytes,
+      recipientPublicKey: recipient.publicKey, kem: await loadXWingDraft11() });
+    const selfEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', dataKey, randomBytes,
+      contentRoot: new Uint8Array(32).fill(13) });
+    const row = (id: string, envelope: Uint8Array) => createSessionRecordFixture({ id, encryptionMode: 'e2ee',
+      dataEncryptionKey: encodeBase64(envelope),
+      metadata: encodeBase64(encryptWithDataKey({ path: `/work/${id}` }, dataKey)) });
+    fetchSessionsPage.mockResolvedValue({ sessions: [row('box', boxEnvelope), row('managed', otherEnvelope),
+      row('own', selfEnvelope)], nextCursor: null, hasNext: false });
+
+    const { listSessions } = await import('./listSessions');
+    const { rows } = await listSessions({ credentials: paired, accountSettings: null, includeSystem: true,
+      resumableOnly: false, includeRows: true });
+
+    expect(rows?.map(({ id, path }) => ({ id, path }))).toEqual([
+      { id: 'box', path: '/work/box' },
+      { id: 'managed', path: null },
+      { id: 'own', path: null },
+    ]);
   });
 
   it('opens no metadata for proven provenance misses while previewing a thousand encrypted Sessions', async () => {

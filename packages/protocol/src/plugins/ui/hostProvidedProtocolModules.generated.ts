@@ -1163,6 +1163,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/crypto/terminalProvisioningV2': () => import('../../crypto/terminalProvisioningV2.js'),
     '@happier-dev/protocol/crypto/xWingBoxV1': () => import('../../crypto/xWingBoxV1.js'),
     '@happier-dev/protocol/crypto/xWingDraft11': () => import('../../crypto/xWingDraft11.js'),
+    '@happier-dev/protocol/crypto/xWingDraft11Kem': () => import('../../crypto/xWingDraft11Kem.js'),
     '@happier-dev/protocol/daemon/agent-install-jobs': () => import('../../daemon/agentInstallJobs.js'),
     '@happier-dev/protocol/daemon/agentInstallJobs': () => import('../../daemon/agentInstallJobs.js'),
     '@happier-dev/protocol/daemon/agentSignIn': () => import('../../daemon/agentSignIn.js'),

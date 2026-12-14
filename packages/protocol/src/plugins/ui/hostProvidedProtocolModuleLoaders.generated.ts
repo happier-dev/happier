@@ -1162,6 +1162,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/crypto/terminalProvisioningV2': () => require('@happier-dev/protocol/crypto/terminalProvisioningV2'),
     '@happier-dev/protocol/crypto/xWingBoxV1': () => require('@happier-dev/protocol/crypto/xWingBoxV1'),
     '@happier-dev/protocol/crypto/xWingDraft11': () => require('@happier-dev/protocol/crypto/xWingDraft11'),
+    '@happier-dev/protocol/crypto/xWingDraft11Kem': () => require('@happier-dev/protocol/crypto/xWingDraft11Kem'),
     '@happier-dev/protocol/daemon/agent-install-jobs': () => require('@happier-dev/protocol/daemon/agent-install-jobs'),
     '@happier-dev/protocol/daemon/agentInstallJobs': () => require('@happier-dev/protocol/daemon/agentInstallJobs'),
     '@happier-dev/protocol/daemon/agentSignIn': () => require('@happier-dev/protocol/daemon/agentSignIn'),

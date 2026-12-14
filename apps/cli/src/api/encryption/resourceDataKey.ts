@@ -7,6 +7,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
@@ -99,7 +100,7 @@ const nodeBoxDigest: XWingBoxDigest = {
   hmacSha512: (key, message) => createHmac('sha512', key).update(message).digest(),
 };
 
-/** Local key custody can open historical BOX and current SELF without loading the OTHER provider. */
+/** Local key custody opens every envelope suite here: historical BOX, current SELF, and OTHER sealed to the Account recipient. */
 export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   credentials: ContentEncryption;
   envelope: Uint8Array;
@@ -118,8 +119,22 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
       recipientSecretKeyOrSeed.fill(0);
     }
   }
-  if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG || !purpose) return null;
-  return withResourceContentRoot(encryption, contentRoot => openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose }));
+  if (!purpose) return null;
+  if (tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+    return withResourceContentRoot(encryption, contentRoot => openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose }));
+  }
+  if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+  const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
+  try {
+    const recipient = xWingDraft11Kem.keygen(seed);
+    try {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose, kem: xWingDraft11Kem, digest: nodeBoxDigest });
+    } finally {
+      recipient.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
 }
 
 /** The X-Wing public key of the local Account content root, the key OTHER envelopes above open with. */
@@ -155,29 +170,9 @@ export async function openResourceDataKeyEnvelope(params: Readonly<{
   dataEncryptionKey: string;
   purpose?: ResourceSelfPurpose;
 }>): Promise<Uint8Array | null> {
-  const { encryption } = params.credentials;
-  if (!encryption) return null;
+  if (!params.credentials.encryption) return null;
   const envelope = params.purpose ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : decodeBase64(params.dataEncryptionKey);
-  if (!envelope) return null;
-  const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
-  if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
-    return openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose });
-  }
-  const { purpose } = params;
-  if (!purpose) return null;
-  const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
-  try {
-    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-    const kem = await loadXWingDraft11();
-    const recipient = await createXWingDraft11Recipient(seed);
-    try {
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose, kem, digest: nodeBoxDigest });
-    } finally {
-      recipient.secretKey.fill(0);
-    }
-  } finally {
-    seed.fill(0);
-  }
+  return envelope ? openOwnResourceDataKeyEnvelope({ credentials: params.credentials, envelope, purpose: params.purpose }) : null;
 }
 
 /** Open only the exact recipient envelope supplied by the admitted resource. */
