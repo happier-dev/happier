@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_051f738882fee3e4, ActionDtoShape_09d811bade4473f7, ActionDtoShape_09e79a0f94252a13, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6033b02b4c00ff62, ActionDtoShape_968a7793d24a089b, ActionDtoShape_9d64015e1b5ea4bd, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cad1c0379bf3447b, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_dc67e04299ec1e40, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_051f738882fee3e4, ActionDtoShape_09e79a0f94252a13, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_3f3a2f548ec84c5e, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_58923060484088e1, ActionDtoShape_6033b02b4c00ff62, ActionDtoShape_968a7793d24a089b, ActionDtoShape_9d64015e1b5ea4bd, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_cad1c0379bf3447b, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_dc67e04299ec1e40, ActionDtoShape_e914feb3ca85c660, ActionDtoShape_ebf6710e1667dc4b, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -326,18 +326,10 @@ export type ArtifactsActionResultById = {
     readonly "artifact.public_link.comments.reply": {
         comment: {
             id: string;
+            createdAt: number;
             content: ActionDtoShape_52807e1ada1eaa02;
             mine: boolean;
-            createdAt: number;
             replyTo?: string | undefined;
-            reactions?: undefined | {
-                targetKind: 'discussion_message' | 'session_message';
-                targetId: string;
-                actorId: string;
-                equalityToken: string;
-                encryptedPayload: ActionDtoShape_09d811bade4473f7;
-                mine: boolean;
-            }[];
         };
     };
     readonly "artifact.public_link.list": {

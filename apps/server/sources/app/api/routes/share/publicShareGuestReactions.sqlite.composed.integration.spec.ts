@@ -1,3 +1,4 @@
+import { sealMessageReaction } from '../../../../../../ui/sources/sync/encryption/messageReactionContent';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import {
@@ -77,6 +78,136 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
         const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
         return { artifactId, lookupId, publicShare, viewerOrigin };
     }
+
+    it.each(['plain', 'e2ee'] as const)('keeps Account reaction identities private through guest pages and mutations (%s)', async mode => {
+        const ownerId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+            : (await createRotatedE2eeAccount({ seed: 230 })).accountId;
+        const memberId = mode === 'plain' ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+            : (await createRotatedE2eeAccount({ seed: 231 })).accountId;
+        const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+        const fragmentSecret = 'a'.repeat(43);
+        const discussionKey = mode === 'e2ee' ? randomBytes(32) : null;
+        const sealed = async (value: unknown) => discussionKey
+            ? { t: 'encrypted' as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) }
+            : { t: 'plain' as const, v: value };
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            let link: Awaited<ReturnType<typeof createPlainReviewLink>>;
+            if (mode === 'plain') link = await createPlainReviewLink(app, ownerId);
+            else {
+                const artifactId = crypto.randomUUID();
+                const lookupId = crypto.randomUUID();
+                const artifactKey = randomBytes(32);
+                const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [ownerId]))).get(ownerId)!.recipient;
+                const artifactEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: artifactKey, randomBytes });
+                const discussionEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey!, randomBytes });
+                const header = { kind: 'design_preview.v1', title: 'Private reactions' };
+                expect(await createArtifact({ artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
+                    header: await sealSessionDataKeyBundleV0(header, artifactKey), body: await sealSessionDataKeyBundleV0({ body: 'Review' }, artifactKey),
+                    dataEncryptionKey: privacyKit.decodeBase64(artifactEnvelope.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: artifactEnvelope.recipientContentPublicKeyFingerprint })).toMatchObject({ ok: true });
+                const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': ownerId }, payload: {
+                    subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1',
+                    encryptedDataKey: sealPublicShareDataKeyV1({ dataKey: artifactKey, secret: fragmentSecret, randomBytes }),
+                    commentMode: 'open', commentVisibility: 'everyone', reviewKeys: {
+                        sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: discussionKey!, secret: fragmentSecret, randomBytes }),
+                        dataEncryptionKey: discussionEnvelope.encryptedDataKey,
+                        expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
+                        titleContent: await sealed({ v: 1, title: 'Review' }),
+                    },
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                link = { artifactId, lookupId, ...StoredContentPublicShareCreateResponseV1Schema.parse(created.json()) };
+            }
+            const url = `/v1/public-shares/${link.lookupId}`;
+            const guest = { host: new URL(link.viewerOrigin).host, 'x-public-share-guest-secret': 'G'.repeat(43) };
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guest })).statusCode).toBe(200);
+            const initial = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guest });
+            expect(initial.statusCode, initial.body).toBe(200);
+            const guestActorId: string = initial.json().guestActorId;
+            const targets: string[] = [];
+            const privateTokens: string[] = [];
+            const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+            for (const text of ['First page', 'Second page']) {
+                const posted = await app.inject({ method: 'POST', url: `${url}/comments`, headers: guest, payload: {
+                    localId: crypto.randomUUID(), content: await sealed({ v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Guest' } }),
+                } });
+                expect(posted.statusCode, posted.body).toBe(200);
+                const targetId: string = posted.json().comment.id;
+                targets.push(targetId);
+                const share = await db.publicSessionShare.findUniqueOrThrow({ where: { id: link.publicShare.id } });
+                if (targets.length === 1) {
+                    await db.discussionGrant.create({ data: { discussionId: share.reviewDiscussionId!, principalKind: 'account',
+                        accountId: memberId, accessLevel: 'edit', createdByAccountId: ownerId } });
+                    if (discussionKey) {
+                        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [memberId]))).get(memberId)!.recipient;
+                        const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes });
+                        await db.discussionKeyEnvelope.create({ data: { discussionId: share.reviewDiscussionId!, recipientAccountId: memberId,
+                            encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+                    }
+                }
+                for (const actorAccountId of [ownerId, memberId]) {
+                    const sealedReaction = await sealMessageReaction({ targetKind: 'discussion_message', targetId, actorId: actorAccountId }, reaction,
+                        discussionKey ? { mode: 'e2ee', dataKey: discussionKey, dataEncryptionKey: 'fixture-envelope-unused-for-content' }
+                            : { mode: 'plain', dataKey: null, dataEncryptionKey: null });
+                    expect(sealedReaction).not.toBeNull();
+                    if (!sealedReaction) throw new Error('Account reaction did not seal');
+                    const { equalityToken } = sealedReaction;
+                    privateTokens.push(equalityToken);
+                    expect(await setDiscussionMessageReaction({ discussionId: share.reviewDiscussionId!, messageId: targetId, actorAccountId,
+                        authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
+                        request: { operation: 'add', ...sealedReaction } })).toMatchObject({ ok: true });
+                }
+            }
+            const assertPrivate = (body: string) => {
+                for (const privateValue of [ownerId, memberId, ...privateTokens]) expect(body).not.toContain(privateValue);
+            };
+            const first = await app.inject({ method: 'GET', url: `${url}/comments?limit=1`, headers: guest });
+            expect(first.statusCode, first.body).toBe(200);
+            const second = await app.inject({ method: 'GET', url: `${url}/comments?limit=1&beforeSeq=${first.json().nextBeforeSeq}`, headers: guest });
+            expect(second.statusCode, second.body).toBe(200);
+            expect([first.json().comments[0].id, second.json().comments[0].id].sort()).toEqual([...targets].sort());
+            assertPrivate(first.body);
+            assertPrivate(second.body);
+            for (const page of [first, second]) expect(page.json().comments[0].reactions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
+                expect.objectContaining({ actorId: 'account', author: 'account', mine: false }),
+            ]));
+            const review = first.json();
+            const client = createPublicShareReviewClient({ origin: link.viewerOrigin, lookupId: link.lookupId, fragmentSecret,
+                guestSecret: guest['x-public-share-guest-secret'], encrypted: mode === 'e2ee', consent: false, randomBytes,
+                review: { commentMode: review.commentMode, commentVisibility: review.commentVisibility,
+                    sealedDiscussionKey: review.sealedDiscussionKey, email: review.email },
+                fetch: async (target, options) => {
+                    const request = new Request(target, options);
+                    const address = new URL(request.url);
+                    const response = await app.inject({ method: request.method as 'GET' | 'PUT', url: address.pathname + address.search,
+                        headers: { ...Object.fromEntries(request.headers), host: address.host }, ...(request.body ? { payload: await request.text() } : {}) });
+                    assertPrivate(response.body);
+                    return new Response(response.body, { status: response.statusCode });
+                },
+            });
+            expect(await client.list()).toMatchObject({ ok: true, value: { comments: targets.map(() => ({ reactions: [{ count: 2, mine: false, viewerToken: null }] })) } });
+            for (const targetId of targets) {
+                const ownToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId, actorId: guestActorId }, reaction, discussionKey);
+                const put = async (payload: MessageReactionMutationV1) => {
+                    const response = await app.inject({ method: 'PUT', url: `${url}/comments/${targetId}/reactions`, headers: guest, payload });
+                    expect(response.statusCode, response.body).toBe(200);
+                    assertPrivate(response.body);
+                    return response;
+                };
+                const added = await put({ operation: 'add', equalityToken: ownToken, encryptedPayload: await sealed(reaction) });
+                expect(added.json().facts).toEqual(expect.arrayContaining([expect.objectContaining({ actorId: guestActorId, mine: true, equalityToken: ownToken })]));
+                expect(await client.list()).toMatchObject({ ok: true, value: { comments: expect.arrayContaining([expect.objectContaining({ id: targetId,
+                    reactions: [{ key: 'u:👍', reaction, count: 3, mine: true, viewerToken: ownToken }],
+                })]) } });
+                const fire: MessageReactionV1 = { kind: 'unicode', emoji: '🔥' };
+                const fireToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId, actorId: guestActorId }, fire, discussionKey);
+                await put({ operation: 'add', replacesEqualityToken: ownToken, equalityToken: fireToken, encryptedPayload: await sealed(fire) });
+                expect(await client.react(targetId, { operation: 'remove', equalityToken: fireToken })).toMatchObject({ ok: true, value: [{ count: 2, mine: false, viewerToken: null }] });
+            }
+        });
+    });
 
     it('opens a one-use guest link, posts a review, reacts, and reopens without another use', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -284,8 +415,8 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 expect.objectContaining({
                     targetKind: 'discussion_message',
                     targetId: commentId,
-                    actorId: owner.id,
-                    equalityToken: ownerToken,
+                    actorId: 'owner',
+                    author: 'owner',
                     encryptedPayload: { t: 'plain', v: ownerReaction },
                     mine: false,
                 }),
@@ -296,7 +427,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(commentsA1.statusCode, commentsA1.body).toBe(200);
             expect(commentsA1.json().comments[0].reactions).toEqual(expect.arrayContaining([
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: true }),
-                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+                expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]));
 
             // Guest B sees mine: false on both reactions
@@ -304,7 +435,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(commentsB1.statusCode, commentsB1.body).toBe(200);
             expect(commentsB1.json().comments[0].reactions).toEqual(expect.arrayContaining([
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
-                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+                expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]));
 
             // Owner review-comments projection includes both reactions with mine: true only for owner
@@ -359,7 +490,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(replaced.json().facts.some((f: { equalityToken: string }) => f.equalityToken === thumbsUpToken)).toBe(false);
             expect(replaced.json().facts).toEqual(expect.arrayContaining([
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: fireToken, mine: true }),
-                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+                expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]));
 
             // Guest A removes 🔥
@@ -375,7 +506,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             expect(removed.statusCode, removed.body).toBe(200);
             expect(removed.json().facts.some((f: { actorId: string }) => f.actorId === guestAActorId)).toBe(false);
             expect(removed.json().facts).toEqual([
-                expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: false }),
+                expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]);
         });
     });

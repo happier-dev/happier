@@ -71,7 +71,7 @@ describe('public share guest review client', () => {
             value: { v: 1, parts: [{ t: 'text', text: 'Show yearly prices' }], publicReview: { name: 'Ada', pin } } });
         const email = openBoxBundle({ bundle: decodeBase64(body.email.c), recipientSecretKeyOrSeed: ownerSeed });
         expect(email && new TextDecoder().decode(email)).toBe('ada@example.test');
-        expect(result).toEqual({ ok: true, value: { id: 'comment-1', replyTo: null, mine: true, createdAt: 1,
+        expect(result).toEqual({ ok: true, value: { id: 'comment-1', replyTo: null, mine: true, author: 'guest', createdAt: 1,
             opened: { name: 'Ada', text: 'Show yearly prices', pin }, reactions: [] } });
     });
 
@@ -139,7 +139,6 @@ describe('public share guest review client', () => {
         const commentCipher = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Ship it' }],
             publicReview: { name: 'Ben' } }, reviewKey));
         const thumbs = { kind: 'unicode' as const, emoji: '👍' };
-        const ownerToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1' }, thumbs, reviewKey);
         const ownerCipher = encodeBase64(await sealSessionDataKeyBundleV0(thumbs, reviewKey));
         const guestToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant-1' }, thumbs, reviewKey);
         const guestCipher = encodeBase64(await sealSessionDataKeyBundleV0(thumbs, reviewKey));
@@ -151,23 +150,23 @@ describe('public share guest review client', () => {
                 comments: [{
                     id: 'c1', content: { t: 'encrypted', c: commentCipher }, mine: false, createdAt: 10,
                     reactions: [{
-                        targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1',
-                        equalityToken: ownerToken, encryptedPayload: { t: 'encrypted', c: ownerCipher },
+                        targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner', author: 'owner',
+                        encryptedPayload: { t: 'encrypted', c: ownerCipher },
                         mine: false,
                     }],
                 }],
             }))
             .mockResolvedValueOnce(json({
                 facts: [
-                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1', equalityToken: ownerToken,
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner', author: 'owner',
                         encryptedPayload: { t: 'encrypted', c: ownerCipher }, mine: false },
-                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant-1', equalityToken: guestToken,
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'guest-grant-1', author: 'guest', equalityToken: guestToken,
                         encryptedPayload: { t: 'encrypted', c: guestCipher }, mine: true },
                 ],
             }))
             .mockResolvedValueOnce(json({
                 facts: [
-                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner-1', equalityToken: ownerToken,
+                    { targetKind: 'discussion_message', targetId: 'c1', actorId: 'owner', author: 'owner',
                         encryptedPayload: { t: 'encrypted', c: ownerCipher }, mine: false },
                 ],
             }));

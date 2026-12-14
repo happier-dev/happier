@@ -7,7 +7,7 @@ import {
     type ReactionFactV1,
     type ReactionTargetKindV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
-import type { PublicShareReviewCommentReactionV1, PublicShareReviewReactionMutationResponseV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import type { PublicShareGuestReactionV1, PublicShareReviewCommentReactionV1, PublicShareReviewReactionMutationResponseV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { EnqueuePendingMessageResult } from '@/app/session/pending/pendingMessageService';
@@ -233,9 +233,33 @@ export function projectPublicShareReviewReactions(input: Readonly<{
     return reactions.length ? { reactions } : {};
 }
 
+/** Anonymous review readers receive only role and payload for Account reactions. */
+export function projectPublicShareGuestReviewReactions(input: Readonly<{
+    accountFacts?: readonly ReactionFactV1[];
+    guestFacts?: readonly ReactionFactV1[];
+    contentKind: ReactionFactV1['encryptedPayload']['t'];
+    ownerAccountId: string;
+    viewerGuestGrantId: string;
+}>): { reactions?: PublicShareGuestReactionV1[] } {
+    const reactions: PublicShareGuestReactionV1[] = [];
+    for (const fact of input.accountFacts ?? []) {
+        if (fact.encryptedPayload.t !== input.contentKind) continue;
+        const role = fact.actorId === input.ownerAccountId ? 'owner' : 'account';
+        const payload = { targetKind: fact.targetKind, targetId: fact.targetId, encryptedPayload: fact.encryptedPayload, mine: false as const };
+        reactions.push(role === 'owner' ? { ...payload, actorId: 'owner', author: 'owner' }
+            : { ...payload, actorId: 'account', author: 'account' });
+    }
+    for (const fact of input.guestFacts ?? []) {
+        if (fact.encryptedPayload.t !== input.contentKind) continue;
+        reactions.push({ ...fact, author: 'guest', mine: fact.actorId === input.viewerGuestGrantId });
+    }
+    return reactions.length ? { reactions } : {};
+}
+
 /** Apply a guest edit through the same rules, then project both tables for this viewer. */
 export async function mutatePublicShareGuestReactionInTx(tx: Tx, input: Readonly<{
     targetId: string;
+    ownerAccountId: string;
     guestGrantId: string;
     mode: SessionEncryptionMode;
     request: MessageReactionMutationV1;
@@ -262,7 +286,8 @@ export async function mutatePublicShareGuestReactionInTx(tx: Tx, input: Readonly
     const accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, identity.targetKind, [targetId]);
     return {
         ...edited,
-        value: { facts: projectPublicShareReviewReactions({
+        value: { facts: projectPublicShareGuestReviewReactions({
+            ownerAccountId: input.ownerAccountId,
             accountFacts: accountFactsByTarget.get(targetId),
             guestFacts: edited.value.facts,
             contentKind: resolveStoredContentKindForSessionEncryptionMode(mode),

@@ -17,6 +17,7 @@ import { initializeDiscussionReadBaselinesInTx } from '@/app/discussions/readSta
 import { admitDiscussionStoredContent } from '@/app/discussions/projection';
 import {
     mutatePublicShareGuestReactionInTx,
+    projectPublicShareGuestReviewReactions,
     projectPublicShareReviewReactions,
     readMessageReactionsForTargetsInTx,
     readPublicShareGuestReactionsForTargetsInTx,
@@ -178,7 +179,8 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         guestActorId: access.guestGrantId,
         comments: matching.map(comment => ({
             ...comment,
-            ...projectPublicShareReviewReactions({
+            ...projectPublicShareGuestReviewReactions({
+                ownerAccountId: share.createdByUserId,
                 accountFacts: accountFactsByTarget.get(comment.id),
                 guestFacts: guestFactsByTarget.get(comment.id),
                 contentKind: comment.content.t,
@@ -204,6 +206,7 @@ export async function setGuestReviewCommentReactionInTx(
     if (!target) return discussionFailure('discussion_not_found');
     const edited = await mutatePublicShareGuestReactionInTx(tx, {
         targetId: target.id,
+        ownerAccountId: access.share.createdByUserId,
         guestGrantId: access.guestGrantId,
         mode: access.mode,
         request,

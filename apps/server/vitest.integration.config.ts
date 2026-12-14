@@ -33,6 +33,7 @@ export default defineConfig({
       ...(dbProvider === 'sqlite' ? ['sources/app/economics/operatorEconomics.dbcontract.spec.ts'] : []),
     ],
     exclude: [
+            'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
       'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
       'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',
       ...resolveVitestFeatureTestExcludeGlobs(),

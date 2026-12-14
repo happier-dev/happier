@@ -91,8 +91,19 @@ export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.ex
   mine: z.boolean(),
 }));
 export type PublicShareReviewCommentReactionV1 = z.infer<typeof PublicShareReviewCommentReactionV1Schema>;
+/** Guest responses retain anonymous guest identities, but never Account ids or their equality evidence. */
+const PublicShareGuestReactionV1Schema = lazyZodSchema(() => z.discriminatedUnion('author', [
+  z.extend(ReactionFactV1Schema, { author: z.literal('guest'), mine: z.boolean() }),
+  z.extend(z.pick(ReactionFactV1Schema, { targetKind: true, targetId: true, encryptedPayload: true }), {
+    author: z.literal('owner'), actorId: z.literal('owner'), mine: z.literal(false),
+  }),
+  z.extend(z.pick(ReactionFactV1Schema, { targetKind: true, targetId: true, encryptedPayload: true }), {
+    author: z.literal('account'), actorId: z.literal('account'), mine: z.literal(false),
+  }),
+]));
+export type PublicShareGuestReactionV1 = z.infer<typeof PublicShareGuestReactionV1Schema>;
 export const PublicShareReviewReactionMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
-  facts: z.array(PublicShareReviewCommentReactionV1Schema),
+  facts: z.array(PublicShareGuestReactionV1Schema),
 }));
 export type PublicShareReviewReactionMutationResponseV1 = z.infer<typeof PublicShareReviewReactionMutationResponseV1Schema>;
 
@@ -109,12 +120,13 @@ export const PublicShareReviewAuthorV1Schema = lazyZodSchema(() => z.enum(['gues
 export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOpenV1Schema, {
   guestActorId: z.optional(z.string().check(z.minLength(1))),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
+    reactions: z.optional(z.array(PublicShareGuestReactionV1Schema)),
     author: z.optional(PublicShareReviewAuthorV1Schema),
   })),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
 }));
 export const PublicShareReviewCommentResultV1Schema = lazyZodSchema(() => z.strictObject({
-  comment: PublicShareReviewCommentV1Schema,
+  comment: z.omit(PublicShareReviewCommentV1Schema, { reactions: true }),
 }));
 export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.nullable(z.string().check(z.minLength(1))),

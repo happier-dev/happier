@@ -4,7 +4,7 @@ import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0, sealBoxBundle, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
-    type MessageReactionV1, type PublicShareReviewCommentReactionV1, type PublicShareReviewOpenV1,
+    type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -115,7 +115,7 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    async function openReactions(messageId: string, rows: readonly PublicShareReviewCommentReactionV1[] | undefined): Promise<readonly PublicShareGuestCommentReaction[]> {
+    async function openReactions(messageId: string, rows: GuestReviewCommentWire['reactions']): Promise<readonly PublicShareGuestCommentReaction[]> {
         if (!rows || rows.length === 0) return [];
         const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null }>();
         for (const row of rows) {
@@ -132,23 +132,26 @@ export function createPublicShareReviewClient(input: Readonly<{
             } catch { raw = null; }
             const parsed = MessageReactionV1Schema.safeParse(raw);
             if (!parsed.success) continue;
-            const expected = deriveMessageReactionEqualityTokenV1(
-                { targetKind: 'discussion_message', targetId: messageId, actorId: row.actorId },
-                parsed.data,
-                key,
-            );
-            if (expected !== row.equalityToken) continue;
+            // The server removes Account identity/equality evidence at the anonymous boundary.
+            // Encrypted payloads have already passed authentication above; guest facts retain full equality checks.
+            if (row.author === 'guest') {
+                const expected = deriveMessageReactionEqualityTokenV1(
+                    { targetKind: 'discussion_message', targetId: messageId, actorId: row.actorId }, parsed.data, key,
+                );
+                if (expected !== row.equalityToken) continue;
+            }
+            const viewerToken = row.author === 'guest' && row.mine ? row.equalityToken : null;
             const k = reactionKey(parsed.data);
             const existing = groups.get(k);
             if (existing) {
                 existing.count += 1;
-                if (row.mine) { existing.mine = true; existing.viewerToken = row.equalityToken; }
+                if (viewerToken) { existing.mine = true; existing.viewerToken = viewerToken; }
             } else {
                 groups.set(k, {
                     reaction: parsed.data,
                     count: 1,
                     mine: row.mine,
-                    viewerToken: row.mine ? row.equalityToken : null,
+                    viewerToken,
                 });
             }
         }
