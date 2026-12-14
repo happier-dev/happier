@@ -1878,7 +1878,13 @@ function waitForTreeChild(child) {
   });
 }
 
-const treeEnvironment = (dir, env) => ({ ...env, HAPPIER_STACK_REPO_DIR: dir, HAPPIER_STACK_TOOLING_PACKAGES: 'live' });
+const treeEnvironment = (dir, env) => ({
+  ...env,
+  HAPPIER_STACK_REPO_DIR: dir,
+  HAPPIER_STACK_TOOLING_PACKAGES: 'live',
+  // Each publication capture has unique absolute paths and is removed after use.
+  HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+});
 
 /** Load preparation through the judged tree's loader and workspace packages. */
 async function deriveTreeGeneratedInputs({ dir, installDir, env, signal }) {

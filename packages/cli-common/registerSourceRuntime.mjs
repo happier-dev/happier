@@ -139,7 +139,8 @@ const isDaemonHostedCli = isCliEntrypoint && !isRevisionCli && (await import(
 )).isDaemonHostedCliInvocation(process.argv.slice(2));
 // Scope the index for long-lived hosts. Revision trees already own their
 // cache directory and retirement, and mutable checkouts use ignored state.
-const useScopedCache = isRevisionCli || isDaemonHostedCli;
+const oneShot = process.env.HAPPIER_SOURCE_RUNTIME_ONE_SHOT === '1';
+const useScopedCache = !oneShot && (isRevisionCli || isDaemonHostedCli);
 let scopedCacheRoot;
 if (useScopedCache) {
   const cacheRoot = isRevisionCli ? join(repoDir, '.happier-tsx-cache') : join(repoDir, '.happier', 'tsx-cache');
@@ -150,7 +151,7 @@ if (useScopedCache) {
     console.error(`[source-runtime] scoped tsx cache unavailable (${error?.code ?? 'mkdir_failed'})`);
   }
 }
-const cacheTransforms = useScopedCache ? scopedCacheRoot !== undefined : isCliEntrypoint;
+const cacheTransforms = !oneShot && (useScopedCache ? scopedCacheRoot !== undefined : isCliEntrypoint);
 if (cacheTransforms) delete process.env.TSX_DISABLE_CACHE;
 else process.env.TSX_DISABLE_CACHE = '1';
 let tsconfig = process.env.TSX_TSCONFIG_PATH || undefined;

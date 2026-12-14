@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, opendirSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
@@ -161,9 +161,65 @@ export function removeRegisteredScratch(directory) {
   }
 }
 
+// tsx indexes every filename at startup. On the controller 16,384 entries
+// added about 90 ms, while 314,000 entries added about 1.8 s. The byte limit
+// leaves headroom for larger transforms without keeping more entries.
+export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 256 * 1024 ** 2 } = {}) {
+  const result = { entries: 0, bytes: 0, removed: 0 };
+  if (process.platform !== 'linux') return result;
+  const uid = process.geteuid();
+  const directory = join(root, `tsx-${uid}`);
+  const info = lstatSync(directory, { throwIfNoEntry: false });
+  if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o002)) return result;
+
+  const transformName = /^\d+-[a-f0-9]{40}$/u;
+  const records = [];
+  const handle = opendirSync(directory);
+  try {
+    for (let entry; (entry = handle.readSync());) {
+      if (!entry.isFile() || !transformName.test(entry.name)) continue;
+      const path = join(directory, entry.name);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.uid !== uid) continue;
+      const bytes = stat.blocks * 512;
+      records.push({ path, stat, bytes, usedAt: Math.max(stat.mtimeMs, stat.atimeMs) });
+      result.entries++;
+      result.bytes += bytes;
+    }
+  } finally {
+    handle.closeSync();
+  }
+  if (result.entries <= maxEntries && result.bytes <= maxBytes) return result;
+  records.sort((a, b) => a.usedAt - b.usedAt);
+  for (const { path, stat, bytes } of records) {
+    if (result.entries <= maxEntries && result.bytes <= maxBytes) break;
+    const current = lstatSync(path, { throwIfNoEntry: false });
+    if (current) {
+      if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeMs !== stat.ctimeMs
+        || current.atimeMs !== stat.atimeMs) continue;
+      try {
+        unlinkSync(path);
+        result.removed++;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    result.entries--;
+    result.bytes -= bytes;
+  }
+  return result;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [, , operation, directory] = process.argv;
-  if (process.argv.length !== 4 || operation !== '--retire-command-temp-root') throw new Error('Expected a routed command temporary root');
-  reapCompletedCommandTempRoot(directory);
-  void reclaimScratchBeforeAllocation(dirname(directory));
+  if (process.argv.length !== 4) throw new Error('Expected an operation and a temporary directory');
+  if (operation === '--trim-tsx-transform-cache') {
+    const result = trimTsxTransformCache(directory);
+    if (result.removed) console.log(`[tsx-transform-cache] ${JSON.stringify(result)}`);
+  } else if (operation === '--retire-command-temp-root') {
+    reapCompletedCommandTempRoot(directory);
+    void reclaimScratchBeforeAllocation(dirname(directory));
+  } else {
+    throw new Error('Unknown temporary storage operation: ' + operation);
+  }
 }
