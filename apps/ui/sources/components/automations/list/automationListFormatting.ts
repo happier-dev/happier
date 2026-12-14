@@ -21,6 +21,7 @@ import { formatOnceScheduleStateLabel, readOnceScheduleState } from '@/component
 import type { AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 export function formatAutomationScheduleLabel(automation: {
     schedule: { kind: 'once'; scheduledAt: number }
@@ -91,9 +92,14 @@ export function formatAutomationSourceStatusWarning(
 ): string | null {
     if (!status || (status.state !== 'backingOff' && status.state !== 'attention') || status.code === 'historyGap') return null;
     const codeKey = `settingsPlugins.eventAutomationComposer.sourceStatusCode.${status.code}`;
+    const codeLabel = status.code === null
+        ? null
+        : hasTranslation(codeKey)
+            ? tLoose(codeKey)
+            : readDeploymentRefusalRecoveryV1(status.code)?.remedy ?? null;
     return [
         t(`settingsPlugins.eventAutomationComposer.sourceStatusState.${status.state}`),
-        status.code !== null && hasTranslation(codeKey) ? tLoose(codeKey) : null,
+        codeLabel,
         status.nextRetryAt !== null ? t('settingsPlugins.eventAutomationComposer.sourceStatusNextRetry', {
             time: formatWithCachedDateTimeFormatter(status.nextRetryAt, undefined, LOCALE_DATE_TIME_OPTIONS),
         }) : null,

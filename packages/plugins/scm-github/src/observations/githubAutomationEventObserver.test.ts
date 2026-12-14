@@ -1809,7 +1809,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       triggerRevision: previewDef.triggerRevision,
       eventRef: previewDef.eventRef,
       sourceSelectorId: previewDef.sourceSelectorId,
-      state: 'backingOff',
+      state: 'attention',
       code: 'deployment_access_denied',
       lastObservedAt: null,
       lastDispositionAt: null,

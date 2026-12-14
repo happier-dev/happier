@@ -10,6 +10,7 @@ import {
     AutomationTriggerListItemSchema,
 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -19,6 +20,7 @@ import {
     formatAutomationRunCauseLabel,
     formatAutomationRunStateLabel,
     formatAutomationScheduleLabel,
+    formatAutomationSourceStatusWarning,
     formatAutomationTriggerLabel,
     formatAutomationTriggerStatusLabel,
 } from './automationListFormatting';
@@ -167,6 +169,40 @@ describe('formatAutomationTriggerLabel', () => {
             },
             sourceCatalogStatus: null,
         }))).toBe('Waiting to retry');
+    });
+
+    it('presents Deployment refusal codes in source status warnings using canonical Deployment refusal copy (H3)', () => {
+        const makeStatus = (state: 'attention' | 'backingOff', code: string) => ({
+            automationId: 'automation-1',
+            triggerId: 'event-trigger-1',
+            triggerRevision: 1,
+            eventRef: { pluginId: 'happier.scm.github', localId: 'pull-request-lifecycle-v1' },
+            sourceSelectorId,
+            reporterMaterializationRef: {
+                machineId: 'machine-1',
+                materializationId: 'materialization-1',
+                pluginId: 'happier.scm.github',
+            },
+            reporterSourceCustody: { kind: 'development' as const, registeredRootId: 'generation-1' },
+            state,
+            code,
+            observedCount: 0,
+            admittedCount: 0,
+            skippedCount: 0,
+            lastObservedAt: null,
+            lastDispositionAt: null,
+            nextRetryAt: null,
+            revision: 1,
+        });
+
+        expect(formatAutomationSourceStatusWarning(makeStatus('attention', 'deployment_access_denied')))
+            .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention')} · ${readDeploymentRefusalRecoveryV1('deployment_access_denied')!.remedy}`);
+        expect(formatAutomationSourceStatusWarning(makeStatus('backingOff', 'deployment_unavailable')))
+            .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff')} · ${readDeploymentRefusalRecoveryV1('deployment_unavailable')!.remedy}`);
+        expect(formatAutomationSourceStatusWarning(makeStatus('backingOff', 'deployment_content_unavailable')))
+            .toBe(`${t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff')} · ${readDeploymentRefusalRecoveryV1('deployment_content_unavailable')!.remedy}`);
+        expect(formatAutomationSourceStatusWarning(makeStatus('backingOff', 'unknown_unmapped_code')))
+            .toBe(t('settingsPlugins.eventAutomationComposer.sourceStatusState.backingOff'));
     });
 });
 

@@ -931,7 +931,8 @@ function failureStatus(error: unknown, now: number): SourceFailureStatusV1 {
     if (status !== null) return status;
   }
   if (isPluginError(error) && error.code !== 'none' && /^[a-z][a-z0-9_.:-]*$/iu.test(error.code)) {
-    return Object.freeze({ state: 'backingOff', code: error.code, nextRetryAt: null });
+    const state = error.code === 'deployment_access_denied' ? 'attention' : 'backingOff';
+    return Object.freeze({ state, code: error.code, nextRetryAt: null });
   }
   return Object.freeze({ state: 'backingOff', code: 'admissionUnavailable', nextRetryAt: null });
 }
