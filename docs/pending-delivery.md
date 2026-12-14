@@ -178,8 +178,11 @@ The attachment may precede native queue consumption, so the custody episode join
 both facts in either order. Native cancellation and plugin-discard removals do
 not establish acceptance, and available native command and delivery identities
 keep a canceled episode separate from an identical replacement.
-The session scanner observes that evidence after awaiting earlier visible-message
-commits, including known resumes and rows appended while the replay baseline loads.
+The session scanner observes that evidence after awaiting earlier live
+visible-message commits, including known resumes and rows appended while the
+replay baseline loads. It prepares historical rows in source order and admits
+them to the durable session outbox independently of live consumption. Historical
+rows cannot establish acceptance for a pending prompt.
 There is no separate acceptance-only follower of the resume transcript.
 Hookless discovery identifies the main transcript without settling Pending; its
 newly created transcript enters that same ordered live importer from the first row.

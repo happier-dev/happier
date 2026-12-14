@@ -50,12 +50,10 @@ describe('ApiSessionClient turn silence observation', () => {
             client.recordClaudeJsonlMessageConsumed({
                 type: 'user', uuid: 'old-echo',
             });
-            await client.sendClaudeSessionMessageCommitted({
-                type: 'assistant', uuid: 'old-assistant', message: { content: 'historical answer' },
-            }, {
-                createdAt: 1,
-                provenance: { kind: 'non_dependent', source: 'history' },
-            });
+            await client.sendRecoveredClaudeTranscriptMessages([{
+                message: { type: 'assistant', uuid: 'old-assistant', message: { content: 'historical answer' } },
+                observedAt: 1,
+            }]);
             client.sendAgentMessage('claude', { type: 'message', message: 'host-generated explanation' });
             client.sendAgentMessageEphemeral('claude', { type: 'message', message: 'projected text' }, {
                 localId: 'projected-text', createdAt: Date.now(),

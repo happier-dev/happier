@@ -992,10 +992,11 @@ export async function claudeUnifiedTerminalLauncher(
       ...binding.sessionOptions,
       onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),
       readProviderSessionId: () => session.sessionId,
-      onHistoricalMessage: async (message) => {
-        if (binding.shouldSuppressTranscriptMessage(message)) return;
-        await transcriptProjector.observeCommitted(message);
-      },
+      prepareHistoricalMessages: (messages) => transcriptProjector.prepareCommitted((function* () {
+        for (const message of messages) {
+          if (!binding.shouldSuppressTranscriptMessage(message)) yield message;
+        }
+      })()),
       onProviderLaunchStarting: () => startupLifecycle.onProviderLaunchStarting(),
       onProviderSessionStarted: () => {
         startupLifecycle.onProviderSessionStarted();

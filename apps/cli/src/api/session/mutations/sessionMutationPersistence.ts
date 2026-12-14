@@ -1,6 +1,6 @@
 import { readFile, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
 
 import {
@@ -23,6 +23,7 @@ import type {
 } from './sessionMutationTypes';
 import {
     createSessionTurnFailureIssue,
+    isRecoveredHistorySessionMutation,
     resolveDaemonObservedExitMutationId,
     resolveLegacyDaemonObservedExitMutationId,
     resolveRuntimeActivitySnapshotMutationId,
@@ -572,12 +573,47 @@ async function readSessionMutationFile(filePath: string): Promise<string | null>
     }
 }
 
+// Older CLIs read the original runtime filename and can only publish history as live messages.
+function resolveRecoveredHistoryJournalPath(queuePath: string): string {
+    return join(dirname(queuePath), 'recovered-history', basename(queuePath));
+}
+
 export async function loadSessionMutationOutbox(
     context: SessionMutationPersistenceContext,
     onQuarantined?: (count: number) => void,
+    onHistoryMigrationRequired?: () => void,
+): Promise<QueuedSessionMutation[]> {
+    const { queuePath } = context.paths;
+    if (context.custody !== 'runtime') {
+        return await loadSessionMutationFile(context, queuePath, onQuarantined);
+    }
+    const regular = await loadSessionMutationFile(context, queuePath, onQuarantined);
+    let mutationOrder: readonly unknown[] = [];
+    const history = await loadSessionMutationFile(
+        context,
+        resolveRecoveredHistoryJournalPath(queuePath),
+        onQuarantined,
+        (file) => { if (Array.isArray(file.mutationOrder)) mutationOrder = file.mutationOrder; },
+    );
+    if (regular.some(isRecoveredHistorySessionMutation)) onHistoryMigrationRequired?.();
+    if (mutationOrder.length === 0) return [...regular, ...history];
+
+    // The older writer can drain or append ordinary rows while history is protected.
+    // Keep the relative order of every surviving row from the shared snapshot.
+    const positions = new Map(mutationOrder.map((id, index) => [id, index]));
+    return [...regular, ...history].sort((left, right) => (
+        (positions.get(left.mutationId) ?? mutationOrder.length)
+        - (positions.get(right.mutationId) ?? mutationOrder.length)
+    ));
+}
+
+async function loadSessionMutationFile(
+    context: SessionMutationPersistenceContext,
+    filePath: string,
+    onQuarantined?: (count: number) => void,
+    onReadFile?: (file: Readonly<Record<string, unknown>>) => void,
 ): Promise<QueuedSessionMutation[]> {
     const { sessionId } = context;
-    const filePath = context.paths.queuePath;
     const fileContents = await readSessionMutationFile(filePath);
     if (fileContents === null) return [];
     let parsed: unknown;
@@ -610,6 +646,7 @@ export async function loadSessionMutationOutbox(
         onQuarantined?.(1);
         return [];
     }
+    onReadFile?.(parsed);
     const mutations: QueuedSessionMutation[] = [];
     const deadLetters: SessionMutationDeadLetterEntry[] = [];
     for (const rawMutation of parsed.mutations) {
@@ -880,7 +917,32 @@ export async function saveSessionMutationOutbox(
     context: SessionMutationPersistenceContext,
     mutations: readonly QueuedSessionMutation[],
 ): Promise<void> {
-    const filePath = context.paths.queuePath;
+    const { queuePath } = context.paths;
+    if (context.custody !== 'runtime') {
+        await saveSessionMutationFile(queuePath, mutations);
+        return;
+    }
+    const history: QueuedSessionMutation[] = [];
+    const regular: QueuedSessionMutation[] = [];
+    for (const mutation of mutations) {
+        if (isRecoveredHistorySessionMutation(mutation)) history.push(mutation);
+        else regular.push(mutation);
+    }
+    // A migration writes the protected copy first. If interrupted, the same mutation
+    // IDs can be recovered together on the next startup before either copy is sent.
+    await saveSessionMutationFile(
+        resolveRecoveredHistoryJournalPath(queuePath),
+        history,
+        history.length > 0 ? mutations.map(({ mutationId }) => mutationId) : undefined,
+    );
+    await saveSessionMutationFile(queuePath, regular);
+}
+
+async function saveSessionMutationFile(
+    filePath: string,
+    mutations: readonly QueuedSessionMutation[],
+    mutationOrder?: readonly string[],
+): Promise<void> {
     if (mutations.length === 0) {
         await unlink(filePath).catch((error) => {
             const err = error as NodeJS.ErrnoException;
@@ -888,5 +950,9 @@ export async function saveSessionMutationOutbox(
         });
         return;
     }
-    await writeJsonAtomic(filePath, { v: 1, mutations } satisfies SessionMutationOutboxFileV1);
+    await writeJsonAtomic(filePath, {
+        v: 1,
+        mutations,
+        ...(mutationOrder ? { mutationOrder } : {}),
+    } satisfies SessionMutationOutboxFileV1 & { mutationOrder?: readonly string[] });
 }

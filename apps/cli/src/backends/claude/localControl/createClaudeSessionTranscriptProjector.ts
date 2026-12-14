@@ -8,6 +8,7 @@ import type { RawJSONLines } from '../types';
 import { createClaudeRawMessageTurnDiffBridge } from '../utils/createClaudeRawMessageTurnDiffBridge';
 import { buildClaudeJsonlMessageKey } from '../utils/claudeJsonlMessageKey';
 import { readClaudeJsonlTimestampMs } from '../utils/claudeJsonlTimestamp';
+import type { PrepareClaudeTranscriptReplay } from '../utils/sessionScanner';
 import { isClaudeInternalTranscriptMessage } from '../utils/isClaudeInternalTranscriptMessage';
 import { buildClaudeTodoWriteWorkState, createClaudeTaskToolWorkStateTracker } from '../workState/claudeWorkState';
 import { createClaudeGoalWorkStateSource } from '../workState/claudeGoalSource';
@@ -109,7 +110,7 @@ export function createClaudeSessionTranscriptProjector(params: Readonly<{
   workflowActivitySource?: ClaudeWorkflowActivitySource | null;
 }>): Readonly<{
   observe(message: RawJSONLines): Promise<void>;
-  observeCommitted(message: RawJSONLines): Promise<void>;
+  prepareCommitted: PrepareClaudeTranscriptReplay;
   observeRaw(
     value: unknown,
     observation?: ClaudeWorkflowActivityObservationContext,
@@ -350,13 +351,14 @@ export function createClaudeSessionTranscriptProjector(params: Readonly<{
         await Promise.all(commits);
       });
     },
-    async observeCommitted(message) {
-      return enqueueObservation(async () => {
+    prepareCommitted(messages) {
+      const batch: Array<Readonly<{ message: RawJSONLines; observedAt: number }>> = [];
+      for (const message of messages) {
         if (!buildClaudeJsonlMessageKey(message)) {
           logger.debug(`${params.logPrefix}: skipped historical Claude transcript row without trustworthy provider identity`, {
             type: message.type,
           });
-          return;
+          continue;
         }
         const sourceTimestampMs = readClaudeJsonlTimestampMs(message);
         if (sourceTimestampMs === null) {
@@ -364,27 +366,22 @@ export function createClaudeSessionTranscriptProjector(params: Readonly<{
             type: message.type,
             uuid: readString((message as Record<string, unknown>).uuid),
           });
-          return;
+          continue;
         }
-        const commits: Promise<unknown>[] = [];
         observeWithVisibleSender(message, (visibleMessage) => {
-          const commit = params.session.client.sendClaudeSessionMessageCommitted;
-          if (!commit) {
-            throw new Error('Claude transcript committed-custody transport is unavailable');
-          }
-          const visibleTimestampMs = readClaudeJsonlTimestampMs(visibleMessage) ?? sourceTimestampMs;
-          commits.push(commit.call(params.session.client, visibleMessage, {
-            createdAt: visibleTimestampMs,
-            updatedAt: visibleTimestampMs,
-            provenance: { kind: 'non_dependent', source: 'history' },
-          }).then((result) => {
-            if (!result.persisted) {
-              throw new Error('Claude historical transcript observation did not reach durable custody');
-            }
-          }));
+          batch.push({ message: visibleMessage, observedAt: readClaudeJsonlTimestampMs(visibleMessage) ?? sourceTimestampMs });
         }, { historicalReplay: true });
-        await Promise.all(commits);
-      });
+      }
+      // Projection is synchronous and ordered. History admission can finish independently
+      // while the existing observation tail still serializes live exact commits.
+      return async () => {
+        if (batch.length === 0) return;
+        const admit = params.session.client.sendRecoveredClaudeTranscriptMessages;
+        if (!admit) throw new Error('Claude transcript committed-custody transport is unavailable');
+        if (!await admit.call(params.session.client, batch)) {
+          throw new Error('Claude historical transcript observation did not reach durable custody');
+        }
+      };
     },
     // Raw transcript channel (plan H7): the scanner forwards every parsed JSONL
     // value here BEFORE its visible-transcript filtering, so `attachment`

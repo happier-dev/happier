@@ -9,10 +9,12 @@ import { EventEmitter } from 'node:events';
 import { ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import * as childProcess from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DeferredApiSessionClient, type DeferredApiSessionTarget } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { buildClaudeJsonlMessageKey } from './utils/claudeJsonlMessageKey';
 import { getProjectPath } from './utils/path';
 import type { EnhancedMode } from './loop';
 import { countClaudeCliOptionValues } from './cli/flagArity';
@@ -212,10 +214,7 @@ function createLocalHarness(options?: {
     },
     sendClaudeSessionMessage: vi.fn(),
     sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
-    sendClaudeSessionMessageCommitted: vi.fn(async () => ({
-      persisted: true,
-      delivered: true,
-    })),
+    sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
     fetchCommittedClaudeJsonlMessageBaseline: vi.fn(async () => ({
       keys: new Set<string>(),
       complete: true,
@@ -332,9 +331,9 @@ describe('claudeLocalLauncher', () => {
         // The first file read may be the startup snapshot or the live follower;
         // both paths provide committed custody for the same visible transcript.
         const committedMessages = [
-          ...vi.mocked(client.sendClaudeSessionMessageCommitted!).mock.calls,
-          ...vi.mocked(client.sendClaudeSessionMessageCommittedExact!).mock.calls,
-        ].map(([message]) => message);
+          ...vi.mocked(client.sendRecoveredClaudeTranscriptMessages!).mock.calls.flatMap(([rows]) => rows.map(({ message }) => message)),
+          ...vi.mocked(client.sendClaudeSessionMessageCommittedExact!).mock.calls.map(([message]) => message),
+        ];
         expect(committedMessages).toEqual(expect.arrayContaining([
           expect.objectContaining({ uuid: 'fresh-local-user' }),
           expect.objectContaining({ uuid: 'fresh-local-assistant' }),
@@ -2189,5 +2188,194 @@ describe('claudeLocalLauncher', () => {
       ...registration,
       source: 'workflow-agent',
     });
+  });
+
+  it('replays pre-Happier history and continues syncing live terminal messages after remote-to-local switch via DeferredApiSessionClient (#1206)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-resume-switch-local-'));
+    const workspaceDir = join(dir, 'workspace');
+    const configDir = join(dir, 'claude-config');
+    const projectDir = getProjectPath(workspaceDir, configDir);
+    await mkdir(workspaceDir, { recursive: true });
+    await mkdir(projectDir, { recursive: true });
+    const env = createEnvKeyScope(['CLAUDE_CONFIG_DIR']);
+    env.patch({ CLAUDE_CONFIG_DIR: configDir });
+
+    const resumedSessionId = 'resumed-external-claude-session';
+    const transcriptPath = join(projectDir, `${resumedSessionId}.jsonl`);
+    const preHappierUser = {
+      type: 'user',
+      uuid: 'pre-happier-user',
+      sessionId: resumedSessionId,
+      timestamp: '2026-12-13T10:00:00.000Z',
+      message: { role: 'user', content: 'earlier plain claude prompt' },
+    } as const;
+    const preHappierAssistant = {
+      type: 'assistant',
+      uuid: 'pre-happier-assistant',
+      sessionId: resumedSessionId,
+      timestamp: '2026-12-13T10:00:02.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'earlier plain claude reply' }] },
+    } as const;
+    const alreadyCommittedLocal = {
+      type: 'user',
+      uuid: 't1-local-user',
+      sessionId: resumedSessionId,
+      timestamp: '2026-12-13T10:05:00.000Z',
+      message: { role: 'user', content: 't1-local' },
+    } as const;
+    const alreadyCommittedRemote = {
+      type: 'user',
+      uuid: 't2-app-user',
+      sessionId: resumedSessionId,
+      timestamp: '2026-12-13T10:06:00.000Z',
+      message: { role: 'user', content: 't2-app' },
+    } as const;
+    await writeFile(
+      transcriptPath,
+      `${[preHappierUser, preHappierAssistant, alreadyCommittedLocal, alreadyCommittedRemote]
+        .map((row) => JSON.stringify(row))
+        .join('\n')}\n`,
+    );
+
+    const committedBaselineKeys = new Set(
+      [alreadyCommittedLocal, alreadyCommittedRemote]
+        .map((row) => buildClaudeJsonlMessageKey(row))
+        .filter((key): key is string => Boolean(key)),
+    );
+    const finishHistoricalAdmission = createDeferred<void>();
+    const sendRecoveredClaudeTranscriptMessages = vi.fn<NonNullable<DeferredApiSessionTarget['sendRecoveredClaudeTranscriptMessages']>>(
+      async () => {
+        await finishHistoricalAdmission.promise;
+        return true;
+      },
+    );
+    const sendClaudeSessionMessageCommittedExact = vi.fn<NonNullable<DeferredApiSessionTarget['sendClaudeSessionMessageCommittedExact']>>(
+      async () => {},
+    );
+    const target: DeferredApiSessionTarget = {
+      sessionId: 'happy_resumed_1206',
+      rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
+      sendSessionEvent: vi.fn(),
+      sendClaudeSessionMessage: vi.fn(),
+      sendRecoveredClaudeTranscriptMessages,
+      sendClaudeSessionMessageCommittedExact,
+      fetchCommittedClaudeJsonlMessageBaseline: vi.fn(async () => ({
+        keys: committedBaselineKeys,
+        complete: true,
+        oldestCoveredAtMs: null,
+      })),
+      sendAgentMessage: vi.fn(),
+      sendAgentMessageCommitted: vi.fn(async () => {}),
+      sendCodexMessage: vi.fn(),
+      sendUserTextMessage: vi.fn(),
+      updateMetadata: vi.fn(),
+      updateAgentState: vi.fn(),
+      updateAgentStateRequestSettlement: vi.fn(async () => {}),
+      keepAlive: vi.fn(),
+      getMetadataSnapshot: vi.fn(() => ({
+        path: workspaceDir,
+        host: 'test',
+        homeDir: dir,
+        happyHomeDir: dir,
+        happyLibDir: dir,
+        happyToolsDir: dir,
+        claudeSessionId: resumedSessionId,
+        claudeTranscriptPath: transcriptPath,
+      })),
+      waitForMetadataUpdate: vi.fn(async () => false),
+      popPendingMessage: vi.fn(async () => false),
+      peekPendingMessageQueueV2Count: vi.fn(async () => 0),
+      discardPendingMessageQueueV2All: vi.fn(async () => 0),
+      discardCommittedMessageLocalIds: vi.fn(async () => 0),
+      sendSessionDeath: vi.fn(),
+      flush: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    };
+
+    const deferredClient = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-1206',
+      limits: { maxEntries: 50, maxBytes: 100_000 },
+    });
+    await deferredClient.attach(target);
+
+    const session = new Session({
+      client: deferredClient as unknown as SessionClientPort,
+      path: workspaceDir,
+      logPath: join(dir, 'session.log'),
+      sessionId: resumedSessionId,
+      messageQueue: new MessageQueue2<EnhancedMode>(() => 'mode'),
+      onModeChange: () => {},
+      hookSettingsPath: join(dir, 'hooks.json'),
+    });
+    session.transcriptPath = transcriptPath;
+    createdSessions.push(session);
+
+    const actualScanner = await vi.importActual<typeof import('./utils/sessionScanner')>('./utils/sessionScanner');
+    mockCreateSessionScanner.mockImplementationOnce(actualScanner.createSessionScanner);
+
+    const localStarted = createDeferred<void>();
+    const finishLocal = createDeferred<void>();
+    mockClaudeLocal.mockImplementationOnce(async () => {
+      localStarted.resolve(undefined);
+      await finishLocal.promise;
+    });
+
+    const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+    const launch = claudeLocalLauncher(session, { entry: 'switch' });
+    try {
+      await vi.waitFor(() => expect(mockClaudeLocal).toHaveBeenCalled());
+      await localStarted.promise;
+
+      // The exact live path must be usable while historical admission is still pending.
+      expect(sendRecoveredClaudeTranscriptMessages).toHaveBeenCalledExactlyOnceWith([
+        {
+          message: expect.objectContaining({ uuid: 'pre-happier-user' }),
+          observedAt: Date.parse(preHappierUser.timestamp),
+        },
+        {
+          message: expect.objectContaining({ uuid: 'pre-happier-assistant' }),
+          observedAt: Date.parse(preHappierAssistant.timestamp),
+        },
+      ]);
+
+      // Subsequent terminal messages written to the JSONL after switching back to local must still sync live.
+      await appendFile(
+        transcriptPath,
+        `${[
+          {
+            type: 'user',
+            uuid: 't3-local-user',
+            sessionId: resumedSessionId,
+            timestamp: '2026-12-13T10:07:00.000Z',
+            message: { role: 'user', content: 't3-local' },
+          },
+          {
+            type: 'assistant',
+            uuid: 't3-local-assistant',
+            sessionId: resumedSessionId,
+            timestamp: '2026-12-13T10:07:02.000Z',
+            message: { role: 'assistant', content: [{ type: 'text', text: 't3-local reply' }] },
+          },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join('\n')}\n`,
+      );
+
+      await vi.waitFor(() => {
+        const liveMessages = sendClaudeSessionMessageCommittedExact.mock.calls.map(([msg]) => msg);
+        expect(liveMessages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ uuid: 't3-local-user' }),
+            expect.objectContaining({ uuid: 't3-local-assistant' }),
+          ]),
+        );
+      }, { timeout: 5_000 });
+    } finally {
+      finishHistoricalAdmission.resolve(undefined);
+      finishLocal.resolve(undefined);
+      await launch;
+      env.restore();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

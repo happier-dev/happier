@@ -1126,6 +1126,40 @@ describe('sessionScanner', () => {
       content: [{ type: 'text', text: CLAUDE_HANDBACK_REPORT }], is_error: false }] } })
   })
 
+  it('does not rebind a resumed task to a duplicate launch row during catch-up', async () => {
+    const sessionId = '59595959-5959-4595-8595-59595959595a'
+    const taskId = 'resumed-task'
+    const launch = (uuid: string, toolUseId: string) => ({
+      type: 'user', uuid, sessionId,
+      toolUseResult: { status: 'async_launched', agentId: taskId },
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Async agent launched successfully.' }] },
+    })
+    const originalLaunch = launch('original-launch', 'first-tool')
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    await writeFile(sessionFile, [
+      originalLaunch,
+      { type: 'user', uuid: 'resume', sessionId, toolUseResult: { resumedAgentId: taskId }, message: { role: 'user', content: 'Resumed' } },
+      originalLaunch,
+      { type: 'attachment', uuid: 'resumed-result', sessionId, attachment: {
+        type: 'queued_command', commandMode: 'task-notification',
+        prompt: `<task-notification><task-id>${taskId}</task-id><status>completed</status><result>Done</result></task-notification>`,
+      } },
+      launch('resumed-launch', 'resumed-tool'),
+    ].map(row => JSON.stringify(row)).join('\n') + '\n')
+
+    scanner = await createSessionScanner({ sessionId, replayInitialMessages: true, workingDirectory: testDir,
+      onMessage: message => { collectedMessages.push(message) },
+      prepareHistoricalMessages: messages => {
+        const prepared = [...messages]
+        return async () => { collectedMessages.push(...prepared) }
+      },
+    })
+
+    await vi.waitFor(() => expect(collectedMessages.find(message => message.uuid === 'resumed-result')).toMatchObject({
+      message: { content: [expect.objectContaining({ type: 'tool_result', tool_use_id: 'resumed-tool' })] },
+    }))
+  })
+
   it('retains an authenticated task-only completion until the launch ACK binds its tool', async () => {
     const sessionId = '56565656-5656-4565-8565-565656565656'
     const toolUseId = 'toolu_before_ack'

@@ -175,10 +175,7 @@ function createSession(overrides: Readonly<{
       sendSessionEvent: vi.fn(),
       sendClaudeSessionMessage: vi.fn(),
       sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
-      sendClaudeSessionMessageCommitted: vi.fn(async () => ({
-        persisted: true,
-        delivered: true,
-      })),
+      sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
       getMetadataSnapshot: vi.fn(() => metadata),
       // SessionClient's metadata updater is intentionally untyped at this test boundary.
       updateMetadata: vi.fn(async (updater: (current: any) => any) => {
@@ -1550,14 +1547,14 @@ describe('claudeUnifiedTerminalLauncher', () => {
     setProcessTty(false);
     const session = createSession();
     mocks.runClaudeUnifiedTerminalSession.mockImplementationOnce(async (opts: {
-      onHistoricalMessage?: (message: unknown) => Promise<void>;
+      prepareHistoricalMessages?: (messages: readonly unknown[]) => () => Promise<void>;
     }) => {
-      await opts.onHistoricalMessage?.({
+      await opts.prepareHistoricalMessages?.([{
         type: 'assistant',
         uuid: 'historical-row',
         timestamp: '2026-08-04T10:11:12.345Z',
         message: { role: 'assistant', content: [{ type: 'text', text: 'caught up' }] },
-      });
+      }])();
     });
 
     await claudeUnifiedTerminalLauncher(session, {
@@ -1567,17 +1564,10 @@ describe('claudeUnifiedTerminalLauncher', () => {
       },
     });
 
-    expect(session.client.sendClaudeSessionMessageCommitted).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'assistant',
-        uuid: 'historical-row',
-      }),
-      {
-        createdAt: Date.parse('2026-08-04T10:11:12.345Z'),
-        updatedAt: Date.parse('2026-08-04T10:11:12.345Z'),
-        provenance: { kind: 'non_dependent', source: 'history' },
-      },
-    );
+    expect(session.client.sendRecoveredClaudeTranscriptMessages).toHaveBeenCalledWith([{
+      message: expect.objectContaining({ type: 'assistant', uuid: 'historical-row' }),
+      observedAt: Date.parse('2026-08-04T10:11:12.345Z'),
+    }]);
     expect(session.client.sendClaudeSessionMessageCommittedExact).not.toHaveBeenCalled();
   });
 

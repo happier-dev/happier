@@ -78,6 +78,41 @@ describe('DeferredApiSessionClient', () => {
     );
   });
 
+  it('leaves recovered Claude history with its producer until an attached client can admit it', async () => {
+    const deferred = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-claude-recovered-history',
+      limits: { maxEntries: 10, maxBytes: 10_000 },
+    });
+    const admission = createDeferred<boolean>();
+    const admitHistory = vi.fn(() => admission.promise);
+    const commitLive = vi.fn(async () => {});
+    const row = { type: 'user', uuid: 'pre-happier-user', message: { role: 'user', content: 'history' } } as const;
+    const batch = [{ message: row, observedAt: Date.parse('2026-12-13T10:00:00.000Z') }];
+    await expect(deferred.sendRecoveredClaudeTranscriptMessages(batch)).resolves.toBe(false);
+
+    const liveMessage = { type: 'user', uuid: 'live-after-attach' } as const;
+    const live = deferred.sendClaudeSessionMessageCommittedExact(liveMessage);
+    await deferred.attach({
+      sessionId: 'session-claude-recovered-history',
+      rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
+      sendRecoveredClaudeTranscriptMessages: admitHistory,
+      sendClaudeSessionMessageCommittedExact: commitLive,
+    } as unknown as DeferredApiSessionTarget);
+    await live;
+    expect(commitLive).toHaveBeenCalledExactlyOnceWith(liveMessage, undefined);
+    expect(admitHistory).not.toHaveBeenCalled();
+
+    const admitted = deferred.sendRecoveredClaudeTranscriptMessages(batch);
+    try {
+      await deferred.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'live-during-recovery' });
+      expect(commitLive).toHaveBeenLastCalledWith({ type: 'user', uuid: 'live-during-recovery' }, undefined);
+    } finally {
+      admission.resolve(true);
+    }
+    await expect(admitted).resolves.toBe(true);
+    expect(admitHistory).toHaveBeenCalledExactlyOnceWith(batch);
+  });
+
   it('returns and exactly replays a typed non-success when a pre-attach Claude enqueue overflows', async () => {
     const deferred = new DeferredApiSessionClient({
       placeholderSessionId: 'PID-overflow-enqueue',

@@ -230,13 +230,10 @@ export async function claudeLocalLauncher(
         initialProcessedMessageKeys: replayBaseline?.initialProcessedMessageKeys,
         replayInitialMessages: resumesKnownClaudeSession,
         replaySuppressRowsBeforeMs: replayBaseline?.replaySuppressRowsBeforeMs ?? null,
-        onMessage: async (message, observation) => {
-            if (observation?.historicalReplay) {
-                await transcriptProjector.observeCommitted(message);
-            } else {
-                lifecycleTracker.observeTranscript(message);
-                await transcriptProjector.observe(message);
-            }
+        prepareHistoricalMessages: transcriptProjector.prepareCommitted,
+        onMessage: async (message) => {
+            lifecycleTracker.observeTranscript(message);
+            await transcriptProjector.observe(message);
         },
         // Native Claude `/goal` source (plan H7): goal_status attachments + the
         // system/init slash_commands are dropped before `onMessage` (F2 gate), so

@@ -1,4 +1,5 @@
 import { createUnreadTerminalArtifactsCleanup } from '@/terminal/runtime/terminalLaunchSpec';
+import type { PrepareClaudeTranscriptReplay } from '../utils/sessionScanner';
 import { ClaudeNativeProviderExitUnverifiedError } from '../sdk/types';
 
 import type {
@@ -334,7 +335,7 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
   providerActivityLedger?: ReturnType<typeof createClaudeProviderActivityLedger> | undefined;
   onMessage?: ((message: RawJSONLines) => void | Promise<void>) | undefined;
   onEffectiveModel?: ((facts: ClaudeEffectiveModelObservation) => void) | undefined;
-  onHistoricalMessage?: ((message: RawJSONLines) => void | Promise<void>) | undefined;
+  prepareHistoricalMessages?: PrepareClaudeTranscriptReplay | undefined;
   /**
    * Raw transcript channel (plan H7): every parsed JSONL value BEFORE the scanner's
    * visible-transcript filtering. Native Claude `/goal` state is a `goal_status`
@@ -2573,18 +2574,16 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
             },
           })
         : undefined;
-      const forwardVisibleTranscriptMessage = async (
-        message: RawJSONLines,
-        handler: ((message: RawJSONLines) => void | Promise<void>) | undefined,
-      ): Promise<void> => {
-        if (isClaudeInternalUserTextMessage(message)) return;
+      const prepareHistoricalMessages = opts.prepareHistoricalMessages;
+      const shouldForwardVisibleTranscriptMessage = (message: RawJSONLines): boolean => {
+        if (isClaudeInternalUserTextMessage(message)) return false;
         if (acceptedPromptTranscriptDiscovery.consumeAcceptedPromptTranscriptEcho(message)) {
           opts.onTranscriptMessageSuppressed?.(message);
-          return;
+          return false;
         }
-        await handler?.(message);
+        return true;
       };
-      const transcriptBridge = opts.runtimeActivityAdapter || opts.onMessage || opts.onEffectiveModel || opts.onHistoricalMessage || opts.onSessionFound || lifecycleBridge
+      const transcriptBridge = opts.runtimeActivityAdapter || opts.onMessage || opts.onEffectiveModel || opts.prepareHistoricalMessages || opts.onSessionFound || lifecycleBridge
         ? createClaudeUnifiedTranscriptBridge({
             sessionId: opts.sessionId ?? null,
             transcriptPath: opts.transcriptPath,
@@ -2592,13 +2591,16 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
             claudeConfigDir: resolveClaudeConfigDirOverride(process.env),
             onEffectiveModel: opts.onEffectiveModel,
             onMessage: opts.onMessage
-              ? (message) => forwardVisibleTranscriptMessage(message, opts.onMessage)
+              ? async (message) => {
+                  if (shouldForwardVisibleTranscriptMessage(message)) await opts.onMessage?.(message);
+                }
               : undefined,
-            onHistoricalMessage: opts.onHistoricalMessage || opts.onMessage
-              ? (message) => forwardVisibleTranscriptMessage(
-                  message,
-                  opts.onHistoricalMessage ?? opts.onMessage,
-                )
+            prepareHistoricalMessages: prepareHistoricalMessages
+              ? (messages) => prepareHistoricalMessages((function* () {
+                  for (const message of messages) {
+                    if (shouldForwardVisibleTranscriptMessage(message)) yield message;
+                  }
+                })())
               : undefined,
             onTranscriptMessage: (message) => {
               if (!confirmPromptAcceptedFromTranscript([message])) {

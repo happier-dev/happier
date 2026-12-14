@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+    isRecoveredHistoryTranscriptObservationProvenance,
     SessionRuntimeActivitySnapshotSchema,
     SessionTranscriptObservationProvenanceV1Schema,
 } from '@happier-dev/protocol';
@@ -148,6 +149,11 @@ export function resolveTranscriptMessageAppendMutationId(params: Readonly<{
     const sessionId = normalizeRequiredString(params.sessionId, 'sessionId');
     const localId = normalizeRequiredString(params.localId, 'localId');
     return `transcript:${sessionId}:${localId}`;
+}
+
+export function isRecoveredHistorySessionMutation(mutation: QueuedSessionMutation): boolean {
+    return mutation.kind === 'transcript_message_append'
+        && isRecoveredHistoryTranscriptObservationProvenance(mutation.payload.provenance);
 }
 
 export type QueuedSessionMutation =

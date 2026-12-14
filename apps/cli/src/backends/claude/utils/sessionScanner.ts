@@ -37,6 +37,14 @@ const DISCOVERY_WATCH_FALLBACK_INTERVAL_MS = 30_000;
 const ACTIVE_SESSION_FALLBACK_INTERVAL_MS = 3_000;
 const DISCOVERY_STARTUP_RECONCILE_DELAYS_MS = [250, 1_000] as const;
 
+/** Prepare the snapshot in source order. The returned function can retry durable admission. */
+export type PrepareClaudeTranscriptReplay = (messages: Iterable<RawJSONLines>) => () => Promise<void>;
+
+type PreparedClaudeTranscriptReplay = Readonly<{
+    keys: ReadonlySet<string>;
+    admit(): Promise<void>;
+}>;
+
 export async function createSessionScanner(opts: {
     sessionId: string | null,
     /**
@@ -54,6 +62,7 @@ export async function createSessionScanner(opts: {
         message: RawJSONLines,
         observation?: Readonly<{ historicalReplay: boolean }>,
     ) => unknown
+    prepareHistoricalMessages?: PrepareClaudeTranscriptReplay | undefined
     onRawJsonlValue?: ((
         value: unknown,
         observation: Readonly<{ historicalReplay: boolean }>,
@@ -169,7 +178,11 @@ export async function createSessionScanner(opts: {
     let finishedSessions = new Set<string>();
     let pendingSessions = new Set<string>();
     let currentSessionId: string | null = null;
-    let sessionFollowers = new Map<string, { filePath: string; controller: JsonlFollowController }>();
+    const sessionFollowers = new Map<string, {
+        filePath: string;
+        controller: JsonlFollowController;
+        replay: PreparedClaudeTranscriptReplay | null;
+    }>();
     let projectDirWatcher: FSWatcher | null = null;
     let watchedProjectDir: string | null = null;
     let processedMessageKeys = new Set<string>(opts.initialProcessedMessageKeys ?? []);
@@ -489,6 +502,30 @@ export async function createSessionScanner(opts: {
         }
     }
 
+    function reportSyncFailure(error: unknown, failuresCount: number): void {
+        if (failuresCount === 1) {
+            logger.warnFile?.('[SESSION_SCANNER] Sync failed:', { error });
+        } else {
+            logger.debug('[SESSION_SCANNER] Sync retry failed:', { failuresCount, error });
+        }
+    }
+
+    let historicalAdmission: Promise<void> | null = null;
+    const historicalSync = new InvalidateSync(async () => {
+        for (const [session, follower] of sessionFollowers) {
+            if (closed) return;
+            if (!follower.replay || !isMainSessionAllowed(session)) continue;
+            const replay = follower.replay;
+            historicalAdmission = replay.admit();
+            try {
+                await historicalAdmission;
+                follower.replay = null;
+            } finally {
+                historicalAdmission = null;
+            }
+        }
+    }, { onError: reportSyncFailure });
+
     function parseClaudeJsonlValue(value: unknown): RawJSONLines | null {
         const parsed = parseRawJsonLinesObject(value);
         const type = parsed?.type ?? (typeof (value as any)?.type === 'string' ? String((value as any).type) : '');
@@ -508,18 +545,19 @@ export async function createSessionScanner(opts: {
         return rowSessionId.length > 0 && rowSessionId !== boundSessionId;
     }
 
-    async function processSessionMessage(
+    function prepareSessionMessage(
         file: RawJSONLines,
         replayOpts?: Readonly<{ suppressBeforeMs?: number | null; suppressSideEffects?: boolean | undefined }>,
-    ): Promise<boolean> {
+        replayKeys?: ReadonlySet<string>,
+    ): Readonly<{ key: string; message: RawJSONLines }> | null {
         // Hard per-row provider-session filter (incident pid-14419): once this scanner is bound
         // to a Claude session, rows belonging to ANY other session must be structurally impossible
         // to import or observe (no transcript emit, no sidechain/team-inbox collection).
         if (isForeignBoundSessionRow(file)) {
-            return false;
+            return null;
         }
         if (replayOpts?.suppressSideEffects === true && isReplaySuppressedRow(file, replayOpts.suppressBeforeMs)) {
-            return false;
+            return null;
         }
         try {
             subagentCollector.observe(file as any);
@@ -529,40 +567,73 @@ export async function createSessionScanner(opts: {
         }
         if (isClaudeInternalTranscriptMessage(file)
             && (file.isSidechain === true || !isClaudeTaskLifecycleResultEnvelope(readClaudeTaskLifecycleEnvelope(file)))) {
-            return false;
+            return null;
         }
         const key = messageKey(file);
-        if (processedMessageKeys.has(key)) {
-            return false;
+        if (processedMessageKeys.has(key) || replayKeys?.has(key)) return null;
+        for (const follower of sessionFollowers.values()) {
+            if (follower.replay?.keys.has(key)) return null;
         }
         if (isFilteredSystemMessage(file)) {
             processedMessageKeys.add(key);
-            return false;
+            return null;
         }
         if (isReplaySuppressedRow(file, replayOpts?.suppressBeforeMs)) {
             processedMessageKeys.add(key);
-            return false;
+            return null;
         }
         logger.debug(`[SESSION_SCANNER] Sending new message: type=${file.type}, uuid=${file.type === 'summary' ? file.leafUuid : file.uuid}`);
-        try {
-            const action = rewriteTaskNotificationToToolResult(file);
-            if (action?.type === 'drop') {
-                processedMessageKeys.add(key);
-                return false;
-            }
-            if (action?.type === 'rewrite') {
-                shapeLogger.log('emit:rewritten-task-notification', action.message);
-                await opts.onMessage(action.message, { historicalReplay: replayOpts?.suppressSideEffects === true });
-            } else {
-                shapeLogger.log(`emit:${String((file as any)?.type ?? 'unknown')}`, file);
-                await opts.onMessage(file, { historicalReplay: replayOpts?.suppressSideEffects === true });
-            }
+        const action = rewriteTaskNotificationToToolResult(file);
+        if (action?.type === 'drop') {
             processedMessageKeys.add(key);
+            return null;
+        }
+        const message = action?.type === 'rewrite' ? action.message : file;
+        shapeLogger.log(action?.type === 'rewrite' ? 'emit:rewritten-task-notification' : `emit:${file.type}`, message);
+        return { key, message };
+    }
+
+    function prepareHistoricalMessages(
+        prepare: PrepareClaudeTranscriptReplay,
+        messages: Iterable<Readonly<{ key: string; message: RawJSONLines }>>,
+        keys = new Set<string>(),
+    ): PreparedClaudeTranscriptReplay | null {
+        const visibleMessages = function* () {
+            for (const { key, message } of messages) {
+                keys.add(key);
+                yield message;
+            }
+        };
+        const admit = prepare(visibleMessages());
+        if (keys.size === 0) return null;
+        return {
+            keys,
+            async admit() {
+                await admit();
+                if (!closed) {
+                    for (const key of keys) processedMessageKeys.add(key);
+                }
+            },
+        };
+    }
+
+    async function processSessionMessage(
+        file: RawJSONLines,
+        replayOpts?: Readonly<{ suppressBeforeMs?: number | null; suppressSideEffects?: boolean | undefined }>,
+    ): Promise<boolean> {
+        try {
+            const prepared = prepareSessionMessage(file, replayOpts);
+            if (!prepared) return false;
+            const historicalReplay = replayOpts?.suppressSideEffects === true;
+            if (historicalReplay && opts.prepareHistoricalMessages) {
+                await prepareHistoricalMessages(opts.prepareHistoricalMessages, [prepared])?.admit();
+            } else {
+                await opts.onMessage(prepared.message, { historicalReplay });
+                processedMessageKeys.add(prepared.key);
+            }
             return true;
         } catch (err) {
-            if (replayOpts?.suppressSideEffects === true) {
-                throw err;
-            }
+            if (replayOpts?.suppressSideEffects === true) throw err;
             logger.debug('[SESSION_SCANNER] onMessage callback threw:', err);
             return false;
         }
@@ -592,37 +663,49 @@ export async function createSessionScanner(opts: {
         }
     }
 
-    async function processSessionSnapshot(session: string, transcriptPath: string): Promise<number> {
-        const startOffsetBytes = await readSnapshotStartOffsetBytes(transcriptPath);
+    async function prepareSessionSnapshot(session: string, transcriptPath: string): Promise<Readonly<{
+        startOffsetBytes: number;
+        replay: PreparedClaudeTranscriptReplay | null;
+    }>> {
+        const snapshotOffset = await readSnapshotStartOffsetBytes(transcriptPath);
+        const startOffsetBytes = Math.min(snapshotOffset, initialLiveTranscriptStartOffsets.get(session) ?? snapshotOffset);
         const replayOpts = {
             suppressBeforeMs: opts.replaySuppressRowsBeforeMs ?? null,
             suppressSideEffects: true,
         };
-        const liveStartOffsetBytes = initialLiveTranscriptStartOffsets.get(session);
         const rows: Array<Readonly<{ value: unknown; lineStartOffsetBytes: number }>> = [];
         await readClaudeSessionJsonlMessages({
             sessionFilePath: transcriptPath,
             logLabel: 'SESSION_SCANNER',
             onJsonValue: (value, source) => { rows.push({ value, ...source }); },
         });
-        if (closed) return startOffsetBytes;
-        let skipped = 0;
-        let sent = 0;
-        for (const row of rows) {
-            if (!isMainSessionAllowed(session)) break;
-            // Leave startup appends to the one live follower, beginning at the captured boundary.
-            // It observes raw queue evidence only after prior visible messages have committed.
-            if (liveStartOffsetBytes !== undefined && row.lineStartOffsetBytes >= liveStartOffsetBytes) continue;
-            observeReplayableRawJsonlValueForTrustedSession(session, transcriptPath, row.value, replayOpts);
-            const parsed = parseClaudeJsonlValue(row.value);
-            if (parsed && await processSessionMessage(parsed, replayOpts)) sent += 1;
-            else skipped += 1;
-        }
-        if (rows.length > 0) {
-            logger.debug(`[SESSION_SCANNER] Session ${session}: found=${rows.length}, skipped=${skipped}, sent=${sent}`);
+        if (closed || !isMainSessionAllowed(session)) return { startOffsetBytes, replay: null };
+        const replayKeys = new Set<string>();
+        const historicalMessages = function* () {
+            for (const row of rows) {
+                if (closed || !isMainSessionAllowed(session)) break;
+                // Both paths use the same byte boundary. Rows appended during the snapshot read
+                // stay with the live follower, including its raw input-acceptance evidence.
+                if (row.lineStartOffsetBytes >= startOffsetBytes) break;
+                observeReplayableRawJsonlValueForTrustedSession(session, transcriptPath, row.value, replayOpts);
+                const parsed = parseClaudeJsonlValue(row.value);
+                const prepared = parsed ? prepareSessionMessage(parsed, replayOpts, replayKeys) : null;
+                if (prepared) yield prepared;
+            }
+        };
+        let replay: PreparedClaudeTranscriptReplay | null = null;
+        if (opts.prepareHistoricalMessages) {
+            replay = prepareHistoricalMessages(opts.prepareHistoricalMessages, historicalMessages(), replayKeys);
+        } else {
+            // Offline startup has only its ordinary message callback. Preserve its ordered replay
+            // contract and re-check the trusted session before forwarding each successive row.
+            for (const { key, message } of historicalMessages()) {
+                await opts.onMessage(message, { historicalReplay: true });
+                processedMessageKeys.add(key);
+            }
         }
         initialLiveTranscriptStartOffsets.delete(session);
-        return liveStartOffsetBytes === undefined ? startOffsetBytes : Math.min(startOffsetBytes, liveStartOffsetBytes);
+        return { startOffsetBytes, replay };
     }
 
     async function ensureSessionFollower(session: string): Promise<void> {
@@ -640,8 +723,8 @@ export async function createSessionScanner(opts: {
             resetReplaySuppressorBySession.delete(session);
         }
 
-        const startOffsetBytes = await processSessionSnapshot(session, desiredPath);
-        if (closed) return;
+        const { startOffsetBytes, replay } = await prepareSessionSnapshot(session, desiredPath);
+        if (closed || !isMainSessionAllowed(session)) return;
         let liveJsonlObservationEnabled = true;
         let controller!: JsonlFollowController;
         const isCurrentLiveFollower = (): boolean => (
@@ -685,7 +768,8 @@ export async function createSessionScanner(opts: {
                 logger.debug('[SESSION_SCANNER] Follower error:', error);
             },
         });
-        sessionFollowers.set(session, { filePath: desiredPath, controller });
+        sessionFollowers.set(session, { filePath: desiredPath, controller, replay });
+        if (replay) historicalSync.invalidate();
         await controller.start();
         if (closed || sessionFollowers.get(session)?.controller !== controller) {
             await controller.stop();
@@ -739,7 +823,7 @@ export async function createSessionScanner(opts: {
                 finishedSessions.add(p);
             }
         }
-    });
+    }, { onError: reportSyncFailure });
     invalidate = () => sync.invalidate();
     await sync.invalidateAndAwait();
 
@@ -795,7 +879,10 @@ export async function createSessionScanner(opts: {
 
     // Slow fallback for missed fs.watch events and active follower maintenance.
     const intervalId = setInterval(
-        () => { sync.invalidate(); },
+        () => {
+            sync.invalidate();
+            historicalSync.invalidate();
+        },
         opts.discoverNewSessions ? DISCOVERY_WATCH_FALLBACK_INTERVAL_MS : ACTIVE_SESSION_FALLBACK_INTERVAL_MS,
     );
     intervalId.unref?.();
@@ -815,6 +902,10 @@ export async function createSessionScanner(opts: {
         subagentFileCollector: subagentCollector,
         cleanup: async () => {
             closed = true;
+            historicalSync.stop();
+            // Durable admission only waits for local custody, so keep its current write alive
+            // through scanner teardown. Retrying belongs to the active scanner or the outbox.
+            const pendingHistoricalAdmission = historicalAdmission;
             clearInterval(intervalId);
             for (const timeoutId of discoveryStartupTimeouts) clearTimeout(timeoutId);
             closeProjectDirWatcher();
@@ -838,6 +929,9 @@ export async function createSessionScanner(opts: {
             missingTranscriptTimers.clear();
             await sync.invalidateAndAwait();
             sync.stop();
+            await pendingHistoricalAdmission?.catch(() => {
+                // InvalidateSync already reports failed attempts to the session log.
+            });
         },
         onNewSession: (arg: string | SessionScannerSessionInfo) => {
             if (closed) return;

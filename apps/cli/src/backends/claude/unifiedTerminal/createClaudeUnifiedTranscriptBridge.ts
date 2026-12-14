@@ -1,4 +1,4 @@
-import { createSessionScanner, type SessionScanner } from '../utils/sessionScanner';
+import { type PrepareClaudeTranscriptReplay, createSessionScanner, type SessionScanner } from '../utils/sessionScanner';
 import type { ClaudeRemoteSubagentFileCollector } from '../remote/sidechains/claudeRemoteSubagentFileCollector';
 import type { CommittedClaudeJsonlMessageBaseline } from '../utils/claudeJsonlMessageKey';
 import type { RawJSONLines } from '../types';
@@ -165,7 +165,7 @@ export function createClaudeUnifiedTranscriptBridge(opts: Readonly<{
   claudeConfigDir?: string | null | undefined;
   onMessage?: ((message: RawJSONLines) => void | Promise<void>) | undefined;
   onEffectiveModel?: ((facts: ClaudeEffectiveModelObservation) => void) | undefined;
-  onHistoricalMessage?: ((message: RawJSONLines) => void | Promise<void>) | undefined;
+  prepareHistoricalMessages?: PrepareClaudeTranscriptReplay | undefined;
   onTranscriptMessage?: ((message: RawJSONLines) => void) | undefined;
   onRawTranscriptValue?: ((
     value: unknown,
@@ -429,6 +429,24 @@ export function createClaudeUnifiedTranscriptBridge(opts: Readonly<{
       const initialTranscriptPath = waitForSessionStartHook
         ? (initialBinding ? initialBinding.transcriptPath : (prebindKnownResumeTranscript ? knownResumeTranscriptPath : null))
         : opts.transcriptPath;
+      const prepareHistoricalMessages = opts.prepareHistoricalMessages;
+      const shouldForwardTranscriptMessage = (message: RawJSONLines, historicalReplay: boolean): boolean => {
+        const lifecycleOwnedByCurrentRunner = shouldForwardResumeTranscriptToLifecycle(
+          message,
+          resumeLiveTranscriptAfterMsBySessionId,
+        );
+        if (lifecycleOwnedByCurrentRunner && !historicalReplay) {
+          const modelId = readClaudeMainChainAssistantModelId(message);
+          if (modelId) opts.onEffectiveModel?.({ modelId });
+        }
+        // Acceptance reserves the provider's user echo before the visible
+        // transcript path can commit it as another user message.
+        if (lifecycleOwnedByCurrentRunner) {
+          opts.onTranscriptMessage?.(message);
+        }
+        return shouldForwardFreshResumeTranscriptToMessage(message, freshResumeLiveMessageAfterMsBySessionId)
+          && !shouldSuppressPriorEraFailedTurnVisibleReplay(message, lifecycleOwnedByCurrentRunner);
+      };
       const nextScanner = await createSessionScanner({
         sessionId: initialSessionId,
         transcriptPath: initialTranscriptPath,
@@ -438,28 +456,16 @@ export function createClaudeUnifiedTranscriptBridge(opts: Readonly<{
           : undefined,
         claudeConfigDir: opts.claudeConfigDir,
         workingDirectory: opts.workingDirectory,
+        prepareHistoricalMessages: prepareHistoricalMessages
+          ? (messages) => prepareHistoricalMessages((function* () {
+              for (const message of messages) {
+                if (shouldForwardTranscriptMessage(message, true)) yield message;
+              }
+            })())
+          : undefined,
         onMessage: async (message, observation) => {
-          const lifecycleOwnedByCurrentRunner = shouldForwardResumeTranscriptToLifecycle(
-            message,
-            resumeLiveTranscriptAfterMsBySessionId,
-          );
-          if (lifecycleOwnedByCurrentRunner && observation?.historicalReplay !== true) {
-            const modelId = readClaudeMainChainAssistantModelId(message);
-            if (modelId) opts.onEffectiveModel?.({ modelId });
-          }
-          // Acceptance reserves the provider's user echo before the visible
-          // transcript path can commit it as another user message.
-          if (lifecycleOwnedByCurrentRunner) {
-            opts.onTranscriptMessage?.(message);
-          }
-          if (
-            shouldForwardFreshResumeTranscriptToMessage(message, freshResumeLiveMessageAfterMsBySessionId)
-            && !shouldSuppressPriorEraFailedTurnVisibleReplay(message, lifecycleOwnedByCurrentRunner)
-          ) {
-            const handler = observation?.historicalReplay === true
-              ? (opts.onHistoricalMessage ?? opts.onMessage)
-              : opts.onMessage;
-            await handler?.(message);
+          if (shouldForwardTranscriptMessage(message, observation?.historicalReplay === true)) {
+            await opts.onMessage?.(message);
           }
         },
         onRawJsonlValue: opts.onRawTranscriptValue || opts.onMainTranscriptForPromptAcceptance
