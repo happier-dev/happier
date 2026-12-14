@@ -128,6 +128,55 @@ describe('native CodeMirror WebView line endings', () => {
         };
     });
 
+    it('conditionally replaces at the engine after typing interleaves with the caller snapshot', async () => {
+        const history = createEditorDocumentHistory();
+        let text = 'seed';
+        const ref = React.createRef<CodeEditorHandle>();
+        const screen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
+            ref, resetKey: 'conditional-replace', value: text, history,
+            onChange: next => { history.record(text, next); text = next; },
+        }));
+        const outbound: string[] = [];
+        nativeBoundary.postMessage.mockImplementation(raw => { outbound.push(raw); });
+        const bridge = bootBridge(raw => nativeBoundary.onMessage?.({ nativeEvent: { data: raw } }));
+        cleanup = bridge.cleanup;
+        let typeBeforeReplace = false;
+        const deliver = (raw: string) => {
+            const envelope = JSON.parse(raw) as { type: string; payload: { replacement?: unknown } | null };
+            if (envelope.payload?.replacement && typeBeforeReplace) {
+                typeBeforeReplace = false;
+                bridge.getView().dispatch({ changes: { from: 4, insert: ' typed' } });
+            }
+            bridge.send(envelope.type, envelope.payload);
+        };
+        nativeBoundary.postMessage.mockImplementation(deliver);
+        for (const raw of outbound) deliver(raw);
+        try {
+            await act(async () => { await ref.current!.flushPendingChange(); });
+            typeBeforeReplace = true;
+            await act(async () => {
+                expect(await ref.current!.replaceDocumentIfCurrent!({ expectedText: 'seed', replacement: 'agent' }))
+                    .toEqual({ ok: false, code: 'version_mismatch' });
+            });
+            expect(bridge.messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload).toEqual({
+                requestId: expect.any(String), doc: 'seed typed', replacement: { ok: false, code: 'version_mismatch' },
+            });
+            expect(bridge.getView().state.doc.toString()).toBe('seed typed');
+            expect(text).toBe('seed typed');
+            await act(async () => {
+                expect(await ref.current!.replaceDocumentIfCurrent!({ expectedText: 'seed typed', replacement: 'agent' }))
+                    .toEqual({ ok: true, before: 'seed typed', after: 'agent' });
+            });
+            expect(text).toBe('agent');
+            expect(history.undo(text)).toBe('seed typed');
+            expect(history.undo('seed typed')).toBe('seed');
+        } finally {
+            nativeBoundary.postMessage.mockReset();
+            nativeBoundary.onMessage = null;
+            await screen.unmount();
+        }
+    });
+
     it('publishes a zero-debounce edit before the WebView can be detached', () => {
         const bridge = bootBridge(undefined, 0);
         cleanup = bridge.cleanup;

@@ -25,6 +25,7 @@ import { resolveNativeOpenableMarkdownHref } from '../core/tiptap/markdownLinkOp
 import type { CodeEditorCommand, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
 import { readCodeMirrorFindStatus } from '@/components/ui/code/editor/bridge/codeEditorFindBridge';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { readEditorDocumentReplacementResult, type EditorDocumentReplacement, type EditorDocumentReplacementResult } from '@/components/ui/code/editor/editorDocumentReplacement';
 
 /**
  * Native TipTap editor surface (Lane N / N2).
@@ -71,7 +72,7 @@ export type MarkdownEditorSurfaceRef = MarkdownEditorHandle & MarkdownEditorCont
  * payload from the bundle must be ignored, never silently forwarded.
  */
 type DocChangedPayload = Readonly<{ doc: string }>;
-type DocSnapshotPayload = Readonly<{ requestId: string; doc: string }>;
+type DocSnapshotPayload = Readonly<{ requestId: string; doc: string; replacement?: EditorDocumentReplacementResult }>;
 type OpenLinkPayload = Readonly<{ href: string }>;
 type SelectionStatePayload = MarkdownSelectionState;
 
@@ -105,7 +106,8 @@ function asDocSnapshotPayload(payload: unknown): DocSnapshotPayload | null {
     if (!isRecord(payload)) return null;
     const { requestId, doc } = payload;
     if (typeof requestId !== 'string' || !requestId || typeof doc !== 'string') return null;
-    return { requestId, doc };
+    const replacement = readEditorDocumentReplacementResult(payload.replacement);
+    return { requestId, doc, ...(replacement ? { replacement } : {}) };
 }
 
 function asOpenLinkPayload(payload: unknown): OpenLinkPayload | null {
@@ -355,7 +357,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         // fallback path hands to `onUnavailable` (R-A17).
         const lastDocRef = React.useRef(props.value);
         const [pendingDocRequests] = React.useState(
-            () => new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout> }>(),
+            () => new Map<string, { resolve: (confirmed: boolean, replacement?: EditorDocumentReplacementResult) => void; timeoutId: ReturnType<typeof setTimeout>; beforePublish?: () => void }>(),
         );
         const pendingDocRequestRef = React.useRef(pendingDocRequests);
         const latestReadOnlyRef = React.useRef(readOnly);
@@ -481,18 +483,20 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             });
         }, [postEnvelope]);
 
-        const requestDocumentSnapshot = React.useCallback(async (): Promise<void> => {
+        const requestDocumentSnapshot = React.useCallback(async (replacement?: EditorDocumentReplacement, beforePublish?: () => void): Promise<EditorDocumentReplacementResult | undefined> => {
             if (!readyRef.current) throw new Error('editor_document_snapshot_unconfirmed');
             const requestId = createMessageId();
+            let result: EditorDocumentReplacementResult | undefined;
             const confirmed = await new Promise<boolean>((resolve) => {
                 const timeoutId = setTimeout(() => {
                     pendingDocRequestRef.current.delete(requestId);
                     resolve(false);
                 }, FLUSH_TIMEOUT_MS);
-                pendingDocRequestRef.current.set(requestId, { resolve, timeoutId });
-                postEnvelope({ v: 1, type: 'requestDoc', payload: { requestId } });
+                pendingDocRequestRef.current.set(requestId, { resolve: (confirmed, effect) => { result = effect; resolve(confirmed); }, timeoutId, beforePublish });
+                postEnvelope({ v: 1, type: 'requestDoc', payload: { requestId, ...(replacement ? { replacement } : {}) } });
             });
             if (!confirmed) throw new Error('editor_document_snapshot_unconfirmed');
+            return result;
         }, [postEnvelope]);
         const flushPendingChange = React.useCallback(async (): Promise<void> => {
             const command = historyCommandRef.current;
@@ -621,6 +625,17 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             [postEnvelope],
         );
 
+        const replaceDocumentIfCurrent = React.useCallback<NonNullable<MarkdownEditorHandle['replaceDocumentIfCurrent']>>((edit, documentContext) => {
+            const pending = (historyCommandRef.current ?? Promise.resolve()).catch(() => {}).then(async (): Promise<EditorDocumentReplacementResult> => {
+                if (!readyRef.current) return { ok: false, code: 'unavailable' };
+                if (documentContext?.isCurrent() === false) return { ok: false, code: 'version_mismatch' };
+                return await requestDocumentSnapshot(edit, documentContext?.beforePublish) ?? { ok: false, code: 'unavailable' };
+            });
+            historyCommandRef.current = pending.then(() => {});
+            void historyCommandRef.current.catch(() => {});
+            return pending;
+        }, [requestDocumentSnapshot]);
+
         // D40: subscribe to editor viewport layout changes.
         const subscribeEditorViewportLayout = React.useCallback(
             (callback: (rect: EditorViewportWindowRect | null) => void) => {
@@ -677,6 +692,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 getValue: () => lastDocRef.current,
                 find,
                 flushPendingChange,
+                replaceDocumentIfCurrent,
                 focus: () => messenger.webViewRef.current?.requestFocus?.(),
                 runCommand,
                 runTextCommand,
@@ -696,7 +712,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 measureEditorViewportInWindow,
                 subscribeLinkBubble,
             }),
-            [find, flushPendingChange, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
+            [find, flushPendingChange, replaceDocumentIfCurrent, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
         );
 
         const clearPendingDocRequests = React.useCallback(() => {
@@ -793,13 +809,19 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                     case 'docSnapshot': {
                         const pending = pendingDocRequestRef.current.get(envelope.payload.requestId);
                         if (!pending) return;
-                        if (lastDocRef.current !== envelope.payload.doc) {
+                        const effect = envelope.payload.replacement;
+                        if (effect?.ok && lastDocRef.current !== effect.before) {
+                            lastDocRef.current = effect.before;
+                            onChangeRef.current(effect.before);
+                        }
+                        if (effect?.ok) pending.beforePublish?.();
+                        if (lastDocRef.current !== envelope.payload.doc || (effect?.ok && pending.beforePublish)) {
                             lastDocRef.current = envelope.payload.doc;
                             onChangeRef.current(envelope.payload.doc);
                         }
                         pendingDocRequestRef.current.delete(envelope.payload.requestId);
                         clearTimeout(pending.timeoutId);
-                        pending.resolve(true);
+                        pending.resolve(true, effect);
                         return;
                     }
 

@@ -220,6 +220,17 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             else onChangeRef.current(next);
         }, [flushPendingChange]);
 
+        const replaceDocumentIfCurrent = React.useCallback<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>(async (edit, documentContext) => {
+            const live = editorRef.current;
+            if (!live || live.isDestroyed || readOnlyRef.current || live.view.composing) return { ok: false, code: 'unavailable' };
+            flushPendingChange();
+            const before = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+            if (documentContext?.isCurrent() === false || before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
+            if (before !== edit.replacement || documentContext?.beforePublish) runTextCommand({ replaceDocument: edit.replacement }, documentContext?.beforePublish);
+            const after = seedDocumentRef.current && live.state.doc.eq(seedDocumentRef.current) ? seedRef.current : live.getMarkdown();
+            return { ok: true, before, after };
+        }, [flushPendingChange, runTextCommand]);
+
         const scheduleChange = React.useCallback(
             (next: string) => {
                 pendingChangeRef.current = next;
@@ -596,6 +607,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 },
                 find: richFind?.find,
                 runTextCommand,
+                replaceDocumentIfCurrent,
                 subscribeHistory: (listener: (state: CodeEditorHistory) => void) => {
                     const shared = historyRef.current;
                     if (shared) return shared.subscribe(listener);
@@ -615,7 +627,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                 subscribeSelectionRect: (callback) =>
                     controllerRef.current?.subscribeSelectionRect?.(callback) ?? (() => {}),
             }),
-            [flushPendingChange, richFind, runTextCommand],
+            [flushPendingChange, replaceDocumentIfCurrent, richFind, runTextCommand],
         );
 
         React.useEffect(() => {

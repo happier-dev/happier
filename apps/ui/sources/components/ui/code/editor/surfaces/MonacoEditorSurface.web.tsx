@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { CodeEditorProps } from '../codeEditorTypes';
+import type { EditorDocumentReplacement, EditorDocumentReplacementResult } from '../editorDocumentReplacement';
 import { resolveMonacoLanguageId } from '../codeEditorTypes';
 import type { CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHandle, CodeEditorHistory } from '../codeEditorTypes';
 import { createMonacoCommands } from './monacoCommands';
@@ -675,6 +676,15 @@ export const MonacoEditorSurface = React.forwardRef<CodeEditorHandle, CodeEditor
             },
             flushPendingChange: async () => {
                 flushPendingChange();
+            },
+            replaceDocumentIfCurrent: async (edit: EditorDocumentReplacement): Promise<EditorDocumentReplacementResult> => {
+                if (composingRef.current || latestReadOnlyRef.current) return { ok: false, code: 'unavailable' };
+                flushPendingChange();
+                const before = modelRef.current?.getValue() ?? latestValueRef.current;
+                if (before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
+                if (before !== edit.replacement) runCommand({ replaceDocument: edit.replacement });
+                flushPendingChange();
+                return { ok: true, before, after: modelRef.current?.getValue() ?? latestValueRef.current };
             },
             focus: () => editorRef.current?.focus?.(),
             find,

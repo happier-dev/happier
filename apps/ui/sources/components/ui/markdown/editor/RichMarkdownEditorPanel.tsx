@@ -165,6 +165,22 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         publishEditorHandle({
             getValue: () => reattachFrontMatter(frontmatterRef.current, instance.getValue()),
             flushPendingChange: () => instance.flushPendingChange(),
+            replaceDocumentIfCurrent: async edit => {
+                if (!instance.replaceDocumentIfCurrent) return { ok: false, code: 'unavailable' };
+                const expected = extractFrontMatter(edit.expectedText);
+                const next = extractFrontMatter(edit.replacement);
+                const effect = await instance.replaceDocumentIfCurrent({ expectedText: expected.body, replacement: next.body }, {
+                    // Frontmatter is not editable in the rich engine. Its owner checks it inside
+                    // that engine's text-command queue, after preceding edits have settled.
+                    isCurrent: () => frontmatterRef.current === expected.frontmatter,
+                    ...(expected.frontmatter !== next.frontmatter ? { beforePublish: () => updateFrontmatter(next.frontmatter) } : {}),
+                });
+                return effect.ok ? {
+                    ok: true,
+                    before: reattachFrontMatter(expected.frontmatter, effect.before),
+                    after: reattachFrontMatter(next.frontmatter, effect.after),
+                } : effect;
+            },
             focus: () => instance.focus?.(),
             find: instance.find,
             runCommand: command => {

@@ -56,6 +56,10 @@ export type MarkdownEditMode = 'raw' | 'rich';
  *   it before persisting; native round-trips the WebView (R5).
  */
 export type MarkdownEditorHandle = Readonly<{
+    replaceDocumentIfCurrent?: (
+        edit: import('@/components/ui/code/editor/editorDocumentReplacement').EditorDocumentReplacement,
+        documentContext?: Readonly<{ isCurrent: () => boolean; beforePublish?: () => void }>,
+    ) => Promise<import('@/components/ui/code/editor/editorDocumentReplacement').EditorDocumentReplacementResult>;
     /** Shared text commands coexist with rich-formatting commands on the combined surface ref. */
     runTextCommand?: (command: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorCommand, beforeApply?: () => void) => void;
     subscribeHistory?: import('@/components/ui/code/editor/codeEditorTypes').TextEditorHandle['subscribeHistory'];

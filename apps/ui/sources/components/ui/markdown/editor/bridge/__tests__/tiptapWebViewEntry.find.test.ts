@@ -30,6 +30,27 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
             expect(messages.filter(message => message.type === 'docChanged')).toHaveLength(0);
         } finally { runtime.destroy(); root.remove(); }
     });
+    it('conditionally replaces at the engine after typing interleaves with the caller snapshot', () => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: 'seed' } });
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'caller' } });
+            runtime.onEnvelope({ v: 1, type: 'text.command', payload: { command: { replaceDocument: 'seed typed' } } });
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'stale-edit', replacement: { expectedText: 'seed', replacement: 'agent' } } });
+            expect(messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload).toEqual({
+                requestId: 'stale-edit', doc: 'seed typed', replacement: { ok: false, code: 'version_mismatch' },
+            });
+            expect(root.querySelector('.ProseMirror')?.textContent).toBe('seed typed');
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'accepted-edit', replacement: { expectedText: 'seed typed', replacement: 'agent' } } });
+            expect(messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload).toEqual({
+                requestId: 'accepted-edit', doc: 'agent', replacement: { ok: true, before: 'seed typed', after: 'agent' },
+            });
+        } finally { runtime.destroy(); root.remove(); }
+    });
+
     it('returns the original source on flush before edits', () => {
         const messages: Array<{ type: string; payload?: unknown }> = [];
         const root = document.createElement('div');

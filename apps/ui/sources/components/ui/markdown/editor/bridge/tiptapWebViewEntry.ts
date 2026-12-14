@@ -19,6 +19,7 @@
  */
 
 import { Editor } from '@tiptap/core';
+import type { EditorDocumentReplacementResult } from '@/components/ui/code/editor/editorDocumentReplacement';
 
 import { createMarkdownEditorExtensions } from '../core/tiptap/createMarkdownEditorExtensions';
 import {
@@ -389,12 +390,34 @@ function createRuntime(params: Readonly<{
         if (envelope.type === 'requestDoc') {
             const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
             let doc = '';
+            let readable = true;
             try {
                 doc = edited ? editor.getMarkdown() : source;
             } catch {
-                doc = '';
+                readable = false;
             }
-            postEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId, doc } });
+            let replacement: EditorDocumentReplacementResult | undefined;
+            const edit = payload.replacement;
+            if (edit && typeof edit === 'object' && 'expectedText' in edit && typeof edit.expectedText === 'string'
+                && 'replacement' in edit && typeof edit.replacement === 'string') {
+                if (!readable || !editor.isEditable || editor.view.composing) replacement = { ok: false, code: 'unavailable' };
+                else if (doc !== edit.expectedText) replacement = { ok: false, code: 'version_mismatch' };
+                else {
+                    const before = doc;
+                    if (before !== edit.replacement) {
+                        cancelPendingDocChange();
+                        applyingRemote = true;
+                        try {
+                            seedMarkdown(editor, edit.replacement, { preserveViewState: true });
+                            source = edit.replacement;
+                            edited = false;
+                            doc = source;
+                        } finally { applyingRemote = false; }
+                    }
+                    replacement = { ok: true, before, after: doc };
+                }
+            }
+            postEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId, doc, ...(replacement ? { replacement } : {}) } });
             return;
         }
 

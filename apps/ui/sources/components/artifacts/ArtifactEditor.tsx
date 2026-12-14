@@ -60,6 +60,8 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const mountedContext = React.useMemo<CurrentUiContextMountedEnrichment | null>(() => {
         if (!scope || !canEditText) return null;
         const unavailable = () => ({ ok: false as const, code: 'unavailable' as const });
+        const refused = (code: 'version_mismatch' | 'unavailable') => code === 'unavailable'
+            ? unavailable() : { ok: false as const, code: 'denied' as const, errorCode: code };
         return {
             recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
             recordScope: scope,
@@ -71,29 +73,22 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
                     const edit = mountedEditInput.safeParse(input);
                     if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };
                     const editor = editorRef.current;
-                    if (!editor?.runCommand) return unavailable();
-                    await editor.flushPendingChange();
-                    if (signal.aborted || editorRef.current !== editor) return unavailable();
-                    if (editor.getValue() !== edit.data.expectedText) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
-                    if (edit.data.expectedText === edit.data.replacement) return { ok: true };
-                    editor.runCommand({ replaceDocument: edit.data.replacement });
-                    await editor.flushPendingChange();
-                    lastAgentEdit.current = { before: edit.data.expectedText, after: edit.data.replacement };
+                    if (!editor?.replaceDocumentIfCurrent || signal.aborted) return unavailable();
+                    const effect = await editor.replaceDocumentIfCurrent(edit.data);
+                    if (!effect.ok) return refused(effect.code);
+                    if (effect.before !== effect.after) lastAgentEdit.current = { before: effect.before, after: effect.after };
                     return { ok: true };
                 } },
             }, {
                 title: t('common.undo'),
                 command: { kind: 'hostLocal', invoke: async ({ signal }) => {
                     const editor = editorRef.current;
-                    if (!editor?.runCommand) return unavailable();
-                    await editor.flushPendingChange();
-                    if (signal.aborted || editorRef.current !== editor) return unavailable();
+                    if (!editor?.replaceDocumentIfCurrent || signal.aborted) return unavailable();
                     const edit = lastAgentEdit.current;
                     if (!edit) return unavailable();
-                    if (editor.getValue() !== edit.after) return { ok: false, code: 'denied', errorCode: 'version_mismatch' };
-                    editor.runCommand({ replaceDocument: edit.before });
+                    const effect = await editor.replaceDocumentIfCurrent({ expectedText: edit.after, replacement: edit.before });
+                    if (!effect.ok) return refused(effect.code);
                     lastAgentEdit.current = null;
-                    await editor.flushPendingChange();
                     return { ok: true };
                 } },
             }],

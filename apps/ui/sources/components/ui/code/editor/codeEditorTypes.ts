@@ -22,6 +22,8 @@ export type { CodeEditorFindTarget, CodeEditorFindSnapshot, CodeEditorFindHandle
 import type { CodeEditorHandle as PortableCodeEditorHandle } from '@happier-dev/plugin-ui/presentation';
 export type { CodeEditorSelectionRange, CodeEditorCompletionPosition, CodeEditorCompletionItem, CodeEditorCompletionSource } from '@happier-dev/plugin-ui/presentation';
 export type CodeEditorHandle = PortableCodeEditorHandle & Readonly<{
+    /** Compare and replace at the active engine's mutation point, acknowledging the actual effect. */
+    replaceDocumentIfCurrent?: (edit: import('./editorDocumentReplacement').EditorDocumentReplacement) => Promise<import('./editorDocumentReplacement').EditorDocumentReplacementResult>;
     setLanguageIntelligence?: (port: CodeEditorLanguageIntelligence | null) => void;
     getSignatureHelp?: () => import('@happier-dev/protocol/machines/languageIntelligence').LanguageIntelligenceSignatureHelp | null;
     subscribeSignatureHelp?: (listener: () => void) => () => void;

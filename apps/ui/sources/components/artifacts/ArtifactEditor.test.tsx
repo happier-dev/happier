@@ -59,6 +59,21 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
             React.useImperativeHandle(ref, () => ({
                 focus: () => { if (editorBoundary.ready) editorBoundary.focused = true; },
                 getValue: () => editorBoundary.pendingValue ?? value.current,
+                replaceDocumentIfCurrent: async edit => {
+                    if (editorBoundary.rejectFlush) throw new Error('snapshot_unconfirmed');
+                    if (editorBoundary.pendingValue !== null) {
+                        value.current = editorBoundary.pendingValue;
+                        editorBoundary.pendingValue = null;
+                        latestProps.current.onChange(value.current);
+                    }
+                    const before = value.current;
+                    if (before !== edit.expectedText) return { ok: false, code: 'version_mismatch' };
+                    if (before !== edit.replacement) {
+                        value.current = edit.replacement;
+                        latestProps.current.onChange(value.current);
+                    }
+                    return { ok: true, before, after: value.current };
+                },
                 runCommand: command => {
                     if (typeof command === 'object' && 'replaceDocument' in command) {
                         value.current = command.replaceDocument;

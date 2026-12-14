@@ -21,6 +21,7 @@ import type { CodeEditorInlineContext, CodeEditorInlineEvent, CodeEditorInlineSu
 import type { CodeMirrorNextEditProjection } from '../bridge/codeMirrorInlineSuggestions';
 import type { CodeNextEditAdapter } from '@/sync/domains/workspaces/languageIntelligence/codeNextEditSuggestions';
 import { t } from '@/text';
+import { readEditorDocumentReplacementResult, type EditorDocumentReplacement, type EditorDocumentReplacementResult } from '../editorDocumentReplacement';
 
 function readInlineContext(value: unknown): CodeEditorInlineContext | null {
     if (!value || typeof value !== 'object') return null;
@@ -104,7 +105,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const propsRef = React.useRef(props);
     propsRef.current = props;
     const historyCommandRef = React.useRef<Promise<void> | null>(null);
-    const [pendingDocRequests] = React.useState(() => new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout>; change?: CodeEditorDocumentChange }>());
+    const [pendingDocRequests] = React.useState(() => new Map<string, { resolve: (confirmed: boolean, replacement?: EditorDocumentReplacementResult) => void; timeoutId: ReturnType<typeof setTimeout>; change?: CodeEditorDocumentChange }>());
     const pendingDocRequestRef = React.useRef(pendingDocRequests);
     const latestLanguageRef = React.useRef(props.language);
     const latestReadOnlyRef = React.useRef(false);
@@ -323,22 +324,24 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         isInputFocused: () => false, // The host's shared FindBar owns its input focus.
     }), [postFind, publishFind, seedFind]);
 
-    const requestDocumentSnapshot = React.useCallback(async (change?: CodeEditorDocumentChange): Promise<void> => {
+    const requestDocumentSnapshot = React.useCallback(async (change?: CodeEditorDocumentChange, replacement?: EditorDocumentReplacement): Promise<EditorDocumentReplacementResult | undefined> => {
         if (!readyRef.current) throw new Error('editor_document_snapshot_unconfirmed');
         const requestId = createMessageId();
+        let result: EditorDocumentReplacementResult | undefined;
         const confirmed = await new Promise<boolean>((resolve) => {
             const timeoutId = setTimeout(() => {
                 pendingDocRequestRef.current.delete(requestId);
                 resolve(false);
             }, 1500);
-            pendingDocRequestRef.current.set(requestId, { resolve, timeoutId, change });
+            pendingDocRequestRef.current.set(requestId, { resolve: (confirmed, effect) => { result = effect; resolve(confirmed); }, timeoutId, change });
             postEnvelope({
                 v: 1,
                 type: 'requestDoc',
-                payload: { requestId },
+                payload: { requestId, ...(replacement ? { replacement } : {}) },
             });
         });
         if (!confirmed) throw new Error('editor_document_snapshot_unconfirmed');
+        return result;
     }, [postEnvelope]);
     const flushPendingChange = React.useCallback(async (): Promise<void> => {
         const command = historyCommandRef.current;
@@ -379,6 +382,16 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         if (readyRef.current) postEnvelope({ v: 1, type: 'command', payload: { command } });
     }, [requestDocumentSnapshot, postEnvelope]);
 
+    const replaceDocumentIfCurrent = React.useCallback<NonNullable<CodeEditorHandle['replaceDocumentIfCurrent']>>(edit => {
+        const pending = (historyCommandRef.current ?? Promise.resolve()).catch(() => {}).then(async (): Promise<EditorDocumentReplacementResult> => {
+            if (!readyRef.current) return { ok: false, code: 'unavailable' };
+            return await requestDocumentSnapshot(undefined, edit) ?? { ok: false, code: 'unavailable' };
+        });
+        historyCommandRef.current = pending.then(() => {});
+        void historyCommandRef.current.catch(() => {});
+        return pending;
+    }, [requestDocumentSnapshot]);
+
     const readGeometry = React.useCallback((line: number, character: number | null): GeometryRect | null => {
         const key = `${line}:${character ?? ''}`;
         if (!geometryWatchRef.current.has(key)) {
@@ -394,6 +407,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         () => ({
             getValue: () => lastDocRef.current,
             flushPendingChange,
+            replaceDocumentIfCurrent,
             focus: () => {
                 webViewRef.current?.requestFocus?.();
                 if (readyRef.current) postEnvelope({ v: 1, type: 'focus', payload: {} });
@@ -452,7 +466,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             getSignatureHelp: () => signatureRef.current,
             subscribeSignatureHelp: listener => { signatureListenersRef.current.add(listener); return () => { signatureListenersRef.current.delete(listener); }; },
         }),
-        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, runCommand, setLanguageIntelligence],
+        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, replaceDocumentIfCurrent, runCommand, setLanguageIntelligence],
     );
 
     const sendInit = React.useCallback(() => {
@@ -796,7 +810,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                     }
 
                     if (decoded.type === 'docSnapshot') {
-                        const payload: any = decoded.payload;
+                        const payload = decoded.payload as { requestId?: unknown; doc?: unknown; replacement?: unknown } | null;
                         const requestId = payload && typeof payload.requestId === 'string' ? payload.requestId : '';
                         const doc = payload && typeof payload.doc === 'string' ? payload.doc : null;
                         if (!requestId || doc === null) return;
@@ -810,7 +824,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                         }
                         pendingDocRequestRef.current.delete(requestId);
                         clearTimeout(pending.timeoutId);
-                        pending.resolve(true);
+                        pending.resolve(true, readEditorDocumentReplacementResult(payload?.replacement) ?? undefined);
                         return;
                     }
     };

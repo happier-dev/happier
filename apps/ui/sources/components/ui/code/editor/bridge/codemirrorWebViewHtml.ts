@@ -1050,9 +1050,22 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             const payload = envelope.payload || {};
             const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
             flushPendingDocChange();
-            const doc = view ? serializeDoc(view.state.doc) : '';
+            let doc = view ? serializeDoc(view.state.doc) : '';
+            let replacement;
+            const edit = payload.replacement;
+            if (edit && typeof edit.expectedText === 'string' && typeof edit.replacement === 'string') {
+              if (!view || view.composing || view.state.readOnly) replacement = { ok: false, code: 'unavailable' };
+              else if (doc !== edit.expectedText) replacement = { ok: false, code: 'version_mismatch' };
+              else {
+                const before = doc;
+                if (before !== edit.replacement) runCommand({ replaceDocument: edit.replacement });
+                flushPendingDocChange();
+                doc = serializeDoc(view.state.doc);
+                replacement = { ok: true, before, after: doc };
+              }
+            }
             try {
-              sendEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId, doc } });
+              sendEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId, doc, ...(replacement ? { replacement } : {}) } });
             } catch (e) {}
           }
         }
