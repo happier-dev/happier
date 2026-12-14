@@ -2366,86 +2366,89 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       if (!remaining.delete(worker)) break;
       const ssh = transport ? io.ssh(worker) : connections.get(worker);
       if (!ssh) continue;
-      const controllerTree = toolingTree ?? (transport ? undefined : git(['rev-parse', 'HEAD^{tree}']).trim());
-      // In-flight packets may still archive a runner from before turn refs.
-      const isolated = controllerTree && EXACT_TURN_LANES.has(lane) && spawnSync('git', [
-        'grep', '-q', '-F', 'function exactWorkerTurnRef(', controllerTree, '--', 'scripts/workspaces/commitPackageTypecheck.mjs',
-      ], { cwd: repo, env: gitEnv() }).status === 0;
-      // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
-      const turnRef = isolated ? `${ref}-turn/${randomUUID()}` : ref;
-      // Each candidate tree, and the Git-only runner, must be reachable from the
-      // one published tip. Append the runner first so the tip remains a judged tree.
-      const publishedTrees = controllerTree && !treeIds.includes(controllerTree) ? [controllerTree, ...treeIds] : treeIds;
-      // Each tree is pushed as a child of the last commit this worker accepted on the ref. A parentless commit made
-      // the push enumerate and send the whole tree (71,501 objects, 155-300 s per tree on 2026-11-18); a child of a
-      // commit the worker has sends only the changed objects (14 objects, 3.5 KB, under a second, for 5f6edbb072d).
-      const tipPath = join(state, `worker-${worker}-${ref}.tip`);
-      let parent = '';
-      try { parent = readFileSync(tipPath, 'utf8').trim(); } catch {}
-      const known = rev => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`], { cwd: repo, env: gitEnv() }).status === 0;
-      if (parent && !known(parent)) parent = '';
-      if (!parent) {
-        // No recorded tip (a new state or lane): any commit the worker's refs already name and this repository holds.
-        const refs = [`refs/heads/${ref}`, exactTests ? 'refs/heads/rolling*' : 'refs/heads/rolling'];
-        parent = (await io.listRefs(ssh, refs, signal)).split('\n').map(line => line.split('\t')[0]).find(rev => rev && known(rev)) ?? '';
-      }
-      // The trees chain in request order, so one push of the last carries them all.
-      let commit = parent;
-      for (const id of publishedTrees) {
-        commit = commit && git(['rev-parse', `${commit}^{tree}`]).trim() === id ? commit
-          : typecheckTreeCommit(git, id, commit);
-      }
-      // A push may replace the ref with an unrelated chain (another controller state).
-      const pushTurn = async revision => {
-        let push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal);
-        if (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? '')) {
-          log(`[rolling-head-typecheck] worker ${worker}: retrying a Git lock collision for ${label}`);
-          push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal);
-        }
-        return push;
-      };
-      const retire = () => exactTests && isolated ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
-      const transferStarted = performance.now();
-      let push;
-      try {
-        push = await pushTurn(commit);
-        signal?.throwIfAborted();
-      } catch (error) {
-        await retire();
-        throw error;
-      }
-      if (push.status !== 0) {
-        await retire();
-        const stderr = (push.stderr ?? '').trim();
-        log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
-        lastFailure = unavailable('worker-git-push-failed', worker);
-        if (retry) continue;
-        return lastFailure;
-      }
-      if (exactTests) log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s`);
-      if (!isolated) {
-        writeFileSync(`${tipPath}.${process.pid}`, commit);
-        renameSync(`${tipPath}.${process.pid}`, tipPath);
-      }
-      const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
-        ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-      { env, request, streamOutput: exactTests });
+      // Claim the shared worktree before any Git I/O can yield to another scope.
       const scopes = activeWorkers && (activeWorkers.get(worker) ?? new Set());
       if (scopes) {
         scopes.add(rankingScope);
         activeWorkers.set(worker, scopes);
       }
       try {
-        const result = !lane && publicationScope
-          ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
-          : await dispatchTurn(signal);
-        if (result.status === 255 || result.status === null) await retire();
-        signal?.throwIfAborted();
-        lastFailure = { ...result, worker };
-        if (!retry?.(lastFailure)) return lastFailure;
-      } catch (error) {
-        await retire();
-        throw error;
+        const controllerTree = toolingTree ?? (transport ? undefined : git(['rev-parse', 'HEAD^{tree}']).trim());
+        // In-flight packets may still archive a runner from before turn refs.
+        const isolated = controllerTree && EXACT_TURN_LANES.has(lane) && spawnSync('git', [
+          'grep', '-q', '-F', 'function exactWorkerTurnRef(', controllerTree, '--', 'scripts/workspaces/commitPackageTypecheck.mjs',
+        ], { cwd: repo, env: gitEnv() }).status === 0;
+        // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
+        const turnRef = isolated ? `${ref}-turn/${randomUUID()}` : ref;
+        // Each candidate tree, and the Git-only runner, must be reachable from the
+        // one published tip. Append the runner first so the tip remains a judged tree.
+        const publishedTrees = controllerTree && !treeIds.includes(controllerTree) ? [controllerTree, ...treeIds] : treeIds;
+        // Each tree is pushed as a child of the last commit this worker accepted on the ref. A parentless commit made
+        // the push enumerate and send the whole tree (71,501 objects, 155-300 s per tree on 2026-11-18); a child of a
+        // commit the worker has sends only the changed objects (14 objects, 3.5 KB, under a second, for 5f6edbb072d).
+        const tipPath = join(state, `worker-${worker}-${ref}.tip`);
+        let parent = '';
+        try { parent = readFileSync(tipPath, 'utf8').trim(); } catch {}
+        const known = rev => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`], { cwd: repo, env: gitEnv() }).status === 0;
+        if (parent && !known(parent)) parent = '';
+        if (!parent) {
+          // No recorded tip (a new state or lane): any commit the worker's refs already name and this repository holds.
+          const refs = [`refs/heads/${ref}`, exactTests ? 'refs/heads/rolling*' : 'refs/heads/rolling'];
+          parent = (await io.listRefs(ssh, refs, signal)).split('\n').map(line => line.split('\t')[0]).find(rev => rev && known(rev)) ?? '';
+        }
+        // The trees chain in request order, so one push of the last carries them all.
+        let commit = parent;
+        for (const id of publishedTrees) {
+          commit = commit && git(['rev-parse', `${commit}^{tree}`]).trim() === id ? commit
+            : typecheckTreeCommit(git, id, commit);
+        }
+        // A push may replace the ref with an unrelated chain (another controller state).
+        const pushTurn = async revision => {
+          let push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal);
+          if (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? '')) {
+            log(`[rolling-head-typecheck] worker ${worker}: retrying a Git lock collision for ${label}`);
+            push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal);
+          }
+          return push;
+        };
+        const retire = () => exactTests && isolated ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
+        const transferStarted = performance.now();
+        let push;
+        try {
+          push = await pushTurn(commit);
+          signal?.throwIfAborted();
+        } catch (error) {
+          await retire();
+          throw error;
+        }
+        if (push.status !== 0) {
+          await retire();
+          const stderr = (push.stderr ?? '').trim();
+          log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
+          lastFailure = unavailable('worker-git-push-failed', worker);
+          if (retry) continue;
+          return lastFailure;
+        }
+        if (exactTests) log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s`);
+        if (!isolated) {
+          writeFileSync(`${tipPath}.${process.pid}`, commit);
+          renameSync(`${tipPath}.${process.pid}`, tipPath);
+        }
+        const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
+          ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
+        { env, request, streamOutput: exactTests });
+        try {
+          const result = !lane && publicationScope
+            ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
+            : await dispatchTurn(signal);
+          if (result.status === 255 || result.status === null) await retire();
+          signal?.throwIfAborted();
+          lastFailure = { ...result, worker };
+          if (!retry?.(lastFailure)) return lastFailure;
+        } catch (error) {
+          await retire();
+          throw error;
+        }
       } finally {
         if (scopes) {
           scopes.delete(rankingScope);

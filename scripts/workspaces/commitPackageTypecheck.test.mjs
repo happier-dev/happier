@@ -134,6 +134,37 @@ async function workspace(t) {
   return { repo, commit };
 }
 
+test('simultaneous rolling scopes select distinct warm worktrees before transferring Git objects', async t => {
+  const { repo } = await workspace(t);
+  const state = join(repo, '.rolling-state');
+  await mkdir(state);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const workers = ['nl1', 'nl3', 'linux1'];
+  const selected = new Map();
+  const worker = {
+    repo, state, workers, activeWorkers: new Map(), log: () => {},
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: workers.join(',') },
+    transport: {
+      selectWorker: eligible => eligible[0],
+      ssh: name => ({ alias: name, config: '/dev/null' }),
+      listRefs: async () => '',
+      push: async () => ({ status: 0 }),
+      dispatch: (host, argv) => {
+        const scope = argv.find(arg => arg.startsWith('--scope=')).slice('--scope='.length);
+        selected.set(scope, host);
+        return { status: 0, stdout: 'HAPPIER_ROLLING_ROWS ' + JSON.stringify({ [tree]: { [scope]: [] } }) };
+      },
+    },
+  };
+  const scopes = ['apps/ui', 'apps/server', 'apps/cli'];
+  await Promise.all(scopes.map(async scope => {
+    const rows = await workerTreeRows({ ...worker, scope })(tree, [scope], 'head');
+    assert.deepEqual(rows.get(scope), []);
+  }));
+  assert.deepEqual(scopes.map(scope => selected.get(scope)), workers);
+  assert.equal(worker.activeWorkers.size, 0);
+});
+
 test('rolling baseline queue priority travels with exact compiler worker requests', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.rolling-state');

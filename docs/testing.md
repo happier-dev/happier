@@ -930,8 +930,10 @@ The shared runtime producer (`source-bundle` running
 `apps/stack/scripts/build/build_source_runtime.mjs`) and the shared web export
 (`source-web-export` running `apps/stack/scripts/build/build_source_web_ui.mjs`)
 are served before ordinary waiters. The rolling HEAD typecheck
-(`scripts/workspaces/commitPackageTypecheck.mjs`) shares the focused-test rank, so
-focused runs are served in arrival order and later focused runs cannot starve it.
+(`scripts/workspaces/commitPackageTypecheck.mjs`) requests priority admission for
+its shared baseline. Each batch starts from the newest HEAD and keeps that exact
+revision through the verdict. Concurrent scopes prefer separate worker
+worktrees, including while they transfer the Git objects.
 
 #### Publishing a partial commit
 
