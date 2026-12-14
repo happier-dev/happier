@@ -21,6 +21,10 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { executeExternalAction } from './executeExternalAction';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener and Home HTTP/socket are boundaries; installed factory,
@@ -62,7 +66,7 @@ it.each([
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     requesterCredentials: credentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
-    machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
+    machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT],
     agentIsolationEnabled: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
     resolveSessionSpawnDirectTargetTransport: () => transport,
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
@@ -107,6 +111,15 @@ it.each([
     if (request.method === RPC_METHODS.CAPABILITIES_DETECT && role === 'use') {
       return Promise.resolve({ protocolVersion: 1, results: { 'cli.acme.project-launch/agent': {
         ok: false, checkedAt: 1, error: { code: 'unknown-capability', message: 'Capability is not registered' },
+      } } });
+    }
+    if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+      return Promise.resolve({ protocolVersion: 1, results: { 'cli.acme.project-launch/agent': {
+        ok: true, checkedAt: 1, data: {
+          installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
+          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+          install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+        },
       } } });
     }
     return manager.invokeLocal(
@@ -182,4 +195,24 @@ it.each([
   const outcome = execution.ok ? execution.result : execution.details ?? execution;
   expect(outcome).toMatchObject(execution.ok || execution.details
     ? { launchError: { code: expectedCause } } : { errorCode: expectedCause });
+  if (role === 'use') return;
+  // An older host can omit the installed acquisition port. Admit directory
+  // preflight and run real readiness before testing that unavailable port.
+  const depsWithoutAcquisition = createCliActionDeps({ token: credentials.token, credentials,
+    sessionId: '', serverId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl, mode: 'plain', ctx: null,
+    sessionSpawnDirectTargetTransport: transport, isCredentialCurrent: async () => h.f.isHomeCurrent(),
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ memoryUpkeepInNewBots: false }) }),
+  });
+  const unavailable = await depsWithoutAcquisition.sessionSpawnNew!({ ...input,
+    admittedInput: input, actionCaller: { kind: 'host' }, callerSurface: 'cli',
+    context: { surface: 'cli', authority: 'present_user', serverId, expectedAccountId: 'requester' },
+    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: input.creationKey }),
+    invokeAgentReadinessAction: (actionId, readinessInput) => createActionExecutor(depsWithoutAcquisition).execute(
+      actionId, readinessInput, { surface: 'cli', authority: 'present_user', serverId }),
+    executeSessionIsolationAcquire: async () => { throw new Error('An absent acquisition port must not admit a preset'); },
+  });
+  expect(unavailable, JSON.stringify(unavailable)).toMatchObject({ type: 'error', code: 'target_unavailable', retryable: false,
+    failureCause: { phase: 'session.spawn_new' } });
+  expect(selectedPresets).toHaveLength(1);
+  expect(launches).toBe(0);
 }, 120_000);

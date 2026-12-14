@@ -19,7 +19,7 @@ import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createMachineContentCodec } from '../../../../../../../cli/src/api/machine/machineStoredContent';
 import { registerExternalActionRoutes } from '../../actions/registerExternalActionRoutes';
 import { machinesRoutes } from '../machinesRoutes';
@@ -242,9 +242,8 @@ describe('Prepare original admission through preset HTTP and storage', () => {
     });
 
     it('retains E2EE content and recipient identity while allowing fresh opaque envelopes across CAS revisions', async () => {
-        const accountKeys = nacl.box.keyPair();
-        const account = await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(accountKeys.publicKey) } });
+        const account = await createRotatedE2eeAccount({ existingAccountId: accountId });
+        const accountKeys = account.retiredContent;
         const machineMaterial = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: accountKeys.secretKey },
             dataKeyPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes });
         await db.machine.update({ where: { id: machineId }, data: { dataEncryptionKey: machineMaterial.dataEncryptionKey,
@@ -256,10 +255,11 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             input: { homeId, owner: { kind: 'account', accountId } } });
         expect(census.kind).toBe('ready');
         if (census.kind !== 'ready') throw new Error('E2EE recipient census unavailable');
-        const seal = (name: string) => sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        const seal = (name: string) => sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId,
+            actor: { accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },
             content: { v: 1, name, setup: { scripts: [{ body: 'echo private-preparation-sentinel' }] } },
             recipientCensus: census.recipients, randomBytes: nacl.randomBytes });
-        const original = seal('Original private preset');
+        const original = await seal('Original private preset');
         await db.managedMachinePreset.create({ data: { id, homeId, custodianAccountId: accountId, name: '',
             launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...original }) } });
         const input = { homeId, id, expectedRevision: 0, machineId };
@@ -279,7 +279,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
         expect(ordinary.statusCode).toBeGreaterThanOrEqual(400);
         for (const expectedRevision of [0, 1]) {
-            const replacement = seal(`Private preparation ${expectedRevision}`);
+            const replacement = await seal(`Private preparation ${expectedRevision}`);
             const written = await signed(authorization, '/v1/machines/presets/update', { homeId, id, expectedRevision,
                 patch: replacement });
             expect(written.statusCode, written.body).toBe(200);
@@ -287,7 +287,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             expect(preset).toMatchObject({ revision: expectedRevision + 1, contentEncryptionMode: 'e2ee', content: replacement.content,
                 recipients: replacement.recipients });
         }
-        const current = seal('Confined private preparation');
+        const current = await seal('Confined private preparation');
         for (const patch of [
             { content: { t: 'plain', v: { v: 1, name: 'Mode downgrade' } } },
             { recipients: [] },
