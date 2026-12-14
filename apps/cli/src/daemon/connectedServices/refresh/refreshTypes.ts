@@ -73,6 +73,8 @@ export type ConnectedServiceQuotaCredentialRefreshOutcome = Readonly<{
   record: ConnectedServiceCredentialRecordV1 | null;
   reauthRequired: boolean;
   credentialRevision?: string;
+  /** Exact credential revision whose refresh failed or was blocked (non-enumerable when `reauthRequired` is true). */
+  reauthCredentialRevision?: string | null;
 }>;
 
 export type ConnectedServiceCredentialHealthNotificationStatus =

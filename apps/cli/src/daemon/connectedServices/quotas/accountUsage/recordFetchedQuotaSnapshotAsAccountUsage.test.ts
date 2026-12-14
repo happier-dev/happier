@@ -55,9 +55,60 @@ describe('recordFetchedQuotaSnapshotAsAccountUsage', () => {
     } finally { persistence.dispose(); }
   });
 
+  it('confirms the matching profile write after an earlier observation and a group write', async () => {
+    const profileWrites: Array<() => void> = [];
+    const groupWrite = vi.fn();
+    const onPersistenceSettled = vi.fn();
+    const persistence = createProviderAccountUsagePersistenceScheduler({
+      api: {
+        getAccountEncryptionMode: async () => 'plain',
+        registerProviderAccountUsageSnapshotPlain: async ({ source }) => {
+          if (source?.bindingKind === 'group_member') {
+            groupWrite();
+            return;
+          }
+          await new Promise<void>(resolve => profileWrites.push(resolve));
+        },
+      },
+      now: () => 3_000,
+      fingerprintKey: new Uint8Array(32),
+    });
+    const context = {
+      accountUsageStore: createProviderAccountUsageStore(), accountUsagePersistence: persistence,
+      quotaFingerprintHmacKey: new Uint8Array(32), persistQuotaSnapshotWithServerWork: async () => {},
+      handleAccountUsageChanged: async () => {},
+    };
+    const source = { serviceId: 'openai-codex', profileId: 'primary', sourceProviderAccountId: 'acct_live_codex' } as const;
+    const snapshot: ConnectedServiceQuotaSnapshotV1 = {
+      v: 1, serviceId: source.serviceId, profileId: source.profileId, fetchedAt: 1_000,
+      staleAfterMs: 300_000, planLabel: null, accountLabel: null, activeAccountId: 'acct_live_codex', meters: [],
+    };
+    try {
+      await recordFetchedQuotaSnapshotAsAccountUsage(context, { ...source, now: 1_000, snapshot });
+      await vi.waitFor(() => expect(profileWrites).toHaveLength(1));
+
+      await recordFetchedQuotaSnapshotAsAccountUsage(context, {
+        ...source, now: 2_000, snapshot: { ...snapshot, fetchedAt: 2_000 },
+        forceFreshness: true, groupContexts: [{ groupId: 'pool', groupGeneration: 1 }], onPersistenceSettled,
+      });
+      await vi.waitFor(() => expect(groupWrite).toHaveBeenCalledOnce());
+      expect(onPersistenceSettled).not.toHaveBeenCalled();
+
+      profileWrites[0]!();
+      await vi.waitFor(() => expect(profileWrites).toHaveLength(2));
+      expect(onPersistenceSettled).not.toHaveBeenCalled();
+
+      profileWrites[1]!();
+      await vi.waitFor(() => expect(onPersistenceSettled).toHaveBeenCalledOnce());
+    } finally {
+      for (const accept of profileWrites) accept();
+      persistence.dispose();
+    }
+  });
+
   it('does not grant a profile link for failure data without credential identity proof', async () => {
     const store = createProviderAccountUsageStore();
-    const onPersistenceAccepted = vi.fn();
+    const onPersistenceSettled = vi.fn();
     const writes: ProviderAccountUsageSnapshotV1[] = [];
     const persistence = createProviderAccountUsagePersistenceScheduler({
       api: { getAccountEncryptionMode: async () => 'plain', registerProviderAccountUsageSnapshotPlain: async ({ content, source }) => {
@@ -69,7 +120,7 @@ describe('recordFetchedQuotaSnapshotAsAccountUsage', () => {
       await recordFetchedQuotaSnapshotAsAccountUsage({ accountUsageStore: store, accountUsagePersistence: persistence,
         quotaFingerprintHmacKey: new Uint8Array(32), persistQuotaSnapshotWithServerWork: async () => {}, handleAccountUsageChanged: async () => {},
       }, { serviceId: 'openai-codex', profileId: 'primary', now: 2_000,
-        onPersistenceAccepted,
+        onPersistenceSettled,
         refreshError: { kind: 'unavailable', code: 'quota_refresh_failed', observedAtMs: 2_000 },
         snapshot: { v: 1, serviceId: 'openai-codex', profileId: 'primary', fetchedAt: 0, staleAfterMs: 300_000,
           activeAccountId: 'unverified', planLabel: null, accountLabel: null, meters: [] },
@@ -78,7 +129,7 @@ describe('recordFetchedQuotaSnapshotAsAccountUsage', () => {
       expect(writes).toHaveLength(1);
       expect(writes[0].state).toBe('error_last_known_good');
       expect(store.resolveBySource({ serviceId: 'openai-codex', profileId: 'primary', bindingKind: 'profile' })).toBeNull();
-      expect(onPersistenceAccepted).not.toHaveBeenCalled();
+      expect(onPersistenceSettled).not.toHaveBeenCalled();
     } finally { persistence.dispose(); }
   });
 

@@ -160,4 +160,46 @@ describe('diffConnectedServiceProjectionSnapshots', () => {
       },
     ]);
   });
+
+  it('lists projected OAuth pool member profiles with expiry and health status', () => {
+    const snapshot = parseConnectedServiceProjectionSnapshot({
+      connectedServicesV2: [{
+        serviceId: 'claude-subscription',
+        profiles: [
+          { profileId: 'primary', status: 'connected', kind: 'oauth', expiresAt: 10_000 },
+          { profileId: 'backup', status: 'connected', kind: 'oauth', expiresAt: 5_000 },
+          { profileId: 'standalone', status: 'connected', kind: 'oauth', expiresAt: 1_000 },
+          { profileId: 'token-only', status: 'connected', kind: 'token', expiresAt: 1_000 },
+        ],
+        groups: [
+          {
+            groupId: 'pool-a',
+            activeProfileId: 'primary',
+            generation: 1,
+            memberProfileIds: ['primary', 'backup', 'token-only'],
+          },
+        ],
+      }],
+      connectedServiceCredentialRevisionsV1: [
+        { serviceId: 'claude-subscription', profileId: 'backup', credentialRevision: 'csr_backuprev00000000000001' },
+      ],
+    });
+
+    expect(snapshot.listAccountPoolOauthProfiles()).toEqual([
+      {
+        serviceId: 'claude-subscription',
+        profileId: 'backup',
+        status: 'connected',
+        expiresAt: 5_000,
+        credentialRevision: 'csr_backuprev00000000000001',
+      },
+      {
+        serviceId: 'claude-subscription',
+        profileId: 'primary',
+        status: 'connected',
+        expiresAt: 10_000,
+        credentialRevision: null,
+      },
+    ]);
+  });
 });

@@ -227,6 +227,9 @@ export function buildMaterializationFailureRefreshResult(input: Readonly<{
   return {
     status: 'refresh_failed',
     credential: input.sourceResult.credential,
+    ...(input.sourceResult.credentialRevision && !isReauthRequiredFailure(classification.category)
+      ? { credentialRevision: input.sourceResult.credentialRevision }
+      : {}),
     diagnostic: buildRefreshDiagnostic({
       binding: input.failure.binding,
       reason: 'runtime_auth_failure',
