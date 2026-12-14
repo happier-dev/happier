@@ -295,6 +295,26 @@ $guard$`;
                 completeness: { complete: true } });
     });
 
+    it('lists real enum labels in database order and leaves checked text unrestricted', async () => {
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: "CREATE TYPE allowed_status AS ENUM ('z, ''quoted''','a','')", parameters: [] },
+            { sql: "CREATE TABLE allowed_values (status allowed_status, checked text CHECK (checked IN ('first','second')))", parameters: [] },
+        ] })).toMatchObject({ ok: true });
+        try {
+            const result = DatabaseOperationResultV1Schema.parse(await connection.execute({ operation: 'relation.structure', target,
+                relation: { schema: 'public', name: 'allowed_values' } }));
+            expect(result).toMatchObject({ ok: true, operation: 'relation.structure', structure: { columns: [
+                { name: 'status', allowedValues: ["z, 'quoted'", 'a', ''] }, { name: 'checked' },
+            ] } });
+            if (result.ok && result.operation === 'relation.structure') expect(result.structure.columns[1]).not.toHaveProperty('allowedValues');
+        } finally {
+            await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+                { sql: 'DROP TABLE allowed_values', parameters: [] },
+                { sql: 'DROP TYPE allowed_status', parameters: [] },
+            ] });
+        }
+    });
+
     it('loads selected relation structure, typed filters and keyset pages without losing NULL or empty values', async () => {
         expect(await connection.execute({ operation: 'schemas.list', target, page: { rows: 10 } })).toMatchObject({ ok: true, schemas: expect.arrayContaining([{ name: 'public' }]) });
         expect(await connection.execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 10 } })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'items' }, kind: 'table' }] });

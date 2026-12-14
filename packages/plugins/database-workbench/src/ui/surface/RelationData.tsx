@@ -605,6 +605,15 @@ function RowField(
               value={current?.type === 'boolean' ? String(current.value) : ''}
               onChange={(value) => { if (typeof value === 'string') commit(value); }}
             />
+          ) : props.column.allowedValues && textual ? (
+            <Select
+              presentation="field"
+              label={props.column.name}
+              options={[...props.column.allowedValues.map(value => ({ value, label: value || props.translate('plugins.database.cell.empty', 'empty') })),
+                ...(props.column.nullable ? [{ value: null, label: props.translate('plugins.database.row.null', 'SQL NULL') }] : [])]}
+              value={current?.type === 'text' ? current.value : current?.type === 'null' ? null : undefined}
+              onChange={(value) => { if (typeof value === 'string') commit(value); else if (value === null) stage({ type: 'null' }); }}
+            />
           ) : <TextField
             presentation="field"
             {...(long && textual ? { multiline: true, minLines: 1 } : {})}
@@ -619,9 +628,9 @@ function RowField(
             autoCorrect={false}
             autoCapitalize="none"
           />}
-          {reference || (isNull && textual) || (!isNull && props.column.nullable) ? (
+          {reference || (!props.column.allowedValues && ((isNull && textual) || (!isNull && props.column.nullable))) ? (
             <Row gap="small" wrap>
-              {isNull ? !textual ? null : (
+              {props.column.allowedValues ? null : isNull ? !textual ? null : (
                 <Button
                   variant="plain"
                   size="small"

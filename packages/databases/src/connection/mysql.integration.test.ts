@@ -34,8 +34,9 @@ for (const fixture of workbenchFixtures) {
             '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--batch', '--skip-column-names', '-e', statement]);
         try {
             await vi.waitFor(async () => { expect((await sql('SELECT 1')).stdout.trim()).toBe('1'); }, { timeout: 60_000 });
-            await sql(`CREATE TABLE ${database}.items(id INT PRIMARY KEY, label VARCHAR(50)) ENGINE=InnoDB;
-                INSERT INTO ${database}.items VALUES (1, 'original');
+            await sql(String.raw`CREATE TABLE ${database}.items(id INT PRIMARY KEY, label VARCHAR(50),
+                status ENUM('z, ''quoted''','a','','back\\slash'), flags SET('red','blue')) ENGINE=InnoDB;
+                INSERT INTO ${database}.items (id, label) VALUES (1, 'original');
                 CREATE USER 'reader'@'%' IDENTIFIED BY 'native-reader';
                 GRANT SELECT ON ${database}.* TO 'reader'@'%'`);
             const address = (await run('docker', ['port', name, '3306/tcp'])).stdout.trim();
@@ -51,8 +52,11 @@ for (const fixture of workbenchFixtures) {
                 expect(await connection.execute({ operation: 'relations.list', target, schema: database, page: { rows: 10 } }))
                     .toMatchObject({ ok: true, relations: [{ relation }] });
                 expect(await read()).toMatchObject({ ok: true, results: [{ durationMs: expect.any(Number), rows: [{ cells: [{ value: 'original' }] }] }] });
-                expect(await connection.execute({ operation: 'relation.structure', target, relation }))
-                    .toMatchObject({ ok: true, structure: { primaryKey: ['id'] } });
+                const structure = DatabaseOperationResultV1Schema.parse(await connection.execute({ operation: 'relation.structure', target, relation }));
+                expect(structure).toMatchObject({ ok: true, operation: 'relation.structure', structure: { primaryKey: ['id'], columns: [
+                    { name: 'id' }, { name: 'label' }, { name: 'status', allowedValues: ["z, 'quoted'", 'a', '', 'back\\slash'] }, { name: 'flags' },
+                ] } });
+                if (structure.ok && structure.operation === 'relation.structure') expect(structure.structure.columns[3]).not.toHaveProperty('allowedValues');
                 expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                     sql: "UPDATE items SET label='escaped'", parameters: [],
                 } })).toMatchObject({ ok: false, code: 'database_engine_error' });

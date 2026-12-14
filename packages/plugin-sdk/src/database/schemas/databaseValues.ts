@@ -61,6 +61,7 @@ export const DatabaseColumnV1Schema = z.strictObject({
     name: z.string(), nativeType: name, semanticType: DatabaseSemanticTypeV1Schema,
     nullable: z.optional(z.boolean()), defaultExpression: z.optional(z.nullable(z.string())),
     generated: z.optional(z.boolean()),
+    allowedValues: z.optional(z.readonly(z.array(z.string()))),
 });
 export type DatabaseColumnV1 = z.infer<typeof DatabaseColumnV1Schema>;
 export const DatabaseWriteValueV1Schema = z.discriminatedUnion('kind', [

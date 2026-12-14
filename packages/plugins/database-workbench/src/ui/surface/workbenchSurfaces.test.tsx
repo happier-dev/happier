@@ -3721,6 +3721,50 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
+  it('stages allowed values in Browse and New row without conflating empty text, NULL and Default', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true);
+    const quotedValue = "z, 'quoted'";
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'enum-values', mountNonce: 'enum-values' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
+      handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action !== databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return daemon(request);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'relation.structure', structure: {
+          relation: invoices, kind: 'table', primaryKey: ['id'], indexes: [], foreignKeys: [],
+          capabilities: [{ operation: 'edits.apply', available: true }],
+          columns: [
+            { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false, generated: false },
+            { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false, generated: false },
+            { name: 'status', nativeType: 'invoice_status', semanticType: 'unknown', nullable: true, generated: false,
+              allowedValues: [quotedValue, 'open', ''] },
+          ],
+        } });
+      } },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: '48212' }));
+      const status = fixture.findByRole('button', { name: 'status: open' });
+      await expect(status, 'Browse offers the status: open choices').resolves.toBeDefined();
+      await fixture.press(await status);
+      expect((await fixture.getAllByRole('menuitemradio')).map(option => option.name)).toEqual([quotedValue, 'open', 'empty', 'SQL NULL']);
+      await fixture.press(await fixture.getByRole('menuitemradio', { name: quotedValue }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      expect(document.querySelector(`[aria-label="status changed from open to ${quotedValue}"]`)).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+
+      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'status' }));
+      await fixture.press(await fixture.getByRole('menuitemradio', { name: 'empty' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      expect(document.querySelector('[aria-label="status set to empty"]')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('stages typed NULL over text, empty text over NULL, and a short field on leaving it (U3)', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);

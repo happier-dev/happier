@@ -129,6 +129,21 @@ export function compileMysqlFilter(filter: DatabaseFilterV1, statement: MysqlCom
     }
 }
 
+// COLUMN_TYPE uses the server's catalog quoting even when the session uses NO_BACKSLASH_ESCAPES.
+const enumCatalogEscapes: Readonly<Record<string, string>> = { "''": "'", '\\0': '\0', '\\n': '\n', '\\r': '\r', '\\\\': '\\' };
+function mysqlEnumLabels(nativeType: string): string[] | undefined {
+    if (!nativeType.startsWith('enum(') || !nativeType.endsWith(')')) return undefined;
+    const list = nativeType.slice(5, -1);
+    const label = /'((?:[^'\\]|''|\\[0nr\\])*)'(,|$)/gy;
+    const values = new Set<string>();
+    for (const match of list.matchAll(label)) {
+        values.add(match[1]!.replace(/''|\\[0nr\\]/gu, escaped => enumCatalogEscapes[escaped]!));
+        if (match[2] === '') return [...values];
+    }
+    // A MySQL binary enum can include a hex literal that has no text representation.
+    return undefined;
+}
+
 async function structure(query: MysqlQuery, relation: DatabaseRelationV1, options: MysqlExecutionOptions, full = false): Promise<DatabaseRelationStructureV1> {
     const details = full ? `
         UNION ALL
@@ -181,9 +196,13 @@ async function structure(query: MysqlQuery, relation: DatabaseRelationV1, option
     for (const row of metadata) {
         const section = Number(row[0]);
         if (section === 1) {
-            columns.push({ name: scalar(row, 1), nativeType: scalar(row, 3), semanticType: mysqlSemanticType(scalar(row, 2)),
+            const dataType = scalar(row, 2);
+            const nativeType = scalar(row, 3);
+            const allowedValues = full && dataType === 'enum' ? mysqlEnumLabels(nativeType) : undefined;
+            columns.push({ name: scalar(row, 1), nativeType, semanticType: mysqlSemanticType(dataType),
                 nullable: row[4] === 'YES', defaultExpression: row[5] === null ? null : scalar(row, 5),
-                generated: /(?:VIRTUAL|STORED) GENERATED/iu.test(scalar(row, 6)) });
+                generated: /(?:VIRTUAL|STORED) GENERATED/iu.test(scalar(row, 6)),
+                ...(allowedValues === undefined ? {} : { allowedValues }) });
             continue;
         }
         if (section === 2) {

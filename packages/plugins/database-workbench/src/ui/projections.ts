@@ -9,6 +9,7 @@ const cellKinds = { text: 'text', boolean: 'bool', integer: 'number', decimal: '
     json: 'json', binary: 'bytes', temporal: 'time', unknown: 'text' } as const;
 
 type IndexedStructure = Readonly<{
+    enumColumns: ReadonlyMap<string, DatabaseRelationStructureV1['columns'][number]>;
     primaryKey: ReadonlySet<string>;
     foreignKeysByColumn: ReadonlyMap<string, Readonly<{ foreign: DatabaseForeignKeyV1; targetColumn: string }>>;
 }>;
@@ -28,18 +29,21 @@ function indexRelationStructure(structure: DatabaseRelationStructureV1): Indexed
             }
         }
     }
-    return { primaryKey, foreignKeysByColumn };
+    const enumColumns = new Map(structure.columns.filter(column => column.allowedValues !== undefined).map(column => [column.name, column]));
+    return { primaryKey, foreignKeysByColumn, enumColumns };
 }
 
 function projectColumnWithIndex(column: DatabaseColumnV1, indexed?: IndexedStructure) {
     const match = indexed?.foreignKeysByColumn.get(column.name);
+    const enumColumn = indexed?.enumColumns.get(column.name);
     const foreign = match?.foreign;
     const foreignColumn = match?.targetColumn;
     // Arbitrary SELECTs expose labels, while Browse already has the relation's actual constraints.
     const identifierLabel = indexed === undefined && column.semanticType === 'integer'
         && (/(?:^|_)(?:id|key)$/i.test(column.name) || /[a-z0-9](?:Id|ID|Key)$/.test(column.name));
     return { name: column.name, typeLabel: column.nativeType, semanticType: column.semanticType, kind: cellKinds[column.semanticType],
-        primaryKey: indexed?.primaryKey.has(column.name), identifierLabel, nullable: column.nullable !== false,
+        primaryKey: indexed?.primaryKey.has(column.name), identifierLabel, nullable: enumColumn?.nullable ?? (column.nullable !== false),
+        ...(enumColumn?.allowedValues === undefined ? {} : { allowedValues: enumColumn.allowedValues }),
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }
 

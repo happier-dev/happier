@@ -265,10 +265,14 @@ async function readRelationMetadata(query: PostgresqlQuery, relation: DatabaseRe
         ) f
         JOIN pg_catalog.pg_class c ON c.oid=CASE WHEN f.outgoing THEN f.confrelid ELSE f.conrelid END
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace)`;
+    const enumLabels = options.full ? `, CASE WHEN t.typtype='e' THEN COALESCE(
+            (SELECT pg_catalog.json_agg(e.enumlabel ORDER BY e.enumsortorder)::text
+             FROM pg_catalog.pg_enum e WHERE e.enumtypid=a.atttypid), '[]') END` : '';
+    const enumType = options.full ? 'LEFT JOIN pg_catalog.pg_type t ON t.oid=a.atttypid' : '';
     const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT selected.relkind,
         (SELECT pg_catalog.json_agg(pg_catalog.json_build_array(a.attname,a.atttypid::text,pg_catalog.format_type(a.atttypid,a.atttypmod),
-            a.attnotnull::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid),(a.attgenerated<>'' OR a.attidentity='a')::text) ORDER BY a.attnum)
-         FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+            a.attnotnull::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid),(a.attgenerated<>'' OR a.attidentity='a')::text${enumLabels}) ORDER BY a.attnum)
+         FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum ${enumType}
          WHERE a.attrelid=selected.oid AND a.attnum>0 AND NOT a.attisdropped),
         (SELECT ${primaryColumns} FROM pg_catalog.pg_index i WHERE i.indrelid=selected.oid AND i.indisprimary)
         ${options.full ? `,${fullIndexes},${fullForeign},
@@ -286,7 +290,8 @@ async function readRelationMetadata(query: PostgresqlQuery, relation: DatabaseRe
         kind,
         columns: catalogRows(row[1]).map(row => ({ name: scalar(row, 0), nativeType: scalar(row, 2),
             semanticType: postgresqlSemanticType(Number(scalar(row, 1))), nullable: scalar(row, 3) !== 'true',
-            defaultExpression: row[4] ?? null, generated: scalar(row, 5) === 'true' })),
+            defaultExpression: row[4] ?? null, generated: scalar(row, 5) === 'true',
+            ...(row[6] == null ? {} : { allowedValues: stringArray(row[6]) }) })),
         primaryKey: row[2] == null ? [] : stringArray(row[2]),
         indexes: catalogRows(row[3]),
         foreign: catalogRows(row[4]),

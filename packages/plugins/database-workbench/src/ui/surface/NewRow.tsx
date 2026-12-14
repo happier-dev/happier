@@ -58,7 +58,14 @@ function NewRowFields(props: Readonly<{
             ) } : {})}>
             <Row gap="small" align="center">
               {/* The value takes the line and its mode stands at the end, at every width. */}
-              <Stack grow><TextField
+              <Stack grow>{column.allowedValues ? <Select
+                presentation="field"
+                label={column.name}
+                options={column.allowedValues.map(value => ({ value, label: value || translate('plugins.database.cell.empty', 'empty') }))}
+                value={field.mode === 'value' ? field.text : undefined}
+                disabled={field.mode === 'null'}
+                onChange={value => { if (typeof value === 'string') setField(column.name, { mode: 'value', text: value }); }}
+              /> : <TextField
                 presentation="field"
                 label={column.name}
                 value={field.mode === 'value' ? field.text : ''}
@@ -68,7 +75,7 @@ function NewRowFields(props: Readonly<{
                 autoCapitalize="none"
                 onChange={text => setField(column.name, { mode: 'value', text })}
                 onSubmitEditing={stage}
-              /></Stack>
+              />}</Stack>
               <Select
                 label={translate('plugins.database.row.valueMode', '{column} value mode', { column: column.name })}
                 presentation="field"

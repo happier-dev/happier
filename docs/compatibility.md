@@ -12637,6 +12637,11 @@ receipt. A legacy unmarked envelope remains readable as plugin custody, and a
 fresh native observation can establish the child identity. The marked format
 requires matching daemon and Home builds.
 
+In unreleased 0.3, Database Workbench relation structures can include optional
+`allowedValues` for a column. Older producers can omit the field and the editor
+uses a text input. Earlier strict readers need matching Workbench SDK and
+bundled declarations when a producer supplies the field.
+
 In unreleased 0.3, the Database Workbench Brief Action accepts an optional
 `baseline` on its contributed finding input. It carries the selected
 observation's window, coverage, count and timing. The Workbench still reads the

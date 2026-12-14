@@ -654,7 +654,7 @@ export default {
           time: 'Step 5',
           station: 'Staged edits',
           title: 'Staged edits with old → new review',
-          text: 'Edit cells or rows, review the exact before-and-after diff, and apply inside one atomic transaction with conflict detection.',
+          text: 'Edit cells or rows, choose allowed values for enum columns, and review the exact before-and-after diff. Apply inside one atomic transaction with conflict detection.',
           pic: { ...EDIT_REVIEW, crop: [1100, 140, 1440, 1320], alt: 'Review 5 changes modal showing exact old to new cell and row diffs before applying in one transaction.' },
         },
         {

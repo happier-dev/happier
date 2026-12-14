@@ -4,6 +4,7 @@ export { readDatabaseValueDraft as readConsoleParameter, toDatabaseValueDraft as
     type DatabaseValueDraft as ConsoleParameterInput } from '@happier-dev/plugin-sdk/database';
 
 /** The value typed text gives a column, or undefined when it does not read as the column's type. */
-export function readColumnValue(column: Pick<DatabaseColumnV1, 'nativeType' | 'semanticType'>, text: string): DatabaseValueV1 | undefined {
+export function readColumnValue(column: Pick<DatabaseColumnV1, 'nativeType' | 'semanticType' | 'allowedValues'>, text: string): DatabaseValueV1 | undefined {
+    if (column.allowedValues !== undefined && !column.allowedValues.includes(text)) return undefined;
     return readDatabaseValueDraft({ type: column.semanticType === 'unknown' ? 'text' : column.semanticType, text, nativeType: column.nativeType });
 }
