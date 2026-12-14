@@ -22,7 +22,7 @@ export const indexNowReceiptsInput = defineProtocolObject({
     siteId: text, deploymentId: text.optional(), after: receiptCursor.optional(),
 }, closed);
 export type HostReceipt = GrowthIndexNowHostReceipt;
-type HostResult = Omit<HostReceipt, 'deploymentId'>;
+type HostResult = Omit<HostReceipt, 'deploymentId' | 'receiptRevision'>;
 
 export const hostedIndexNowReceiptId = (siteId: string, deploymentId: string, host: string) =>
     seoHistoryRowId('indexnow_results', siteId, deploymentId, host);
@@ -136,7 +136,7 @@ export async function settleIndexNowHost(input: {
     key: string;
     retry?: boolean;
     requireReceipt?: boolean;
-    receiptScope?: Pick<HostReceipt, 'deploymentId'>;
+    receiptScope?: Pick<HostReceipt, 'deploymentId' | 'receiptRevision'>;
     select(): Promise<{ urls: readonly string[] } | { status: 'no_baseline' | 'no_changes' }>;
     verifyKey?(url: URL): Promise<string | undefined>;
     http: Pick<HttpService, 'request'>;
@@ -148,6 +148,8 @@ export async function settleIndexNowHost(input: {
     const settled = (result: HostReceipt) => ({ status: 'settled' as const, hosts: [result] });
     const previous = await store.read();
     if (!previous && input.requireReceipt) return { status: 'no_changes' };
+    if (previous?.receiptRevision !== undefined && input.receiptScope?.receiptRevision !== undefined
+        && previous.receiptRevision !== input.receiptScope.receiptRevision) return { status: 'crawl_unavailable' };
     if (previous && (!input.retry || previous.status === 'accepted')) return settled(previous);
     const selection = await input.select();
     if ('status' in selection) return selection;
@@ -185,7 +187,9 @@ export async function submitIndexNow(input: ReturnType<typeof indexNowInput.pars
         const automationId = site.workflowTriggers?.deploy?.automationId;
         if (!automationId || !service.retryIndexNow) throw new PluginError({ code: 'seo_indexnow_cloud_unavailable' });
         if (!input.retry || !input.deploymentId || input.urls) throw new PluginError({ code: 'seo_indexnow_cloud_retry_required' });
-        return service.retryIndexNow(site.id, { automationId, deploymentId: input.deploymentId, host: input.host }, { signal });
+        return service.retryIndexNow(site.id, {
+            automationId, deploymentId: input.deploymentId, host: input.host, receiptRevision: input.receiptRevision,
+        }, { signal });
     }
     if (context.chosenMachine?.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
@@ -214,7 +218,8 @@ export async function submitIndexNow(input: ReturnType<typeof indexNowInput.pars
     };
     return settleIndexNowHost({
         identity, siteUrl, key, retry: input.retry, signal, http: context.services.http,
-        receiptScope: selected ? { deploymentId: input.deploymentId ?? null } : undefined,
+        receiptScope: selected ? { deploymentId: input.deploymentId ?? null }
+            : input.receiptRevision === undefined ? undefined : { receiptRevision: input.receiptRevision },
         async select() {
             if (selected) return { urls: selected };
             if (!crawl) return { status: 'no_baseline' };

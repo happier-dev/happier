@@ -551,9 +551,9 @@ export type CloudAutomationRunOutcome =
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
-    crawl?: Readonly<{ placementRevision: number; rows: readonly GrowthRow[] }>;
+    crawl?: Readonly<{ placementRevision: number; rows: readonly GrowthRow[]; onCommitted?: () => Promise<void> }>;
 }): Promise<boolean> {
-    return inTx(async tx => {
+    const settlement = await inTx(async tx => {
         const now = new Date();
         const run = await tx.automationRun.findFirst({ where: { id: params.runId, cloudJobKind: { not: null },
             claimedByWorkerId: params.workerId, attempt: params.attempt, state: 'running',
@@ -634,8 +634,11 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 )) } } });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
+        if (settled && params.crawl && outcome.kind === 'succeeded') return 'crawl_committed' as const;
         return settled;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-settle' });
+    if (settlement === 'crawl_committed') await params.crawl?.onCommitted?.();
+    return settlement !== false;
 }
 
 /** A committed Cloud edit retires old due work under the definition publication lock. */

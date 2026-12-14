@@ -181,6 +181,7 @@ export type SeoIndexNowHost = Readonly<{
   status: 'accepted' | 'partial' | 'refused' | 'rate_limited' | 'unconfirmed';
   submitted: number;
   total: number;
+  receiptRevision?: number;
   httpStatus?: number;
   code?: string;
 }>;
@@ -228,6 +229,7 @@ export function indexNowReceipts(
     const selection = row.key.startsWith(SELECTION_PREFIX);
     const host: SeoIndexNowHost = {
       host: row.host, status: row.status, submitted: row.submitted, total: row.total,
+      ...(row.receiptRevision === undefined ? {} : { receiptRevision: row.receiptRevision }),
       ...(row.httpStatus === undefined ? {} : { httpStatus: row.httpStatus }),
       ...(row.code === undefined ? {} : { code: row.code }),
     };

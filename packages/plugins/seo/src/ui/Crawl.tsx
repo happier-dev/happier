@@ -279,7 +279,7 @@ export function SeoSearchSources(
     submit?: Readonly<{ title: string; busy: boolean; onPress: () => void }> | null;
     onConnect: (source: 'gsc' | 'bing') => void;
     onEditIndexNow: () => void;
-    onRetry: (deploymentId: string, host: string) => void;
+    onRetry: (deploymentId: string, host: string, receiptRevision?: number) => void;
   }>,
 ) {
   const { sources } = props;
@@ -407,7 +407,9 @@ export function SeoSearchSources(
                               `${receipt.deploymentId}:${host.host}`
                             }
                             onPress={() =>
-                              props.onRetry(receipt.deploymentId, host.host)
+                              host.receiptRevision === undefined
+                                ? props.onRetry(receipt.deploymentId, host.host)
+                                : props.onRetry(receipt.deploymentId, host.host, host.receiptRevision)
                             }
                           />
                         ) : null}

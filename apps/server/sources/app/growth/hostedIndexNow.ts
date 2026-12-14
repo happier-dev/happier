@@ -3,14 +3,13 @@ import type { GrowthIndexNowRetryInput } from '@happier-dev/protocol/growth/grow
 import { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt, submitHostedDeployIndexNow,
     type createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
 
-import { lockActiveGrowthRunInTx, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 
 export async function publishHostedDeployIndexNow(input: {
-    attempt: CloudGrowthAttempt;
+    accountId: string;
     siteId: string;
     placementRevision: number;
     deploymentId: string;
@@ -19,7 +18,7 @@ export async function publishHostedDeployIndexNow(input: {
     crawl: ReturnType<typeof createCrawlRecord>;
     signal: AbortSignal;
 }) {
-    return submit({ ...input, accountId: input.attempt.accountId });
+    return submit(input);
 }
 
 export async function retryHostedDeployIndexNow(input: GrowthIndexNowRetryInput & {
@@ -39,10 +38,11 @@ export async function retryHostedDeployIndexNow(input: GrowthIndexNowRetryInput 
     return submit({ ...input, placementRevision: placement.revision, key: target.indexNowKey, baseUrl: target.baseUrl, retry: true });
 }
 
-function submit(input: Pick<Parameters<typeof submitHostedDeployIndexNow>[0], 'baseUrl' | 'crawl' | 'deploymentId' | 'host' | 'key' | 'retry' | 'signal' | 'siteId'> & {
-    accountId: string; placementRevision: number; attempt?: CloudGrowthAttempt;
+function submit(input: Pick<Parameters<typeof submitHostedDeployIndexNow>[0],
+    'baseUrl' | 'crawl' | 'deploymentId' | 'host' | 'key' | 'receiptRevision' | 'retry' | 'signal' | 'siteId'> & {
+    accountId: string; placementRevision: number;
 }) {
-    const { accountId, attempt, siteId, placementRevision, deploymentId, signal } = input;
+    const { accountId, siteId, placementRevision, deploymentId, signal } = input;
     const store = createHostedGrowthStore(accountId);
     return submitHostedDeployIndexNow({ ...input, http: createFetchPluginHttpRuntime(globalThis.fetch), history: store,
         receiptStore(host) {
@@ -53,10 +53,9 @@ function submit(input: Pick<Parameters<typeof submitHostedDeployIndexNow>[0], 'b
                     const id = hostedIndexNowReceiptId(siteId, deploymentId, host);
                     return readHostedIndexNowReceipt(await store.readSiteRow(siteId, 'seoHistory', id));
                 },
-                compareAndSet: (expected, next) => inTx(async tx => {
-                    if (attempt && !await lockActiveGrowthRunInTx(tx, attempt)) return false;
-                    return store.compareAndSetSeoReceiptInTx(tx, siteId, placementRevision, expected ? row(expected) : null, row(next));
-                }, { signal }),
+                compareAndSet: (expected, next) => inTx(tx =>
+                    store.compareAndSetSeoReceiptInTx(tx, siteId, placementRevision, expected ? row(expected) : null, row(next)),
+                { signal }),
             };
         },
     });

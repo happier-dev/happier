@@ -468,8 +468,9 @@ export function SeoSiteSurface(
             : null}
           onConnect={connectSearch}
           onEditIndexNow={() => setSiteForm('edit')}
-          onRetry={(deploymentId, host) =>
-            void sendIndexNow({ deploymentId, host, retry: true }, `${deploymentId}:${host}`)}
+          onRetry={(deploymentId, host, receiptRevision) =>
+            void sendIndexNow({ deploymentId, host, retry: true,
+              ...(receiptRevision === undefined ? {} : { receiptRevision }) }, `${deploymentId}:${host}`)}
         />
         {siteFormSheet}
       </Stack>

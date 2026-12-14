@@ -190,23 +190,27 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     }
                 }
                 if (signal.aborted) return;
-                if (result.ok && result.value.state === 'succeeded' && claim.deployment && result.indexNowKey) {
+                const deployment = claim.deployment;
+                const indexNowKey = result.ok ? result.indexNowKey : null;
+                const onCommitted = result.ok && deployment && indexNowKey ? async () => {
                     try {
+                        controller.signal.throwIfAborted();
                         const { publishHostedDeployIndexNow } = await import('@/app/growth/hostedIndexNow');
-                        await publishHostedDeployIndexNow({ attempt, siteId: claim.siteId,
-                            placementRevision: claim.placementRevision, deploymentId: claim.deployment.deploymentId,
-                            crawl: result.crawl, baseUrl: claim.seoTarget.baseUrl, key: result.indexNowKey, signal });
+                        await publishHostedDeployIndexNow({ accountId: attempt.accountId, siteId: claim.siteId,
+                            placementRevision: claim.placementRevision, deploymentId: deployment.deploymentId,
+                            crawl: result.crawl,
+                            baseUrl: claim.seoTarget.baseUrl, key: indexNowKey, signal: controller.signal });
                     } catch (error) {
-                        if (signal.aborted) return;
+                        if (controller.signal.aborted) return;
                         warn({ module: 'growth-worker', runId: claim.runId,
                             errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not settle IndexNow receipt');
                     }
-                }
+                } : undefined;
                 await settleCloudAutomationRun({ ...attempt, outcome: result.ok
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.value.failureCode ?? 'growth_execution_failed' }
                     : { kind: 'failed', errorCode: result.error },
-                ...(result.ok ? { crawl: { placementRevision: claim.placementRevision, rows: result.rows } } : {}) });
+                ...(result.ok ? { crawl: { placementRevision: claim.placementRevision, rows: result.rows, onCommitted } } : {}) });
                 return;
             }
             if (claim.jobKind === 'gsc_sync') {

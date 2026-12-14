@@ -88,6 +88,7 @@ const indexNowHostReceipt = z.object({
     host: z.string().min(1), status: z.enum(['accepted', 'partial', 'refused', 'rate_limited', 'unconfirmed']),
     submitted: z.number().int().nonnegative(), total: z.number().int().nonnegative(),
     httpStatus: z.number().int().optional(), code: z.string().optional(), deploymentId: z.string().nullable().optional(),
+    receiptRevision: z.number().int().positive().optional(),
 });
 export const growthIndexNowResultSchema = z.union([
     z.object({ status: z.enum(['disabled', 'crawl_unavailable', 'no_baseline', 'no_changes']) }),
@@ -95,6 +96,7 @@ export const growthIndexNowResultSchema = z.union([
 ]);
 export const growthIndexNowRetryInputSchema = z.object({
     automationId: z.string().min(1), deploymentId: z.string().min(1), host: z.string().min(1).optional(),
+    receiptRevision: z.number().int().positive().optional(),
 });
 export type GrowthIndexNowHostReceipt = z.infer<typeof indexNowHostReceipt>;
 export type GrowthIndexNowResult = z.infer<typeof growthIndexNowResultSchema>;

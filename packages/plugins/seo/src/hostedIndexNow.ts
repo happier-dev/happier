@@ -8,10 +8,11 @@ import type { Page } from './crawler.js';
 export async function submitHostedDeployIndexNow(input: {
     siteId: string;
     deploymentId: string;
+    receiptRevision?: number;
     key: string;
     baseUrl: string;
     crawl?: Pick<CrawlRecord, 'crawlId' | 'pages'> & {
-        header: Pick<CrawlRecord['header'], 'servingUrl' | 'startedAt'>;
+        header: Pick<CrawlRecord['header'], 'servingUrl' | 'startedAt' | 'receiptRevision'>;
         summary: { truncated: boolean; sitemapStatus: Crawl['sitemap_status'] };
     };
     history: CloudHistoryReader;
@@ -21,15 +22,17 @@ export async function submitHostedDeployIndexNow(input: {
     retry?: boolean;
     host?: string;
 }) {
-    const { history, deploymentId, siteId, signal, key } = input;
+    const { history, deploymentId, receiptRevision, siteId, signal, key } = input;
     const headers = await cloudCrawlHeaders(history, siteId, signal);
     let crawl = input.crawl;
     if (!crawl) {
-        const selected = headers.find(({ row }) => row.state === 'succeeded' && row.deployment_id === deploymentId);
+        const selected = headers.find(({ row }) => row.state === 'succeeded' && row.deployment_id === deploymentId
+            && (receiptRevision === undefined || row.receipt_revision === receiptRevision));
         if (!selected) return { status: 'crawl_unavailable' as const };
         const pages = await readCloudCrawlPageRows(history, siteId, selected, signal);
         if (pages.length < selected.row.pages_total) return { status: 'no_changes' as const };
-        crawl = { crawlId: selected.row.id, header: { startedAt: selected.row.started_at, servingUrl: selected.row.serving_url },
+        crawl = { crawlId: selected.row.id, header: { startedAt: selected.row.started_at, servingUrl: selected.row.serving_url,
+            receiptRevision: selected.row.receipt_revision },
             summary: { truncated: Boolean(selected.row.truncated), sitemapStatus: selected.row.sitemap_status },
             pages: pages.map(readPage) };
     }
@@ -61,6 +64,7 @@ export async function submitHostedDeployIndexNow(input: {
     if (input.host && input.host !== siteUrl.host) return { status: 'no_changes' as const };
     return settleIndexNowHost({ identity: ['cloud', siteId, deploymentId, siteUrl.host], siteUrl, key, signal,
         retry: input.retry, requireReceipt: input.retry, http: input.http, store: input.receiptStore(siteUrl.host),
+        receiptScope: header.receiptRevision === null ? undefined : { receiptRevision: header.receiptRevision },
         select: async () => ({ urls: changed.filter(raw => new URL(raw).origin === siteUrl.origin).sort() }),
         verifyKey: location => verifyPublishedIndexNowKey(location, key, signal),
     });

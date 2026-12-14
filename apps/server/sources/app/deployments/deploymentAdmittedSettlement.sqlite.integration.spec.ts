@@ -153,7 +153,7 @@ describe('admitted deployment settlement', () => {
         });
     });
 
-    it.each(['matches', 'mismatch', 'missing', 'disabled'] as const)(
+    it.each(['matches', 'mismatch', 'missing', 'disabled', 'settlement interrupted'] as const)(
         'settles one offline deploy IndexNow receipt through the hosted worker with key case %s', async mode => {
             const f = await fixture();
             await db.account.update({ where: { id: f.requester.id }, data: { plan: 'pro' } });
@@ -163,14 +163,17 @@ describe('admitted deployment settlement', () => {
             const baseUrl = 'http://93.184.216.34/';
             const indexNowKey = 'fixture-indexnow-key';
             const keyFile = '/' + indexNowKey + '.txt';
-            let keyMatches = mode === 'matches';
+            let keyMatches = mode === 'matches' || mode === 'settlement interrupted';
+            const shouldSend = keyMatches;
             let title = 'Before deployment';
+            let extraPage = false;
             const requested: string[] = [];
             const site = vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) => {
                 const path = options.path ?? '';
                 const request = Object.assign(new EventEmitter(), { end() {
                     requested.push(path);
-                    const body = path === '/' ? `<html><title>${title}</title></html>`
+                    const body = path === '/' ? `<html><title>${title}</title>${extraPage ? '<a href="/new-page">New page</a>' : ''}</html>`
+                        : path === '/new-page' && extraPage ? '<html><title>New page</title></html>'
                         : path === keyFile && mode !== 'missing' ? keyMatches ? indexNowKey + '\n' : 'different key' : null;
                     receive(Object.assign(Readable.from(body ? [Buffer.from(body)] : []), {
                         statusCode: body === null ? 404 : 200, headers: {},
@@ -178,9 +181,17 @@ describe('admitted deployment settlement', () => {
                 } });
                 return request;
             }) as typeof http.request);
-            const provider = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 202 }));
+            let runId: string | undefined;
+            const stateAtProvider: Array<{ runState: string; crawl: unknown }> = [];
+            const provider = vi.fn(async (_url: string, _init?: RequestInit) => {
+                if (!runId) throw new Error('Expected the deployed Run before the provider call');
+                const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                stateAtProvider.push({ runState: run.state, crawl: await store.readSiteRow(siteId, 'crawl', runId) });
+                return new Response(null, { status: 202 });
+            });
             vi.stubGlobal('fetch', provider);
             let worker: ReturnType<typeof startGrowthWorker> | undefined;
+            let stopFailure: (() => void) | undefined;
             try {
                 const { crawlSite, cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                 const controller = new AbortController();
@@ -211,19 +222,63 @@ describe('admitted deployment settlement', () => {
                     f.sign({ ...body, expectedRevision: 1, kind: 'stage', state: 'running' })))).resolves.toMatchObject({ ok: true });
                 const receipt = f.sign({ ...body, expectedRevision: 2, kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: 1 });
                 const settle = () => inTx(tx => transitionDeploymentInTx(tx, f.requester.id, receipt));
-                await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
-                worker = startGrowthWorker({ env: {
+                const settled = await settle();
+                expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
+                if (!settled.ok || !('deploymentRevision' in settled)) throw new Error('Missing settled deployment revision');
+                const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id } });
+                runId = run.id;
+                let failedWrites = 0;
+                if (mode === 'settlement interrupted') {
+                    stopFailure = observeSqliteRequests({ before(request) {
+                        if (request.model !== 'AutomationRun' || request.action !== 'updateMany') return;
+                        const mutation = request.args as { where?: { id?: string }; data?: { state?: string } };
+                        if (mutation.where?.id !== run.id || mutation.data?.state !== 'succeeded') return;
+                        failedWrites++;
+                        throw new Error('injected_terminal_crawl_write_failure');
+                    } });
+                }
+                const startWorker = () => startGrowthWorker({ env: {
                     ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
                 } });
+                worker = startWorker();
+                if (mode === 'settlement interrupted') {
+                    await vi.waitFor(() => expect(failedWrites).toBe(1));
+                    await worker.stop();
+                    stopFailure?.();
+                    stopFailure = undefined;
+                    expect(await store.readSiteRow(siteId, 'crawl', run.id)).toBeNull();
+                    expect(provider).not.toHaveBeenCalled();
+                    const interrupted = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                    expect(interrupted.finishedAt).toBeNull();
+                    // Advance the persisted lease boundary so the replacement worker reclaims the original Run.
+                    await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
+                    worker = startWorker();
+                }
                 await vi.waitFor(async () => {
                     const runs = await db.automationRun.findMany({ where: { automationId: automation.id } });
                     expect(runs).toEqual([expect.objectContaining({ state: 'succeeded' })]);
                 }, { timeout: 5000 });
+                if (mode !== 'disabled') {
+                    await vi.waitFor(async () => {
+                        const receipts = await store.listSiteRows(siteId, 'seoHistory', { take: 10 });
+                        expect(receipts).toHaveLength(1);
+                        const receipt = receipts[0];
+                        if (receipt?.kind !== 'seoHistory' || typeof receipt.value.row !== 'object' || receipt.value.row === null
+                            || Array.isArray(receipt.value.row) || typeof receipt.value.row.result !== 'string') {
+                            throw new Error('Waiting for the retained IndexNow receipt');
+                        }
+                        expect(JSON.parse(receipt.value.row.result)).toMatchObject({ status: shouldSend ? 'accepted' : 'refused' });
+                    }, { timeout: 5000 });
+                }
+                await worker.stop();
                 await expect(settle()).resolves.toMatchObject({ ok: true, state: 'succeeded' });
                 expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
                 expect(requested.filter(path => path === keyFile)).toHaveLength(mode === 'disabled' ? 0 : 1);
-                expect(provider).toHaveBeenCalledTimes(mode === 'matches' ? 1 : 0);
-                if (mode === 'matches') {
+                expect(provider).toHaveBeenCalledTimes(shouldSend ? 1 : 0);
+                if (shouldSend) {
+                    expect(stateAtProvider).toMatchObject([{ runState: 'succeeded', crawl: { id: run.id, value: {
+                        header: { deploymentId: admitted.deploymentId, receiptRevision: settled.deploymentRevision },
+                    } } }]);
                     expect(provider.mock.calls[0]?.[0]).toBe('https://api.indexnow.org/indexnow');
                     const init = provider.mock.calls[0]?.[1];
                     expect(init).toMatchObject({ method: 'POST' });
@@ -241,7 +296,7 @@ describe('admitted deployment settlement', () => {
                         row: { deployment_id: admitted.deploymentId, host: new URL(baseUrl).host } } });
                     if (row?.kind !== 'seoHistory' || typeof row.value.row !== 'object' || row.value.row === null
                         || Array.isArray(row.value.row) || typeof row.value.row.result !== 'string') throw new Error('Missing host receipt');
-                    expect(JSON.parse(row.value.row.result)).toMatchObject(mode === 'matches'
+                    expect(JSON.parse(row.value.row.result)).toMatchObject(shouldSend
                         ? { status: 'accepted', submitted: 1, total: 1 }
                         : { status: 'refused', code: mode === 'missing' ? 'indexnow_key_unavailable' : 'indexnow_key_mismatch',
                             submitted: 0, total: 1 });
@@ -249,18 +304,40 @@ describe('admitted deployment settlement', () => {
                 if (mode === 'mismatch') {
                     keyMatches = true;
                     await withAuthenticatedTestApp(growthPlacementRoutes, async app => {
-                        const retry = (accountId: string) => app.inject({ method: 'POST',
+                        const retry = (accountId: string, receiptRevision: number) => app.inject({ method: 'POST',
                             url: `/v1/growth/sites/${siteId}/indexnow/retry`, headers: { 'x-test-user-id': accountId },
-                            payload: { automationId: automation.id, deploymentId: admitted.deploymentId, host: new URL(baseUrl).host },
+                            payload: { automationId: automation.id, deploymentId: admitted.deploymentId, receiptRevision,
+                                host: new URL(baseUrl).host },
                         });
-                        expect((await retry(f.custodian.id)).statusCode).toBe(409);
+                        const revision = settled.deploymentRevision;
+                        expect((await retry(f.custodian.id, revision)).statusCode).toBe(409);
+                        const unavailable = await retry(f.requester.id, revision + 1);
+                        expect(unavailable.statusCode, unavailable.body).toBe(200);
+                        expect(unavailable.json()).toEqual({ status: 'crawl_unavailable' });
                         expect(provider).not.toHaveBeenCalled();
-                        const accepted = await retry(f.requester.id);
+                        extraPage = true;
+                        const newerAt = Date.now() + 1_000;
+                        const newer = await crawlSite({ baseUrl, maxPages: 2, signal: controller.signal });
+                        expect(newer.state).toBe('succeeded');
+                        const newerId = crypto.randomUUID();
+                        await expect(store.writeSiteRows(siteId, 1, cloudCrawlRows(createCrawlRecord(newerId, {
+                            servingUrl: baseUrl, trigger: 'deploy', environmentId: f.environment.id, deploymentId: admitted.deploymentId,
+                            receiptRevision: revision + 1, deploymentObservedAt: newerAt, commitSha: null,
+                            startedAt: newerAt, finishedAt: newerAt,
+                        }, newer)))).resolves.toEqual({ ok: true });
+                        expect(newer.pages.map(page => page.url)).toContain(new URL('new-page', baseUrl).href);
+                        const mismatchedReceipt = await retry(f.requester.id, revision + 1);
+                        expect(mismatchedReceipt.json()).toEqual({ status: 'crawl_unavailable' });
+                        expect(provider).not.toHaveBeenCalled();
+                        const accepted = await retry(f.requester.id, revision);
                         expect(accepted.statusCode, accepted.body).toBe(200);
                         expect(accepted.json()).toMatchObject({ status: 'settled', hosts: [{ status: 'accepted', submitted: 1 }] });
-                        const replayed = await retry(f.requester.id);
+                        const replayed = await retry(f.requester.id, revision);
                         expect(replayed.json()).toEqual(accepted.json());
                         expect(provider).toHaveBeenCalledTimes(1);
+                        const body = provider.mock.calls[0]?.[1]?.body;
+                        if (!(body instanceof Uint8Array)) throw new Error('Missing retry request body');
+                        expect(JSON.parse(Buffer.from(body).toString('utf8')).urlList).toEqual([baseUrl]);
                         expect(requested.filter(path => path === keyFile)).toHaveLength(2);
                     });
                     const destination = { kind: 'machine' as const, machineId: f.machineId };
@@ -274,6 +351,7 @@ describe('admitted deployment settlement', () => {
                 }
             } finally {
                 await worker?.stop();
+                stopFailure?.();
                 site.mockRestore();
                 vi.unstubAllGlobals();
             }

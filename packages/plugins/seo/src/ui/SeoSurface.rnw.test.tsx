@@ -922,7 +922,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
       if (localId === SEO_ACTION_IDS.indexNowReceipts) {
         receiptReads += 1;
-        return json({ nextCursor: null, placement, items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev',
+        return json({ nextCursor: null, placement, items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev', receiptRevision: 3,
           status: receiptReads > 1 ? 'accepted' : placement === 'cloud' ? 'refused' : 'rate_limited',
           ...(receiptReads === 1 && placement === 'cloud' ? { code: 'indexnow_key_mismatch' } : {}),
           submitted: receiptReads > 1 ? 12 : 0, total: 12 }] });
@@ -942,7 +942,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       action: expect.objectContaining({ localId: SEO_ACTION_IDS.indexNowReceipts }), input: { siteId: site.id } }));
     await mounted.pressByName('Retry');
     await vi.waitFor(() => expect(receiptReads).toBe(2));
-    expect(submits[0]).toEqual({ siteId: site.id, deploymentId: 'dpl-141', host: 'fathom.dev', retry: true });
+    expect(submits[0]).toEqual({ siteId: site.id, deploymentId: 'dpl-141', host: 'fathom.dev', receiptRevision: 3, retry: true });
     await settle(mounted, '12 pages');
     if (placement === 'cloud') {
       expect(mounted.text()).not.toContain('Submit changed pages from 4f2a91c');

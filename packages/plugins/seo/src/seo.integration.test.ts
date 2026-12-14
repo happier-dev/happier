@@ -955,6 +955,33 @@ it('adds attached keywords and the current takeaways to the matching Project Ses
     await expect(resolveFor('other-project')).resolves.toEqual({});
 });
 
+it('forwards the selected receipt revision through the registered Cloud IndexNow retry', async () => {
+    const baseUrl = 'https://cloud-retry.example';
+    const retryIndexNow = vi.fn<NonNullable<GrowthPlacementService['retryIndexNow']>>()
+        .mockResolvedValue({ status: 'crawl_unavailable' });
+    const growthPlacement = {
+        async read() { return { revision: 1, placement: { kind: 'cloud' as const } }; },
+        retryIndexNow,
+    } satisfies Pick<GrowthPlacementService, 'read' | 'retryIndexNow'>;
+    const { action, site, triggers } = await hostFixture(baseUrl, {
+        growthPlacementService: growthPlacement as GrowthPlacementService,
+        siteOptions: {
+            serverId: 'srv_' + 'e'.repeat(32), environmentId: 'production', crawlAfterDeploy: true,
+            indexNowKey: 'fixture-key-123', workspaceTarget: { machineId: 'history', directory: '/workspace' },
+        },
+    });
+    expect(triggers.size).toBe(1);
+    const deploymentId = 'published-site';
+    const receiptRevision = 7;
+    const host = new URL(baseUrl).host;
+    await expect(action(SEO_ACTION_IDS.indexNowSubmit, {
+        siteId: site.id, deploymentId, receiptRevision, host, retry: true,
+    })).resolves.toEqual({ status: 'crawl_unavailable' });
+    expect(retryIndexNow).toHaveBeenCalledExactlyOnceWith(site.id, {
+        automationId: [...triggers.keys()][0], deploymentId, receiptRevision, host,
+    }, { signal: expect.any(AbortSignal) });
+});
+
 it('registers a typed no-send baseline and consumes an accepted IndexNow result on replay', async () => {
     const web = await siteFixture();
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 202));
