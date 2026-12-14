@@ -6,15 +6,15 @@ import {
   createConnectedAccountAttemptTransactionApi,
 } from './connectedAccountAttemptTransactionApi';
 
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
+vi.mock('axios', async importOriginal => {
+  const { default: actualAxios } = await importOriginal<typeof import('axios')>();
+  return { default: Object.assign(actualAxios, {
     get: vi.fn(),
     patch: vi.fn(),
     post: vi.fn(),
     delete: vi.fn(),
-  },
-}));
+  }) };
+});
 vi.mock('./serverHttpBaseUrl', () => ({
   resolveServerHttpBaseUrl: () => 'https://server.example',
 }));
@@ -109,6 +109,20 @@ describe('Connected Account attempt transaction API', () => {
         timeout: 1_000,
       });
     }
+  });
+
+  it('carries a Home storage refusal through the native manual continuation read', async () => {
+    const api = createConnectedAccountAttemptTransactionApi({ token: 'account-token' });
+    vi.mocked(axios.get).mockImplementationOnce(async (_url, options) => {
+      const response = { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503 } };
+      if (options?.validateStatus?.(response.status)) return response;
+      throw Object.assign(new Error('HTTP request failed'), { code: 'ERR_BAD_RESPONSE', response });
+    });
+
+    await expect(api.read({ attemptId: 'native-manual-attempt' })).rejects.toMatchObject({
+      code: 'database_transaction_timeout',
+      failureCause: { errorCode: 'database_transaction_timeout', httpStatus: 503 },
+    });
   });
 
   it('returns null only for reads and preserves typed CAS conflicts', async () => {

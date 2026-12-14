@@ -401,6 +401,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'not_dispatched':
         case 'authority-not-confirmed':
         case 'database_transaction_conflict_exhausted':
+        case 'database_transaction_timeout':
+        case 'database_connection_unavailable':
             return t('connectedServices.errors.accountSaveUnavailable');
         case 'connect_credential_not_found':
         case 'connected_account_not_found':

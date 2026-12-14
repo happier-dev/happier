@@ -29,7 +29,7 @@ export function createConnectedAccountAttemptTransactionApi(params: Readonly<{ t
           headers: input.headers,
           timeout: input.timeoutMs,
           maxRedirects: 0,
-          validateStatus: (status: number) => status === 200 || status === 404 || status === 409,
+          validateStatus: (status: number) => status === 200 || status === 404 || status === 409 || status === 503,
         };
         const body: unknown = input.body === undefined ? undefined : JSON.parse(UTF8_DECODER.decode(input.body));
         const response = input.method === 'POST'

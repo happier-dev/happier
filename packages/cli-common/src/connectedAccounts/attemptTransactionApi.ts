@@ -1,5 +1,7 @@
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { z } from 'zod/mini';
 import type { HttpService } from '../plugins/http/contracts.js';
 
@@ -169,6 +171,11 @@ export function createConnectedAccountAttemptTransactionApi(
     let data: unknown;
     try { data = JSON.parse(UTF8_DECODER.decode(response.body)); }
     catch { throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_contract_invalid'); }
+    if (response.status === 503) {
+      const fallback: ActionExecuteFailure = { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+      const failure = projectConfirmedActionHttpRefusal(fallback, response.status, data);
+      if (failure !== fallback) throw createActionExecuteFailureError(failure);
+    }
     return { status: response.status, data };
   };
   return Object.freeze({

@@ -4,7 +4,10 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiConnectedAccountAuthenticationHost } from './connectedAccountAuthenticationHost';
 import { createUiConnectedAccountAttemptTransactionApi } from './connectedAccountAttemptTransactions';
+import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
+import { t } from '@/text';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -12,6 +15,27 @@ installHomeGovernanceBoundaries(homes);
 afterEach(async () => {
     await homes.reset();
     vi.restoreAllMocks();
+});
+
+it('preserves a Home storage refusal when submitting a retained manual Connect attempt', async () => {
+    const serverId = await homes.addHome({ name: 'Attempt Home', serverUrl: 'https://attempt-home.example.test', accountId: 'attempt-account' });
+    const account = await captureLazyActionAccountContext(serverId);
+    const attemptId = 'retained-manual-attempt';
+    homes.answer(serverId, `/v2/connect/connected-account-attempt-transactions/${attemptId}`, {
+        status: 503,
+        body: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' },
+    });
+    try {
+        const host = createUiConnectedAccountAuthenticationHost(account);
+        const failure = await host.authenticationCommand(undefined, { operation: 'submitManual', attemptId, fields: {} });
+        expect(failure).toMatchObject({
+            status: 'unavailable',
+            attemptId,
+            code: 'database_transaction_timeout',
+            diagnostic: { details: { failureCause: { errorCode: 'database_transaction_timeout', httpStatus: 503 } } },
+        });
+        expect(resolveConnectedServiceSettingsErrorMessage(failure)).toBe(t('connectedServices.errors.accountSaveUnavailable'));
+    } finally { account.dispose(); }
 });
 
 it.each(['canonical', 'alternate'] as const)('retries a failed pending-attempt read through the %s Home address', async address => {
