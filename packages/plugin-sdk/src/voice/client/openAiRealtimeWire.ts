@@ -128,7 +128,7 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
       case 'input_audio_buffer.speech_started':
         if (!admit(eventId)) return [];
         return options.stopOutput('speech_started')
-          ? [{ type: 'assistant_output_stopped' }, { type: 'input_speech_started' }]
+          ? [{ type: 'input_speech_started' }, { type: 'assistant_output_stopped' }]
           : [{ type: 'input_speech_started' }];
       case 'input_audio_buffer.speech_stopped':
         return admit(eventId) ? [{ type: 'input_speech_stopped' }] : [];

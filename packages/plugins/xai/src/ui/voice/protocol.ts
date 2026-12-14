@@ -171,14 +171,15 @@ export function createXaiRealtimeProtocolAdapter(input: Readonly<{
           activeOutputItems.clear();
         }
       }
-      const itemId = text(event.item_id) ?? text(event.response_id);
+      const providerItemId = text(event.item_id);
+      const itemId = providerItemId ?? text(event.response_id);
       const outputAudioDelta = text(event.delta);
       if (itemId && eventType === 'response.output_audio.delta' && outputAudioDelta) {
         if (!activeOutputItems.has(itemId)) {
           const wasIdle = activeOutputItems.size === 0;
           activeOutputItems.add(itemId);
-          result.push(wasIdle
-            ? { type: 'assistant_output_started', itemId }
+          result.push(wasIdle && providerItemId
+            ? { type: 'assistant_output_started', itemId: providerItemId }
             : { type: 'assistant_output_started' });
         }
       }

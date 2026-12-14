@@ -378,7 +378,9 @@ describe('xAI Realtime protocol adapter', () => {
   it('encodes only turn controls supported by the documented xAI wire adapter', () => {
     const adapter = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
     expect(adapter.encodeTurnControl('stop_session')).toBeNull();
-    expect(adapter.encodeTurnControl('truncate_playback', { itemId: 'assistant-1', audioEndMs: 120 })).toBeNull();
+    expect(adapter.encodeTurnControl('truncate_playback', { itemId: 'assistant-1', playedMs: 120 })).toEqual({
+      type: 'conversation.item.truncate', item_id: 'assistant-1', content_index: 0, audio_end_ms: 120,
+    });
   });
 
   it('encodes one function output per result without requesting continuation itself', () => {

@@ -444,7 +444,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
 });
 
 describe('realtime speech through the actual xAI producer', () => {
-  it('stops provider-immediate output on speech without creating a competing client response', async () => {
+  it('truncates the exact heard xAI item once on provider-immediate speech without issuing a second cancel', async () => {
     const environment = await createXaiVoiceRuntimeEnvironment();
     await environment.installSettings(false);
     const composed = await environment.createRuntime();
@@ -472,10 +472,25 @@ describe('realtime speech through the actual xAI producer', () => {
     await vi.advanceTimersByTimeAsync(0);
     const context = environment.audioContexts.at(-1)!;
     expect(context.sources).toHaveLength(1);
+    context.currentTime = 0.45;
+    emit({ type: 'input_audio_buffer.speech_started' });
     emit({ type: 'input_audio_buffer.speech_started' });
     emit({ type: 'input_audio_buffer.speech_stopped' });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(context.sources[0]!.stop).toHaveBeenCalledOnce();
+    emit({ type: 'response.output_audio.delta', response_id: 'response-without-an-item',
+      delta: Buffer.from(samples.buffer).toString('base64') });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(context.sources).toHaveLength(2);
+    context.currentTime = 0.6;
+    emit({ type: 'input_audio_buffer.speech_started' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(context.sources[1]!.stop).toHaveBeenCalledOnce();
+    const truncates = socket.sent.map(serialized => JSON.parse(serialized))
+      .filter(event => event.type === 'conversation.item.truncate');
+    expect(truncates).toEqual([
+      { type: 'conversation.item.truncate', item_id: 'xai-output', content_index: 0, audio_end_ms: 450 },
+    ]);
     expect(socket.sent.map(serialized => JSON.parse(serialized))).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'response.cancel' }),
     ]));

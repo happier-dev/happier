@@ -76,7 +76,7 @@ describe('WebSocketPcmMedia', () => {
         transitionToSpeaking: () => {},
         transitionToConnected: () => {},
         getControlSessionId: () => 'hosted-test',
-        isBargeInEnabled: () => true,
+        getInterruptionPolicy: () => 'client_two_stage',
         now: () => now,
       });
       try {

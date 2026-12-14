@@ -7,6 +7,7 @@ import type {
   VoicePlaybackInterruptionResolution,
 } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
+import type { VoiceInterruptionPolicy } from '@/voice/session/types';
 
 type TranscriptEvent = Readonly<{
   role: 'user' | 'assistant';
@@ -30,7 +31,7 @@ type Deps = Readonly<{
   transitionToSpeaking(controlSessionId: string): void;
   transitionToConnected(controlSessionId: string): void;
   getControlSessionId(): string | null;
-  isBargeInEnabled(): boolean;
+  getInterruptionPolicy(): VoiceInterruptionPolicy;
   onInterruptError?(error: unknown): void;
   now?: () => number;
   candidateMaxMs?: number;
@@ -94,18 +95,21 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     return true;
   };
 
-  const beginCandidate = (): Candidate | null => {
-    const controlSessionId = deps.getControlSessionId();
-    if (!controlSessionId || outputStartedAtMs === null || !deps.isBargeInEnabled()) return null;
-    if (candidate?.controlSessionId === controlSessionId) return candidate;
-    clearCandidate('false_alarm');
-    deps.beginOutputInterruptionCandidate();
+  const readPlayedMs = (): number | null => {
     const cursorAtSpeechOnset = deps.readPlaybackCursorMs?.();
-    const playedMs = outputStartedAtPlaybackCursorMs !== null
+    return outputStartedAtPlaybackCursorMs !== null
       && typeof cursorAtSpeechOnset === 'number'
       && Number.isFinite(cursorAtSpeechOnset)
       ? Math.max(0, cursorAtSpeechOnset - outputStartedAtPlaybackCursorMs)
       : null;
+  };
+
+  const beginCandidate = (): Candidate | null => {
+    const controlSessionId = deps.getControlSessionId();
+    if (!controlSessionId || outputStartedAtMs === null) return null;
+    if (candidate?.controlSessionId === controlSessionId) return candidate;
+    clearCandidate('false_alarm');
+    deps.beginOutputInterruptionCandidate();
     candidate = {
       controlSessionId,
       providerSpeechStartedAtMs: null,
@@ -113,7 +117,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       speechStoppedAtMs: null,
       failSafeTimer: null,
       confirmTimer: null,
-      playedMs,
+      playedMs: readPlayedMs(),
       assistantOutputItemId: activeAssistantOutputItemId,
       assistantEntryId: activeAssistantEntryId,
     };
@@ -281,12 +285,21 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       if (controlSessionId) deps.transitionToConnected(controlSessionId);
     },
     onLocalSpeechStarted(): void {
-      beginCandidate();
+      if (deps.getInterruptionPolicy() === 'client_two_stage') beginCandidate();
     },
     onLocalSpeechEnded(): void {
       if (candidate?.providerSpeechStartedAtMs === null) clearCandidate('false_alarm');
     },
-    onInputSpeechStarted(): void {
+    onInputSpeechStarted(): Readonly<{ itemId: string; playedMs: number }> | undefined {
+      const policy = deps.getInterruptionPolicy();
+      if (policy === 'provider_immediate') {
+        // The provider already ended this response. Reconcile only the known
+        // item and the audio the user heard before the output-stopped edge.
+        if (activeAssistantOutputItemId === null) return;
+        const playedMs = readPlayedMs();
+        return playedMs === null ? undefined : { itemId: activeAssistantOutputItemId, playedMs };
+      }
+      if (policy !== 'client_two_stage') return;
       const nextCandidate = beginCandidate();
       if (!nextCandidate || nextCandidate.providerSpeechStartedAtMs !== null) return;
       nextCandidate.providerSpeechStartedAtMs = now();

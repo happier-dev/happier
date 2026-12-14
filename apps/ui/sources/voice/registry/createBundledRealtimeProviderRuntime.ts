@@ -507,11 +507,14 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
-  const isClientBargeInEnabled = (): boolean => {
+  const getInterruptionPolicy = () => {
     const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
+    if (capabilities?.interruptionPolicy === 'provider_immediate') return 'provider_immediate';
     return capabilities?.bargeInEnabled === true
-      && (capabilities.interruptionPolicy ?? 'client_two_stage') === 'client_two_stage';
+      ? capabilities.interruptionPolicy ?? 'client_two_stage'
+      : 'disabled';
   };
+  const isClientBargeInEnabled = () => getInterruptionPolicy() === 'client_two_stage';
   const endHostedSpeechCandidate = ({ sessionId }: { sessionId: string }): void => {
     if (sessionId === String(runtime?.getOwnedAttemptId())) bargeInCoordinator?.onLocalSpeechEnded();
   };
@@ -1474,7 +1477,12 @@ export function createBundledRealtimeProviderRuntime(
         outputLevelWriter?.reset();
       }
       if (event.type === 'input_speech_started') {
-        bargeInCoordinator?.onInputSpeechStarted();
+        const playback = bargeInCoordinator?.onInputSpeechStarted();
+        if (playback && config.encodePostCancelControls) {
+          fireAndForget(sendEvents(config.encodePostCancelControls(playback)), {
+            tag: 'VoiceConversation.providerInterruption',
+          });
+        }
       }
       if (event.type === 'input_speech_stopped') {
         bargeInCoordinator?.onInputSpeechStopped();
@@ -1622,7 +1630,7 @@ export function createBundledRealtimeProviderRuntime(
     transitionToSpeaking: (controlSessionId) => host.machine.transitionToSpeaking(controlSessionId, providerId),
     transitionToConnected: (controlSessionId) => host.machine.transitionToConnected(controlSessionId, providerId),
     getControlSessionId: () => runtime!.getOwnedControlSessionId(),
-    isBargeInEnabled: isClientBargeInEnabled,
+    getInterruptionPolicy,
   });
 
   /**
