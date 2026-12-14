@@ -463,6 +463,7 @@ describe('CLIProxyAPI ordinary Provider binding', () => {
     const retained = await materializeRunnerManagedProviderAgentBinding({
       capturedAgentBinding: captured,
       runtimeBindingBasis: basis, model: claudeModel,
+      modelSettings: result.authorization.sessionBindingMetadata.modelSettings,
       endpointUrl: result.authorization.binding.endpoint.normalizedUrl,
       compatibilityFingerprint: result.authorization.binding.compatibilityFingerprint,
       credential: { kind: 'apiKey', transport: result.authorization.binding.runtimeCredentialTransport!, value: 'gateway-placeholder' },

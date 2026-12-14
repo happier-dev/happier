@@ -99,6 +99,7 @@ function input(materialize: AgentProviderBindingAdapter['materialize']) {
             },
         }),
         model: binding.selection.model, endpointUrl: binding.endpoint.normalizedUrl,
+        modelSettings: undefined,
         compatibilityFingerprint: binding.compatibilityFingerprint,
         credential: {
             kind: 'apiKey' as const,

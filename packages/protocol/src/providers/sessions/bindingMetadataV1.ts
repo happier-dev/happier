@@ -30,7 +30,7 @@ import {
 } from '../contributions/v1.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
-import { ProviderRoleModelsV1Schema, ProviderGatewayPlacementV1Schema } from '../connections/v1.js';
+import { ProviderRoleModelsV1Schema, ProviderGatewayPlacementV1Schema, ProviderModelGenerationSettingsV1Schema } from '../connections/v1.js';
 
 import {
   AgentProviderBindingPreparedV1Schema,
@@ -131,6 +131,7 @@ export const SessionProviderBindingMetadataV1Schema = lazyZodSchema(() => z.stri
   contributionKey: z.nullable(ProviderContributionKeySchema),
   connectionRevision: z.number().check(z.int(), z.nonnegative()),
   model: z.optional(ProviderModelDescriptorV1Schema),
+  modelSettings: z.optional(ProviderModelGenerationSettingsV1Schema),
   managedPurposeBindings: z.optional(QualifiedConnectedAccountPurposeBindingsV1Schema),
   protocol: ProviderWireProtocolSchema,
   materialization: AgentProviderRequirementsV1Schema.shape.materialization,

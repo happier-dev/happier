@@ -131,6 +131,7 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         isCapturedAgentRegistrationCurrent: input.isCapturedAgentRegistrationCurrent,
         isManagedProviderCurrent: isCurrent, cleanup: cleanupAfterRefusal,
         runtimeBindingBasis: basis, model: input.metadata.model, endpointUrl: endpoint.normalizedUrl,
+        modelSettings: input.metadata.modelSettings,
         compatibilityFingerprint: input.metadata.compatibilityFingerprint,
         credential: { kind: 'apiKey', transport: basis.runtimeCredentialTransport, value: credentialPlaceholder },
       });

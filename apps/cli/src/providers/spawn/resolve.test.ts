@@ -11,7 +11,11 @@ import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugin
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../packages/plugins/kimi/src/manifest';
 import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '../../../../../packages/plugins/opencode/src/manifest';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
-import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { materializeRunnerManagedProviderAgentBinding } from '@/daemon/agentRuntime/materializeRunnerManagedProviderAgentBinding';
+import { applySessionProviderBindingMetadataV1, readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 import {
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -57,9 +61,15 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import type {
-  ResolveManagedProviderPurposeBindingIntent,
+import {
+  resolveManagedProviderPurposeBindingSnapshot,
+  type ResolveManagedProviderPurposeBindingIntent,
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
+import type {
+  AuthorizedSessionModelTransitionTarget,
+} from '@/providers/sessions/sessionModelTransitionCoordinator';
+import { createSessionModelTransitionAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
+import { resolveProviderAuthorizationApplyPolicyForActiveBinding } from '@/providers/sessions/providerAuthorizationApplyPolicy';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareProviderConnectionImportV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
@@ -101,6 +111,21 @@ import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugi
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+
+function readOpenCodeInlineConfig(output: Awaited<ReturnType<typeof materializeLeasedAgentProviderBinding>>) {
+  if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
+  const content = output.env.find(({ name }) => name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
+  if (typeof content !== 'string') throw new Error('Expected OpenCode inline config');
+  return JSON.parse(content) as {
+    model: string;
+    agent?: { build?: { temperature?: number } };
+    provider: Record<string, {
+      npm: string;
+      options: { baseURL: string };
+      models: Record<string, { limit?: { output: number } }>;
+    }>;
+  };
+}
 
 describe('declared Provider model roles', () => {
   it('selects only the selected adapter roles, including roles outside the built-in vocabulary', () => {
@@ -1497,11 +1522,177 @@ describe('provider spawn authorization resolver', () => {
         kind: 'apiKey', transport: binding.runtimeCredentialTransport!, value: 'test-provider-key',
       },
     });
-    if (output.kind !== 'configFile') throw new Error('expected native config file');
-    expect(JSON.parse(output.files[0]!.utf8)).toMatchObject({
+    expect(readOpenCodeInlineConfig(output)).toMatchObject({
       agent: { build: { temperature: 0.4 }, plan: { temperature: 0.4 } },
       provider: { [prepared.adapterBindingKey!]: { models: { 'model-a': { limit: { output: 2048 } } } } },
     });
+  });
+
+  it('carries the admitted managed Ollama model settings into fresh and retained OpenCode requests', async () => {
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const contributionKey = 'happier.provider.ollama/ollama';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_ollama');
+    const model = 'qwen3:8b';
+    const neighbor = 'qwen3:4b';
+    const runtimeRegistry = await resolveExecutablePluginRuntimeRegistry({
+      pluginIds: ['happier.agent.opencode', 'happier.provider.ollama'],
+      resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
+        kind: 'development', registeredRootId: `managed-model-settings:${pluginId}`,
+        canonicalRoot: rootPath, observedRevision: 1,
+      }),
+    });
+    executableRegistries.push(runtimeRegistry);
+    await runtimeRegistry.activateContributionsOnDemand([
+      { pluginId: 'happier.agent.opencode', family: 'agents', localId: 'opencode' },
+    ]);
+    const runtimeLease: PluginRuntimeRegistryLease = {
+      ...lease(), registry: runtimeRegistry,
+    };
+    const registry = { providersByContributionKey: runtimeRegistry.contributes.providersByContributionKey ?? new Map() };
+    const initial = ProviderSettingsV1Schema.parse({
+      ...DEFAULT_PROVIDER_SETTINGS_V1,
+      connections: [{
+        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default',
+        displayName: 'Ollama', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+        deployment: { kind: 'managedLocal' },
+        modelSettings: { [model]: { temperature: 0, maxTokens: 2048 }, [neighbor]: { temperature: 0.8, maxTokens: 4096 } },
+      }],
+    });
+    const connectionInput = { connectionId, machineId: 'machine-a', registry, dnsEvidenceByEndpointUrl: new Map() };
+    const connection = resolveProviderConnectionForMachine({ ...connectionInput, providerSettings: initial });
+    if (connection.status !== 'resolved' || connection.record.deployment.kind !== 'managedLocal') {
+      throw new Error(`Ollama managed connection: ${JSON.stringify(connection)}`);
+    }
+    const settings = ProviderSettingsV1Schema.parse({ ...initial, machineGrants: [{
+      v: 1, connectionId, machineId: connectionInput.machineId, endpointSetFingerprint: connection.record.endpointSetFingerprint,
+      connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint, confirmedAt: 1,
+    }] });
+    const managedProviderRuntime = await runtimeRegistry.acquireManagedProviderRuntime({ pluginId: 'happier.provider.ollama', localId: 'ollama' });
+    if (!managedProviderRuntime) throw new Error('Expected the managed Ollama runtime');
+    const managedPurposeBindingSnapshot = await resolveManagedProviderPurposeBindingSnapshot({
+      implementationIdentity: connection.record.deployment.implementationIdentity,
+      connectedAccounts: connection.record.deployment.managedRuntime.connectedAccounts,
+      purposeBindingIntents: { v: 1, bindings: [] },
+      resolveBindingIntent: async () => { throw new Error('Ollama has no Connected Account purpose'); },
+    });
+    const capturedAgentBinding = readLeasedAgentProviderBindingAdapter({ lease: runtimeLease, agentId: 'opencode' });
+    if (!capturedAgentBinding) throw new Error('Expected OpenCode binding');
+    const authorize = (modelId: string, providerSettings = settings, purposeBindings = managedPurposeBindingSnapshot) => {
+      const modelDescriptor = { id: modelId, name: modelId, contextWindowTokens: 8192,
+        capabilities: { toolRoundTrips: 'supported' as const } };
+      const compatibility = resolveProviderModelCompatibility({
+        record: connection.record, providerSettings, agentTargetKey, model: modelDescriptor,
+        support: capturedAgentBinding.support, adapterVersion: capturedAgentBinding.adapter.adapterVersion,
+      });
+      const confirmedSettings = compatibility.result.status === 'experimental'
+        ? setProviderExperimentalConfirmationV1(providerSettings, {
+            connectionId, agentTargetKey, modelId: compatibility.result.confirmationScope.kind === 'model' ? modelId : null,
+            compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1,
+          })
+        : providerSettings;
+      const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+        ...connectionInput, agentTargetKey, agentId: 'opencode', lease: runtimeLease,
+        selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+        accountSettings: { providerSettingsV1: confirmedSettings }, providerSettings: confirmedSettings, managedProviderRuntime,
+        managedPurposeBindingSnapshot: purposeBindings,
+        runtimeModelDescriptor: modelDescriptor,
+      }));
+      if (!result.ok || result.authorization.deployment.kind !== 'managedLocal') {
+        throw new Error(`Expected managed Ollama admission: ${JSON.stringify(result)}`);
+      }
+      return result.authorization;
+    };
+
+    const requests: Array<{ path: string | undefined; body: Record<string, unknown> }> = [];
+    const gateway = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      requests.push({ path: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      res.end();
+    });
+    gateway.listen(0, '127.0.0.1');
+    await once(gateway, 'listening');
+    try {
+      const address = gateway.address();
+      if (!address || typeof address === 'string') throw new Error('Expected Ollama fixture address');
+      const endpointUrl = `http://127.0.0.1:${address.port}/v1`;
+      const send = async (metadata: NonNullable<ReturnType<typeof readSessionProviderBindingMetadataV1>>) => {
+        const { runtimeBindingBasis, model, compatibilityFingerprint } = metadata;
+        if (!runtimeBindingBasis || !model) throw new Error('Expected admitted model and basis');
+        const output = await materializeRunnerManagedProviderAgentBinding({
+          capturedAgentBinding, runtimeBindingBasis, model, endpointUrl, compatibilityFingerprint,
+          modelSettings: metadata.modelSettings,
+          credential: { kind: 'none' }, isCapturedAgentRegistrationCurrent: () => true,
+          isManagedProviderCurrent: () => managedProviderRuntime.isCurrent(), cleanup: () => {},
+        });
+        const config = readOpenCodeInlineConfig(output);
+        const [providerId, ...modelParts] = config.model.split('/');
+        const modelId = modelParts.join('/');
+        const provider = config.provider[providerId];
+        if (!provider) throw new Error('Expected selected OpenCode Provider config');
+        expect(provider.npm).toBe('@ai-sdk/openai-compatible');
+        expect(Object.keys(provider.models)).toEqual([modelId]);
+        // The native executable is the boundary fixture. Construct its controlled wire
+        // request only from the configuration returned by the real OpenCode adapter.
+        const response = await fetch(`${provider.options.baseURL}/chat/completions`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Test' }],
+            temperature: config.agent?.build?.temperature, max_tokens: provider.models[modelId]?.limit?.output }),
+        });
+        expect(response.ok).toBe(true);
+      };
+      const persisted = (binding: NonNullable<ReturnType<typeof readSessionProviderBindingMetadataV1>>) => {
+        const metadata = readSessionProviderBindingMetadataV1(JSON.parse(JSON.stringify(
+          applySessionProviderBindingMetadataV1({}, binding),
+        )));
+        if (!metadata) throw new Error('Expected persisted Session binding');
+        return metadata;
+      };
+      const earlier = authorize(model, ProviderSettingsV1Schema.parse({ ...settings,
+        connections: settings.connections.map(({ modelSettings: _settings, ...connection }) => connection),
+      }));
+      await send(persisted(earlier.sessionBindingMetadata));
+      expect(requests[0]).toMatchObject({ path: '/v1/chat/completions', body: { model } });
+      expect(requests[0]!.body).not.toHaveProperty('temperature');
+      expect(requests[0]!.body).not.toHaveProperty('max_tokens');
+
+      const admitted = authorize(model);
+      expect(admitted.sessionBindingMetadata.runtimeBindingBasis).toEqual(earlier.sessionBindingMetadata.runtimeBindingBasis);
+      expect(admitted.bindingSecurityFingerprint).toBe(earlier.bindingSecurityFingerprint);
+      await send(admitted.sessionBindingMetadata);
+      const retained = persisted(admitted.sessionBindingMetadata);
+      await send(retained);
+
+      const active: AuthorizedSessionModelTransitionTarget = {
+        selection: { agentTargetKey, providerConnectionId: connectionId, modelId: model }, policy: 'restart_session',
+        providerBinding: null, runtimeBindingBasis: retained.runtimeBindingBasis ?? null, sessionBindingMetadata: retained,
+        revalidateBeforeEffect: async () => true,
+      };
+      const transition = createSessionModelTransitionAuthorizer({
+        sessionId: 'managed-ollama-model-settings', machineId: 'machine-a', agentId: 'opencode', agentTargetKey,
+        nativeModelApplyPolicy: 'restart_session', readActiveTarget: () => active,
+        // Supply the daemon boundary result from real authorization rather than constructing its persisted binding.
+        authorizeProviderTarget: async ({ selection, activeSelection, activeSessionBindingMetadata, managedPurposeBindingSnapshot }) => {
+          const next = authorize(selection.modelId, settings, managedPurposeBindingSnapshot);
+          const { sessionBindingMetadata } = next;
+          if (!sessionBindingMetadata.runtimeBindingBasis) throw new Error('Expected the switched Provider basis');
+          return { selection, model: next.binding.selection.model, sessionBindingMetadata,
+            runtimeBindingBasis: sessionBindingMetadata.runtimeBindingBasis,
+            policy: resolveProviderAuthorizationApplyPolicyForActiveBinding({ activeSelection, activeSessionBindingMetadata, next }),
+          };
+        },
+      });
+      const switched = await transition({ ...active.selection, modelId: neighbor });
+      if (!switched.sessionBindingMetadata) throw new Error('Expected the switched Session binding');
+      await send(persisted(switched.sessionBindingMetadata));
+      expect(requests.slice(1).map(({ path, body }) => [path, body.model, body.temperature, body.max_tokens])).toEqual([
+        ['/v1/chat/completions', model, 0, 2048],
+        ['/v1/chat/completions', model, 0, 2048],
+        ['/v1/chat/completions', neighbor, 0.8, 4096],
+      ]);
+    } finally {
+      await new Promise<void>((resolve, reject) => gateway.close(error => error ? reject(error) : resolve()));
+    }
   });
 
   it('refuses a confirmed manual Kimi Chat model without a context window and prepares native launch with one', async () => {

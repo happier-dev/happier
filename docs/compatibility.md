@@ -2072,6 +2072,22 @@ reject the added field. The inspected `../0.2` frontier
 `packages/protocol/src/providers/sessions/bindingMetadataV1.ts`.
 No migration, capability, compatibility adapter or new storage owner is added.
 
+## Retained Provider model generation settings (unreleased 0.3)
+
+The closed `SessionProviderBindingMetadataV1` optionally carries `modelSettings`
+using the existing `ProviderModelGenerationSettingsV1Schema`. Authorization
+writes the values for the adjacent `model` in both deployment branches. Managed
+Agent materialization uses those values for fresh, retained and remote gateway
+bindings. Earlier metadata without settings stays readable and keeps native
+defaults for retained materialization. Model-independent runtime binding facts
+and security fingerprints keep their existing inputs.
+
+Matching 0.3 development readers and writers load together under the direct
+cut. Earlier closed development readers reject records that use the new field.
+The inspected `../0.2` frontier `f0ead7ccca80710a54390100b6b1df5490640ffc`
+has no corresponding Provider binding metadata reader or writer. This uses the
+existing Session metadata storage and schema version.
+
 ## Provider broker refusal causes (unreleased 0.3)
 
 A retained Team broker Session refresh can admit the selected model at the

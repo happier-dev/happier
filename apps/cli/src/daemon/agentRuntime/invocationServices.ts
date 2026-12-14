@@ -713,6 +713,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     cleanup: cleanupManagedProvider,
                     runtimeBindingBasis: basis,
                     model: metadata.model,
+                    modelSettings: metadata.modelSettings,
                     endpointUrl: assessed.normalizedUrl,
                     compatibilityFingerprint: metadata.compatibilityFingerprint,
                     credential:
@@ -1084,6 +1085,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   cleanup: cleanupManagedProvider,
                   runtimeBindingBasis,
                   model: authorization.model,
+                  modelSettings: authorization.sessionBindingMetadata.modelSettings,
                   endpointUrl: assessed.normalizedUrl,
                   compatibilityFingerprint: authorization.sessionBindingMetadata.compatibilityFingerprint,
                   credential:

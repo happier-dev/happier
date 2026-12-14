@@ -4291,6 +4291,14 @@ select the requested variant through the OpenCode runtime.
 
 ## Session lifecycle
 
+In unreleased 0.3, Provider authorization retains the selected model's generation
+settings in the Session binding metadata. Managed Agent launches use those
+admitted values when opening a fresh or retained binding, including through a
+remote gateway. A model switch carries the newly admitted model's own settings.
+For OpenCode, this preserves explicit temperature and output limits on managed
+Ollama Sessions. Earlier bindings without saved generation settings use the
+native defaults when retained.
+
 In unreleased 0.3, the CodeBuddy Agent requires a bearer credential for
 Provider-bound ACP Sessions and execution runs. Its Provider capability
 declaration marks keyless offers unavailable. The adapter supplies the selected

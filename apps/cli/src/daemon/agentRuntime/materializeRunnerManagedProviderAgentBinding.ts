@@ -24,6 +24,7 @@ export async function materializeRunnerManagedProviderAgentBinding(
         capturedAgentBinding: CapturedAgentProviderBindingAdapter;
         runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
         model: AgentProviderBindingResolvedFacts['selection']['model'];
+        modelSettings: AgentProviderBindingResolvedFacts['modelSettings'];
         endpointUrl: string;
         compatibilityFingerprint: string;
         credential: AgentProviderBindingCredential;
@@ -65,6 +66,7 @@ export async function materializeRunnerManagedProviderAgentBinding(
                 v: 1,
                 agentTargetKey: input.runtimeBindingBasis.agentTargetKey,
                 selection: { connectionId: input.runtimeBindingBasis.connectionId, model: input.model },
+                ...(input.modelSettings ? { modelSettings: input.modelSettings } : {}),
                 contributionKey: input.runtimeBindingBasis.contributionKey,
                 endpoint: { ...input.runtimeBindingBasis.endpoint, normalizedUrl: input.endpointUrl },
                 runtimeCredentialTransport: input.runtimeBindingBasis.runtimeCredentialTransport,
