@@ -180,6 +180,37 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
         }
     });
 
+    // react-native-web never calls onPress for a click with Alt held, so a deferred
+    // Ctrl/Cmd+Alt press would wait for a click that never arrives.
+    it('activates a Ctrl/Cmd+Alt press on mouse down instead of waiting for a click', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const onPressItem = vi.fn();
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => {
+                root.render(
+                    <SelectableMenuResults
+                        categories={[{ id: 'general', title: 'General', items: [{ id: 'stop', title: 'Stop' }] }]}
+                        selectedIndex={0}
+                        onSelectionChange={() => {}}
+                        onPressItem={onPressItem}
+                        rowVariant="slim"
+                    />,
+                );
+            });
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true, metaKey: true, altKey: true }));
+            });
+            expect(onPressItem).toHaveBeenCalledTimes(1);
+            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'stop' }));
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it('activates a menu item on mouse down before the follow-up click and does not double-fire', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const onPressItem = vi.fn();
