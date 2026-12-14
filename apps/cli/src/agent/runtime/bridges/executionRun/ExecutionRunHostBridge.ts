@@ -8,6 +8,7 @@ import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/contr
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { readExactInFlightRunInputRefusal } from './turnDelivery';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
@@ -3584,6 +3585,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       if (ctrl.cancelled) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
       if (!ctrl.turnInFlight) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not in flight' };
+      const exactRefusal = readExactInFlightRunInputRefusal(params);
+      if (exactRefusal) return exactRefusal;
       if (
         ctrl.turnCancelReason === 'outcome_unknown'
         && ctrl.turnCancelEpoch === ctrl.turnEpoch

@@ -21,7 +21,7 @@ import {
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
-import { isAbortLikeError, normalizeExecutionRunSendDelivery, resolveInFlightDeliveryAction } from '../turnDelivery';
+import { isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from '../executionRunPermissionResponseTarget';
 import type { ExecutionRunPermissionRequestStore } from '../executionRunPermissionResponseTarget';
@@ -225,13 +225,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
 
   if (ctrl2.turnInFlight) {
-    if (args.params.localInputId || args.params.resultContract) {
-      return {
-        ok: false,
-        errorCode: 'execution_run_not_allowed',
-        error: 'Exact per-turn results require a new ordinary prompt turn',
-      };
-    }
+    const exactRefusal = readExactInFlightRunInputRefusal(args.params);
+    if (exactRefusal) return exactRefusal;
     // A provider-side failure after invocation cannot prove whether the input was
     // accepted. Keep the existing turn custody exclusive until the runtime supplies a
     // completion/terminal fact (or the Run is explicitly stopped); steering or replacing

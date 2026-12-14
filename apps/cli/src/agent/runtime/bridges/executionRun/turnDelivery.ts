@@ -15,4 +15,12 @@ export function resolveInFlightDeliveryAction(args: Readonly<{
   return 'cancel_and_send';
 }
 
+export function readExactInFlightRunInputRefusal(input: Readonly<{ localInputId?: string; resultContract?: unknown }>) {
+  return input.localInputId || input.resultContract ? {
+    ok: false as const,
+    errorCode: 'execution_run_not_allowed' as const,
+    error: 'Exact per-turn results require a new ordinary prompt turn',
+  } : null;
+}
+
 export { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
