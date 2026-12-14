@@ -1329,6 +1329,15 @@ export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs,
   return website || workflowStarters || api;
 }
 
+export function needsProductPublicationRender({ repo, base, tree, paths }) {
+  const git = gitAt(repo);
+  const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+  if (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry)) return true;
+  if (runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs: [] })) return true;
+  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
+  return dto || protocolExports;
+}
+
 export async function renderBundledProductOutputs({ repo, tree, paths, env }) {
   const git = gitAt(repo);
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;

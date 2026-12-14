@@ -38,3 +38,33 @@ test('publication preparation admits four packets and grants the next seat in ar
     await Promise.all([...holders, fifth, sixth]);
   }
 });
+
+test('two blocked renders leave two preparation seats for packets without a render', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-classes-test-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const release = Promise.withResolvers();
+  const launch = render => {
+    const entered = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    const run = withCommitPreparation({ repo, render, onWait: () => waiting.resolve('queued') }, async () => {
+      entered.resolve('entered');
+      await release.promise;
+    });
+    return { entered: entered.promise, initial: Promise.race([entered.promise, waiting.promise]), run };
+  };
+  const renders = [launch(true), launch(true)];
+  const pending = [];
+  try {
+    await Promise.all(renders.map(slot => slot.entered));
+    pending.push(launch(true));
+    assert.equal(await pending[0].initial, 'queued');
+    pending.push(launch(false), launch(false));
+    await Promise.all(pending.slice(1).map(slot => slot.entered));
+    pending.push(launch(false));
+    assert.equal(await pending[3].initial, 'queued');
+  } finally {
+    release.resolve();
+    await Promise.all([...renders, ...pending].map(slot => slot.run));
+  }
+});

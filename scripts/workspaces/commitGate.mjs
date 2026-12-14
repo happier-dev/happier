@@ -257,15 +257,26 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 export const supportsRollingGeneratedOutputs = true;
 
 export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
-  const { repo, candidate, publication, ref = 'HEAD' } = options;
+  const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
   const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
   const run = () => finalizeAdmittedCommit(options, beforePublish, withPublicationLock);
   if (target !== 'refs/heads/v0.3') return await run();
-  const admission = { repo, onWait: () => {
-    reportCommitPublicationSegment('preparation-queued', { candidate });
+  const git = gitIn(repo);
+  const base = git(['rev-parse', candidate + '^']).trim();
+  const tree = git(['rev-parse', candidate + '^{tree}']).trim();
+  const paths = commitChangedPaths({ repo, base, tree }).map(({ path }) => path);
+  const { needsProductPublicationRender } = await import('./commitTreeEntryLoads.mjs');
+  const render = !rollingGeneratedOutputs && needsProductPublicationRender({ repo, base, tree, paths });
+  const admission = { repo, render, onWait: () => {
+    reportCommitPublicationSegment('preparation-queued', { candidate, render });
   } };
   if (!publication) return await withCommitPreparation(admission, run);
-  // One submission keeps its acquired seat across committed tooling reloads.
+  // Keep the seat across reloads when its class still matches.
+  if (publication.releasePreparation && (publication.preparationRender ?? true) !== render) {
+    publication.releasePreparation();
+    delete publication.releasePreparation;
+  }
+  publication.preparationRender = render;
   publication.releasePreparation ??= await acquireCommitPreparation(admission);
   return await run();
 }

@@ -12,7 +12,9 @@ import { gitIn } from './commitProducerClosure.mjs';
 export const PUBLICATION_LOCK_WAIT_NOTICE_MS = 3000;
 
 const MAX_COMMIT_PREPARATIONS = 4;
+const PREPARATIONS_PER_CLASS = MAX_COMMIT_PREPARATIONS / 2;
 const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
+const isQuickPreparation = name => name.endsWith('-0');
 
 function preparationHolders(dir) {
   return readdirSync(dir).filter(name => {
@@ -34,18 +36,18 @@ function preparationHolders(dir) {
   });
 }
 
-export async function acquireCommitPreparation({ repo, onWait }) {
+export async function acquireCommitPreparation({ repo, onWait, render }) {
   const dir = commitGateLockPath(repo) + '.prepare';
   mkdirSync(dir, { recursive: true });
-  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID());
+  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + (render === false ? '-0' : ''));
   let reported = false;
   const reportWait = () => {
     if (reported) return;
     reported = true;
     onWait?.();
   };
-  // Only the FIFO head watches for a free seat. Other packets wait for the
-  // admission lock without creating a candidate capture or entering Git checks.
+  // Only the FIFO head of each class watches for a seat. Legacy markers
+  // count as renders during cutover. Queued packets have no capture on disk.
   await withJsonOwnerFileLock(async () => {
     const observer = createFileChangeObserver([dir], {
       isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
@@ -54,7 +56,9 @@ export async function acquireCommitPreparation({ repo, onWait }) {
       const readSnapshot = () => preparationHolders(dir).sort().join('\n');
       for (;;) {
         const holders = preparationHolders(dir);
-        if (holders.length < MAX_COMMIT_PREPARATIONS) break;
+        const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
+        if (holders.length < MAX_COMMIT_PREPARATIONS
+          && (render === undefined || inClass.length < PREPARATIONS_PER_CLASS)) break;
         reportWait();
         await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
           maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
@@ -63,7 +67,7 @@ export async function acquireCommitPreparation({ repo, onWait }) {
     } finally {
       observer.close();
     }
-  }, { lockPath: join(dir, 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
+  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
   return () => rmSync(marker, { force: true });
 }
 
