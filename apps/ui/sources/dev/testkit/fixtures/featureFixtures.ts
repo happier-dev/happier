@@ -26,6 +26,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
         | 'sharing'
         | 'sessions'
         | 'machines'
+        | 'workflows'
         | 'localServices'
         | 'browser'
         | 'plugins'
@@ -49,6 +50,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
             sharing?: Partial<RootLayoutFeatures['features']['sharing']>;
             sessions?: Partial<RootLayoutFeatures['features']['sessions']>;
             machines?: Partial<RootLayoutFeatures['features']['machines']>;
+            workflows?: Partial<RootLayoutFeatures['features']['workflows']>;
             localServices?: Partial<RootLayoutFeatures['features']['localServices']>;
             browser?: Partial<RootLayoutFeatures['features']['browser']>;
             plugins?: Partial<RootLayoutFeatures['features']['plugins']>;
@@ -120,6 +122,8 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         },
         workflows: {
             enabled: true,
+            // A Home without a storage keyring publishes the bit off (resolveWorkflowsFeature).
+            hostedEscrow: { enabled: false },
         },
         search: {
             enabled: false,
@@ -383,6 +387,10 @@ export function createRootLayoutFeaturesResponse(overrides?: RootLayoutFeaturesO
         features: {
             ...BASE_ROOT_LAYOUT_FEATURES.features,
             ...nextFeatures,
+            workflows: {
+                ...BASE_ROOT_LAYOUT_FEATURES.features.workflows,
+                ...nextFeatures.workflows,
+            },
             providers: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.providers,
                 ...nextFeatures.providers,
