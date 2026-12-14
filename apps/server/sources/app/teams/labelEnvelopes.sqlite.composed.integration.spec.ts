@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { prepareSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import {
   TeamLabelEnvelopeWorkV1Schema,
@@ -16,7 +17,8 @@ import {
   serializePrivateLabelStoredV1,
   type PrivateLabelStoredV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { openCliPrivateLabel } from '../../../../cli/src/api/privateLabels';
+import { openCliPrivateLabelForAccount } from '../../../../cli/src/api/privateLabels';
+import type { AccountEncryptionCredentials } from '../../../../cli/src/persistence';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import {
@@ -24,9 +26,11 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import {
-  prepareE2eePrivateLabelForAccount,
+  prepareCurrentE2eePrivateLabelForAccount,
   storedPlainPrivateLabel,
 } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
@@ -70,22 +74,71 @@ describe('Team label envelope repair for credential, external-key and Pool label
     return { account, content };
   }
 
-  it('discovers the one owed label and performs no binding verification once all 1,001 labels are prepared', async () => {
-    const { account: owner } = await e2eeAccount();
-    const { account: newcomer } = await e2eeAccount();
+  it('stops offering a Team label once the current signed recipient has been repaired', async () => {
+    const owner = await createRotatedE2eeAccount({ seed: 130 });
+    const member = await createRotatedE2eeAccount({ seed: 131 });
+    const { account: outsider } = await e2eeAccount();
+    const team = await db.team.create({ data: { name: 'Current label recipients' } });
+    await db.teamMembership.createMany({ data: [
+      { teamId: team.id, accountId: owner.accountId, role: 'owner' },
+      { teamId: team.id, accountId: member.accountId, role: 'member' },
+    ] });
+    const binding = { entity: 'team_group', field: 'name', id: crypto.randomUUID() } as const;
+    const label = await prepareCurrentE2eePrivateLabelForAccount(owner.accountId, binding, 'Current binding');
+    await db.teamGroup.create({ data: { id: binding.id, teamId: team.id, name: serializePrivateLabelStoredV1(label) } });
+    const work = async (accountId: string) => {
+      const result = await app.inject({ method: 'GET', url: '/v2/teams/label-envelopes',
+        headers: { 'x-test-user-id': accountId } });
+      expect(result.statusCode).toBe(200);
+      return TeamLabelEnvelopeWorkV1Schema.parse(result.json());
+    };
+    expect(await work(outsider.id)).toEqual({ teams: [] });
+    const pending = (await work(owner.accountId)).teams.flatMap(item => item.labels);
+    expect(pending.map(item => item.binding)).toEqual([binding]);
+    const [item] = pending;
+    if (!item?.label.recipientEnvelope) throw new Error('Expected the original owner envelope');
+    const dataKey = openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(item.label.recipientEnvelope.encryptedDataKey),
+      recipient: owner.currentRecipient, purpose: 'private-label', kem: await loadXWingDraft11(),
+    });
+    if (!dataKey) throw new Error('Expected the owner to open the label key');
+    const repaired = await sealSavedSecretResourceRecipientEnvelopesV1({
+      recipients: item.recipients.filter(row => row.account.accountId === member.accountId),
+      resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes, purpose: 'private-label',
+      homeId: await getOrCreateServerIdentityId(), actor: null,
+    });
+    expect(repaired.map(row => row.recipientAccountId)).toEqual([member.accountId]);
+    const recipients = [...label.recipients, ...repaired.map(row => ({
+      accountId: row.recipientAccountId, envelope: { encryptedDataKey: row.encryptedDataKey,
+        recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint },
+    }))];
+    const publish = (accountId: string) => app.inject({ method: 'PATCH', url: '/v2/teams/label-envelopes',
+      headers: { 'x-test-user-id': accountId },
+      payload: { teamId: team.id, labels: [{ binding, label: { content: label.content, recipients } }] },
+    });
+    expect((await publish(outsider.id)).statusCode).toBe(403);
+    const response = await publish(owner.accountId);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await work(owner.accountId)).toEqual({ teams: [] });
+    expect(await work(member.accountId)).toEqual({ teams: [] });
+  });
+
+  it('discovers the one owed label and performs no classical binding verification once all 1,001 labels are prepared', async () => {
+    const owner = await createRotatedE2eeAccount();
+    const newcomer = await createRotatedE2eeAccount();
     const team = await db.team.create({ data: { name: 'Label census at scale' } });
     const members = Array.from({ length: 198 }, () => ({ id: crypto.randomUUID(), encryptionMode: 'plain' }));
     await db.account.createMany({ data: members });
     await db.teamMembership.createMany({ data: [
-      { teamId: team.id, accountId: owner.id, role: 'owner' },
-      { teamId: team.id, accountId: newcomer.id, role: 'member' },
+      { teamId: team.id, accountId: owner.accountId, role: 'owner' },
+      { teamId: team.id, accountId: newcomer.accountId, role: 'member' },
       ...members.map(({ id }) => ({ teamId: team.id, accountId: id, role: 'member' as const })),
     ] });
     const owedId = crypto.randomUUID();
-    const prepared = await prepareE2eePrivateLabelForAccount(owner.id,
-      { entity: 'team_group', field: 'name', id: owedId }, 'Prepared label', { accountIds: [newcomer.id] });
+    const prepared = await prepareCurrentE2eePrivateLabelForAccount(owner.accountId,
+      { entity: 'team_group', field: 'name', id: owedId }, 'Prepared label', { accountIds: [newcomer.accountId] });
     const current = serializePrivateLabelStoredV1(prepared);
-    const missing = serializePrivateLabelStoredV1({ ...prepared, recipients: prepared.recipients.filter(row => row.accountId === owner.id) });
+    const missing = serializePrivateLabelStoredV1({ ...prepared, recipients: prepared.recipients.filter(row => row.accountId === owner.accountId) });
     await db.teamGroup.createMany({ data: [
       { id: owedId, teamId: team.id, name: missing },
       ...Array.from({ length: 1_000 }, () => ({ teamId: team.id, name: current })),
@@ -95,7 +148,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
     onDbClientQuery(client, event => queries.push(event.query));
     // The route opens a separate read-only snapshot, so observe the owner on this client.
-    const readWork = () => client.$transaction(tx => readTeamLabelEnvelopeWorkInTx(tx, owner.id));
+    const readWork = () => client.$transaction(tx => readTeamLabelEnvelopeWorkInTx(tx, owner.accountId));
     const parses = vi.spyOn(PrivateLabelStoredV1Schema, 'safeParse');
     const reparses = vi.spyOn(PrivateLabelStoredV1Schema, 'parse');
     const bindings = vi.spyOn(accountKeyBinding, 'verifyAccountContentKeyBindingV1');
@@ -119,21 +172,21 @@ describe('Team label envelope repair for credential, external-key and Pool label
   });
 
   it('delivers existing label keys to a later member and keeps non-members and ciphertext out', async () => {
-    const a = await e2eeAccount();
-    const nora = await e2eeAccount();
+    const a = await createRotatedE2eeAccount();
+    const nora = await createRotatedE2eeAccount();
     const outsider = await e2eeAccount();
     const team = await db.team.create({ data: { name: 'Credential labels' } });
     const admitted = await inTx((tx) =>
       admitTeamMemberInTx(tx, {
         teamId: team.id,
-        accountId: a.account.id,
+        accountId: a.accountId,
         role: 'owner',
         historyAccess: 'all_existing',
       }),
     );
     if (!admitted.ok) throw new Error('Owner fixture admission failed');
     const membership = await db.teamMembership.findUniqueOrThrow({
-      where: { teamId_accountId: { teamId: team.id, accountId: a.account.id } },
+      where: { teamId_accountId: { teamId: team.id, accountId: a.accountId } },
     });
 
     const resourceId = crypto.randomUUID();
@@ -141,9 +194,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     const poolId = crypto.randomUUID();
     const plainResourceId = crypto.randomUUID();
     const seal = (binding: TeamLabelEnvelopeBindingV1, value: string) =>
-      prepareE2eePrivateLabelForAccount(a.account.id, binding, value, {
-        teamIds: [team.id],
-      });
+      prepareCurrentE2eePrivateLabelForAccount(a.accountId, binding, value);
     const sealed = new Map<
       string,
       {
@@ -184,7 +235,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
       serializePrivateLabelStoredV1(sealed.get(key)!.stored);
     const resourceRow = {
       teamId: team.id,
-      custodianAccountId: a.account.id,
+      custodianAccountId: a.accountId,
       disclosureCeiling: '{}',
       sessionUsePolicy: 'personal_allowed',
       sourceBindingJson: '{}',
@@ -216,7 +267,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     await db.machinePool.create({
       data: {
         id: poolId,
-        accountId: a.account.id,
+        accountId: a.accountId,
         teamId: team.id,
         name: stored('machine_pool:name'),
         description: stored('machine_pool:description'),
@@ -226,7 +277,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     const joined = await inTx((tx) =>
       admitTeamMemberInTx(tx, {
         teamId: team.id,
-        accountId: nora.account.id,
+        accountId: nora.accountId,
         role: 'member',
         historyAccess: 'all_existing',
       }),
@@ -252,11 +303,15 @@ describe('Team label envelope repair for credential, external-key and Pool label
           await db.machinePool.findUniqueOrThrow({ where: { id: poolId } })
         ).description!,
       }) as Record<string, string>;
-    const openFor = (
+    const rotatedCredentials = (contentRoot: Uint8Array): AccountEncryptionCredentials =>
+      ({ type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) });
+    const ownerEncryption = rotatedCredentials(a.rotatedRoot);
+    const memberEncryption = rotatedCredentials(nora.rotatedRoot);
+    const openFor = async (
       serialized: string,
       binding: TeamLabelEnvelopeBindingV1,
       accountId: string,
-      secretKey: Uint8Array,
+      encryption: AccountEncryptionCredentials | null,
     ) => {
       const parsed = parsePrivateLabelStoredV1(serialized);
       if (parsed.kind !== 'current') return null;
@@ -265,20 +320,20 @@ describe('Team label envelope repair for credential, external-key and Pool label
         recipientAccountId: accountId,
       });
       if (!label.recipientEnvelope) return null;
-      return openCliPrivateLabel({
+      return openCliPrivateLabelForAccount({
         binding,
         label,
         readPolicy: { kind: 'team-resource' },
-        accountKey: secretKey,
+        encryption,
       });
     };
     for (const [key, value] of Object.entries(await readStored())) {
       expect(
-        openFor(
+        await openFor(
           value,
           sealed.get(key)!.binding,
-          nora.account.id,
-          nora.content.secretKey,
+          nora.accountId,
+          memberEncryption,
         ),
       ).toBeNull();
     }
@@ -294,8 +349,8 @@ describe('Team label envelope repair for credential, external-key and Pool label
         ).json(),
       );
     expect((await work(outsider.account.id)).teams).toEqual([]);
-    expect((await work(nora.account.id)).teams).toEqual([]);
-    const pending = await work(a.account.id);
+    expect((await work(nora.accountId)).teams).toEqual([]);
+    const pending = await work(a.accountId);
     const teamWork = pending.teams.find((row) => row.teamId === team.id);
     expect(
       teamWork?.labels
@@ -303,20 +358,28 @@ describe('Team label envelope repair for credential, external-key and Pool label
         .sort(),
     ).toEqual([...sealed.keys()].sort());
 
-    const labels = teamWork!.labels.map((item) => {
+    const kem = await loadXWingDraft11();
+    const homeId = await getOrCreateServerIdentityId();
+    const labels = await Promise.all(teamWork!.labels.map(async (item) => {
       const dataKey = openEncryptedDataKeyEnvelopeV1({
         envelope: decodeBase64(
           item.label.recipientEnvelope!.encryptedDataKey,
           'base64',
         ),
-        recipientSecretKeyOrSeed: a.content.secretKey,
+        recipient: a.currentRecipient,
+        purpose: 'private-label',
+        kem,
       });
       if (!dataKey) throw new Error('Fixture key unavailable');
-      const recipients = prepareSavedSecretResourceRecipientEnvelopesV1({
+      const sealedRecipients = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: item.recipients,
         resourceDataKey: dataKey,
+        purpose: 'private-label',
+        homeId,
+        actor: { accountId: a.accountId, readXWingPublicKey: async () => a.currentRecipient.publicKey },
         randomBytes: tweetnacl.randomBytes,
-      }).map((row) => ({
+      });
+      const recipients = sealedRecipients.map((row) => ({
         accountId: row.recipientAccountId,
         envelope: {
           encryptedDataKey: row.encryptedDataKey,
@@ -325,13 +388,13 @@ describe('Team label envelope repair for credential, external-key and Pool label
         },
       }));
       expect(recipients.map((row) => row.accountId).sort()).toEqual(
-        [a.account.id, nora.account.id].sort(),
+        [a.accountId, nora.accountId].sort(),
       );
       return {
         binding: item.binding,
         label: { content: item.label.content, recipients },
       };
-    });
+    }));
     const publish = (accountId: string, submitted = labels) =>
       app.inject({
         method: 'PATCH',
@@ -343,7 +406,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
     const readRepairFeed = () =>
       db.accountChange.findMany({
         where: {
-          accountId: nora.account.id,
+          accountId: nora.accountId,
           OR: [
             { kind: 'account', entityId: TEAM_CHANGE_ENTITY_ID },
             { kind: 'machinePool', entityId: poolId },
@@ -353,7 +416,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
         orderBy: { kind: 'asc' },
       });
     const beforeRepair = await readRepairFeed();
-    const repaired = await publish(a.account.id);
+    const repaired = await publish(a.accountId);
     expect(repaired.statusCode, repaired.body).toBe(200);
     const afterRepair = await readRepairFeed();
     expect(afterRepair).toHaveLength(2);
@@ -364,7 +427,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
 
     // A second client can have acquired the same owed work before the first
     // committed. Its admitted retry must leave both stored labels and the feed alone.
-    const replayed = await publish(a.account.id);
+    const replayed = await publish(a.accountId);
     expect(replayed.statusCode, replayed.body).toBe(200);
     expect(await readStored()).toEqual(afterRepairStored);
     const afterReplay = await readRepairFeed();
@@ -377,7 +440,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
       ...item,
       label: { ...item.label, recipients: [...item.label.recipients].reverse() },
     }));
-    expect((await publish(a.account.id, reordered)).statusCode).toBe(200);
+    expect((await publish(a.accountId, reordered)).statusCode).toBe(200);
     expect(await readStored()).toEqual(afterRepairStored);
     expect(await readRepairFeed()).toEqual(afterRepair);
 
@@ -385,17 +448,17 @@ describe('Team label envelope repair for credential, external-key and Pool label
       const entry = sealed.get(key)!;
       expect(JSON.parse(value).content).toEqual(entry.stored.content);
       expect(
-        openFor(value, entry.binding, nora.account.id, nora.content.secretKey),
+        await openFor(value, entry.binding, nora.accountId, memberEncryption),
       ).toBe(entry.value);
       expect(
-        openFor(value, entry.binding, a.account.id, a.content.secretKey),
+        await openFor(value, entry.binding, a.accountId, ownerEncryption),
       ).toBe(entry.value);
       expect(
-        openFor(
+        await openFor(
           value,
           entry.binding,
           outsider.account.id,
-          outsider.content.secretKey,
+          null,
         ),
       ).toBeNull();
     }
@@ -406,13 +469,13 @@ describe('Team label envelope repair for credential, external-key and Pool label
         })
       ).displayName,
     ).toBe(storedPlainPrivateLabel('Plain label'));
-    expect((await work(a.account.id)).teams).toEqual([]);
+    expect((await work(a.accountId)).teams).toEqual([]);
 
     // Repair cannot reauthor: a different ciphertext under the same binding is refused.
     const changed = await app.inject({
       method: 'PATCH',
       url: '/v2/teams/label-envelopes',
-      headers: { 'x-test-user-id': nora.account.id },
+      headers: { 'x-test-user-id': nora.accountId },
       payload: {
         teamId: team.id,
         labels: [

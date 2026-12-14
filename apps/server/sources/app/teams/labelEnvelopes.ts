@@ -9,12 +9,12 @@ import {
   type PrivateLabelStoredV1,
   serializePrivateLabelStoredV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import {
   isPrivateLabelEnvelopeRecipient,
   projectStoredResourceRecipientEnvelopeCensusV1,
   readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
+  readResourceRecipientEnvelopeBinding,
   readTeamResourceRecipientAccountsInTx,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { readTeamResourcePublicationAudienceInTx } from './resourcePublicationAudience';
@@ -279,7 +279,7 @@ function projectOwedTeamLabel(
       recipientContentPublicKeyFingerprint: actorEnvelope.recipientContentPublicKeyFingerprint,
     },
   });
-  return projected.success ? { label: projected.data, storedRecipients: stored.recipients } : null;
+  return projected.success ? projected.data : null;
 }
 
 /** Discover only encrypted labels this current member can open and whose current audience needs envelopes. */
@@ -295,12 +295,10 @@ export async function readTeamLabelEnvelopeWorkInTx(
   const { memberIdsByTeam, accountsById } = await readTeamResourceRecipientAccountsInTx(
     tx, teamIds, rows.flatMap(row => row.extraAudienceAccountId ?? []),
   );
-  // Unverified fingerprints can exclude a prepared row from repair. Only
-  // verified Account bindings can become recipients in a response.
-  const candidates = new Map([...accountsById].flatMap(([id, account]) =>
-    account.encryptionMode === 'e2ee' && account.contentPublicKey !== null && account.contentPublicKeySig !== null
-      ? [[id, computeContentPublicKeyFingerprint(account.contentPublicKey)] as const] : [],
-  ));
+  const candidates = new Map([...accountsById].flatMap(([id, account]) => {
+    const binding = readResourceRecipientEnvelopeBinding(account);
+    return binding ? [[id, binding.fingerprint] as const] : [];
+  }));
   const readyByTeam = new Map([...memberIdsByTeam].map(([teamId, ids]) => [
     teamId, new Map(ids.flatMap(id => {
       const fingerprint = candidates.get(id);
@@ -327,20 +325,12 @@ export async function readTeamLabelEnvelopeWorkInTx(
     const extraId = row.extraAudienceAccountId && !memberSetsByTeam.get(row.teamId)?.has(row.extraAudienceAccountId)
       ? row.extraAudienceAccountId : undefined;
     const extraFingerprint = extraId === undefined ? undefined : candidates.get(extraId);
-    const work = projectOwedTeamLabel(row.serialized, actorAccountId, ready, extraId, extraFingerprint);
-    if (!work) continue;
-    const storedFingerprints = new Map(work.storedRecipients.flatMap(recipient => recipient?.envelope
-      ? [[recipient.accountId, recipient.envelope.recipientContentPublicKeyFingerprint] as const] : []));
+    const label = projectOwedTeamLabel(row.serialized, actorAccountId, ready, extraId, extraFingerprint);
+    if (!label) continue;
     const ids = extraId === undefined ? members : [extraId, ...members];
-    const owed = ids.some(id => {
-      const candidate = candidates.get(id);
-      return candidate !== undefined && candidate !== storedFingerprints.get(id)
-        && projectRecipient(id)?.readiness.status === 'available';
-    });
-    if (!owed) continue;
     const recipients: Census = ids.flatMap(id => projectRecipient(id) ?? []);
     const labels = byTeam.get(row.teamId) ?? [];
-    labels.push({ binding: row.binding, label: work.label, recipients });
+    labels.push({ binding: row.binding, label, recipients });
     byTeam.set(row.teamId, labels);
   }
   return { teams: [...byTeam].map(([teamId, labels]) => ({ teamId, labels })) };

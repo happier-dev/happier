@@ -75,9 +75,10 @@ export async function prepareCurrentE2eePrivateLabelForAccount(
     accountId: string,
     binding: PrivateLabelBindingV1,
     value: string,
+    audience: Pick<Parameters<typeof readPrivateLabelRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
 ): Promise<PrivateLabelStoredV1> {
     const { recipients, homeId } = await inTx(async tx => ({
-        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId }),
+        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, ...audience }),
         homeId: await readCurrentServerIdentityId(process.env, tx),
     }), { readOnly: true });
     return sealE2eeFixtureLabel(binding, value, dataKey => sealSavedSecretResourceRecipientEnvelopesV1({
