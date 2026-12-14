@@ -61,7 +61,7 @@ export function useNavigationPageTopOpen(): boolean {
     return React.useContext(NavigationPageTopOpenContext);
 }
 
-/** While `taken`, a line of the page's own above its title (a phone main screen's Home line) stands in that corner. */
+/** While `taken`, a line above the title stands in that corner: a phone main screen's Home line, a details pane's band. */
 export function NavigationPageTopTaken(props: Readonly<{ taken: boolean; children: React.ReactNode }>) {
     const open = useNavigationPageTopOpen() && !props.taken;
     return <NavigationPageTopOpenContext.Provider value={open}>{props.children}</NavigationPageTopOpenContext.Provider>;

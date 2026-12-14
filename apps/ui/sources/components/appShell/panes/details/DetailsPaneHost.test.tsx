@@ -57,6 +57,22 @@ function setPaneFixture(widths: Partial<Record<'detailsPaneWidthPx' | 'rightPane
 }
 
 describe('DetailsPaneHost', () => {
+    // Store 390: a listing kept open over a phone page with no route bar names only its kind in the pane's bar; its
+    // hero took the Side Chat launcher onto a line of its own under the description.
+    it('leaves the Side Chat launcher to the pane\'s bar, never to a page header inside the pane', async () => {
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        const { NavigationTitleChromeProvider, PageHeader } = await import('@/components/ui/layout/PageHeader');
+        setPaneFixture({});
+        const screen = await renderScreen(<SideChatLauncherReserveContext.Provider value={60}>
+            <NavigationTitleChromeProvider showsTitle={false} pageTopOpen>
+                <DetailsPaneHost main={<PageHeader testID="page" title="Agents" />}
+                    details={{ header: { title: 'Plugin' }, content: <PageHeader testID="hero" title="context7" alwaysShowTitle /> }}
+                    onCloseDetails={() => {}} />
+            </NavigationTitleChromeProvider>
+        </SideChatLauncherReserveContext.Provider>);
+        expect(screen.findByTestId('page-side-chat-reserve')).not.toBeNull();
+        expect(screen.findByTestId('hero-side-chat-reserve')).toBeNull();
+    });
     it('opens a tabless details pane with its header, and closes it when the destination clears the selection', async () => {
         setPaneFixture({ detailsPaneWidthPx: 520 });
         const onClose = vi.fn();

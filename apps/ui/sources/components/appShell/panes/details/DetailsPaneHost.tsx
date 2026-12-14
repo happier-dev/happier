@@ -5,6 +5,7 @@ import { Platform, View } from 'react-native';
 import { AppScopePaneHost } from '../AppScopePaneHost';
 import { PaneHeader, type PaneHeaderContent } from '../PaneHeader';
 import { PopoverScope } from '@/components/ui/popover';
+import { NavigationPageTopTaken } from '@/components/ui/layout/navigationTitleChrome';
 import { useDetailsPaneAvailable } from './detailsPaneAvailability';
 
 /** Content a destination opens in its details pane. Tabs are the content's own business. */
@@ -76,7 +77,10 @@ export const DetailsPaneContentView = React.memo(function DetailsPaneContentView
                     onClose={navigation ? undefined : onClose}
                 />
             ) : null}
-            <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{details.content}</View>
+            {/* The pane's band stands in its top corner; a page header in the pane is under it. */}
+            <NavigationPageTopTaken taken>
+                <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{details.content}</View>
+            </NavigationPageTopTaken>
             </PaneHeaderScrollScope>
             </PopoverScope>
         </View>
