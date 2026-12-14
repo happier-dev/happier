@@ -48,13 +48,18 @@ function featureKey(order: PolarOrder): string | null {
     return typeof kind === 'string' ? kind : null;
 }
 
-function verifiedOrderAccountId(order: PolarOrder): string | null {
+/**
+ * `checkoutOrderId` is the order the receipt owner matched to a signed checkout. That match already proved
+ * the provider customer, so a reused customer's stale nested external ID cannot hide its payer.
+ */
+function verifiedOrderAccountId(order: PolarOrder, checkoutOrderId?: string): string | null {
+    const customerVerified = (externalCustomerId: string) =>
+        order.id === checkoutOrderId || order.customer?.external_id === externalCustomerId;
     const teamId = order.metadata?.team_id;
-    const externalCustomerId = order.customer?.external_id;
+    const referenceId = order.metadata?.reference_id;
     const candidateId = typeof teamId === 'string'
-        ? featureKey(order) === 'team' && externalCustomerId === teamCustomerId(teamId)
-            ? order.metadata?.billing_account_id : null
-        : externalCustomerId === order.metadata?.reference_id ? externalCustomerId : null;
+        ? featureKey(order) === 'team' && customerVerified(teamCustomerId(teamId)) ? order.metadata?.billing_account_id : null
+        : typeof referenceId === 'string' && customerVerified(referenceId) ? referenceId : null;
     return typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId) ? candidateId : null;
 }
 
@@ -74,12 +79,12 @@ function readVerifiedAnnualPeriod(order: PolarOrder) {
     return period;
 }
 
-function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null) {
+function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null, checkoutOrderId?: string) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
     const occurredAt = verifiedDate(order.created_at);
     if (grossCents === null || !currency || !occurredAt) return null;
-    if (accountId && verifiedOrderAccountId(order) !== accountId) return null;
+    if (accountId && verifiedOrderAccountId(order, checkoutOrderId) !== accountId) return null;
     const fee = order.platform_fee_amount;
     const feeMeasured = typeof fee === 'number' && Number.isSafeInteger(fee) && fee >= 0
         && verifiedCurrency(order.platform_fee_currency) === currency;
@@ -145,22 +150,28 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
     const existingIds = new Set<string>();
     const measuredFeeUpdates: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     const annualPeriodUpdates: typeof measuredFeeUpdates = [];
+    const payerUpdates: typeof measuredFeeUpdates = [];
     for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const existing = await tx.billingRevenueEntry.findMany({
             where: { id: { in: [...chunk] } },
-            select: { id: true, feeEstimated: true, recognitionStartsAt: true },
+            select: { id: true, accountId: true, feeEstimated: true, recognitionStartsAt: true },
         });
         for (const row of existing) {
             existingIds.add(row.id);
             const entry = deduplicated.get(row.id)!;
             if (row.feeEstimated && !entry.feeEstimated) measuredFeeUpdates.push(entry);
             if (!row.recognitionStartsAt && entry.recognitionStartsAt) annualPeriodUpdates.push(entry);
+            // A webhook can record a reused-customer order before its checkout receipt proves the payer.
+            if (row.accountId === null && entry.accountId) payerUpdates.push(entry);
         }
     }
     if (measuredFeeUpdates.length > 0) {
         await Promise.all(measuredFeeUpdates.map(entry => recordMeasuredOrderFeeInTx(tx, entry)));
     }
     for (const entry of annualPeriodUpdates) await recordVerifiedRecognitionPeriodInTx(tx, entry);
+    for (const entry of payerUpdates) {
+        await tx.billingRevenueEntry.updateMany({ where: { id: entry.id, accountId: null }, data: { accountId: entry.accountId } });
+    }
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
     for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 14, fixedBindings: 1 })) {
@@ -262,12 +273,12 @@ export async function recordVerifiedPolarDispute(
 
 /** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */
 export async function recordVerifiedPolarOrdersInTx(
-    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv,
+    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv, checkoutOrderId?: string,
 ): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
-        const entry = buildVerifiedPolarOrderEntry(order, accountId);
+        const entry = buildVerifiedPolarOrderEntry(order, accountId, checkoutOrderId);
         if (entry) entries.push(entry);
     }
     await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
@@ -275,13 +286,13 @@ export async function recordVerifiedPolarOrdersInTx(
 
 /** Attribute Team revenue only when the verified order preserves its checkout payer. */
 export async function recordVerifiedPolarTeamOrders(
-    teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string,
+    teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string, checkoutOrderId?: string,
 ): Promise<readonly ReferralCreditRecipient[] | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
         if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
-        const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order));
+        const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order, checkoutOrderId), checkoutOrderId);
         if (entry) entries.push(entry);
     }
     if (entries.length === 0) return;

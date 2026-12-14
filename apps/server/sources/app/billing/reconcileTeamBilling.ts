@@ -163,7 +163,8 @@ export async function reconcileTeamBilling(
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
-    const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId);
+    const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId,
+        checkoutOrder ? checkoutOrder.id : undefined);
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
         // A checkout opened before the lifecycle ended can still settle at Polar.

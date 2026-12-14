@@ -500,7 +500,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         voiceBillingBlocked: false });
                 }
                 await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberTerms);
-                await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
+                await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, checkoutOrder?.id);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now);
                     const referrer = await earnCustomerReferralRewardInTx(tx, { accountId: account.id, orders, config: table.config });

@@ -303,12 +303,15 @@ describe("Polar billing end to end on a real database", () => {
                 metadata: { reference_id: account.id } });
             if (!openedCheckout) throw new Error("Polar did not receive the signed checkout");
             const paid = { ...order(account.id, "supporter_once", "paid"), product_id: openedCheckout.products[0],
+                paid: true, net_amount: 1000, currency: "usd",
                 checkout_id: checkoutId, customer_id: customerId, customer: { external_id: other.id },
                 metadata: openedCheckout.metadata };
             fake.state.orders.push(paid);
             const sameCustomer = await check();
             expect(sameCustomer.statusCode, sameCustomer.body).toBe(200);
             expect(sameCustomer.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${paid.id}` }, select: { accountId: true } }))
+                .resolves.toEqual({ accountId: account.id });
             paid.customer_id = randomUUID();
             paid.customer.external_id = account.id;
             const differentCustomer = await check();

@@ -42,18 +42,21 @@ export async function readPolarCheckoutForCustomer(
     }
 }
 
+function matchesPolarCheckoutCustomer(checkout: PaidPolarCheckout, order: PolarOrder, externalCustomerId: string): boolean {
+    // The signed checkout binds the customer. A reused Polar customer can retain an older external ID on the order.
+    if (checkout.customerId !== null && order.customer_id != null) return checkout.customerId === order.customer_id;
+    return order.customer?.external_id === externalCustomerId;
+}
+
 export function findAccountPolarCheckoutOrder(checkout: PaidPolarCheckout, accountId: string, orders: readonly PolarOrder[]) {
-    // The signed session already binds the Account. A reused Polar customer can retain an older external ID.
     return orders.find(order => order.checkout_id === checkout.checkoutId && order.product_id === checkout.productId
         && order.metadata?.reference_id === accountId
-        && (checkout.customerId !== null && order.customer_id != null
-            ? checkout.customerId === order.customer_id
-            : order.customer?.external_id === accountId)
+        && matchesPolarCheckoutCustomer(checkout, order, accountId)
         && isPolarSettledOrderStatus(order.status));
 }
 
 export function findTeamPolarCheckoutOrder(checkout: PaidPolarCheckout, teamId: string, orders: readonly PolarOrder[]) {
     return orders.find(order => order.checkout_id === checkout.checkoutId && order.product_id === checkout.productId
-        && order.customer?.external_id === teamCustomerId(teamId) && order.metadata?.team_id === teamId
+        && order.metadata?.team_id === teamId && matchesPolarCheckoutCustomer(checkout, order, teamCustomerId(teamId))
         && isPolarSettledOrderStatus(order.status));
 }

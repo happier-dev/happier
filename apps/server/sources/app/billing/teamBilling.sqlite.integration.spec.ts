@@ -569,7 +569,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         }
     });
 
-    it("projects the Team plan to a seated member after the owner confirms the exact checkout, before any webhook", async () => {
+    it("projects the Team plan after the owner confirms the exact reused-customer checkout, before any webhook", async () => {
         await harness.resetDbTables([() => db.planSubscriberOccupancy.deleteMany()]);
         const team = await db.team.create({ data: { name: "Team billing" } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -597,6 +597,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         let units = 0;
         const checkoutId = randomUUID();
+        let checkoutCustomerId: string | null = randomUUID();
+        let orderCustomerId: string | null = checkoutCustomerId;
+        let orderCustomerExternalId = `team:${applicantTeam.id}`;
         let orderCheckoutId = randomUUID();
         const checkoutMetadata: Array<{ team_id: string; billing_account_id?: string; affonso_referral?: string }> = [];
         const orderId = "team-payer-order";
@@ -604,7 +607,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             id: orderId, status: "paid", paid: true, product_id: productId, checkout_id: orderCheckoutId,
             net_amount: 2400, currency: "usd", created_at: new Date().toISOString(),
             subscription_id: "team-subscription", billing_reason: "subscription_cycle",
-            metadata: checkoutMetadata[0], customer: { external_id: `team:${team.id}` },
+            metadata: checkoutMetadata[0], customer_id: orderCustomerId, customer: { external_id: orderCustomerExternalId },
             product: { metadata: { happier_kind: "team" } },
         });
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
@@ -617,7 +620,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 return Response.json({ id: checkoutId, url: "https://buy.polar.sh/team-fixture" });
             }
             if (url.pathname === `/v1/checkouts/${checkoutId}`) return Response.json({
-                status: "succeeded", product_id: productId, external_customer_id: `team:${team.id}`,
+                status: "succeeded", product_id: productId, external_customer_id: `team:${team.id}`, customer_id: checkoutCustomerId,
             });
             if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
                 const items = units === 0 ? [] : [{
@@ -700,11 +703,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect((await checkout(owner.id, true)).statusCode).toBe(200);
             expect((await checkout(owner.id, false)).statusCode).toBe(200);
             units = 2;
-            const checkAgain = (accountId: string) => app.inject({
+            const checkAgain = (accountId: string, teamId = team.id) => app.inject({
                 method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId },
-                payload: { teamId: team.id, checkoutId },
+                payload: { teamId, checkoutId },
             });
             expect.soft((await checkAgain(teammate.id)).json()).toMatchObject({
+                checkoutReceipt: { status: "refused", reason: "checkout_unavailable" },
+            });
+            expect.soft((await checkAgain(applicant.id, applicantTeam.id)).json()).toMatchObject({
                 checkoutReceipt: { status: "refused", reason: "checkout_unavailable" },
             });
             expect.soft((await checkAgain(owner.id)).json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
@@ -717,6 +723,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect.soft((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2 });
             expect(await readPlan(teammate.id)).toMatchObject({ id: "plus", via: "team" });
             expect(await readPlan(applicant.id)).toBeNull();
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${orderId}` }, select: { accountId: true } }))
+                .resolves.toEqual({ accountId: owner.id });
+            orderCustomerId = randomUUID();
+            orderCustomerExternalId = `team:${team.id}`;
+            expect.soft((await checkAgain(owner.id)).json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
+            checkoutCustomerId = null;
+            orderCustomerId = null;
+            expect.soft((await checkAgain(owner.id)).json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
             const deliver = (type = "subscription.updated", data: object = { metadata: { team_id: team.id } }) => {
                 const body = JSON.stringify({ type, data });
                 const webhookId = randomUUID();
