@@ -531,8 +531,6 @@ export function PluginHostedWebPane(props: Readonly<{
     /** Candidate-adoption callbacks; omitted for already-applied ordinary frames. */
     onArtifactCandidateReady?: () => void;
     onArtifactCandidateFailure?: (code: string) => void;
-    /** The outer adoption transaction carries a pending handle across the presentation swap. */
-    retainCandidateAdoptionOnUnmount?: boolean;
     /** Candidate frames may load, but cannot use live host mutation authority before adoption. */
     artifactCandidatePreparing?: boolean;
 }>): React.ReactElement {
@@ -688,9 +686,9 @@ export function PluginHostedWebPane(props: Readonly<{
             // Target/occurrence replacement owns the consumed handle's normal
             // teardown. This executes in layout cleanup before a replacement
             // frame is committed, so stale bytes cannot remain mounted.
-            if (!props.retainCandidateAdoptionOnUnmount) disposeForTarget();
+            disposeForTarget();
         };
-    }, [artifactAdoption, nativeArtifactHandle, occurrenceId, props.mountInstanceKey, props.retainCandidateAdoptionOnUnmount]);
+    }, [artifactAdoption, nativeArtifactHandle, occurrenceId, props.mountInstanceKey]);
     const hasBrowserArtifactSource = browserArtifactHandle?.isCurrent() ?? false;
     const browserArtifactActivationPending = hasBrowserArtifactSource && !artifactFrameEnabled;
     const browserArtifactDocument = browserArtifactHandle && hasBrowserArtifactSource && artifactFrameEnabled

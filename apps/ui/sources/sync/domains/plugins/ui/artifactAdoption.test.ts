@@ -1,14 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { DaemonPluginReactNativeBundleCacheIdentityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { deriveGeneratedHostedWebAssetPolicyV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 
 import {
     PluginUiArtifactAdoptionOwner,
+    createPluginUiHostedWebArtifactRequestFactsKey,
+    resolvePluginUiHostedWebArtifactTechnicalAdmission,
+    type PluginUiHostedWebArtifactTechnicalAdmission,
     readPluginUiDaemonProjectionSelection,
     readPluginUiArtifactDaemonSources,
     readPluginUiReactNativeBundleCacheIdentity,
     resolvePluginUiRendererTechnicalAdmission,
 } from './artifactAdoption';
+
+describe('hosted Artifact acquisition identity', () => {
+    it('replaces for bundle, declaration and security-policy changes', () => {
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'page', tier: 'hostedWeb', entry: 'hosted-web/page/index.html',
+            digest: `sha256:${'a'.repeat(64)}`,
+            files: [{ relativePath: 'hosted-web/page/index.html', digest: `sha256:${'b'.repeat(64)}`, byteSize: 16 }],
+            builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+        });
+        const policy = deriveGeneratedHostedWebAssetPolicyV1(graph);
+        if (!policy) throw new Error('Expected generated hosted policy');
+        const admit = (occurrenceId: string) => resolvePluginUiHostedWebArtifactTechnicalAdmission({
+            pluginId: 'acme.page', channel: 'internal', contribution: {
+                generatedV2: true, contributionId: 'page', artifactSelectionOwner: 'daemonProjection',
+                occurrenceId, pluginVersion: '1.0.0', artifactGraph: graph,
+                runtime: { artifactReadIdentity: { artifactDigest: graph.digest } },
+            },
+        })!;
+        const admission = admit('declaration-1');
+        const key = (next: PluginUiHostedWebArtifactTechnicalAdmission) => createPluginUiHostedWebArtifactRequestFactsKey({
+            platform: 'web', admission: next,
+        });
+        expect(key({ ...admission, artifactGraph: { ...graph, digest: `sha256:${'c'.repeat(64)}` } })).not.toBe(key(admission));
+        expect(key(admit('declaration-2'))).not.toBe(key(admission));
+        expect(key({ ...admission, hostedWebPolicy: { ...admission.hostedWebPolicy,
+            security: { ...policy.security, allowedConnectOrigins: ['https://api.example.test'] } } })).not.toBe(key(admission));
+    });
+});
 
 describe('readPluginUiDaemonProjectionSelection', () => {
     it('retains every byte supplier without admitting a Machine execution origin', () => {

@@ -110,6 +110,7 @@ export function readPluginUiArtifactDaemonSources(
 }
 
 export type PluginUiHostedWebArtifactTechnicalAdmission = Readonly<{
+    declaration: Readonly<{ occurrenceId: string | null; pluginVersion: string | null }>;
     artifactGraph: PluginUiArtifactsManifestEntryV2;
     cacheIdentity: PluginHostedWebArtifactIdentity;
     hostedWebPolicy: HostedWebAssetPolicyInput;
@@ -437,6 +438,10 @@ export function resolvePluginUiHostedWebArtifactTechnicalAdmission(input: Readon
     if (!hostedWebPolicy) return null;
     const daemonProjectionSelection = readPluginUiDaemonProjectionSelection(input.contribution);
     return Object.freeze({
+        declaration: Object.freeze({
+            occurrenceId: readOptionalString(input.contribution.occurrenceId) ?? daemonProjectionSelection?.occurrenceId ?? null,
+            pluginVersion: readOptionalString(input.contribution.pluginVersion) ?? daemonProjectionSelection?.releaseVersion ?? null,
+        }),
         artifactGraph: graph,
         cacheIdentity,
         hostedWebPolicy,
@@ -484,20 +489,15 @@ export function readPluginUiDaemonProjectionSelection(
     });
 }
 
-/** React dependency facts only; never a cache or persistence identity. */
+/** Admitted document identity; byte routes and execution selection may resolve without replacing it. */
 export function createPluginUiHostedWebArtifactRequestFactsKey(input: Readonly<{
     platform: string | undefined;
-    executionOrigin?: PluginMachineExecutionOriginV1 | null;
-    source: PluginUiArtifactDaemonSource | null;
-    sources?: readonly PluginUiArtifactDaemonSource[];
     admission: PluginUiHostedWebArtifactTechnicalAdmission | null;
 }>): string {
     const sourceMaps = input.admission?.hostedWebPolicy.sourceMaps;
     return JSON.stringify({
         platform: input.platform ?? null,
-        executionOrigin: input.executionOrigin ?? null,
-        source: input.source ?? null,
-        sources: input.sources ?? [],
+        declaration: input.admission?.declaration ?? null,
         graph: input.admission
             ? {
                 artifactId: input.admission.artifactGraph.artifactId,

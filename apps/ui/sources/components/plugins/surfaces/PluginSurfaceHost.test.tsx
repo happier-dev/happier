@@ -2340,9 +2340,14 @@ async function prepareGeneratedHostedWebArtifactFrame(): Promise<void> {
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     pluginId?: string;
+    keepAccountLifetime?: boolean;
+    version?: string;
+    bundleMarker?: string;
+    daemonAction?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
+    deferMachine?: boolean;
     daemonUnavailable?: boolean;
 }> = {}) {
     let daemonTransfer: ReturnType<typeof createPluginArtifactTransferBoundary> | null = null;
@@ -2378,7 +2383,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const projectRows = ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [{
         key: graphKey, revision: 0, content: projectRowCipher.seal({ key: graphKey, value: { relationships: [] } }),
     }] });
-    await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
+    if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
         credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
         encryptedAccount: { currentness, settings, projectRows },
         hostedWebEnabled: input.hostedWebEnabled,
@@ -2389,8 +2394,8 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const { storage } = await import('@/sync/domains/state/storage');
     act(() => storage.getState().applyMachines([], true, { sourceServerId: scope.serverId }));
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
-    const version = '1.2.3';
-    const marker = 'verified-e2ee-account-plugin';
+    const version = input.version ?? '1.2.3';
+    const marker = input.bundleMarker ?? `verified-e2ee-account-plugin-${version}`;
     const files = [
         { relativePath: 'hosted-web/panel/index.html', bytes: new TextEncoder().encode(`<main id="${marker}">Encrypted plugin</main><script type="module" src="./entry.js"></script>`) },
         { relativePath: 'hosted-web/panel/entry.js', bytes: new TextEncoder().encode('document.documentElement.dataset.verified = "true";') },
@@ -2418,14 +2423,17 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange }],
         enabled: true, trustState: 'trusted', observedAt: 1,
     });
+    const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+    const transferHomeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
+    if (!transferHomeId) throw new Error('Expected the current Home identity for finite Artifact transfer');
     const transfer = createPluginArtifactTransferBoundary(() => ({
         ok: true, artifactFamily: 'hostedWeb', cacheIdentity: { artifactDigest: graph.digest },
         artifact: { artifactKind: 'hostedWebAsset', digest: graph.digest,
             byteSize: files.reduce((sum, file) => sum + file.bytes.byteLength, 0) },
         files: files.map((file, index) => ({ ...graph.files[index]!, bytesBase64: encodeBase64(file.bytes, 'base64') })),
-    }));
+    }), { homeId: transferHomeId, accountId: scope.accountId });
     daemonTransfer = transfer;
-    if (input.daemonOnly) {
+    if (input.daemonOnly && !input.deferMachine) {
         act(() => {
             storage.getState().applyMachines([createMachineFixture({ id: materialization.machineId,
                 daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now(),
@@ -2436,7 +2444,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     }
     let cursor = 1;
     let currentIntentRead: ReturnType<typeof PluginAccountAvailabilityIntentReadResponseV1Schema.parse> | undefined;
-    const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled') => {
+    const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled', withDaemon = input.daemonOnly && !input.deferMachine) => {
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: cursor++,
             hostingCapability: input.daemonOnly ? { enabled: false }
                 : { enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 2 * 1024 * 1024 },
@@ -2444,7 +2452,11 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             release: state === 'withdrawn' ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                 normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
                     displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
-                    contributes: { ui: { renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' }, requiredHostMethods: [] }],
+                    contributes: { ...(input.daemonAction ? { actions: [{ id: 'discover', title: 'Discover', scopes: ['global'],
+                        surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
+                        inputSchema: { type: 'object' }, resultSchema: { type: 'object' } }] } : {}),
+                        ui: { renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
+                            requiredHostMethods: input.daemonAction ? ['executeAction'] : [] }],
                         views: [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } }),
                 collectionContracts: [], uiSlots: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
                     platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
@@ -2453,21 +2465,12 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         });
         currentIntentRead = response;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: response.availabilityCursor,
-            intentReads: [{ pluginId, response }], materializations: input.daemonOnly ? [materialization] : [],
-            snapshots: input.daemonOnly ? [{ serverIdentityId: materialization.serverIdentityId,
+            intentReads: [{ pluginId, response }], materializations: withDaemon ? [materialization] : [],
+            snapshots: withDaemon ? [{ serverIdentityId: materialization.serverIdentityId,
                 machineId: materialization.machineId, materializations: [materialization] }] : [] } });
+        return response;
     };
-    publish();
-    const accountProjection = readPluginAccountAvailability(scope).readAccountUiProjection();
-    const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:encrypted-page`];
     const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
-    const accountOrigin = readPluginUiAccountExecutableOrigin(placement);
-    if (!accountProjection || !placement || !accountOrigin) throw new Error('Expected canonical Account declaration and custody');
-    // The portable manifest declares no contribution points. Supply that factual
-    // package census just as a complete installed-package producer does.
-    const projection: PluginUiProjectionModel = { ...accountProjection, installedPackagesById: { ...accountProjection.installedPackagesById,
-        [pluginId]: { ...accountProjection.installedPackagesById[pluginId]!, sourceCustody: accountOrigin.sourceCustody,
-            declaresContributionPoints: false } } };
     pluginDataTransport.enabled = true;
     pluginDataTransport.request.mockImplementation(async path => {
         if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']) return Response.json(response);
@@ -2476,7 +2479,44 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         }
         throw new Error(`Unexpected E2EE plugin Artifact path: ${path}`);
     });
-    if (input.daemonOnly) {
+    // The transport serves the new release before Availability announces it.
+    const published = publish();
+    const accountProjection = readPluginAccountAvailability(scope).readAccountUiProjection();
+    const placement = accountProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:encrypted-page`];
+    const accountOrigin = readPluginUiAccountExecutableOrigin(placement);
+    if (!accountProjection || !placement || !accountOrigin) throw new Error('Expected canonical Account declaration and custody');
+    // Run the daemon's producer for the package census; the Account reader
+    // remains the producer of this mounted declaration and its custody.
+    if (!published.release) throw new Error('Expected the published portable release');
+    const manifest = hostedFixtureDaemonProjectionOwners.normalizePluginManifestV2(published.release.normalizedManifest);
+    const occurrenceId = hostedFixtureDaemonProjectionOwners.createPluginRuntimeOccurrenceId(pluginId);
+    const registry = hostedFixtureDaemonProjectionOwners.createResolvedContributionRegistry({
+        ...hostedFixtureDaemonProjectionOwners.projectLoadedPluginContributes({ provenance: 'external',
+            loadResult: { loadedPlugins: [{ pluginId, manifest, pluginRootPath: '/plugins/encrypted-web',
+                manifestPath: '/plugins/encrypted-web/.happier-plugin/plugin.json', daemonEntryPath: null, devDaemonEntryPath: null,
+                sourceSpec: { kind: 'path', locator: '/plugins/encrypted-web', resolvedVersion: version, trustPolicy: 'local_trusted', installPolicy: 'link' },
+                generatedUiArtifactsManifest: { version: 2, entries: [graph] } }], diagnosticsByPluginId: {} } }),
+        occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
+    });
+    const census = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
+        registry, generation: 1,
+        installedPackages: [{ pluginId, title: accountProjection.installedPackagesById[pluginId]!.displayName,
+            version, enabled: true, source: { kind: 'path', locator: '/plugins/encrypted-web', resolvedVersion: version }, manifest,
+            contributionIntrospection: hostedFixtureDaemonProjectionOwners.projectPluginCatalogEntryIntrospection({
+                pluginId, pluginVersion: version, source: { kind: 'path', locator: '/plugins/encrypted-web' }, manifest,
+                generation: 1, host: 'daemon', platform: 'linux', occurredAtMs: 0, diagnostics: [],
+            }) }],
+        pluginFinalPolicyCurrentRuntimesById: new Map([[pluginId, {
+            occurrenceId, sourceCustody: accountOrigin.sourceCustody,
+            desiredOccurrenceId: occurrenceId, appliedOccurrenceId: occurrenceId,
+            applied: true, selectedAccess: [],
+        }]]),
+    })).installedPackagesById[pluginId];
+    expect(census).toMatchObject({ sourceCustody: accountOrigin.sourceCustody, declaresContributionPoints: false });
+    const projection: PluginUiProjectionModel = { ...accountProjection, installedPackagesById: { ...accountProjection.installedPackagesById,
+        [pluginId]: { ...accountProjection.installedPackagesById[pluginId]!, sourceCustody: accountOrigin.sourceCustody,
+            declaresContributionPoints: census!.declaresContributionPoints } } };
+    if (input.daemonOnly && !input.deferMachine) {
         const { resolveMachineCarrierRoute } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrierHttpLease');
         const route = await resolveMachineCarrierRoute(materialization.machineId, scope.serverId, { homeRpcFallback: 'required' });
         expect(route, JSON.stringify({ machine: storage.getState().machines[materialization.machineId], scope })).toMatchObject({ kind: 'server_rpc' });
@@ -2502,7 +2542,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             tier: 'hostedWeb', platform: 'web' }, mountedExecutionOrigin(pluginId, materialization.machineId,
             materialization.materializationId))).toMatchObject({ kind: 'available' });
     };
-    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests, useInstallationOnly };
+    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests, useInstallationOnly, census };
 }
 
 function createOpaquePluginFrameSource() {
@@ -2516,50 +2556,119 @@ function createOpaquePluginFrameSource() {
 
 async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
-    iframeSource = createOpaquePluginFrameSource(),
+    iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
+    observeProjection = false,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+    const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
+    const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
     // Resolve the real lazy SDK module during setup. Its source transformation
     // is independent of the frame's observable readiness contract.
     await loadPluginUiHostSupport();
     const previousWindow = globalThis.window;
     const previousLocation = globalThis.location;
-    vi.stubGlobal('window', new EventTarget());
-    vi.stubGlobal('location', { origin: 'https://host.happier.test' });
+    const location = { origin: 'https://host.happier.test', href: 'https://host.happier.test/', pathname: '/', search: '' };
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location }));
+    vi.stubGlobal('location', location);
     onTestFinished(() => { vi.stubGlobal('window', previousWindow); vi.stubGlobal('location', previousLocation); });
-    return await renderScreen(<PluginSurfacePlacementHost placement={fixture.placement}
-        pluginUiProjection={fixture.projection} platform="web" />,
-    { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframeSource } : null });
+    const frameSources: ReturnType<typeof createOpaquePluginFrameSource>[] = [];
+    const renderSurface = (projection = fixture.projection) => <AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+        machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
+        accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
+        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+    }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
+        pluginUiProjection={projection} platform="web" /></AppShellPluginUiProjectionValueProvider>;
+    function ObservedSurface() {
+        const reader = usePluginAccountAvailabilityReader(pluginSurfaceAccountLifetime.value!.scope,
+            fixture.pluginId, { observeOnly: true, exact: true });
+        const projection = reader!.readAccountUiProjection()!;
+        const accountOrigin = readPluginUiAccountExecutableOrigin(projection.surfacePlacementsById[fixture.placement.id]);
+        return renderSurface({ ...projection, installedPackagesById: { ...projection.installedPackagesById,
+            [fixture.pluginId]: { ...projection.installedPackagesById[fixture.pluginId]!,
+                sourceCustody: accountOrigin!.sourceCustody, declaresContributionPoints: fixture.census!.declaresContributionPoints } } });
+    }
+    const screen = await renderScreen(observeProjection ? <ObservedSurface /> : renderSurface(),
+    { createNodeMock: element => {
+        if (element.type !== 'iframe') return null;
+        const source = iframeSource ?? createOpaquePluginFrameSource();
+        frameSources.push(source);
+        return { contentWindow: source };
+    } });
+    return Object.assign(screen, { frameSources, renderSurface });
+}
+
+async function publishEncryptedHostedWebMachine(
+    fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
+    screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
+) {
+    const scope = pluginSurfaceAccountLifetime.value!.scope;
+    const { storage } = await import('@/sync/domains/state/storage');
+    await act(async () => {
+        storage.getState().applyMachines([createMachineFixture({ id: fixture.materialization.machineId,
+            active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now(),
+            storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER })], false,
+        { sourceServerId: scope.serverId });
+        observeMachinePresenceForTest(scope, [fixture.materialization.machineId]);
+        fixture.publish('enabled', true);
+    });
+    const published = readPluginAccountAvailability(scope).readAccountUiProjection()!;
+    const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const origin = mountedExecutionOrigin(fixture.pluginId, fixture.materialization.machineId,
+        fixture.materialization.materializationId, fixture.materialization.serverIdentityId);
+    const runtime = unionPluginUiProjections([{
+        machineId: fixture.materialization.machineId, serverId: scope.serverId,
+        serverIdentityId: fixture.materialization.serverIdentityId, phase: 'current', interactionEnabled: true,
+        selectableExecutionOrigins: [origin], projection: { ...fixture.projection,
+            installedPackagesById: { ...fixture.projection.installedPackagesById,
+                [fixture.pluginId]: { ...fixture.projection.installedPackagesById[fixture.pluginId]!, executionOrigin: origin } } },
+    }], new Map([[fixture.pluginId, origin]])).pluginUiProjection;
+    const resolvedProjection = mergeInstalledPluginUiProjections([published], runtime)!;
+    await screen.update(screen.renderSurface(resolvedProjection));
 }
 
 async function loadCommittedEncryptedAccountHostedWebGuest(
-    screen: Awaited<ReturnType<typeof renderScreen>>,
+    screen: Awaited<ReturnType<typeof renderScreen>> & Readonly<{ frameSources: readonly ReturnType<typeof createOpaquePluginFrameSource>[] }>,
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
 ) {
     await vi.waitFor(() => expect(screen.root.findAllByType('iframe'), JSON.stringify({
         surface: surfaceFixtureDiagnostics(screen, fixture.pluginId), daemonRequests: fixture.daemonRequests,
         transfers: fixture.transfer.requests,
     })).toHaveLength(1));
-    const candidate = await loadHostedNavigationGuest(screen);
-    expect(candidate.props.srcDoc).toContain(fixture.marker);
-    await act(async () => { candidate.props.onLoad(); });
+    const candidate = await prepareHostedArtifactDocument(screen);
+    expect(candidate.html).toContain(fixture.marker);
+    await candidate.load();
     await flushHookEffects({ cycles: 2 });
-    const findAppliedGuest = () => screen.root.findAllByType('iframe').find(frame => String(frame.props.srcDoc ?? '').includes(fixture.marker));
-    // Candidate commit may install an incumbent Pane with a fresh physical
-    // frame. Deliver its real browser load too, before claiming an applied UI.
-    if (!findAppliedGuest()) {
-        const incumbent = await loadHostedNavigationGuest(screen);
-        expect(incumbent.props.srcDoc).toContain(fixture.marker);
-        await act(async () => { incumbent.props.onLoad(); });
-        await flushHookEffects({ cycles: 2 });
-    }
-    const applied = findAppliedGuest();
-    expect(applied, 'the committed incumbent must contain the verified decrypted document').toBeDefined();
+    expect(screen.root.findAllByType('iframe')).toContain(candidate.frame);
     const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
     expect(screen.root.findAllByType(PluginHostedWebPane).some(pane => pane.props.browserArtifactAdoption
         && pane.props.artifactCandidatePreparing !== true), 'the real adoption must have committed its incumbent frame').toBe(true);
     expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
-    return applied!;
+    return candidate.frame;
+}
+
+async function prepareHostedArtifactDocument(
+    screen: Awaited<ReturnType<typeof renderScreen>> & Readonly<{ frameSources: readonly ReturnType<typeof createOpaquePluginFrameSource>[] }>,
+    root = screen.root,
+) {
+    const frame = root.findByType('iframe');
+    // The test supplies only the browser WindowProxy; document delivery and
+    // load promotion run through the real iframe engine's sandbox protocol.
+    const proxy = screen.frameSources.at(-1)!;
+    const notify = async (method: string) => {
+        const event = new Event('message');
+        Object.defineProperties(event, {
+            origin: { value: 'null' }, source: { value: proxy },
+            data: { value: { jsonrpc: '2.0', method } },
+        });
+        await act(async () => { window.dispatchEvent(event); });
+    };
+    await notify('ui/notifications/sandbox-proxy-ready');
+    const delivery = proxy.postMessage.mock.calls.filter(([message]) =>
+        message.method === 'ui/notifications/sandbox-resource-ready').at(-1);
+    expect(delivery).toBeDefined();
+    return { frame, html: String(delivery?.[0]?.params?.html),
+        load: () => notify('ui/notifications/sandbox-document-loaded') };
 }
 
 const browserHostedWebPlacement = surfacePlacementFixture({
@@ -3216,6 +3325,33 @@ async function serveDeclarativeDaemonSettings(input: Readonly<{
     onTestFinished(restoreLoader);
     return boundary;
 }
+
+// Load the real host graph during collection. Its cold source transforms can
+// exceed a scenario deadline before any renderer has mounted.
+await import('./PluginSurfaceHost');
+await loadPluginUiHostSupport();
+// Cross-package owners use their own source aliases. The dynamic module boundary
+// is typed here without importing CLI types through the UI alias resolver.
+const hostedFixtureDaemonProjectionOwners = {
+    ...(await import(new URL('../../../../../cli/src/plugins/projection/introspection/catalogEntry.ts', import.meta.url).href) as {
+        projectPluginCatalogEntryIntrospection(input: unknown): unknown;
+    }),
+    ...(await import(new URL('../../../../../cli/src/plugins/runtime/runtimeSlots.ts', import.meta.url).href) as {
+        createPluginRuntimeOccurrenceId(pluginId: string): string;
+    }),
+    ...(await import(new URL('../../../../../cli/src/plugins/manifest/normalize.ts', import.meta.url).href) as {
+        normalizePluginManifestV2(input: unknown): unknown;
+    }),
+    ...(await import(new URL('../../../../../cli/src/plugins/projection/registry/fullProjection.ts', import.meta.url).href) as {
+        projectLoadedPluginContributes(input: unknown): Readonly<Record<string, unknown>>;
+    }),
+    ...(await import(new URL('../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry.ts', import.meta.url).href) as {
+        createResolvedContributionRegistry(input: unknown): unknown;
+    }),
+    ...(await import(new URL('../../../../../cli/src/plugins/projection/registry/projection/v2.ts', import.meta.url).href) as {
+        buildPluginProjectionV2(input: unknown): unknown;
+    }),
+};
 
 describe('PluginSurfacePlacementHost', () => {
 
@@ -7592,6 +7728,163 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    describe('hosted Artifact mount continuity', () => {
+
+        it('recovers an unavailable hosted acquisition when its Machine arrives after mount', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, deferMachine: true, daemonAction: true });
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const { PluginUiArtifactAdoptionOwner } = await import('@/sync/domains/plugins/ui/artifactAdoption');
+            const acquisitions = vi.spyOn(PluginUiArtifactAdoptionOwner.prototype, 'adoptHostedWebBrowser');
+            const { PluginHostedWebArtifactAdoptionPane } = await import('@/components/plugins/hostedWeb/ArtifactTransactionPanes');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy());
+                expect(acquisitions).toHaveBeenCalledTimes(1);
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await flushHookEffects();
+                const resolved = screen.root.findByType(PluginHostedWebArtifactAdoptionPane).props;
+                expect(resolved.executionOrigin).not.toBeNull();
+                expect(resolved.exactArtifactSource).toMatchObject({ machineId: fixture.materialization.machineId });
+                expect(acquisitions).toHaveBeenCalledTimes(2);
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                expect(guest.html).toContain(fixture.marker);
+                await guest.load();
+                await flushHookEffects({ cycles: 2 });
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(new Set(mounts.mock.results.map(result => result.value?.mountNonce)).size).toBe(1);
+                expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            } finally { await screen.unmount(); mounts.mockRestore(); acquisitions.mockRestore(); }
+        });
+
+        it('promotes the loaded hosted candidate with one renderer mount and zero nonce changes', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture();
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            // Observe the real renderer identity producer without replacing its implementation.
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                expect(guest.html).toContain(fixture.marker);
+                const pane = screen.root.findByType(PluginHostedWebPane);
+                const adoption = pane.props.browserArtifactAdoption;
+                expect(pane.props.artifactCandidatePreparing).toBe(true);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                const identity = mounts.mock.results[0]!.value!;
+                await guest.load();
+                await flushHookEffects({ cycles: 2 });
+                expect(screen.root.findByType(PluginHostedWebPane).props.artifactCandidatePreparing).not.toBe(true);
+                expect(screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption).toBe(adoption);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([identity.mountNonce]);
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+                expect(adoption.isCurrent()).toBe(true);
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
+        it('keeps the hosted acquisition across same-bundle Availability observations before and after load', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture();
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                const adoption = screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption;
+                const identity = mounts.mock.results[0]!.value!;
+                // The real publisher produces the observation and the hook produces its
+                // revisioned reader; no fixture supplies a replacement reader or adoption.
+                await act(async () => { fixture.publish(); });
+                await flushHookEffects({ cycles: 3 });
+                expect(screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption).toBe(adoption);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                await guest.load();
+                await act(async () => { fixture.publish(); });
+                await flushHookEffects({ cycles: 3 });
+                expect(screen.root.findAllByType(PluginHostedWebPane)).toHaveLength(1);
+                expect(screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption).toBe(adoption);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([identity.mountNonce]);
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
+        it('retains one hosted renderer and nonce when the execution origin and byte transport resolve', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true });
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const { PluginHostedWebArtifactAdoptionPane } = await import('@/components/plugins/hostedWeb/ArtifactTransactionPanes');
+            const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                const before = screen.root.findByType(PluginHostedWebArtifactAdoptionPane).props;
+                const adoption = screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption;
+                expect(before.executionOrigin).toBeNull();
+                expect(before.exactArtifactSource).toBeNull();
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.root.findByType(PluginHostedWebArtifactAdoptionPane).props.executionOrigin).not.toBeNull());
+                const resolved = screen.root.findByType(PluginHostedWebArtifactAdoptionPane).props;
+                expect(resolved.executionOrigin).not.toBeNull();
+                expect(resolved.exactArtifactSource).toEqual({ machineId: fixture.materialization.machineId,
+                    serverId: pluginSurfaceAccountLifetime.value!.scope.serverId });
+                expect(resolved.admission).toEqual(before.admission);
+                expect(screen.root.findByType(PluginHostedWebPane).props.browserArtifactAdoption).toBe(adoption);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                await guest.load();
+                await flushHookEffects({ cycles: 2 });
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(new Set(mounts.mock.results.map(result => result.value?.mountNonce)).size).toBe(1);
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
+        it.each(['bundle', 'declaration'] as const)('swaps the hosted pane for a real %s change and preserves its loaded candidate on promotion', async (change) => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture();
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, true);
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const initial = await prepareHostedArtifactDocument(screen);
+                await initial.load();
+                await flushHookEffects({ cycles: 2 });
+                const before = mounts.mock.results.at(-1)!.value!;
+                mounts.mockClear();
+                // A second release is produced through the same encrypted Artifact and
+                // Account declaration pipeline, retaining the actual Account lifetime.
+                const replacement = await prepareEncryptedAccountHostedWebFixture({ keepAccountLifetime: true,
+                    version: '1.2.4',
+                    bundleMarker: change === 'declaration' ? fixture.marker : 'verified-replacement-bundle' });
+                if (change === 'declaration') expect(replacement.graph.digest).toBe(fixture.graph.digest);
+                else expect(replacement.graph.digest).not.toBe(fixture.graph.digest);
+                const { PluginHostedWebPane } = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+                await vi.waitFor(() => expect(screen.root.findAllByType(PluginHostedWebPane).some(pane =>
+                    pane.props.artifactCandidatePreparing === true)).toBe(true));
+                const candidatePane = screen.root.findAllByType(PluginHostedWebPane).find(pane =>
+                    pane.props.artifactCandidatePreparing === true)!;
+                const guest = await prepareHostedArtifactDocument(screen, candidatePane);
+                const mountsAtCandidate = mounts.mock.results.length;
+                const candidateNonce = mounts.mock.results.at(-1)!.value?.mountNonce;
+                expect(mountsAtCandidate).toBeGreaterThan(0);
+                expect(candidateNonce).not.toBe(before.mountNonce);
+                expect(guest.html).toContain(replacement.marker);
+                await guest.load();
+                await flushHookEffects({ cycles: 2 });
+                expect(mounts).toHaveBeenCalledTimes(mountsAtCandidate);
+                expect(mounts.mock.results.at(-1)!.value?.mountNonce).toBe(candidateNonce);
+                expect(screen.root.findAllByType(PluginHostedWebPane)).toHaveLength(1);
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+    });
+
     it('keeps E2EE Account hosted-web adoption independent of a new physical-host feature gate', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture({ hostedWebEnabled: false });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -7658,6 +7951,7 @@ describe('PluginSurfacePlacementHost', () => {
         const inputs = publishDaemonMergedProjectionInputs({ projection: rawProjection, composerSurfaceCatalog: [catalogEntry] });
         vi.stubGlobal('window', new EventTarget());
         vi.stubGlobal('location', { origin: 'https://host.happier.test' });
+        const frameSource = createOpaquePluginFrameSource();
         const screen = await renderScreen(<ComposerPluginSurface scope={pluginSurfaceAccountLifetime.value!.scope}
             request={{ contribution: catalogEntry.contribution, occurrenceId, role: 'controlInteraction',
                 input: { v: 1, role: 'controlInteraction', composer: { kind: 'discussion', discussionId: 'discussion-a' },
@@ -7671,9 +7965,9 @@ describe('PluginSurfacePlacementHost', () => {
             parentLifetime={{ isCurrent: () => true, onRetire: () => ({ dispose() {} }) }}
             transactionApplier={{ apply: () => ({ status: 'composerUnavailable' }),
                 applyWithAttachmentCustody: async () => ({ status: 'composerUnavailable' }), resolveAttachmentIdentity: () => null }}
-        />, { createNodeMock: element => element.type === 'iframe' ? { contentWindow: createOpaquePluginFrameSource() } : null });
+        />, { createNodeMock: element => element.type === 'iframe' ? { contentWindow: frameSource } : null });
         try {
-            await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            await loadCommittedEncryptedAccountHostedWebGuest(Object.assign(screen, { frameSources: [frameSource] }), fixture);
             expect(fixture.transfer.requests.filter(request => request.method.endsWith(
                 RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE))).toHaveLength(1);
             expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
@@ -7697,6 +7991,8 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it('keeps the existing plain Account server frame when the hosted-web child bit is false', async () => {
+        const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+        const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, { hostedWebEnabled: false });
         await prepareGeneratedHostedWebArtifactFrame();
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -7726,8 +8022,17 @@ describe('PluginSurfacePlacementHost', () => {
                 === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'])).toBe(true);
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path
                 === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'])).toBe(false);
+            const frame = mounted.root.findByType('iframe');
+            const nonce = mounts.mock.results[0]!.value?.mountNonce;
+            expect(mounts).toHaveBeenCalledTimes(1);
+            await act(async () => { frame.props.onLoad(); });
+            await flushHookEffects({ cycles: 2 });
+            expect(mounts).toHaveBeenCalledTimes(1);
+            expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([nonce]);
+            expect(mounted.root.findByType('iframe')).toBe(frame);
         } finally {
             await screen?.unmount();
+            mounts.mockRestore();
             Object.assign(globalThis, { window: previousWindow, location: previousLocation });
         }
     });

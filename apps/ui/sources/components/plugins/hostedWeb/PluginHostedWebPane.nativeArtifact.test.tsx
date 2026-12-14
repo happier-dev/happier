@@ -594,7 +594,6 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
                 platform="ios"
                 onArtifactCandidateReady={onReady}
                 onArtifactCandidateFailure={onFailure}
-                retainCandidateAdoptionOnUnmount
                 {...({ nativeArtifactAdoption: createNativeArtifactAdoption(native.handle), mountInstanceKey: 'native-candidate' } as const)}
             />,
         );

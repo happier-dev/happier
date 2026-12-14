@@ -4153,15 +4153,13 @@ function PluginSurfaceHostMount(props: Readonly<(
                     projectedContribution: null,
                     pluginUiProjection: mountedPluginUiProjection,
                 }
-                : hasEmbeddedRendererMount
-                ? {
-                    // An explicit selected artifact means unavailable when it
-                    // is absent; embedded mounts never fall back to a broad
-                    // projection lookup for their renderer contribution.
+                : {
+                    // Render the contribution selected for this admission.
+                    // A newer broad projection must not retarget incumbent
+                    // bytes before the renderer-selection owner commits it.
                     projectedContribution: contribution as PluginUiHostedWebProjection | null,
                     pluginUiProjection: mountedPluginUiProjection,
-                }
-                : { pluginUiProjection: props.pluginUiProjection }),
+                }),
             endpointUrl: preview?.accessUrl ?? null,
             expiresAt: preview?.expiresAt ?? null,
             platform: props.platform,

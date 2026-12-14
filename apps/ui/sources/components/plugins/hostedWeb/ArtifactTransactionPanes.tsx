@@ -30,6 +30,7 @@ function isNativeHostedArtifactPlatform(platform: LocalServicePreviewPlatform | 
 }
 
 type MountedHostedArtifact = Readonly<{
+    key: string;
     adoption: PluginUiArtifactAdoption<'hostedWebNative', PluginNativeArtifactResourceHandle>
         | PluginUiArtifactAdoption<'hostedWebBrowser', PluginBrowserHostedWebArtifactHandle>;
     loadedRuntimeIdentity: Readonly<{
@@ -40,6 +41,11 @@ type MountedHostedArtifact = Readonly<{
 }>;
 
 const artifactAdoptionStyles = StyleSheet.create({
+    frame: {
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+    },
     pendingFrame: {
         ...StyleSheet.absoluteFill,
         opacity: 0,
@@ -75,14 +81,26 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
     const mountInstanceKey = props.paneProps.mountInstanceKey;
     const artifactRequestFactsKey = createPluginUiHostedWebArtifactRequestFactsKey({
         platform: props.platform,
-        executionOrigin: props.executionOrigin,
-        source: props.exactArtifactSource,
-        sources: props.artifactSources,
         admission: props.admission,
     });
 
     const acquisitionEligible = (isNativeHostedArtifactPlatform(props.platform) || props.platform === 'web')
         && Boolean(props.reader && props.accountLifetime && props.admission);
+    const acquisitionRouteKey = JSON.stringify({
+        executionOrigin: props.executionOrigin,
+        source: props.exactArtifactSource,
+        sources: props.artifactSources,
+    });
+    const previousAcquisitionRouteKey = React.useRef(acquisitionRouteKey);
+    React.useEffect(() => {
+        const changed = previousAcquisitionRouteKey.current !== acquisitionRouteKey;
+        previousAcquisitionRouteKey.current = acquisitionRouteKey;
+        // A newly available route can recover a source-less attempt. Once bytes
+        // have a pane, route resolution cannot retire that same document.
+        if (changed && !mountedArtifact && !pendingArtifact) {
+            setAcquisitionRevision((revision) => revision + 1);
+        }
+    }, [acquisitionRouteKey, mountedArtifact, pendingArtifact]);
 
     React.useEffect(() => {
         let active = true;
@@ -153,6 +171,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
             }
             const admission = props.admission!;
             const mounted = Object.freeze({
+                key: JSON.stringify([artifactRequestFactsKey, acquisitionRevision]),
                 adoption: acquired.adoption,
                 loadedRuntimeIdentity: Object.freeze({
                     pluginId: admission.cacheIdentity.pluginId,
@@ -168,13 +187,12 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
         return () => {
             active = false;
         };
-    // Equivalent parsed projection objects must not retire an otherwise-current
-    // native token. This dependency key contains every Artifact request fact;
-    // it is deliberately not a cache or persistence identity.
+    // Observation wrappers change on Availability pushes; their scope-bound
+    // reader stays live. Document changes and unacquired route retries start acquisition.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
         props.accountLifetime,
-        props.reader,
+        props.reader?.readCurrentArtifact,
         acquisitionRevision,
         isCurrent,
         mountInstanceKey,
@@ -201,7 +219,6 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
             {...(candidate && mounted ? {
                 focusEligible: false,
                 artifactCandidatePreparing: true,
-                retainCandidateAdoptionOnUnmount: true,
                 onArtifactCandidateReady: () => {
                     if (!mounted.adoption.commit()) return;
                     setMountedArtifact(mounted);
@@ -222,7 +239,6 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
         && acquisitionEligible && isCurrent()) {
         return <BrowserFrameLoading testID="plugin-hosted-web-frame" />;
     }
-    if (!mountedArtifact) return renderPane(pendingArtifact, pendingArtifact !== null);
     return (
         <>
             {unavailableDiagnosticCode ? (
@@ -233,12 +249,18 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
                     webRecoveryAction={props.paneProps.webRecoveryAction}
                 />
             ) : null}
-            {renderPane(mountedArtifact, false)}
-            {pendingArtifact ? (
-                <View pointerEvents="none" style={artifactAdoptionStyles.pendingFrame}>
-                    {renderPane(pendingArtifact, true)}
-                </View>
-            ) : null}
+            {/* Promotion changes presentation, retaining the acquired pane's key and parent. */}
+            {[mountedArtifact, pendingArtifact].filter((artifact) => artifact !== null).map((artifact) => {
+                const candidate = artifact === pendingArtifact;
+                const hidden = candidate && mountedArtifact !== null;
+                return (
+                    <View key={artifact.key} pointerEvents={hidden ? 'none' : undefined}
+                        style={hidden ? artifactAdoptionStyles.pendingFrame : artifactAdoptionStyles.frame}>
+                        {renderPane(artifact, candidate)}
+                    </View>
+                );
+            })}
+            {!mountedArtifact && !pendingArtifact && !unavailableDiagnosticCode ? renderPane(null, false) : null}
         </>
     );
 }
@@ -363,7 +385,6 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
     const requestKey = browserHostedArtifactFrameRequestKey(request);
     const technicalAdmissionKey = createPluginUiHostedWebArtifactRequestFactsKey({
         platform: 'web',
-        source: null,
         admission: props.admission,
     });
     const mountInstanceKey = props.paneProps.mountInstanceKey;
@@ -427,7 +448,7 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
         props.accountLifetime,
-        props.reader,
+        props.reader?.readCurrentArtifact,
         issuanceRevision,
         isCurrent,
         mountInstanceKey,
@@ -491,22 +512,26 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
         && request !== null && props.accountLifetime?.isCurrent() && isCurrent()) {
         return <BrowserFrameLoading testID="plugin-hosted-web-frame" />;
     }
-    if (!appliedFrame) return renderFramePane(pendingFrame, pendingFrame !== null);
     return (
         <>
-            {unavailableDiagnosticCode ? (
+            {appliedFrame && unavailableDiagnosticCode ? (
                 <PluginHostedWebUnavailable
                     diagnosticCode={unavailableDiagnosticCode}
                     onRetry={retry}
                     recoveryAction={props.paneProps.unavailableAction}
                 />
             ) : null}
-            {renderFramePane(appliedFrame, false)}
-            {pendingFrame ? (
-                <View pointerEvents="none" style={artifactAdoptionStyles.pendingFrame}>
-                    {renderFramePane(pendingFrame, true)}
-                </View>
-            ) : null}
+            {[appliedFrame, pendingFrame].filter((candidate) => candidate !== null).map((candidate) => {
+                const pending = candidate === pendingFrame;
+                const hidden = pending && appliedFrame !== null;
+                return (
+                    <View key={candidate.value.url} pointerEvents={hidden ? 'none' : undefined}
+                        style={hidden ? artifactAdoptionStyles.pendingFrame : artifactAdoptionStyles.frame}>
+                        {renderFramePane(candidate, pending)}
+                    </View>
+                );
+            })}
+            {!appliedFrame && !pendingFrame ? renderFramePane(null, false) : null}
         </>
     );
 }
