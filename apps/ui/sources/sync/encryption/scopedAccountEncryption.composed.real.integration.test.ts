@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createBrowserResponse } from '@/dev/testkit/fixtures/browserResponse';
 import { encodeBase64 } from '@/encryption/base64';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -66,8 +67,7 @@ it('keeps the Account keys open when the Home answers that nothing changed', asy
                 if (field !== undefined) headers.append(name, String(field));
             }
         }
-        return new Response(answer.rawPayload.length > 0 ? new Uint8Array(answer.rawPayload) : null,
-            { status: answer.statusCode, headers });
+        return createBrowserResponse(new Uint8Array(answer.rawPayload), answer.statusCode, headers);
     });
     const secret = randomBytes(32);
     const home = await upsertServerProfile({ serverUrl: homeUrl });

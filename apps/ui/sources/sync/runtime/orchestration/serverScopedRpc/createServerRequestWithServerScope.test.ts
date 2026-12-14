@@ -3,6 +3,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createBrowserResponse } from '@/dev/testkit/fixtures/browserResponse';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -11,6 +12,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import {
     captureServerRequestAuthorityForServerAccountScope,
     createServerRequestForResolvedServerScope,
+    createServerRequestForServerAccountScope,
     createServerRequestWithServerScope,
     resolveServerRequestForServerAccountScope,
 } from './createServerRequestWithServerScope';
@@ -111,6 +113,20 @@ describe('createServerRequestWithServerScope', () => {
         expect(sent?.url).toBe('https://owner.example/v1/sessions/s1/messages?scope=main');
         expect(sent?.init.method).toBe('GET');
         expect(new Headers(sent?.init.headers).get('authorization')).toBe(`Bearer ${owner.token}`);
+    });
+
+    it('hands over the unchanged answer a browser receives from another Home', async () => {
+        const owner = await addHome('https://owner.example', 'owner-account');
+        setRuntimeFetch(async input => new URL(String(input)).pathname === '/v1/unchanged'
+            ? createBrowserResponse(new Uint8Array(), 304, { etag: '"one"' }) : Response.json({}));
+        const read = { headers: { 'If-None-Match': '"one"' } };
+        for (const request of [
+            createServerRequestWithServerScope({ serverId: owner.id, activeRequest: noActiveFallback }),
+            createServerRequestForServerAccountScope({ scope: { serverId: owner.id, accountId: 'owner-account' }, activeRequest: noActiveFallback }),
+        ]) {
+            const response = await request('/v1/unchanged', read);
+            expect({ status: response.status, etag: response.headers.get('etag') }).toEqual({ status: 304, etag: '"one"' });
+        }
     });
 
     it('preserves request body and existing headers for non-GET scoped requests', async () => {

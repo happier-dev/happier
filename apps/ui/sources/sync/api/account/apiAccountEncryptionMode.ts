@@ -9,6 +9,7 @@ import { backoff, backoffForever } from '@/utils/timing/time';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { sync } from '@/sync/sync';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { readAccountEncryptionObservationBinding, recordAccountEncryptionCurrentnessRefusal, recordAccountEncryptionCurrentnessObservation, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -395,10 +396,7 @@ async function readPendingAccountEncryptionCurrentness(
     const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? readTransport?.serverId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
         ? lendHttpConditionalTransportScope(
-            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
-                new Response(response.status === 304 || response.body === null ? null : await response.arrayBuffer(), {
-                    status: response.status, statusText: response.statusText, headers: response.headers,
-                })),
+            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, bufferResponse),
             readTransport,
         )
         : request;

@@ -20,6 +20,7 @@ import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHome
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome,
     matchesAccountEncryptionObservationCredentials } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -214,9 +215,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 let rejectedResponse: Response | null = null;
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
                     transport.read(path, init, { includeAuth: false, retry: 'none' }, async response => {
-                        // A 304 has no body, and a Response refuses even an empty one for it.
-                        const copy = new Response(response.body === null ? null : await response.arrayBuffer(), { status: response.status,
-                            statusText: response.statusText, headers: response.headers });
+                        const copy = await bufferResponse(response);
                         if (onAdmission && !copy.ok) rejectedResponse = copy.clone();
                         return copy;
                     }), observation);

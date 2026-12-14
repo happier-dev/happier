@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createHappierSocket } from '@happier-dev/sync-client';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 
 import type { BrowserIrohEndpointClient, BrowserIrohStream } from '../endpointClient';
@@ -151,6 +152,11 @@ describe('browser Iroh production Home vertical', () => {
                 response.end(JSON.stringify({ sessions: [{ id: 'session-1' }] }));
                 return;
             }
+            if (request.url === '/v1/unchanged') {
+                response.writeHead(304, { etag: '"one"' });
+                response.end();
+                return;
+            }
             if (request.url === '/v1/delayed') {
                 setTimeout(() => {
                     response.writeHead(200, { 'content-type': 'application/json' });
@@ -198,6 +204,22 @@ describe('browser Iroh production Home vertical', () => {
         // Home-scoped bearer is what reached the Home.
         expect(authorizationHeaders).toEqual(['Bearer home-token']);
         expect(carrier.readObservedPath()).toBe('relay');
+    }, 30_000);
+
+    it('hands over an unchanged answer whose body the Home left out', async () => {
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: CANONICAL_HOME_URL,
+            homeCarrier: await acquireCarrier(createLoopbackEndpointClient(() => port)),
+            credentials: { token: 'home-token' },
+            serverId: 'srv_home_ingressless',
+        });
+
+        const response = await bufferResponse(
+            await request('/v1/unchanged', { headers: { 'If-None-Match': '"one"' } }, { retry: 'none' }),
+        );
+
+        expect({ status: response.status, etag: response.headers.get('etag'), text: await response.text() })
+            .toEqual({ status: 304, etag: '"one"', text: '' });
     }, 30_000);
 
     it('keeps the request stream open while an ordinary Home route responds asynchronously', async () => {

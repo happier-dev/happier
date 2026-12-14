@@ -26,6 +26,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -468,10 +469,7 @@ export async function prepareCollectionOperation(
                 usage: 'fresh-authority', signal,
                 // Retain the neutral physical carrier through body consumption;
                 // no initiating borrower's release or signal owns this read.
-                request: (path, init, options) => transport.read(path, init, options, async response =>
-                    new Response(response.body === null ? null : await response.arrayBuffer(), {
-                        status: response.status, statusText: response.statusText, headers: response.headers,
-                    })),
+                request: (path, init, options) => transport.read(path, init, options, bufferResponse),
             }), { scope: [lifetime, transport.scope ?? transport.key], signal: controller.signal })
             : await fetchAccountEncryptionIdentity(credentials, {
                 request: capturedAuthority.request,

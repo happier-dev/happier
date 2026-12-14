@@ -6,6 +6,7 @@ import {
     createServerAccountScope,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/connectionManager';
@@ -163,17 +164,12 @@ export function createServerRequestWithServerScope(params: Readonly<{
                 context,
                 activeRequest: params.activeRequest,
             })(path, init, options);
-            if (context.scope === 'active' || response.body === null) return response;
+            if (context.scope === 'active') return response;
 
             // A scoped Iroh origin is lease-backed. Buffer these JSON/control
             // responses before releasing the lease so callers can consume the
             // returned Response without racing tunnel teardown.
-            const body = await response.arrayBuffer();
-            return new Response(body, {
-                status: response.status,
-                statusText: response.statusText,
-                headers: response.headers,
-            });
+            return await bufferResponse(response);
         } finally {
             if (context.scope === 'scoped') await context.release?.();
         }
@@ -281,11 +277,7 @@ export function createServerRequestForServerAccountScope(params: Readonly<{
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
     const request = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) =>
         runWithServerRequestAuthorityForServerAccountScope(params, async (authority) => {
-            const response = await authority.request(path, init, options);
-            if (response.body === null) return response;
-            return new Response(await response.arrayBuffer(), {
-                status: response.status, statusText: response.statusText, headers: response.headers,
-            });
+            return await bufferResponse(await authority.request(path, init, options));
         });
     const boundProfile = getServerProfileById(params.scope.serverId);
     const boundEndpointUrl = boundProfile?.canonicalServerUrl ?? boundProfile?.serverUrl;
