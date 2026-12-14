@@ -1,6 +1,7 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
@@ -9,7 +10,13 @@ import { readDaemonState } from '@/persistence';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
 
-export type DaemonStatusSnapshot = NonNullable<DoctorSnapshot['daemonStatus']>;
+type WireDaemonStatus = NonNullable<DoctorSnapshot['daemonStatus']>;
+/** Local daemon facts keep the recorded release ring; the doctor wire projection narrows it. */
+export type DaemonStatusSnapshot = Omit<WireDaemonStatus, 'daemon'> & {
+  daemon: Omit<WireDaemonStatus['daemon'], 'startedWithPublicReleaseChannel'> & {
+    startedWithPublicReleaseChannel?: PublicReleaseRingLabel | null;
+  };
+};
 
 function resolveComparableKey(rawUrl: string): string | null {
   const value = String(rawUrl ?? '').trim();

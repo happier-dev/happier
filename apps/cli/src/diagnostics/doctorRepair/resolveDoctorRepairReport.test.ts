@@ -226,4 +226,48 @@ describe('resolveDoctorRepairReport', () => {
       });
     });
   });
+
+  it('recognizes a running alpha daemon as the alpha CLI that started it', async () => {
+    await withTempDir('doctor-repair-alpha-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+      reloadConfiguration();
+      const { configuration } = await import('@/configuration');
+      const alphaRuntime = { ...runtimeFixture, channel: 'alpha' as const, happierHomeDir: homeDir };
+      resolveDaemonServiceCliRuntimeFromEnvMock.mockReturnValue(alphaRuntime);
+      resolveBackgroundServiceRepairPlanForCurrentRuntimeMock.mockResolvedValue({
+        runtime: alphaRuntime,
+        plan: { currentReleaseChannel: 'alpha', existingServices: [], actions: [], manualWarnings: [] },
+      });
+      resolveDaemonServiceInventoryEntriesMock.mockResolvedValue([]);
+      // `readDaemonStatusSnapshot` copies this channel from the alpha daemon's own state file.
+      readDoctorRuntimeInventoryMock.mockResolvedValue({
+        settings: { servers: {} },
+        credentials: null,
+        daemonStatus: {
+          server: {
+            activeServerId: 'cloud', serverUrl: 'https://api.happier.dev', localServerUrl: null,
+            publicServerUrl: 'https://api.happier.dev', webappUrl: 'https://app.happier.dev', comparableKey: null,
+          },
+          daemon: {
+            running: true, healthy: true, pid: 1234, httpPort: 3005,
+            startedWithCliVersion: configuration.currentCliVersion, startedWithPublicReleaseChannel: 'alpha',
+            startupSource: 'background-service', serviceManaged: true, serviceLabel: 'happier-alpha-daemon.default',
+          },
+          service: { installed: true, running: true },
+          auth: { authenticated: false, credentialState: 'missing', machineRegistered: false, machineId: null, needsAuth: true, accountId: null },
+        },
+        installations: { activeInvocation: null, installations: [] },
+        services: { services: [] },
+        warnings: [],
+        localRelays: { relays: [] },
+      });
+
+      const { resolveDoctorRepairReport } = await import('./resolveDoctorRepairReport');
+      const { report } = await resolveDoctorRepairReport({ preferredMode: 'user' });
+
+      expect(report.currentCli).toMatchObject({ releaseChannel: 'alpha', shim: 'halpha' });
+      expect(report.currentlyRunning).toMatchObject([{ startedWithReleaseChannel: 'alpha', matchesCurrentCli: true }]);
+      expect(report.findings.map((finding) => finding.kind)).not.toContain('running_daemon_cli_mismatch');
+    });
+  });
 });

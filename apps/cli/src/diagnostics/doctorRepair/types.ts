@@ -1,4 +1,4 @@
-import type { PublicReleaseRingId, PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import type { PublicReleaseRingId, PublicReleaseRingLabel, resolveCliInvokerNameForPublicRing } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonServiceMode, DaemonServiceTargetMode } from '@/daemon/service/plan';
 
@@ -38,6 +38,8 @@ export type AuthProfileSnapshot = AuthProfileTarget & Readonly<{
   isActive: boolean;
 }>;
 
+type CliInvokerName = ReturnType<typeof resolveCliInvokerNameForPublicRing>;
+
 export type CurrentCliInfo = Readonly<{
   releaseChannel: PublicReleaseRingLabel;
   ringId: PublicReleaseRingId;
@@ -45,9 +47,9 @@ export type CurrentCliInfo = Readonly<{
   binaryPath: string | null;
   /**
    * Channel-derived shim name (`happier` for stable, `hprev` for preview,
-   * `hdev` for dev). Used for rendering the CLI inventory summary.
+   * `hdev` for dev, `halpha` for alpha). Used for rendering the CLI inventory summary.
    */
-  shim: 'happier' | 'hprev' | 'hdev' | null;
+  shim: CliInvokerName | null;
   /**
    * The actual invocation name observed from `process.argv` / env. May
    * differ from `shim` when the user runs the dev binary directly (e.g.
@@ -58,7 +60,7 @@ export type CurrentCliInfo = Readonly<{
    * the invoker can't be resolved.
    */
   invoker: string;
-  pathWinnerShim: 'happier' | 'hprev' | 'hdev' | null;
+  pathWinnerShim: CliInvokerName | null;
   pathWinnerResolvesToThisBinary: boolean | null;
 }>;
 

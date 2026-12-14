@@ -1,6 +1,7 @@
 import { configuration } from '@/configuration';
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
+import type { DaemonStatusSnapshot } from '@/daemon/statusSnapshot';
 import { findServerProfileIdentityConflicts } from '@/server/serverProfiles';
 
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
@@ -29,7 +30,7 @@ function buildManualRepairWarning(message: string): DoctorWarning {
 }
 
 function buildRunningDaemonMismatchWarning(params: Readonly<{
-  daemonStatus: NonNullable<DoctorSnapshot['daemonStatus']>;
+  daemonStatus: DaemonStatusSnapshot;
 }>): DoctorWarning | null {
   const daemon = params.daemonStatus.daemon;
   if (!daemon.running) {
@@ -59,7 +60,7 @@ function buildRunningDaemonMismatchWarning(params: Readonly<{
 }
 
 export async function readDoctorWarnings(params: Readonly<{
-  daemonStatus?: DoctorSnapshot['daemonStatus'];
+  daemonStatus?: DaemonStatusSnapshot;
 }>): Promise<readonly DoctorWarning[]> {
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',

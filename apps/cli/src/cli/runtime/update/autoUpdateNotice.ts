@@ -36,7 +36,7 @@ function updateChecksEnabled(env: NodeJS.ProcessEnv): boolean {
   return String(env.HAPPIER_CLI_UPDATE_CHECK ?? '1').trim() !== '0';
 }
 
-function resolveSelfChannelArgs(ring: PublicReleaseRingId): string[] {
+export function resolveSelfChannelArgs(ring: PublicReleaseRingId): string[] {
   if (ring === 'preview') return ['--preview'];
   if (ring === 'publicdev') return ['--dev'];
   if (ring === 'alpha') return ['--channel=alpha'];

@@ -4,6 +4,7 @@ import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 
 import { DoctorSnapshotSchema, sanitizeDoctorSnapshotUrls } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { DoctorSnapshot as ProtocolDoctorSnapshot } from '@happier-dev/protocol';
+import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DoctorRuntimeInventory } from './runtime';
 
@@ -11,21 +12,16 @@ export type DoctorSnapshot = ProtocolDoctorSnapshot;
 type HappierInstallations = NonNullable<NonNullable<DoctorSnapshot['installations']>['happier']>;
 type HappierServices = NonNullable<NonNullable<DoctorSnapshot['services']>['happier']>;
 type HappierWarnings = NonNullable<DoctorSnapshot['warnings']>;
-type PublicReleaseChannelLabel = 'stable' | 'preview' | 'dev';
+/** The doctor wire format has no alpha channel, so an alpha install reports none. */
+type PublicReleaseChannelLabel = Exclude<PublicReleaseRingLabel, 'alpha'>;
 
 function uniqueSorted(values: string[]): string[] {
   return Array.from(new Set(values.filter(Boolean))).sort();
 }
 
 function normalizePublicReleaseChannel(raw: string | null | undefined): PublicReleaseChannelLabel | null {
-  const value = String(raw ?? '').trim();
-  if (value === 'stable' || value === 'preview' || value === 'dev') {
-    return value;
-  }
-  if (value === 'publicdev') {
-    return 'dev';
-  }
-  return null;
+  const label = normalizePublicReleaseRingLabel(raw);
+  return label && label !== 'alpha' ? label : null;
 }
 
 function buildRepairSummaryFromReport(report: DoctorRepairReport): NonNullable<DoctorSnapshot['repairSummary']> {
@@ -190,7 +186,15 @@ export function buildDoctorSnapshotFromInventory(params: Readonly<{
   doctorRepairReport?: DoctorRepairReport | null;
 }>): DoctorSnapshot {
   const doctorRepairReport = params.doctorRepairReport ?? null;
-  const { credentials, daemonStatus, installations, localRelays, services, settings, warnings } = params.inventory;
+  const { credentials, installations, localRelays, services, settings, warnings } = params.inventory;
+  const recordedStatus = params.inventory.daemonStatus;
+  const daemonStatus: DoctorSnapshot['daemonStatus'] = recordedStatus && {
+    ...recordedStatus,
+    daemon: {
+      ...recordedStatus.daemon,
+      startedWithPublicReleaseChannel: normalizePublicReleaseChannel(recordedStatus.daemon.startedWithPublicReleaseChannel),
+    },
+  };
 
   const token = credentials?.token ?? '';
   const accountId = token ? readAccountIdFromToken(token) : null;

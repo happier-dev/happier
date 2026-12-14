@@ -1,5 +1,7 @@
 import {
   getReleaseRingPublicLabel,
+  normalizePublicReleaseRingLabel,
+  resolveCliInvokerNameForPublicRing,
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
@@ -92,7 +94,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     overrideActiveServerId: targetServerId,
   });
   const currentlyRunning = buildCurrentlyRunningEntries({
-    snapshot: runtimeSnapshot,
+    daemonStatus: inventory?.daemonStatus,
     currentCliReleaseChannel: currentCli.releaseChannel,
     currentCliVersion: currentCli.version,
   });
@@ -172,15 +174,11 @@ function buildCurrentCliInfo(
   const version = installedVersion
     ?? (String(configuration.currentCliVersion ?? '').trim() || '(unknown)');
 
-  const shim: CurrentCliInfo['shim'] = releaseChannel === 'stable'
-    ? 'happier'
-    : releaseChannel === 'preview'
-      ? 'hprev'
-      : 'hdev';
+  const shim = resolveCliInvokerNameForPublicRing(ringId);
   // Prefer the actual invocation name (matches the binary the user ran) so
   // repair copy can suggest commands the user can copy-paste verbatim.
-  // Fall back to the channel-derived shim, then the canonical `happier`.
-  const invoker = resolveInvokerName() ?? shim ?? 'happier';
+  // Fall back to the channel-derived shim.
+  const invoker = resolveInvokerName() ?? shim;
   return {
     releaseChannel,
     ringId,
@@ -343,16 +341,14 @@ function inferReleaseChannelFromVersion(version: string | null | undefined): Pub
 }
 
 function buildCurrentlyRunningEntries(params: Readonly<{
-  snapshot: DoctorSnapshot | null;
+  /** Recorded facts, not the wire snapshot: the wire has no alpha channel. */
+  daemonStatus: DoctorRuntimeInventory['daemonStatus'];
   currentCliReleaseChannel: PublicReleaseRingLabel;
   currentCliVersion: string;
 }>): readonly RunningDaemonEntry[] {
-  const daemon = params.snapshot?.daemonStatus?.daemon ?? null;
+  const daemon = params.daemonStatus?.daemon ?? null;
   if (!daemon || daemon.running !== true) return [];
-  const startedWithChannel = daemon.startedWithPublicReleaseChannel as PublicReleaseRingLabel | null | undefined;
-  const explicit: PublicReleaseRingLabel | null = startedWithChannel === 'stable' || startedWithChannel === 'preview' || startedWithChannel === 'dev'
-    ? startedWithChannel
-    : null;
+  const explicit = normalizePublicReleaseRingLabel(daemon.startedWithPublicReleaseChannel) || null;
   // If the daemon didn't record the channel, infer from its version string.
   const normalized = explicit ?? inferReleaseChannelFromVersion(daemon.startedWithCliVersion);
   const matches = normalized === params.currentCliReleaseChannel
@@ -362,7 +358,7 @@ function buildCurrentlyRunningEntries(params: Readonly<{
     : daemon.serviceManaged === false
       ? 'manual'
       : 'unknown';
-  const serverId = String((params.snapshot?.daemonStatus?.server as { activeServerId?: string })?.activeServerId ?? 'default').trim() || 'default';
+  const serverId = String((params.daemonStatus?.server as { activeServerId?: string })?.activeServerId ?? 'default').trim() || 'default';
   // Resolve the relay URL the daemon is connected to. If the daemon is on
   // the currently-active profile we can read the URL straight off
   // `configuration` (already loaded). Otherwise fall back to deriving it

@@ -86,3 +86,17 @@ it('reads canonical sampler/attention/self facts through authenticated Doctor wi
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('keeps a recorded alpha channel in local facts and leaves it out of the Doctor wire snapshot', async () => {
+  // The daemon's own state writer records the channel; nothing listens on this port.
+  writeDaemonState({ pid: process.pid, httpPort: 1, startedAt: Date.now(),
+    startedWithCliVersion: 'test', startedWithPublicReleaseChannel: 'alpha' });
+  try {
+    const inventory = await readDoctorRuntimeInventory();
+    expect(inventory.daemonStatus?.daemon.startedWithPublicReleaseChannel).toBe('alpha');
+    expect(DoctorSnapshotSchema.parse(buildDoctorSnapshotFromInventory({ inventory }))
+      .daemonStatus?.daemon.startedWithPublicReleaseChannel).toBeNull();
+  } finally {
+    await clearDaemonStateForTestTeardown();
+  }
+});

@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
+import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { RepairFinding } from '@/diagnostics/doctorRepair';
+import { resolveSelfChannelArgs } from '@/cli/runtime/update/autoUpdateNotice';
 
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
@@ -340,7 +342,7 @@ async function dispatchChannelSwitch(
 function dispatchFindingAction(finding: RepairFinding): boolean {
   switch (finding.kind) {
     case 'cli_self_update_available':
-      return runCliCommand(cliSelfUpdateArgs(finding.releaseChannel));
+      return runCliCommand(['self', 'update', ...resolveSelfChannelArgs(resolvePublicReleaseRingIdForLabel(finding.releaseChannel))]);
     case 'running_daemon_cli_mismatch':
       // Three cases:
       //   * `service-restart`: a managing service exists on the same relay
@@ -422,12 +424,6 @@ function dispatchFindingAction(finding: RepairFinding): boolean {
       // the walk returns true. This function should only see dispatchable kinds.
       return false;
   }
-}
-
-function cliSelfUpdateArgs(channel: 'stable' | 'preview' | 'dev'): string[] {
-  if (channel === 'preview') return ['self', 'update', '--preview'];
-  if (channel === 'dev') return ['self', 'update', '--dev'];
-  return ['self', 'update'];
 }
 
 /**

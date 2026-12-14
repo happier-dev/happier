@@ -45,6 +45,18 @@ describe('runGuidedRepair', () => {
         spawnSyncMock.mockReset();
     });
 
+    it('updates an alpha CLI on the alpha channel', async () => {
+        spawnSyncMock.mockReturnValue({ status: 0 });
+        await runGuidedRepair({
+            findings: [{
+                kind: 'cli_self_update_available', severity: 'info', autoApplyWithoutPrompt: false,
+                releaseChannel: 'alpha', currentVersion: '0.12.0', latestVersion: '0.12.1',
+            }],
+            currentCli: { releaseChannel: 'alpha', version: '0.12.0', invoker: 'halpha' },
+        });
+        expect(spawnSyncMock).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['self', 'update', '--channel=alpha']), expect.any(Object));
+    });
+
     it('stops the stale repair walk after a successful self update', async () => {
         spawnSyncMock.mockReturnValue({ status: 0 });
         const result = await runGuidedRepair({
