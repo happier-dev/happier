@@ -11,12 +11,56 @@ import { emitAutomationUpsert } from '@/app/automations/automationChangePublishe
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
+import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { log } from '@/utils/logging/log';
 
 const ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const AUTOMATION_RUN_RETENTION_CURSOR_KEY = 'server.retention.automation-runs.cursor.v1';
+
+type ParsedAutomationRunRetentionCursor =
+    | Readonly<{ ok: true; afterId: string | null }>
+    | Readonly<{ ok: false; reason: 'invalid_json' | 'invalid_cursor' }>;
+
+function parseAutomationRunRetentionCursor(value: string | null): ParsedAutomationRunRetentionCursor {
+    if (value === null) return { ok: true, afterId: null };
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(value);
+    } catch {
+        return { ok: false, reason: 'invalid_json' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, reason: 'invalid_cursor' };
+    }
+    const candidate = parsed as Record<string, unknown>;
+    if (candidate.v === 1 && candidate.afterId === null) {
+        return { ok: true, afterId: null };
+    }
+    if (
+        candidate.v !== 1
+        || typeof candidate.afterId !== 'string'
+        || candidate.afterId.length === 0
+    ) {
+        return { ok: false, reason: 'invalid_cursor' };
+    }
+    return { ok: true, afterId: candidate.afterId };
+}
+
+async function readAutomationRunRetentionCursor(): Promise<ParsedAutomationRunRetentionCursor> {
+    return parseAutomationRunRetentionCursor(await readFromSimpleCache(AUTOMATION_RUN_RETENTION_CURSOR_KEY));
+}
+
+async function writeAutomationRunRetentionCursor(afterId: string | null): Promise<void> {
+    await writeToSimpleCache(
+        AUTOMATION_RUN_RETENTION_CURSOR_KEY,
+        JSON.stringify({ v: 1, afterId }),
+    );
+}
 
 const automationRunRetentionCandidateSelect = {
     // Retention needs only its deletion fence and the parent/account policy
@@ -121,13 +165,17 @@ async function deleteAutomationRunHistoriesInTx(
     policy: RetentionPolicy,
     now: Date,
     shouldContinue?: () => boolean,
-): Promise<number> {
+): Promise<Readonly<{ deleted: number; interrupted: boolean }>> {
     const candidateIds = [...new Set(candidates.map((candidate) => candidate.id))];
-    if (candidateIds.length === 0) return 0;
+    if (candidateIds.length === 0) return { deleted: 0, interrupted: false };
 
+    let interrupted = false;
     const currentRows: AutomationRunDeletionRow[] = [];
     for (const idChunk of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        if (shouldContinue && !shouldContinue()) break;
+        if (shouldContinue && !shouldContinue()) {
+            interrupted = true;
+            break;
+        }
         const loaded = await tx.automationRun.findMany({
             where: { id: { in: [...idChunk] }, accountId },
             select: automationRunDeletionSelect,
@@ -138,13 +186,18 @@ async function deleteAutomationRunHistoriesInTx(
             }
         }
     }
-    if (currentRows.length === 0) return 0;
+    if (interrupted || currentRows.length === 0) {
+        return { deleted: 0, interrupted };
+    }
 
     let removed = 0;
     const deletedRows: AutomationRunDeletionRow[] = [];
     const terminalWhere = automationRunCustodyTerminalWhere();
     for (const chunk of portableQueryChunks({ values: currentRows, bindingsPerValue: 2, fixedBindings: 16 })) {
-        if (shouldContinue && !shouldContinue()) break;
+        if (shouldContinue && !shouldContinue()) {
+            interrupted = true;
+            break;
+        }
         const deleted = await tx.automationRun.deleteMany({
             where: {
                 accountId,
@@ -168,7 +221,7 @@ async function deleteAutomationRunHistoriesInTx(
             }
         }
     }
-    if (deletedRows.length === 0) return removed;
+    if (deletedRows.length === 0) return { deleted: removed, interrupted };
 
     const accountFollowAccountIds = [...new Set(
         deletedRows.flatMap((row) => row.accountFollows.map((follow) => follow.accountId)),
@@ -239,7 +292,7 @@ async function deleteAutomationRunHistoriesInTx(
         );
     }
 
-    return removed;
+    return { deleted: removed, interrupted };
 }
 
 async function finalizeDeletedAutomationDefinitions(limit: number): Promise<void> {
@@ -273,10 +326,38 @@ async function finalizeDeletedAutomationDefinitions(limit: number): Promise<void
 }
 
 export function createAutomationRunRetentionRule(): RetentionRule {
-    let dryRunOffset = 0;
+    let cursorLoaded = false;
+    let afterId: string | null = null;
+    let finalizedStrandedParentsThisSweep = false;
     return {
         id: 'automationRuns',
         run: async (params) => {
+            if (!params.dryRun && !cursorLoaded) {
+                const parsedCursor = await readAutomationRunRetentionCursor();
+                if (!parsedCursor.ok) {
+                    // Fail closed for this rule without mutating the corrupt cache row,
+                    // and isolate the failure so sibling retention and expiry rules still run.
+                    log(
+                        {
+                            module: 'retention',
+                            level: 'warn',
+                            errorCode: 'automation_run_retention_cursor_invalid',
+                            rule: 'automationRuns',
+                            key: AUTOMATION_RUN_RETENTION_CURSOR_KEY,
+                            reason: parsedCursor.reason,
+                        },
+                        'Automation run retention cursor is invalid; skipping rule',
+                    );
+                    return {
+                        id: 'automationRuns',
+                        deleted: 0,
+                        candidatesExamined: 0,
+                        hasMore: false,
+                    };
+                }
+                afterId = parsedCursor.afterId;
+                cursorLoaded = true;
+            }
             const limit = Math.max(1, Math.min(
                 params.batchSize,
                 params.maxDeletesPerRulePerRun,
@@ -285,17 +366,19 @@ export function createAutomationRunRetentionRule(): RetentionRule {
             const candidatesWithLookahead = await db.automationRun.findMany({
                 where: {
                     ...automationRunCustodyTerminalWhere(),
+                    ...(afterId !== null ? { id: { gt: afterId } } : {}),
                     OR: [...automationRunAgeRetentionWhere(params.policy, params.now)],
                 },
                 select: automationRunRetentionCandidateSelect,
                 orderBy: { id: 'asc' },
                 take: limit + 1,
-                ...(params.dryRun && dryRunOffset > 0 ? { skip: dryRunOffset } : {}),
             });
             const candidates = candidatesWithLookahead.slice(0, limit);
-            if (params.dryRun) dryRunOffset += candidates.length;
+            const hasMoreFromQuery = candidatesWithLookahead.length > limit;
 
             let deleted = 0;
+            let interrupted = false;
+            const completedCandidateIds = new Set<string>();
             const candidatesByAccount = new Map<string, AutomationRunRetentionCandidate[]>();
             for (const candidate of candidates) {
                 const accountCandidates = candidatesByAccount.get(candidate.accountId) ?? [];
@@ -303,24 +386,57 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                 candidatesByAccount.set(candidate.accountId, accountCandidates);
             }
             for (const [accountId, accountCandidates] of candidatesByAccount) {
-                if (params.shouldContinue && !params.shouldContinue()) break;
-                deleted += await inTx(async tx => {
+                if (params.shouldContinue && !params.shouldContinue()) {
+                    interrupted = true;
+                    break;
+                }
+                const accountResult = await inTx(async tx => {
                     if (!params.dryRun) {
                         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
-                        if (fence.status !== 'ready') return 0;
+                        if (fence.status !== 'ready') {
+                            return {
+                                deleted: 0,
+                                completedIds: accountCandidates.map((candidate) => candidate.id),
+                                interrupted: false,
+                            };
+                        }
                     }
                     // Clear, exact Delete and retention share the immutable cause
                     // owner. Read live publishers once per Account batch, not per row.
                     const retainedRunIds = await readAutomationLiveCauseRunIdsTx(tx, accountId);
+                    const accountCompletedIds: string[] = [];
                     const eligibleCandidates: AutomationRunRetentionCandidate[] = [];
+                    let accountInterrupted = false;
                     for (const candidate of accountCandidates) {
-                        if (params.shouldContinue && !params.shouldContinue()) break;
+                        if (params.shouldContinue && !params.shouldContinue()) {
+                            accountInterrupted = true;
+                            break;
+                        }
                         if (retainedRunIds.has(candidate.id)
-                            || !isAutomationRunEligibleForDeletion(candidate, params.policy, params.now)) continue;
+                            || !isAutomationRunEligibleForDeletion(candidate, params.policy, params.now)) {
+                            accountCompletedIds.push(candidate.id);
+                            continue;
+                        }
                         eligibleCandidates.push(candidate);
                     }
-                    if (params.dryRun) return eligibleCandidates.length;
-                    return await deleteAutomationRunHistoriesInTx(
+                    if (params.dryRun) {
+                        for (const candidate of eligibleCandidates) {
+                            accountCompletedIds.push(candidate.id);
+                        }
+                        return {
+                            deleted: eligibleCandidates.length,
+                            completedIds: accountCompletedIds,
+                            interrupted: accountInterrupted,
+                        };
+                    }
+                    if (accountInterrupted || eligibleCandidates.length === 0) {
+                        return {
+                            deleted: 0,
+                            completedIds: accountCompletedIds,
+                            interrupted: accountInterrupted,
+                        };
+                    }
+                    const deleteResult = await deleteAutomationRunHistoriesInTx(
                         tx,
                         accountId,
                         eligibleCandidates,
@@ -328,22 +444,86 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                         params.now,
                         params.shouldContinue,
                     );
+                    if (!deleteResult.interrupted) {
+                        for (const candidate of eligibleCandidates) {
+                            accountCompletedIds.push(candidate.id);
+                        }
+                    }
+                    return {
+                        deleted: deleteResult.deleted,
+                        completedIds: accountCompletedIds,
+                        interrupted: deleteResult.interrupted,
+                    };
                 }, { readOnly: params.dryRun });
+
+                deleted += accountResult.deleted;
+                for (const id of accountResult.completedIds) {
+                    completedCandidateIds.add(id);
+                }
+                if (accountResult.interrupted) {
+                    interrupted = true;
+                    break;
+                }
+                if (params.shouldContinue && !params.shouldContinue()) {
+                    interrupted = true;
+                    break;
+                }
+            }
+
+            // Advance the cursor only across the longest contiguous id-ordered prefix
+            // of completed candidates so elapsed-time interruption preserves completed
+            // work without ever skipping an unprocessed lower-id row.
+            let contiguousProcessedCount = 0;
+            while (
+                contiguousProcessedCount < candidates.length
+                && completedCandidateIds.has(candidates[contiguousProcessedCount]!.id)
+            ) {
+                contiguousProcessedCount += 1;
+            }
+            const allCandidatesProcessed = contiguousProcessedCount === candidates.length;
+            const hasMore = hasMoreFromQuery || !allCandidatesProcessed;
+
+            if (allCandidatesProcessed && !hasMoreFromQuery) {
+                if (!params.dryRun && afterId !== null) {
+                    await writeAutomationRunRetentionCursor(null);
+                }
+                afterId = null;
+            } else if (contiguousProcessedCount > 0) {
+                const nextAfterId = candidates[contiguousProcessedCount - 1]!.id;
+                if (!params.dryRun) {
+                    await writeAutomationRunRetentionCursor(nextAfterId);
+                }
+                afterId = nextAfterId;
             }
 
             // Deleting the last retained Run is what makes a soft-deleted
             // Automation removable. The parent has no age rule of its own:
             // it is already unreachable, and its Runs were the only thing
-            // that kept the row alive.
-            if (!params.dryRun) {
+            // that kept the row alive. Finalize stranded 0-Run soft-deleted
+            // Automations once on the first live batch (so budget-limited sweeps
+            // never skip them), and again only when a later batch deletes Runs
+            // belonging to a soft-deleted Automation.
+            const hasSoftDeletedAutomationCandidate = candidates.some(
+                (candidate) => candidate.automation?.deletedAt != null,
+            );
+            const canFinalize = !params.dryRun
+                && !interrupted
+                && !(params.shouldContinue && !params.shouldContinue());
+            const shouldFinalize = canFinalize
+                && (!finalizedStrandedParentsThisSweep || (deleted > 0 && hasSoftDeletedAutomationCandidate));
+            if (shouldFinalize) {
                 await finalizeDeletedAutomationDefinitions(limit);
+                finalizedStrandedParentsThisSweep = true;
+            }
+            if (!hasMore) {
+                finalizedStrandedParentsThisSweep = false;
             }
 
             return {
                 id: 'automationRuns',
                 deleted,
-                candidatesExamined: candidates.length,
-                hasMore: candidatesWithLookahead.length > limit,
+                candidatesExamined: completedCandidateIds.size,
+                hasMore,
             };
         },
     };

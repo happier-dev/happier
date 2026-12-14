@@ -14,6 +14,7 @@ const dbMocks = createDbMocks({
     accountLiveActivityTarget: ['findMany', 'deleteMany'],
     automationRun: ['findMany'],
     automation: ['findMany'],
+    simpleCache: ['findUnique', 'upsert'],
 } as const);
 
 dbMocks.db.globalLock.findMany.mockImplementation((...args: unknown[]) => findMany(...args));
@@ -30,6 +31,8 @@ dbMocks.db.accountLiveActivityTarget.findMany.mockResolvedValue([]);
 dbMocks.db.accountLiveActivityTarget.deleteMany.mockResolvedValue({ count: 0 });
 dbMocks.db.automationRun.findMany.mockResolvedValue([]);
 dbMocks.db.automation.findMany.mockResolvedValue([]);
+dbMocks.db.simpleCache.findUnique.mockResolvedValue(null);
+dbMocks.db.simpleCache.upsert.mockResolvedValue({ key: '' });
 installDbModuleMock({ db: dbMocks.db });
 
 const { runRetentionSweep } = await import('./runRetentionSweep');
