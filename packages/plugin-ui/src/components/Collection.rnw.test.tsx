@@ -5037,6 +5037,35 @@ describe('the table sheet', () => {
     }
   });
 
+  // R4-14 (UISYS-R4-SHARED-PARTS-1213, Processes at 390): the list's own search row sat flush on the table's sheet, so
+  // field and sheet read as one block with a doubled edge. The search narrows the table and stands its line gap above it.
+  it("stands a page list's own search a line gap above the sheet it narrows", () => {
+    const view = mount({
+      presentation: 'list', scroll: 'page', grouped: false, detail: 'none',
+      anatomy: { ...anatomy, peek: undefined },
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }],
+      search: { label: 'Search entries', value: '', onValueChange: () => undefined, testID: 'search' },
+    });
+    try {
+      view.measure(360);
+      const px = (value: string) => Number.parseFloat(value || '0') || 0;
+      const search = view.query('search')!;
+      const total = view.query('total')!;
+      let sheet: HTMLElement = total;
+      while (!(px(getComputedStyle(sheet).borderTopWidth) > 0 && getComputedStyle(sheet).borderTopLeftRadius !== '0px'
+        && getComputedStyle(sheet).borderTopLeftRadius !== '')) sheet = sheet.parentElement!;
+      let block: HTMLElement = search;
+      while (!block.parentElement!.contains(sheet)) block = block.parentElement!;
+      let gap = px(getComputedStyle(block).marginBottom) + px(getComputedStyle(block).paddingBottom);
+      for (let node: HTMLElement = sheet; !node.contains(search); node = node.parentElement!) {
+        gap += px(getComputedStyle(node).marginTop) + px(getComputedStyle(node).paddingTop);
+      }
+      expect(gap).toBe(HAPPIER_PAGE_METRICS.collectionLineSheetGapPx);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("closes the flat table with the same inset rule as its rows", () => {
     const view = mount({ presentation: 'table', detail: 'none', grouped: false });
     try {

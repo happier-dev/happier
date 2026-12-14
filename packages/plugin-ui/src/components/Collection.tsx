@@ -4042,7 +4042,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               {headerOverList ? toolbarHeader : null}
               {headerOverList && toolbarTableGapPx > 0 ? <View style={{ height: toolbarTableGapPx }} /> : null}
               <ListCollectionHeader search={headerPlacesSearch ? null : search.control} selectionMode={headerPlacesSearch ? null : selectionMode}
-                {...(pageSections ? { leadingGapPx: HAPPIER_PAGE_METRICS.sectionHeaderGapPx } : {})}>
+                {...(pageSections ? { leadingGapPx: HAPPIER_PAGE_METRICS.sectionHeaderGapPx } : {})}
+                // Over the sheet it narrows, the search keeps the line gap a count line keeps (R4-14: flush on it, field
+                // and sheet read as one block with a doubled edge).
+                {...(sheetShown ? { trailingGapPx: HAPPIER_PAGE_METRICS.collectionLineSheetGapPx } : {})}>
                 {headerPlacesSearch ? null : search.tokenLine}
               </ListCollectionHeader>
               {loneGroup === null ? null : (

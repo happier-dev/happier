@@ -209,6 +209,8 @@ export function ListCollectionHeader(props: Readonly<{
   children?: ReactNode;
   /** Space above the controls when they open a page's content under its page header (a page-sized list). */
   leadingGapPx?: number;
+  /** Space below the controls when a sheet follows them, so the field never sits on the sheet's edge. */
+  trailingGapPx?: number;
 }>) {
   const mode = props.selectionMode;
   if (!props.search && !mode && !props.children) return null;
@@ -219,7 +221,8 @@ export function ListCollectionHeader(props: Readonly<{
     ? <Row gap="small" align="center"><View style={searchFillStyle}>{props.search}</View>{mode}</Row>
     : props.search ?? (mode ? <Row justify="flex-end">{mode}</Row> : null);
   const controls = props.children ? <Stack gap="small">{lead}{props.children}</Stack> : lead;
-  return props.leadingGapPx === undefined ? controls : <View style={{ paddingTop: props.leadingGapPx }}>{controls}</View>;
+  return props.leadingGapPx === undefined && props.trailingGapPx === undefined ? controls
+    : <View style={{ paddingTop: props.leadingGapPx ?? 0, paddingBottom: props.trailingGapPx ?? 0 }}>{controls}</View>;
 }
 
 const searchFillStyle = { flex: 1, minWidth: 0 } as const;
