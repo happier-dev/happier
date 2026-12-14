@@ -2,6 +2,7 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { DiscussionRequesterApproval } from '@/sync/domains/artifacts/approvalArtifacts';
+import { resolveApprovalDisplayStatus } from './approvalStatusLabel';
 
 /**
  * What a shared Bot's requester-bound request says in its thread. The receipt replaces the request in
@@ -56,11 +57,12 @@ export function resolveApprovalRequesterThreadState(
             const uses = readApprovalOperationCredentialUses(currentExecution);
             const credentialUse = uses ? { operationCredentialUses: uses } : {};
             if (request.status === 'outcome_unknown' || execution.errorCode === OUTCOME_UNKNOWN) return { kind: 'uncertain', decidingAccountId, ...credentialUse };
+            const domainFailure = parsed.family === 'built_in' && execution.ok ? readApprovalExecutionFailure(parsed.request) : null;
+            if (parsed.family === 'built_in' && resolveApprovalDisplayStatus(parsed.request, domainFailure) === 'outcome_unknown') {
+                return { kind: 'uncertain', decidingAccountId, ...credentialUse };
+            }
             const failure = !execution.ok ? { errorCode: execution.errorCode ?? null }
-                : parsed.family === 'built_in' ? (() => {
-                    const domainFailure = readApprovalExecutionFailure(parsed.request);
-                    return domainFailure ? { errorCode: domainFailure.errorCode ?? null } : null;
-                })() : null;
+                : domainFailure ? { errorCode: domainFailure.errorCode ?? null } : null;
             if (failure?.errorCode === OUTCOME_UNKNOWN) return { kind: 'uncertain', decidingAccountId, ...credentialUse };
             if (failure?.errorCode === 'approval_stale') return { kind: 'stale', decidingAccountId };
             return failure ? { kind: 'failed', decidingAccountId, errorCode: failure.errorCode, ...credentialUse }

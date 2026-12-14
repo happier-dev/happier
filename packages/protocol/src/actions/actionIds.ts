@@ -236,6 +236,8 @@ export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeo
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
+export const SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1 = 'session.pending.resetStart.cancel' as const;
+export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
@@ -830,9 +832,9 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.pending.requeue',
     'session.pending.action.set',
     'session.pending.resetStart.set',
-    'session.pending.resetStart.cancel',
+    SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1,
     'session.pending.next',
-    'session.pending.withdraw',
+    SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
     'session.pending.markHandled',
     'session.pending.dismiss',
     'session.pending.sendAsNew',

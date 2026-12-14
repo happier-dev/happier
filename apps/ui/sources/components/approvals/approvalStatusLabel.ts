@@ -1,6 +1,8 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -60,6 +62,11 @@ export function resolveApprovalDisplayStatus(
     failure: ReturnType<typeof readApprovalExecutionFailure> = readApprovalExecutionFailure(request),
 ): string {
     if (request.status === 'outcome_unknown') return request.status;
+    if (request.execution?.ok && (request.actionId === SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1
+        || request.actionId === SESSION_PENDING_WITHDRAW_ACTION_ID_V1)) {
+        const withdrawal = SessionPendingWithdrawResultV1Schema.safeParse(request.execution.result);
+        if (withdrawal.success && withdrawal.data.outcome === 'delivery_unknown') return 'outcome_unknown';
+    }
     const fill = readConfidentialFillSettlement(request);
     if (fill && fill.status !== 'filled') {
         return fill.status === 'refused' ? 'not_entered' : fill.status === 'unknown' ? 'outcome_unknown' : 'canceled';

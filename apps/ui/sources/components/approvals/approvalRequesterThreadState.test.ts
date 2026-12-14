@@ -41,6 +41,17 @@ describe('resolveApprovalRequesterThreadState', () => {
             execution: { executedAtMs: 30, ok: false, effectAttempted: true, errorCode: 'outcome_unknown', error: 'outcome_unknown' } })))
             .toEqual({ kind: 'uncertain', decidingAccountId: 'bob' });
     });
+
+    it('says the reset-bound withdrawal is uncertain in the requester thread', () => {
+        const { parsed } = approvalOf();
+        if (parsed.family !== 'built_in' || parsed.request.v !== 2) throw new Error('Expected the current built-in request');
+        const request: ApprovalRequestV2 = { ...approved(parsed.request),
+            actionId: 'session.pending.resetStart.cancel', actionArgs: { sessionId: 's1', localId: 'pending-1' },
+            status: 'executed', updatedAtMs: 30,
+            execution: { executedAtMs: 30, ok: true, result: { outcome: 'delivery_unknown' } } };
+        expect(resolveApprovalRequesterThreadState({ family: 'built_in', request }, null))
+            .toEqual({ kind: 'uncertain', decidingAccountId: 'bob' });
+    });
     it('asks while open, and says the answer this device recorded until the request catches up', () => {
         expect(stateOf()).toEqual({ kind: 'open' });
         expect(stateOf(undefined, 'reject')).toEqual({ kind: 'declined', decidingAccountId: null });

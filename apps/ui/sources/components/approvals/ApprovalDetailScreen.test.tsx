@@ -1448,6 +1448,22 @@ describe('ApprovalDetailScreen', () => {
     expect(dismissToSpy).not.toHaveBeenCalled();
   });
 
+  it('shows an uncertain reset-bound withdrawal on the approval detail without completion navigation', async () => {
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'session.pending.resetStart.cancel',
+      actionArgs: { sessionId: 'session-1', localId: 'pending-1' },
+      sourceSessionId: 'session-1',
+      summary: 'Cancel reset-bound queued work',
+      executedResult: { outcome: 'delivery_unknown' },
+    });
+    const { ApprovalDetailScreen } = approvalDetailScreenModule;
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" completionHref="/" />);
+
+    expect(readRenderedText(screen)).toContain('automations.detail.runMeta.dispatchState.outcomeUnknown');
+    expect(readRenderedText(screen)).not.toContain('approvals.status.executed');
+    expect(dismissToSpy).not.toHaveBeenCalled();
+  });
+
   it('shows the bound Browser open operation beside an executed receipt that only accepted it', async () => {
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');

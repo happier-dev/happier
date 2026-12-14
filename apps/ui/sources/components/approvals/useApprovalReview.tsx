@@ -188,15 +188,18 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const builtInExecutionFailure = React.useMemo(() => (
     parsed?.kind === 'built_in' ? readApprovalExecutionFailure(parsed.request) : null
   ), [parsed]);
+  const settledDisplayStatus = React.useMemo(() => parsed?.kind === 'built_in'
+    ? resolveApprovalDisplayStatus(parsed.request, builtInExecutionFailure)
+    : parsed?.request.status, [parsed, builtInExecutionFailure]);
   const completionHandledRef = React.useRef(false);
   React.useEffect(() => {
-    if (completionHandledRef.current || parsed?.request.status !== 'executed' || builtInExecutionFailure || !props.completionHref) return;
+    if (completionHandledRef.current || settledDisplayStatus !== 'executed' || !props.completionHref) return;
     completionHandledRef.current = true;
     if (props.completionFocusFrom && props.completionFocusTo) {
       retargetNavigationFocusReturn(props.completionFocusFrom, props.completionFocusTo);
     }
     router.dismissTo(props.completionHref);
-  }, [parsed?.request.status, builtInExecutionFailure, props.completionFocusFrom, props.completionFocusTo, props.completionHref, retargetNavigationFocusReturn, router]);
+  }, [settledDisplayStatus, props.completionFocusFrom, props.completionFocusTo, props.completionHref, retargetNavigationFocusReturn, router]);
 
 
   // One reading of the arguments decides both what the card shows and whether the
@@ -582,9 +585,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   // The same status projection the retained tab reads; a recorded answer applies only while open.
   const displayStatus = answeredWhileOpen === 'approve' ? 'approved'
     : answeredWhileOpen === 'reject' ? 'rejected'
-      : answeredWhileOpen === 'cancel' ? 'canceled'
-        : parsed.kind === 'built_in' ? resolveApprovalDisplayStatus(parsed.request, builtInExecutionFailure)
-          : parsed.request.status;
+        : answeredWhileOpen === 'cancel' ? 'canceled'
+          : settledDisplayStatus ?? parsed.request.status;
   const statusLabel = formatApprovalStatusLabel(displayStatus);
   const originalDelivery = (recordedAnswer?.artifactId === props.artifactId ? recordedAnswer.delivery : undefined)
     ?? (parsed.kind === 'built_in' ? readApprovalResultDelivery(parsed.request) : undefined);
