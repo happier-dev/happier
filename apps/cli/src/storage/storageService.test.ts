@@ -625,7 +625,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 if (operation === 'actor-fresh') child.once('close', () => { heldPaths = [oldLog]; });
             }
             // This exact Git read belongs to the canonical change-fingerprint owner.
-            if (Array.isArray(args[1]) && args[1].join(' ') === 'ls-files -z --others --exclude-standard'
+            if (Array.isArray(args[1]) && args[1].includes('status') && args[1].includes('--porcelain=v2')
+                && args[1].includes('--untracked-files=all') && args[1].includes('--ignore-submodules=none')
                 && args[2] !== null && typeof args[2] === 'object' && 'cwd' in args[2] && typeof args[2].cwd === 'string') {
                 const roots = fingerprints.get(operation) ?? []; roots.push(args[2].cwd); fingerprints.set(operation, roots);
             }
@@ -1051,10 +1052,12 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             },
         });
         try {
-            const { stdout } = await execute('du', process.platform === 'linux' ? ['-s', '--block-size=1', home] : ['-sk', home]);
-            const tempAllocation = await execute('du', process.platform === 'linux' ? ['-s', '--block-size=1', uidRoot] : ['-sk', uidRoot]);
-            const actualAllocation = (Number(stdout.trim().split(/\s/u)[0]) + Number(tempAllocation.stdout.trim().split(/\s/u)[0]))
-                * (process.platform === 'darwin' ? 1024 : 1);
+            // Count each independently allocated fixture entry once. The server's
+            // retained.bin is a hard link to shared and contributes no extra blocks.
+            const entries = [home, join(home, 'cache'), shared, join(home, 'servers'), server, join(home, 'retained.bin'),
+                uidRoot, temporary, join(temporary, 'bytes'), getHappierTempDirOwnerPath(temporary)];
+            const allocations = await Promise.all(entries.map(path => lstat(path)));
+            const actualAllocation = allocations.reduce((bytes, entry) => bytes + entry.blocks * 512, 0);
             const summary = await service.refresh();
             expect(summary.volumes[0]).toMatchObject({ freeBytes: 800_000, availableIncludingPurgeableBytes: 850_000 });
             expect(summary.volumes[0]?.happierBytes).toBe(actualAllocation);

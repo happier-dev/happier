@@ -388,15 +388,20 @@ export function createStorageService(deps: StorageServiceDeps) {
         return result;
     }
 
-    function begin(): Operation {
+    function begin(background = false): Operation {
         if (pending && !pending.controller.signal.aborted) return pending;
+        const retiring = pending?.done;
         const controller = new AbortController();
         controllers.add(controller);
         dirty = false;
         measurementError = undefined;
         const measuredRevision = ++revision;
-        const operation: Operation = { controller, readers: 0, background: false,
-            done: measure(controller.signal, measuredRevision).catch(error => {
+        const start = () => {
+            assertActive(controller.signal);
+            return measure(controller.signal, measuredRevision);
+        };
+        const operation: Operation = { controller, readers: 0, background,
+            done: (retiring ? retiring.then(start, start) : start()).catch(error => {
                 if (pending === operation) {
                     if (controller.signal.aborted) dirty = true;
                     // Summary is also shared with Use recipients; native errors
@@ -413,26 +418,35 @@ export function createStorageService(deps: StorageServiceDeps) {
             }),
         };
         pending = operation;
+        // A watch can park without awaiting the measurement's settlement.
+        void operation.done.catch(() => {});
         return operation;
+    }
+    function retain(operation: Operation) {
+        operation.readers += 1;
+        return (background = false): Promise<void> | undefined => {
+            operation.readers -= 1;
+            if (background) operation.background = true;
+            if (operation.readers > 0 || operation.background || pending !== operation) return;
+            operation.controller.abort();
+            return operation.done.then(() => {}, () => {});
+        };
     }
     async function join(operation: Operation, signal?: AbortSignal): Promise<HappierStorageSummaryV1> {
         assertActive(signal);
-        operation.readers += 1;
+        const release = retain(operation);
         return await new Promise<HappierStorageSummaryV1>((resolve, reject) => {
             let settled = false;
-            const finish = (complete: () => void) => {
+            const finish = (complete: (retired: Promise<void> | undefined) => void) => {
                 if (settled) return;
                 settled = true;
                 signal?.removeEventListener('abort', onAbort);
-                operation.readers -= 1;
-                complete();
+                complete(release());
             };
-            const onAbort = () => finish(() => {
-                if (operation.readers !== 0 || operation.background) { reject(abortError()); return; }
-                operation.controller.abort();
-                // The last reader owns native retirement; do not report its cancellation
-                // before the helper's close/settlement has reached the existing adapter.
-                void operation.done.then(() => reject(abortError()), () => reject(abortError()));
+            const onAbort = () => finish(retired => {
+                // The last reader's cancellation settles after the owned processes close.
+                if (retired) void retired.then(() => reject(abortError()));
+                else reject(abortError());
             });
             signal?.addEventListener('abort', onAbort, { once: true });
             operation.done.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
@@ -442,15 +456,22 @@ export function createStorageService(deps: StorageServiceDeps) {
     async function readMeasured(signal?: AbortSignal): Promise<void> {
         if (!cached || dirty || pending || measurementError !== undefined) await join(begin(), signal);
     }
-    async function summary(options: Readonly<{ signal?: AbortSignal; actor?: StorageOperationActor; context?: ActionExecutorContext }> = {}): Promise<HappierStorageSummaryV1> {
+    function retainWatchMeasurement(signal?: AbortSignal) {
+        assertActive(signal);
+        requirePolicy();
+        if (!dirty && !pending) return undefined;
+        const operation = begin();
+        // A parked watch holds demand until cancellation or a revision reply.
+        operation.background = false;
+        return retain(operation);
+    }
+    async function summary(options: Readonly<{ signal?: AbortSignal; actor?: StorageOperationActor; context?: ActionExecutorContext; passive?: boolean }> = {}): Promise<HappierStorageSummaryV1> {
         assertActive(options.signal);
         requirePolicy();
-        if (dirty || pending) {
-            const operation = begin();
-            operation.background = true;
-            // Reads own demand, not the measurement's lifetime. The service keeps
-            // it alive until settlement or disposal, even if this reader leaves.
-            void operation.done.catch(() => {});
+        if (!options.passive && dirty && !pending) {
+            // A standalone summary warms one measurement. It cannot restore
+            // background demand after a watch has taken over that operation.
+            begin(true);
         }
         // Explicit demand may read Docker or initialize scan state. Capture the
         // measurement and its cursor together after those asynchronous reads.
@@ -626,6 +647,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         },
         async initializeScans() { await scans(); },
         summary,
+        retainWatchMeasurement,
         async categoryList(categoryId: HappierStorageCategoryIdV1, options: Readonly<{
             actor?: StorageOperationActor; signal?: AbortSignal; cursor?: string; sessionIds?: ReadonlySet<string>;
             assertCurrent?: () => Promise<void>;

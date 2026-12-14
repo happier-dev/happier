@@ -505,7 +505,7 @@ describe('lazy storage Machine RPC', () => {
         const watchContext = { ...context('recipient', 'use'), verifyMachineAdmissionCurrent: async () => { verifications += 1; return true; } };
         try {
             const service = await routes.getService(identity);
-            const first = await service.summary();
+            const first = await service.refresh();
             const changed = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: 'machine', sinceRevision: first.revision }, watchContext);
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(verifications).toBe(0);
@@ -513,7 +513,7 @@ describe('lazy storage Machine RPC', () => {
             expect(await changed).toMatchObject({ changed: true, summary: { categories: [], revision: expect.any(Number) } });
             expect(verifications).toBe(0);
             const controller = new AbortController();
-            const latest = await service.summary();
+            const latest = await service.refresh();
             const cancelled = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: 'machine', sinceRevision: latest.revision },
                 { ...watchContext, signal: controller.signal });
             const rejected = expect(cancelled).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
@@ -524,6 +524,46 @@ describe('lazy storage Machine RPC', () => {
             expect((await service.summary()).revision).toBe(latest.revision);
         } finally { routes.dispose(); }
     });
+    it('publishes a revision edge while the current Storage measurement is still running', async () => {
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let inventories = 0;
+        const { handlers, routes } = setup({ deps: async () => ({
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: {
+                happyHomeDir: lazyFixtureDirectory, activeServerDir: join(lazyFixtureDirectory, 'server'),
+                tempRoot: join(lazyFixtureDirectory, 'tmp'),
+                async readInUsePaths() {
+                    if (++inventories === 1) {
+                        entered.resolve();
+                        await release.promise;
+                    }
+                    return { reliable: true, paths: [] };
+                },
+            },
+            readVolumes: () => [],
+        }) });
+        const controller = new AbortController();
+        try {
+            const service = await routes.getService(identity);
+            const warm = await service.summary();
+            await entered.promise;
+            const watch = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: identity.machineId, sinceRevision: warm.revision },
+                { ...context('viewer', 'use'), signal: controller.signal });
+            let reply: unknown;
+            const observed = watch.then(value => { reply = value; }, () => {});
+            service.invalidate();
+            await vi.waitFor(() => expect(reply).toMatchObject({
+                changed: true, summary: { measurement: { status: 'measuring', hasMeasured: false } },
+            }));
+            await observed;
+        } finally {
+            controller.abort();
+            release.resolve();
+            routes.dispose();
+        }
+    });
+
     it('retires the previous Home owner instead of carrying its cached facts into a replacement', async () => {
         let target = identity;
         const { handlers, routes } = setup({ target: () => target });

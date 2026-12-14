@@ -42,7 +42,6 @@ export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Read
 type SharedRepoEnrichmentCache = {
     remoteHeads?: Promise<ScmExecResult>;
     localDefaultRef?: Promise<string | null>;
-    readonly basePatchIdsCache: Map<string, Set<string>>;
 };
 
 // ASCII bytes for `160000 ` (Git gitlink / submodule mode prefix in `git ls-files --stage -z`).
@@ -118,7 +117,7 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
     const getRepoCache = (commonDirPath: string): SharedRepoEnrichmentCache => {
         let entry = repoCacheByCommonDir.get(commonDirPath);
         if (!entry) {
-            entry = { basePatchIdsCache: new Map<string, Set<string>>() };
+            entry = {};
             repoCacheByCommonDir.set(commonDirPath, entry);
         }
         return entry;
@@ -240,7 +239,6 @@ async function readFacts(
                         cwd: path,
                         baseRef: defaultRef,
                         timeoutMs,
-                        basePatchIdsCache: repoCache.basePatchIdsCache,
                     });
                     facts.mergedIntoDefault = patchIdMerged.mergedByPatchId;
                     facts.mergedByPatchId = patchIdMerged.mergedByPatchId;

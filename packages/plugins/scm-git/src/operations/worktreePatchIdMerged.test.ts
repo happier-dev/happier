@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,6 +15,27 @@ import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const roots: string[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+function measurePatchOutput() {
+    let bytes = 0;
+    const run: Parameters<typeof runWithGitScmCommandRunner>[0] = async (input) => {
+        const stdout = execFileSync(input.command, input.args, {
+            cwd: input.cwd,
+            input: input.stdin,
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        if (input.args.includes('-p') || (input.args[0] === 'diff' && input.args.includes('--no-ext-diff'))) {
+            bytes += stdout.byteLength;
+        }
+        if ('stdoutConsumer' in input) {
+            for (let offset = 0; offset < stdout.length; offset += 7) {
+                input.stdoutConsumer(stdout.subarray(offset, offset + 7));
+            }
+        }
+        return { success: true, stdout: 'stdoutConsumer' in input ? '' : stdout.toString(), stderr: '', exitCode: 0 };
+    };
+    return { run, get bytes() { return bytes; } };
+}
 
 afterEach(async () => {
     await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -41,6 +62,58 @@ async function createRepoWithRemoteFixture() {
 }
 
 describe('git patch-id squash/rebase-merged detection', () => {
+    const signingAvailable = spawnSync('ssh-keygen', ['-V'], { encoding: 'utf8' }).error?.message.includes('ENOENT') !== true;
+    async function expectSquashWithSetting(setting: 'log.follow' | 'log.showSignature') {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const feature = join(root, 'wt-git-config');
+        git(repo, 'worktree', 'add', '-b', 'feat-git-config', feature, 'main');
+        await writeFile(join(feature, 'feature'), 'first\n');
+        git(feature, 'add', 'feature');
+        git(feature, 'commit', '-m', 'first');
+        await writeFile(join(feature, 'feature'), 'first\nsecond\n');
+        git(feature, 'commit', '-am', 'second');
+        git(repo, 'merge', '--squash', 'feat-git-config');
+
+        if (setting === 'log.showSignature') {
+            const key = join(root, 'fixture-signing-key');
+            execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key]);
+            const signers = join(root, 'allowed-signers');
+            await writeFile(signers, `fixture@example.invalid ${await readFile(`${key}.pub`, 'utf8')}`);
+            git(repo, 'config', 'gpg.ssh.allowedSignersFile', signers);
+            git(repo, '-c', 'gpg.format=ssh', '-c', `user.signingkey=${key}`, 'commit', '-S', '-m', 'signed squash');
+        } else {
+            git(repo, 'commit', '-m', 'squash');
+        }
+        git(repo, 'config', setting, 'true');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: feature, baseRef: 'main' }),
+        );
+        expect(result).toEqual({ mergedByPatchId: true, mergeStatus: 'merged_patch_id' });
+    }
+
+    it('detects a squash when log.follow is enabled', () => expectSquashWithSetting('log.follow'));
+    it.skipIf(!signingAvailable)('detects a signed squash when log.showSignature is enabled', () => expectSquashWithSetting('log.showSignature'));
+
+    it('does not count a squash under a different filename when stable patch-id ignores the space', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const feature = join(root, 'wt-space');
+        git(repo, 'worktree', 'add', '-b', 'feat-space', feature, 'main');
+        await writeFile(join(feature, 'word space'), 'first\n');
+        git(feature, 'add', 'word space');
+        git(feature, 'commit', '-m', 'first');
+        await writeFile(join(feature, 'word space'), 'first\nsecond\n');
+        git(feature, 'commit', '-am', 'second');
+        await writeFile(join(repo, 'wordspace'), 'first\nsecond\n');
+        git(repo, 'add', 'wordspace');
+        git(repo, 'commit', '-m', 'different path');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: feature, baseRef: 'main' }),
+        );
+        expect(result).toEqual({ mergedByPatchId: false, mergeStatus: 'unmerged' });
+    });
+
     it('detects a multi-commit squash-merged branch even after unrelated commits on base', async () => {
         const { repo, root } = await createRepoWithRemoteFixture();
         const worktree = join(root, 'wt-squash');
@@ -361,59 +434,28 @@ describe('git patch-id squash/rebase-merged detection', () => {
         expect(retention?.losses?.unpushedBranches).toHaveLength(2);
     });
 
-    it('does not impose an arbitrary --max-count=500 cap on git log patch-id scan', async () => {
-        const { repo, root } = await createRepoWithRemoteFixture();
-        const worktree = join(root, 'wt-bounded-log');
-        git(repo, 'worktree', 'add', '-b', 'feat-bounded-log', worktree, 'main');
-
-        await writeFile(join(worktree, 'bounded.txt'), 'bounded change 1\n');
-        git(worktree, 'add', 'bounded.txt');
-        git(worktree, 'commit', '-m', 'bounded commit 1');
-
-        await writeFile(join(worktree, 'bounded.txt'), 'bounded change 1\nbounded change 2\n');
-        git(worktree, 'add', 'bounded.txt');
-        git(worktree, 'commit', '-m', 'bounded commit 2');
-
-        git(repo, 'merge', '--squash', 'feat-bounded-log');
-        git(repo, 'commit', '-m', 'squash feat-bounded-log');
-        git(repo, 'push', 'origin', 'main');
-
-        const invokedArgs: string[][] = [];
-        const result = await runWithGitScmCommandRunner(async (input) => {
-            invokedArgs.push(input.args);
-            const stdout = execFileSync(input.command, input.args, {
-                cwd: input.cwd,
-                input: input.stdin,
-                encoding: 'utf8',
-                stdio: ['pipe', 'pipe', 'pipe'],
-            });
-            return { success: true, stdout, stderr: '', exitCode: 0 };
-        }, () => detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }));
-
-        expect(result).toEqual({
-            mergedByPatchId: true,
-            mergeStatus: 'merged_patch_id',
-        });
-        const logArgs = invokedArgs.find((args) => args[0] === 'log');
-        expect(logArgs).toBeDefined();
-        expect(logArgs).not.toContain('--max-count=500');
-    });
-
     it('still detects a squash-merged branch after more than 500 subsequent commits on base', async () => {
         const { repo, root } = await createRepoWithRemoteFixture();
         const worktree = join(root, 'wt-squash-old');
         git(repo, 'worktree', 'add', '-b', 'feat-squash-old', worktree, 'main');
 
-        await writeFile(join(worktree, 'feature-old.txt'), 'part-1\npart-2\n');
+        await writeFile(join(worktree, 'feature-old.txt'), 'part-1\n');
         git(worktree, 'add', 'feature-old.txt');
         git(worktree, 'commit', '-m', 'feat old');
+        await writeFile(join(worktree, 'feature-old.txt'), 'part-1\npart-2\n');
+        git(worktree, 'commit', '-am', 'finish feat old');
 
         git(repo, 'merge', '--squash', 'feat-squash-old');
         git(repo, 'commit', '-m', 'feat: squash merged old');
+        const small = measurePatchOutput();
+        const initialResult = await runWithGitScmCommandRunner(small.run, () =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'main' }),
+        );
+        expect(initialResult.mergedByPatchId).toBe(true);
+        expect(small.bytes).toBeGreaterThan(0);
 
-        // Add 505 later commits on main via git fast-import so the squash commit sits beyond the former 500-commit cap.
-        const treeSha = git(repo, 'rev-parse', 'HEAD^{tree}');
-        let parentSha = git(repo, 'rev-parse', 'HEAD');
+        // Put the squash behind 505 unrelated changes with real patch text.
+        const parentSha = git(repo, 'rev-parse', 'HEAD');
         const fastImportLines: string[] = [];
         for (let index = 0; index < 505; index += 1) {
             const stamp = 1_700_000_000 + index;
@@ -424,7 +466,9 @@ describe('git patch-id squash/rebase-merged detection', () => {
                 `data ${`later-${index}\n`.length}`,
                 `later-${index}`,
                 `from ${index === 0 ? parentSha : `:${index}`}`,
-                `M 040000 ${treeSha} ""`,
+                'M 100644 inline other.txt',
+                `data ${`later-${index}\n`.length}`,
+                `later-${index}`,
                 '',
             );
         }
@@ -436,17 +480,19 @@ describe('git patch-id squash/rebase-merged detection', () => {
         git(repo, 'reset', '--hard', 'refs/heads/main');
         git(repo, 'push', 'origin', 'main');
 
-        const result = await runWithRealGitScmRuntime(() =>
+        const large = measurePatchOutput();
+        const result = await runWithGitScmCommandRunner(large.run, () =>
             detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
         );
         expect(result).toEqual({
             mergedByPatchId: true,
             mergeStatus: 'merged_patch_id',
         });
+        expect(large.bytes).toBe(small.bytes);
 
         // Unmerged control branch sharing the same distant base remains unmerged.
         const unmergedWorktree = join(root, 'wt-unmerged-old');
-        git(repo, 'worktree', 'add', '-b', 'feat-unmerged-old', unmergedWorktree, 'feat-squash-old~1');
+        git(repo, 'worktree', 'add', '-b', 'feat-unmerged-old', unmergedWorktree, 'feat-squash-old~2');
         await writeFile(join(unmergedWorktree, 'unmerged.txt'), 'never landed\n');
         git(unmergedWorktree, 'add', 'unmerged.txt');
         git(unmergedWorktree, 'commit', '-m', 'unmerged work');
@@ -459,7 +505,7 @@ describe('git patch-id squash/rebase-merged detection', () => {
         });
     });
 
-    it('reuses cached base patch-ids across multiple unpushed branches sharing a merge-base in readGitRetentionFacts', async () => {
+    it('reads no patch text for multiple unpushed branches when base changes only other files', async () => {
         const { repo } = await createRepoWithRemoteFixture();
         git(repo, 'checkout', '-b', 'branch-a', 'main');
         await writeFile(join(repo, 'a.txt'), 'branch-a\n');
@@ -477,22 +523,11 @@ describe('git patch-id squash/rebase-merged detection', () => {
         git(repo, 'commit', '-m', 'advance main');
         git(repo, 'push', 'origin', 'main');
 
-        const invokedArgs: string[][] = [];
-        const retention = await runWithGitScmCommandRunner(async (input) => {
-            invokedArgs.push(input.args);
-            const stdout = execFileSync(input.command, input.args, {
-                cwd: input.cwd,
-                input: input.stdin,
-                encoding: 'utf8',
-                stdio: ['pipe', 'pipe', 'pipe'],
-            });
-            return { success: true, stdout, stderr: '', exitCode: 0 };
-        }, () => readGitRetentionFacts(repo, repo));
+        const patches = measurePatchOutput();
+        const retention = await runWithGitScmCommandRunner(patches.run, () => readGitRetentionFacts(repo, repo));
 
         expect(retention?.kind).toBe('main');
         expect(retention?.losses?.unpushedBranches.map((b) => b.name).sort()).toEqual(['branch-a', 'branch-b']);
-        // Both branches share the same merge-base with origin/main, so `git log --no-merges --max-count=500 -p` runs once!
-        const logCalls = invokedArgs.filter((args) => args[0] === 'log');
-        expect(logCalls).toHaveLength(1);
+        expect(patches.bytes).toBe(0);
     });
 });

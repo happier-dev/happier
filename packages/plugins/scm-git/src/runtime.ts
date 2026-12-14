@@ -78,6 +78,7 @@ export function runScmCommand(input: {
 export async function runGitPatchId(input: Readonly<{
   cwd: string;
   args: string[];
+  stdin?: string;
   timeoutMs?: number;
   env?: Record<string, string | undefined>;
   signal?: AbortSignal;

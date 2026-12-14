@@ -5501,7 +5501,14 @@ consumers keep showing Sizing rather than a measured zero. Settlement publishes
 one new watch revision with `status: 'ready'`, or `status: 'failed'` with an error
 and the last figures retained. Failed background work does not retry on every read;
 an owner change or explicit Size again retries it. Size again and category-detail
-reads still await sizing. No measurement timer or timeout is added.
+reads still await sizing. A standalone summary can start one shared measurement
+and leave it running to completion. A Storage watch takes over that demand while
+it waits for the next revision, including scan progress and changes from other
+clients. A reply lets the measurement continue until the next watch takes over.
+When the last watch or sizing reader cancels a measurement held by readers,
+Storage signals the measurement and waits for its Git children to exit. If a
+reader returns during cleanup, the next measurement starts after those children
+exit.
 Vitals alone publishes capacity changes. Mounted Storage consumers
 join its existing shared Vitals subscription with the measured Storage snapshot;
 capacity changes neither advance Storage's revision nor project actors, enumerate

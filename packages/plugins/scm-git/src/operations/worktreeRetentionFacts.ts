@@ -236,13 +236,11 @@ export async function readGitRetentionFacts(
         }
     }
     if (defaultRemoteRef && unpushedCandidates.length > 0) {
-        const basePatchIdsCache = new Map<string, Set<string>>();
         const patchIdResults = await mapBounded(unpushedCandidates, RETENTION_INSPECT_CONCURRENCY, (candidate) => (
             detectPatchIdMergedInBase({
                 cwd: path,
                 baseRef: defaultRemoteRef,
                 headRef: candidate.oid,
-                basePatchIdsCache,
             })
         ));
         for (let index = 0; index < unpushedCandidates.length; index += 1) {

@@ -1,7 +1,8 @@
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 
+import { toRepoRootLiteralPathspec } from '../literalPathspec.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
-import { runGitPatchId, runScmCommand } from '../runtime.js';
+import { runGitPatchId, runScmCommand, type ScmExecResult } from '../runtime.js';
 
 export type PatchIdMergedDetectionResult = Readonly<{
     mergedByPatchId: boolean;
@@ -29,20 +30,20 @@ function parseSinglePatchId(stdout: string): string | null {
     return token.toLowerCase();
 }
 
-function parsePatchIdSet(stdout: string): Set<string> {
-    const patchIds = new Set<string>();
-    for (const rawLine of stdout.split(/\r?\n/u)) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        const token = line.split(/\s+/u)[0] ?? '';
-        if (VALID_PATCH_ID_RE.test(token) && !ZERO_PATCH_ID_RE.test(token)) {
-            patchIds.add(token.toLowerCase());
-        }
-    }
-    return patchIds;
+function nulRecords(read: (record: string) => void): (chunk: Uint8Array) => 'continue' {
+    let tail = '';
+    return chunk => {
+        // Keep Git's filename bytes reversible, including names with invalid UTF-8.
+        const records = (tail + Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')).split('\0');
+        tail = records.pop()!;
+        for (const record of records) read(record);
+        return 'continue';
+    };
 }
 
-const inFlightBasePatchIds = new WeakMap<Map<string, Set<string>>, Map<string, Promise<Set<string> | null>>>();
+function commandSucceeded(result: ScmExecResult): boolean {
+    return result.success && !result.timedOut && !result.outputLimitExceeded;
+}
 
 /**
  * Detects whether a branch that failed standard ancestry checks has nonetheless
@@ -58,7 +59,6 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     headRef?: string;
     timeoutMs?: number;
     signal?: AbortSignal;
-    basePatchIdsCache?: Map<string, Set<string>>;
 }>): Promise<PatchIdMergedDetectionResult> {
     const headRef = input.headRef ?? 'HEAD';
     const commandOptions = {
@@ -68,7 +68,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         signal: input.signal,
     };
     const command = (args: string[]) => runScmCommand({ ...commandOptions, bin: 'git', args });
-    const patchId = (args: string[]) => runGitPatchId({ ...commandOptions, args });
+    const readNames = (args: string[], read: (record: string) => void) =>
+        runScmCommand({ ...commandOptions, bin: 'git', args, stdoutConsumer: nulRecords(read) });
 
     // Run merge-base and cherry (rebase-merge / cherry-pick equivalence) in parallel.
     const [mergeBaseResult, cherryResult] = await Promise.all([
@@ -103,66 +104,62 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         }
     }
 
-    // 2. Squash-merge equivalence: compute the branch diff patch-id and base commit
-    // patch-ids in parallel, reusing `basePatchIdsCache` per (mergeBase, baseRef).
-    const readBranchPatchId = async (): Promise<string | null> => {
-        const branchPatchIdResult = await patchId([
-            'diff',
-            '--no-color',
-            '--no-ext-diff',
-            `${mergeBase}..${headRef}`,
-        ]);
-        if (!branchPatchIdResult.success || branchPatchIdResult.timedOut || branchPatchIdResult.outputLimitExceeded) {
-            return null;
+    // Squashes must change the same literal paths, even when patch-id would
+    // ignore whitespace in their names. Read patch text only after that check.
+    const branchRange = `${mergeBase}..${headRef}`;
+    const branchFiles = new Set<string>();
+    const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
+    if (!commandSucceeded(names) || branchFiles.size === 0) return UNMERGED;
+
+    let anchor: string | undefined;
+    for (const path of branchFiles) {
+        const decoded = Buffer.from(path, 'latin1').toString('utf8');
+        if (Buffer.from(decoded, 'utf8').toString('latin1') === path) {
+            anchor = toRepoRootLiteralPathspec(decoded);
+            break;
         }
-        return parseSinglePatchId(branchPatchIdResult.stdout);
+    }
+    // Node's argv cannot express invalid UTF-8. In that case keep the filename
+    // comparison byte-exact and walk only metadata without a pathspec.
+    const candidates: string[] = [];
+    let commit: string | undefined;
+    let count = 0;
+    let matches = true;
+    const keepCandidate = () => {
+        if (commit && matches && count === branchFiles.size) candidates.push(commit);
     };
-
-    const computeBasePatchIds = async (): Promise<Set<string> | null> => {
-        const basePatchIdsResult = await patchId([
-            'log',
-            '--no-merges',
-            '-p',
-            '--no-color',
-            '--no-ext-diff',
-            '--format=commit %H',
-            `${mergeBase}..${input.baseRef}`,
-        ]);
-        if (!basePatchIdsResult.success || basePatchIdsResult.timedOut || basePatchIdsResult.outputLimitExceeded) {
-            return null;
+    const metadata = await readNames([
+        'log', '--no-follow', '--no-show-signature',
+        '--full-history', '--no-merges', '--no-renames', '--full-diff', '--name-only', '-z',
+        '--format=%x00%H', `${mergeBase}..${input.baseRef}`, '--', ...(anchor ? [anchor] : []),
+    ], record => {
+        if (record === '') {
+            keepCandidate();
+            commit = undefined;
+            count = 0;
+            matches = true;
+        } else if (commit === undefined) {
+            commit = record;
+        } else {
+            // Git adds one newline before the first filename of each commit.
+            const path = count === 0 ? record.slice(1) : record;
+            count += 1;
+            matches = matches && branchFiles.has(path);
         }
-        return parsePatchIdSet(basePatchIdsResult.stdout);
-    };
+    });
+    if (!commandSucceeded(metadata)) return UNMERGED;
+    keepCandidate();
+    if (candidates.length === 0) return UNMERGED;
 
-    const readBasePatchIds = async (): Promise<Set<string> | null> => {
-        const cache = input.basePatchIdsCache;
-        if (!cache) return computeBasePatchIds();
-        const cacheKey = `${mergeBase}\0${input.baseRef}`;
-        const cached = cache.get(cacheKey);
-        if (cached) return cached;
-
-        let pendingForCache = inFlightBasePatchIds.get(cache);
-        if (!pendingForCache) {
-            pendingForCache = new Map();
-            inFlightBasePatchIds.set(cache, pendingForCache);
-        }
-        const existingPending = pendingForCache.get(cacheKey);
-        if (existingPending) return existingPending;
-
-        const promise = computeBasePatchIds().then((resolved) => {
-            if (resolved) cache.set(cacheKey, resolved);
-            return resolved;
-        }).finally(() => {
-            pendingForCache?.delete(cacheKey);
-        });
-        pendingForCache.set(cacheKey, promise);
-        return promise;
-    };
-
-    const [branchPatchId, basePatchIds] = await Promise.all([
-        readBranchPatchId(),
-        readBasePatchIds(),
+    const patchFlags = ['--no-color', '--no-ext-diff'];
+    const [branchPatch, basePatches] = await Promise.all([
+        runGitPatchId({ ...commandOptions, args: ['diff', ...patchFlags, branchRange] }),
+        runGitPatchId({ ...commandOptions, args: [
+            'log', '--no-walk=unsorted', '--no-merges', '-p', ...patchFlags, '--format=commit %H', '--stdin',
+        ], stdin: `${candidates.join('\n')}\n` }),
     ]);
-    if (!branchPatchId || !basePatchIds) return UNMERGED;
-    return basePatchIds.has(branchPatchId) ? MERGED_BY_PATCH_ID : UNMERGED;
+    if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED;
+    const branchPatchId = parseSinglePatchId(branchPatch.stdout);
+    return branchPatchId && basePatches.stdout.split(/\r?\n/u).some(line => parseSinglePatchId(line) === branchPatchId)
+        ? MERGED_BY_PATCH_ID : UNMERGED;
 }

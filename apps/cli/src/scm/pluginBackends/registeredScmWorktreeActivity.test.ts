@@ -15,10 +15,15 @@ import { createScmHostingProviderRegistry } from '../hostingProviders/registry';
 import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { createStorageService } from '@/storage/storageService';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { watcherCount } from '@/daemon/lifecycle/parkWatch';
+import { registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource, type WorkspaceChildProcess } from '@/workspaces/source/workspaceSource';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { createStorageWorktreeOperations } from '@/storage/worktrees/storageWorktreeOperations';
+import { MachineStorageWatchResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 
 const roots: string[] = [];
@@ -64,7 +69,7 @@ afterEach(async () => {
 });
 
 describe('registered worktree mutation activity', () => {
-    it('retires the in-flight Git pipeline when the last Storage refresh reader cancels', async () => {
+    it.each(['refresh', 'watch', 'watch followed by immediate return', 're-armed watch'] as const)('retires the in-flight Git pipeline when the last Storage %s reader cancels', async lastReader => {
         const f = await fixture();
         await writeFile(join(f.first, 'file'), 'feature part one');
         git(f.first, 'commit', '-am', 'feature part one');
@@ -96,7 +101,15 @@ describe('registered worktree mutation activity', () => {
             request.socket.once('close', () => { socketClosed = true; });
         });
         const controller = new AbortController();
+        const watchControllers = [new AbortController(), new AbortController(), new AbortController()];
         const children = new Set<WorkspaceChildProcess>();
+        const returning = new AbortController();
+        const terminationStarted = deferred();
+        const allowTermination = deferred();
+        let retiring: ReadonlySet<WorkspaceChildProcess> | undefined;
+        let overlappingProcesses = false;
+        let restarted = false;
+        const watches: Promise<unknown>[] = [];
         let refresh: Promise<unknown> | undefined;
         try {
             remote.listen(0, '127.0.0.1');
@@ -107,16 +120,31 @@ describe('registered worktree mutation activity', () => {
                 const isBasePatch = request.args.includes('log') && request.args.includes('-p');
                 // Stall the OS producer at a real Git HTTP helper. The Storage
                 // catalog, backend, pipeline and cancellation path stay real.
-                const child = localWorkspaceSource.spawn(isBasePatch ? {
+                if (retiring) {
+                    overlappingProcesses ||= [...retiring].some(child => children.has(child));
+                    restarted ||= isBasePatch;
+                }
+                const child = localWorkspaceSource.spawn(isBasePatch && !retiring ? {
                     ...request, args: ['ls-remote', `http://127.0.0.1:${address.port}/repo.git`],
                     env: { ...request.env, GIT_ALLOW_PROTOCOL: 'http' },
                 } : request);
+                if (isBasePatch && lastReader === 'watch followed by immediate return' && !retiring) {
+                    const terminate = child.terminateTree.bind(child);
+                    Object.assign(child, { async terminateTree() {
+                        if (retiring?.has(child)) {
+                            terminationStarted.resolve();
+                            await allowTermination.promise;
+                        }
+                        return terminate();
+                    } });
+                }
                 if (isBasePatch || request.args.includes('patch-id')) {
                     children.add(child);
                     child.once('close', () => children.delete(child));
                 }
                 return child;
             } };
+            const first = lastReader === 'refresh' ? undefined : await runWithWorkspaceSource(source, () => service.summary());
             const pending = runWithWorkspaceSource(source, () => service.refresh({ signal: controller.signal }));
             let settled = false;
             refresh = pending.catch(() => undefined).finally(() => { settled = true; });
@@ -124,17 +152,84 @@ describe('registered worktree mutation activity', () => {
                 throw new Error('Storage refresh completed before the Git producer made its request');
             })]);
             expect(children.size).toBeGreaterThanOrEqual(2);
+            if (first) {
+                const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
+                const context: Omit<RpcHandlerContext, 'signal'> = {
+                    machineAdmission: { ...target, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+                    verifyMachineAdmissionCurrent: async () => true,
+                };
+                const handlers: RpcHandlerMap = new Map();
+                registerDaemonStorageRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+                    target: () => target, getService: async () => service, readOwnSessionIds: () => new Set(),
+                    reconcileTarget: () => {}, dispose: service.dispose,
+                });
+                const watch = (signal: AbortSignal, sinceRevision: number) => runWithWorkspaceSource(source, () =>
+                    handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!(
+                        { machineId: target.machineId, sinceRevision }, { ...context, signal }));
+                for (const watcher of watchControllers.slice(0, 2)) {
+                    watches.push(watch(watcher.signal, first.revision).catch(error => error));
+                }
+                await vi.waitFor(() => expect(watcherCount()).toBe(2));
+                expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
+                watchControllers[0]!.abort();
+                await watches[0];
+                expect(children.size).toBeGreaterThanOrEqual(2);
+                controller.abort();
+                await expect.poll(() => settled, { timeout: 4_000 }).toBe(true);
+                expect(children.size).toBeGreaterThanOrEqual(2);
+                if (lastReader === 're-armed watch') {
+                    service.invalidate();
+                    const reply = MachineStorageWatchResultV1Schema.parse(await watches[1]);
+                    if (!reply.changed) throw new Error('Expected the watch to answer while the Git pipeline was still running');
+                    expect(reply.summary.measurement?.status).toBe('measuring');
+                    expect(children.size).toBeGreaterThanOrEqual(2);
+                    const rearmed = watch(watchControllers[2]!.signal, reply.summary.revision);
+                    watches.push(rearmed.catch(error => error));
+                    await vi.waitFor(() => expect(watcherCount()).toBe(1));
+                    watchControllers[2]!.abort();
+                    await expect(rearmed).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+                }
+                if (lastReader === 'watch followed by immediate return') retiring = new Set(children);
+                watchControllers[1]!.abort();
+                if (retiring) {
+                    // Return after cancellation has started, while the old Git process is still open.
+                    await terminationStarted.promise;
+                    const snapshot = await runWithWorkspaceSource(source, () => service.summary());
+                    let revision = snapshot.revision;
+                    let replyPromise = watch(returning.signal, revision).then(MachineStorageWatchResultV1Schema.parse);
+                    watches.push(replyPromise.catch(error => error));
+                    await vi.waitFor(() => expect(service.revision()).toBeGreaterThan(snapshot.revision));
+                    expect([...retiring].some(child => children.has(child))).toBe(true);
+                    allowTermination.resolve();
+                    for (;;) {
+                        const reply = await replyPromise;
+                        if (reply.changed) {
+                            expect(reply.summary.measurement?.status).not.toBe('failed');
+                            if (reply.summary.measurement?.status === 'ready') break;
+                            revision = reply.summary.revision;
+                        }
+                        replyPromise = watch(returning.signal, revision).then(MachineStorageWatchResultV1Schema.parse);
+                    }
+                    expect(restarted).toBe(true);
+                    expect(overlappingProcesses).toBe(false);
+                }
+                await watches[1];
+            }
             controller.abort();
             await expect.poll(() => settled, { timeout: 4_000 }).toBe(true);
             await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
             expect(children.size).toBe(0);
             await expect.poll(() => socketClosed).toBe(true);
         } finally {
+            allowTermination.resolve();
             controller.abort();
+            for (const watcher of watchControllers) watcher.abort();
+            returning.abort();
             await Promise.allSettled([...children].map(child => child.terminateTree()));
             remote.closeAllConnections();
             remote.close();
             await refresh;
+            await Promise.all(watches);
             service.dispose();
         }
     }, 15_000);
@@ -185,6 +280,7 @@ describe('registered worktree mutation activity', () => {
         const registry = createScmBackendRegistry([f.backend]);
         const catalog = createStorageCategoryCatalog({
             happyHomeDir: join(f.root, 'home'), activeServerDir: join(f.root, 'server'), tempRoot: join(f.root, 'tmp'),
+            scmRegistry: registry,
             readWorktrees: () => readStorageWorktrees({ cwds: [f.root], registry }),
             worktreeOperations: createStorageWorktreeOperations({ happyHomeDir: join(f.root, 'home'), registry }),
         });

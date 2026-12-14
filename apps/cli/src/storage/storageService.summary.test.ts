@@ -165,16 +165,15 @@ it.each([false, true])('settles failed background work without read retries (pri
     } finally { hold.release.resolve(); hold.restore(); off(); service.dispose(); }
 });
 
-it('keeps an in-flight refresh alive for a summary reader after its explicit waiter leaves', async () => {
+it('lets a standalone summary finish warming when no watch takes over', async () => {
     const { service, cache } = await fixture('reader-lifetime');
-    await service.refresh();
     const hold = await holdDirectory(cache); const controller = new AbortController();
     const published = deferred(); const off = service.subscribe(published.resolve);
     let refresh: Promise<unknown> | undefined;
     try {
-        refresh = service.refresh({ signal: controller.signal }).catch(error => error);
+        expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
         await hold.entered.promise;
-        expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: true });
+        refresh = service.refresh({ signal: controller.signal }).catch(error => error);
         controller.abort(); hold.release.resolve();
         expect(await refresh).toMatchObject({ name: 'AbortError' });
         await published.promise;

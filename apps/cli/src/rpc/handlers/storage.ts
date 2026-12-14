@@ -239,27 +239,38 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_WATCH, async (raw: unknown, context) => {
         const request = MachineStorageWatchInputV1Schema.parse(raw);
         const access = admission(request, context);
-        return callStorageOwner(async () => {
-            const [actor, service] = await Promise.all([
-                readActor(access, context),
-                options.getService(access.target),
-            ]);
-            const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(context?.signal) : undefined;
-            try {
-                // Warm only the owner snapshot. The actor projection is disclosed
-                // below and follows the Storage owner's protection lifetime, never
-                // gathering discarded protection while parking.
-                const first = await service.summary({ signal: context?.signal });
-                await access.assertCurrent();
-                const cursor = request.sinceRevision ?? first.revision;
-                const parked = await parkWatch({ isNewer: () => service.revision() !== cursor,
-                    read: () => service.summary({ actor, signal: context?.signal }), subscribe: service.subscribe,
-                    signal: context?.signal });
-                const summary = parked.changed ? await parked.snapshot : undefined;
-                return (summary
-                    ? { changed: true, summary: projectSummary(summary, access.canManage) } : { changed: false }) satisfies MachineStorageWatchResultV1;
-            } finally { releaseHistory?.(); }
-        }, access.assertCurrent);
+        const signal = context?.signal;
+        let releaseMeasurement: ReturnType<StorageService['retainWatchMeasurement']>;
+        let answered = false;
+        try {
+            const result = await callStorageOwner(async (): Promise<MachineStorageWatchResultV1> => {
+                const [actor, service] = await Promise.all([
+                    readActor(access, context),
+                    options.getService(access.target),
+                ]);
+                const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(signal) : undefined;
+                try {
+                    await access.assertCurrent();
+                    releaseMeasurement = service.retainWatchMeasurement(signal);
+                    const cursor = request.sinceRevision ?? service.revision();
+                    const parked = await parkWatch({
+                        isNewer: () => service.revision() !== cursor,
+                        read() {
+                            releaseMeasurement ??= service.retainWatchMeasurement(signal);
+                            return service.summary({ actor, signal, passive: true });
+                        },
+                        subscribe: service.subscribe, signal,
+                    });
+                    if (!parked.changed) return { changed: false };
+                    return { changed: true, summary: projectSummary(await parked.snapshot, access.canManage) };
+                } finally { releaseHistory?.(); }
+            }, access.assertCurrent);
+            answered = result.changed;
+            return result;
+        } finally {
+            const retired = releaseMeasurement?.(answered && !signal?.aborted);
+            if (retired) await retired;
+        }
     });
     function registerOperation<I extends Readonly<{ serverId?: string; machineId: string; skipCleanup?: boolean }>, O>(
         method: string, requestSchema: Readonly<{ parse(raw: unknown): I }>,
