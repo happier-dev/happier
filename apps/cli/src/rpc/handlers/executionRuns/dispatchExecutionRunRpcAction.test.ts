@@ -1016,6 +1016,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     ['execution.run.stream.cancel', { sessionId: 'sess_1', runId: 'run_foreign_1', streamId: 'stream_foreign_1' }],
     ['execution.run.stop', { sessionId: 'sess_1', runId: 'run_foreign_1' }],
     ['execution.run.action', { sessionId: 'sess_1', runId: 'run_foreign_1', actionId: 'task.commit', input: {} }],
+    ['execution.run.action', { sessionId: 'sess_1', runId: 'run_foreign_1', actionId: 'review.triage', input: {} }],
   ] as const)('does not mutate a foreign run through %s when the outer scope is authoritative', async (actionId, input) => {
     const foreignRun = {
       runId: 'run_foreign_1',
@@ -1069,9 +1070,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ok: false,
       errorCode: actionId === 'execution.run.send'
         ? 'session_input_target_update_required'
-        : actionId === 'execution.run.action'
-          ? 'execution_run_scope_mismatch'
-          : 'execution_run_not_found',
+        : 'execution_run_not_found',
     });
 
     for (const effect of [start, send, ensure, startTurnStream, readTurnStream, cancelTurnStream, stop, applyAction]) {

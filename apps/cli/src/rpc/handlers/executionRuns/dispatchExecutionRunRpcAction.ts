@@ -1071,8 +1071,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunActionRequestSchema.parse(request);
       const runState = await params.manager.getForRequest(parsed.runId, sessionId, opts?.requesterWorkAttributionV1, { refreshRetained: true });
-      if (!runState && sessionId !== null && params.manager.hasAttachedRun(parsed.runId)) return executionRunScopeMismatch();
-      if (!runState && parsed.actionId !== 'review.triage') return executionRunNotFound();
+      // Triage may outlive its Run, but never reaches a Run attached to another Session.
+      if (!runState && (parsed.actionId !== 'review.triage'
+        || (sessionId !== null && params.manager.hasAttachedRun(parsed.runId)))) return executionRunNotFound();
       const refusal = runState ? admitExecutionRunCallerTurn(runState, opts?.authority) : null;
       if (refusal) return refusal;
       if (isRuntimeActionIdV1(parsed.actionId)) {

@@ -2134,7 +2134,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || isExecutionRunInRequesterAccountScope(run, requester?.accountId, this.runtimeAccountId));
   }
 
-  /** Preserve Session scope-mismatch reporting without revealing detached Run existence. */
+  /** Lets a Session request refuse a Run attached elsewhere without revealing detached Run existence. */
   hasAttachedRun(runId: string): boolean {
     const run = this.runs.get(runId);
     return Boolean(run && run.sessionId !== null);
