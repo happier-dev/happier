@@ -31,6 +31,16 @@ available, without polling or adding a systemd subscription source. An explicit
 stored on the server. The daemon shares one native observation across pages;
 UI data consumers share the existing demand, cancellation and recovery store.
 
+In unreleased 0.3 source, Session start and handoff for a PQ-enrolled or rotated
+Account require one of that Account's own Machines. Machine admission refuses
+foreign custody before Session preparation with `pq_account_foreign_machine`,
+even when a `Can use`, Team or Group grant permits ordinary Machine access.
+The same Home admission decision covers Workflow custody, Detached Run start,
+and the corresponding requester-custody socket RPCs before forwarding. Clients
+preserve the typed cause, and the UI presents localized recovery copy.
+The requester is told to start on one of their own Machines; no Account content
+root or plaintext projection is sent to the foreign Machine.
+
 This page describes the platform's owners and its admission vocabulary. The public HTTP wire
 contract lives in [api.md](api.md#external-action-api-developer-preview-source-contract); the CLI
 host is in [cli-architecture.md](cli-architecture.md#action-derived-command-arguments).

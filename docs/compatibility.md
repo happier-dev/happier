@@ -1,5 +1,16 @@
 # Compatibility and version skew
 
+## PQ Session Machine custody (unreleased 0.3)
+
+Session start and handoff admission refuse a PQ-enrolled or rotated Account's
+foreign Machine with `pq_account_foreign_machine`. `Can use`, Team and Group
+grants do not permit lending the Account content root. The Action HTTP refusal
+and CLI bootstrap preserve that cause and tell the requester to start on one
+of their own Machines. Same-Account execution and predecessor non-PQ grants
+retain their existing admission. No stored credentials or encryption formats
+change. Matching 0.3 readers recognize the new bounded refusal code; earlier
+strict readers still fail closed but cannot present its specific recovery copy.
+
 ## In-Session MCP tool discovery (unreleased 0.3)
 
 When a client selects MCP `2026-07-28`, the daemon's MCP bridge includes

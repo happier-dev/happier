@@ -1,4 +1,6 @@
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
@@ -1124,6 +1126,7 @@ function readHandoffContinuationIssuanceAction(path: string): string | null {
 /** The existing Session key and C41 admissions own both sides of one handoff. */
 export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, input: Readonly<{
     accountId: string;
+    admitSessionHandoff?: true;
     requireSourceOnline?: true;
     handoffAdmission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']>
         | Pick<NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']>, 'sessionId' | 'sourceMachineId' | 'targetMachineId'>;
@@ -1133,7 +1136,10 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
         machineId: handoff.sourceMachineId, ...(input.requireSourceOnline ? { requireOnline: true } : {}) });
     const target = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.accountId,
         callerAuthority: input.callerAuthority, sessionActionOrigin: input.sessionActionOrigin,
-        machineId: handoff.targetMachineId, actionId: 'session.open' });
+        machineId: handoff.targetMachineId, actionId: input.admitSessionHandoff ? SESSION_HANDOFF_ACTION_ID_V1 : 'session.open' });
+    if (source.kind === 'admitted' && target.kind === 'denied' && target.code === PQ_ACCOUNT_FOREIGN_MACHINE) {
+        throw createActionExecuteFailureError(createPqAccountForeignMachineFailure());
+    }
     if (source.kind !== 'admitted' || target.kind !== 'admitted'
         || ('sourceInstallationId' in handoff && handoff.sourceInstallationId !== source.installationId)
         || ('targetInstallationId' in handoff && handoff.targetInstallationId !== target.installationId)

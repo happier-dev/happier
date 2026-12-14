@@ -1588,6 +1588,42 @@ describe('requester Session lifecycle custody', () => {
     } finally { await peer.dispose(); }
   });
 
+  it('consumes admitted foreign Session custody without re-deciding Home PQ admission', async () => {
+    const secret = new Uint8Array(32).fill(23);
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
+    const host = await home({ encryptionSecret: secret, custodianAccountId: 'owner', pqEnrollmentAvailable: true });
+    const projected = encodeRequesterCredentials({ ...credentials, encryption: {
+      type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey,
+    } });
+    const foreignCredentials = decodeStoredCredentials(projected);
+    if (!foreignCredentials) throw new Error('Requester credential decoding failed');
+    const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+      getObservedServerIdentityId: () => 'srv_original_home' };
+    const machineAdmission = { actorAccountId: attribution.accountId, custodianAccountId: 'owner',
+      machineId: attribution.machineId, installationId: attribution.installationId,
+      role: 'use' as const, encryptionMode: 'e2ee' as const };
+    // The authenticated requester must still match the admitted subject.
+    expect(await prepareRequesterSessionBootstrap({ credentials: foreignCredentials,
+      attribution: { ...attribution, accountId: 'mallory' }, boundary,
+      machineAdmission: { ...machineAdmission, actorAccountId: 'mallory' },
+      verifyMachineAdmissionCurrent: async () => true })).toBeNull();
+    const prepared = await prepareRequesterSessionBootstrap({ credentials: foreignCredentials,
+      attribution, boundary, homeServerIdentityId: 'srv_original_home',
+      machineAdmission: { ...machineAdmission, custodianAccountId: attribution.accountId },
+      verifyMachineAdmissionCurrent: async () => true });
+    expect(prepared?.admitted.credentials.token).toBe(credentials.token);
+    await prepared?.cleanupOnFailure();
+    const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1,
+      disposition: 'ordinary_requester', credentials: projected }, boundary, existingSessionId: 'session',
+      context: { signal: new AbortController().signal, machineAdmission,
+        verifyMachineAdmissionCurrent: async () => true } });
+    try {
+      expect(admitted?.admitted.credentials).toEqual(foreignCredentials);
+      expect(await admitted?.admitted.isCurrent()).toBe(true);
+      expect(host.requests.some(request => request.path === '/v2/account/settings')).toBe(true);
+    } finally { await admitted?.cleanupOnFailure(); }
+  });
+
   it('recovers current Settings on the admitted owner installation while retaining rootless Session custody', async () => {
     const secret = new Uint8Array(32).fill(23);
     const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);

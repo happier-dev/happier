@@ -143,6 +143,7 @@ import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -1292,7 +1293,8 @@ async function prepareOriginalAccountAction(
   pendingSessionResume?: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation> {
   // Preparation cannot start the effect; delivery owns evidence after submission.
-  const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => ({
+  const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => errorCode === PQ_ACCOUNT_FOREIGN_MACHINE
+    ? createPqAccountForeignMachineFailure() : ({
     ok: false, errorCode, error: errorCode, effectAttempted: false,
     ...(issuerPhase ? { failureCause: readActionFailureCauseV1({ phase: issuerPhase, errorClass: 'UnknownThrownValue', errorCode: errorCode, httpStatus: null }) } : {}),
   });

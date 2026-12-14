@@ -1,5 +1,9 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredText } from '@/storage/storedContent';
+import { isRequesterCustodyMachineRpcMethodV1, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    isExecutionRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isDeepStrictEqual } from 'node:util';
 import type { MachineKeyEnvelope, Prisma } from '@prisma/client';
@@ -1170,6 +1174,27 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         // A grantee runs deployment roots with Manage. Use keeps only a stored,
         // Manage-approved definition, whose exact contents the receiving host admits.
         if (deploymentRoot && !method && !access.owned && !isStoredDeploymentExecutionActionIdV1(input.actionId)) requiredRole = 'manage';
+    }
+    // Both the public Action and its native custody transport enter this one
+    // admission owner. Inspect the actual child method even when the caller
+    // carries an already reviewed role instead of a raw RPC policy.
+    const custodyMethod = input.operationRpcMethod ?? method;
+    const custodyMethodAction = custodyMethod ? ActionIdSchema.safeParse(custodyMethod) : null;
+    const custodyMethodActionId = custodyMethodAction?.success ? custodyMethodAction.data
+        : custodyMethod ? resolveMachineRpcRoutePolicy(custodyMethod).actionSpecId : undefined;
+    const requesterCustody = input.purpose === 'workflow'
+        || [operationActionId, custodyMethodActionId].some(actionId => actionId !== undefined
+            && (isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId)
+                || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
+                || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
+        || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
+    if (!access.owned && requesterCustody) {
+        const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId },
+            select: { encryptionMode: true, accountScopedWriteV2At: true, pqSigningPublicKey: true } });
+        const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
+            custodianAccountId: row.accountId, postQuantum: account.encryptionMode === 'e2ee'
+                && (account.accountScopedWriteV2At !== null || account.pqSigningPublicKey !== null) });
+        if (denied) return { kind: 'denied', code: denied.errorCode };
     }
     if (method) {
         const rpcRole = resolveMachineRpcRequiredRole({ method, owned: access.owned, requiredRole, actionId: operationActionId });

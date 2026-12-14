@@ -1,13 +1,19 @@
-import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 import { HappyError } from './errors';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/connectedAccountCatalogOperationError';
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
+import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 export function getErrorMessage(err: unknown): string {
     if (err === null || err === undefined) return '';
+
+    const code = readRpcErrorCode(err) ?? (typeof err === 'object' && 'code' in err ? err.code : undefined);
+    const cause = isRpcError(err) || err instanceof HappyError ? err.failureCause : undefined;
+    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(code, cause);
+    if (requesterMaterialCopy) return requesterMaterialCopy;
 
     const message = typeof err === 'string' ? err : err instanceof Error ? err.message : null;
     if (message === 'reviewed_marks_unavailable') return t('hunkReview.keepUnavailable');

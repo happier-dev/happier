@@ -37,6 +37,7 @@ export const MachineAccessRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'encryption_material_unavailable', 'recipient_binding_changed', 'machine_key_changed',
   'invalid_recipient_envelope', 'principal_not_found', 'principal_ineligible', 'custodian_protected',
   'data_key_not_required', 'unsupported_operation', 'content_unpublished', 'custodian_only', 'daemon_upgrade_required',
+  'pq_account_foreign_machine',
 ]));
 /** Explicit purpose acknowledgement is required before a Machine profile lends credentials. */
 export const MachineNpmProfileAdmissionRefusalV1Schema = lazyZodSchema(() => z.strictObject({

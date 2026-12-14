@@ -1,4 +1,5 @@
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
@@ -31,6 +32,7 @@ export const ExternalActionTargetRefusalCodeSchema = lazyZodSchema(() => z.enum(
 export type ExternalActionTargetRefusalCode = z.infer<typeof ExternalActionTargetRefusalCodeSchema>;
 
 const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
+  PQ_ACCOUNT_FOREIGN_MACHINE,
   'action_forbidden',
   'credential_scope_denied',
   'source_access_denied',
@@ -203,9 +205,9 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
       ? refusal.diagnostic.failureCause : undefined;
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
-    : { ok: false, errorCode: code, error: code,
+    : { ok: false, errorCode: code, error: code === PQ_ACCOUNT_FOREIGN_MACHINE ? PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE : code,
         ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
-            || code === 'approval_stale' ? { effectAttempted: false } : {}) };
+            || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic

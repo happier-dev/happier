@@ -3011,6 +3011,63 @@ describe("external Action execution authorization", () => {
         if (harness) await harness.close();
     });
 
+    it.each(['session.spawn_new', 'session.handoff'] as const)('returns the typed PQ foreign Machine refusal before %s dispatch', async actionId => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const contentKeys = tweetnacl.box.keyPair();
+        const actor = await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(contentKeys.publicKey) } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id,
+            machineId: fixture.machine.id, principal: { kind: 'account', accountId: actor.id }, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
+        const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
+            installationId: 'pq-source', metadata: 'encrypted', daemonState: 'encrypted', active: true,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: randomBytes(32), recipientPublicKey: contentKeys.publicKey, randomBytes })) } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
+        } });
+        const session = await db.session.create({ data: { accountId: actor.id, tag: crypto.randomUUID(),
+            metadata: 'encrypted', encryptionMode: 'e2ee' } });
+        await db.accessKey.create({ data: { accountId: actor.id, machineId: source.id,
+            sessionId: session.id, data: 'opaque-requester-custody' } });
+        const token = await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const dispatch = vi.fn(async () => { throw new Error('Refused Session must not dispatch'); });
+        const { app } = await createApp(fixture.team.id, false, undefined, dispatch);
+        try {
+            const machineId = actionId === 'session.handoff' ? source.id : fixture.machine.id;
+            const sealed = sealExternalActionRequestV2({
+                binding: { serverIdentityId: await getOrCreateServerIdentityId(), accountId: actor.id,
+                    authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch }, actionId,
+                    requestId: crypto.randomUUID(), target: { kind: 'machine', machineId } },
+                input: {}, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: actor.accountScopedWriteV2At?.getTime() ?? null }),
+                material: { type: 'dataKey', machineKey: contentKeys.secretKey }, randomBytes,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            });
+            const envelope = { ...sealed, ...(actionId === 'session.handoff' ? {
+                handoffAdmission: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: fixture.machine.id },
+            } : {}) };
+            const predecessor = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
+            expect(predecessor.statusCode, predecessor.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(predecessor.json()).binding.accountId).toBe(actor.id);
+            await createRotatedE2eeAccount({ existingAccountId: actor.id, seed: 105 });
+            const result = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
+            expect(result.statusCode, result.body).toBe(400);
+            const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(result.json()));
+            expect(failure).toMatchObject({ errorCode: 'pq_account_foreign_machine', effectAttempted: false,
+                error: "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.",
+                failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
+                    errorCode: 'pq_account_foreign_machine' } });
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally { await app.close(); }
+    });
+
     async function createFixture(input: Readonly<{ qualifiedPat: boolean }>) {
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },

@@ -98,6 +98,8 @@ import { readExternalActionManagedRecoveryAdmission, readExternalActionManagedCo
 import { prepareManagedCredentialDeliveryForAction, readManagedCredentialDeliveryAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { Fastify } from "../../types";
@@ -956,9 +958,16 @@ export function registerExternalActionRoutes(
                 if (!isOriginalAccountHandoffAction(actionId.data) && !(actionId.data === 'session.spawn_new' && handoffContinuation)) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope');
                 }
-                handoffAdmission = handoffPreflight?.binding.handoffAdmission ?? handoffContinuation?.binding.handoffAdmission
-                    ?? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: principal.accountId,
-                        handoffAdmission: body.data.envelope.handoffAdmission }) ?? undefined;
+                try {
+                    handoffAdmission = handoffPreflight?.binding.handoffAdmission ?? handoffContinuation?.binding.handoffAdmission
+                        ?? await readCurrentExternalActionHandoffBindingInTx(db, { accountId: principal.accountId,
+                            admitSessionHandoff: true, handoffAdmission: body.data.envelope.handoffAdmission }) ?? undefined;
+                } catch (error) {
+                    const failure = parseActionExecuteFailure(error);
+                    if (failure?.errorCode !== PQ_ACCOUNT_FOREIGN_MACHINE) throw error;
+                    return sendExternalActionHttpError(reply, PQ_ACCOUNT_FOREIGN_MACHINE, body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined, failure.failureCause);
+                }
                 if (!handoffAdmission || (!handoffContinuation && !handoffPreflight && (actionId.data !== 'session.handoff'
                     || body.data.machineId !== handoffAdmission.sourceMachineId
                     || body.data.sessionActionSource && body.data.sessionActionSource.machineId !== handoffAdmission.sourceMachineId))) {
@@ -1040,6 +1049,8 @@ export function registerExternalActionRoutes(
                 app.log.warn({ event: 'external_action_machine_admission_refused',
                     actionId: actionId.data, reasonCode: admission?.code ?? 'machine_unavailable' });
                 const failureCause = admission ? projectExternalActionMachineAdmissionRefusalCause(admission) : undefined;
+                if (admission?.code === PQ_ACCOUNT_FOREIGN_MACHINE) return sendExternalActionHttpError(reply,
+                    PQ_ACCOUNT_FOREIGN_MACHINE, body.data.envelope.requestId, undefined, undefined, undefined, undefined, failureCause);
                 if (admission?.code === 'invalid_envelope') return sendExternalActionHttpError(reply,
                     admission.code, body.data.envelope.requestId, undefined, undefined, undefined, undefined, failureCause);
                 if (admission?.requiredRole === 'manage' && !admission.diagnostic) return sendExternalActionHttpError(reply,

@@ -9,9 +9,73 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { openExternalActionRequesterAccountContextV1, projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
+import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each(['dataKey', 'rotatedContent'] as const)('preserves Home PQ Session admission refusal before sending %s requester material', async type => {
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const machineKey = new Uint8Array(32).fill(41);
+  const contentRoot = new Uint8Array(32).fill(42);
+  const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
+  const encryption = type === 'dataKey'
+    ? { type, machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot }
+    : { type, contentRoot, recoveryLocator: machineKey };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
+      accountScopedWriteV2At: 1, rotatedContentKeyFingerprint,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
+    if (path === '/v1/machines/foreign') return { status: 200, data: { machine: {
+      id: 'foreign', installationId: 'foreign-installation', kind: 'persistent', active: true,
+      revokedAt: null, replacedByMachineId: null, accessClass: 'full',
+      access: { custodian: { accountId: 'custodian', displayName: 'Another person' }, role: 'use',
+        resourceMode: 'plain', accessState: 'ready' },
+    } } };
+    throw new Error(`Unexpected preparation read: ${path}`);
+  });
+  const sent = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(new URL(String(url)).pathname).toBe('/v1/actions/session.spawn_new/execution-authorization');
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+    expect(request).not.toHaveProperty('requesterAccountContext');
+    return { status: 403, data: { error: 'invalid_request', code: 'pq_account_foreign_machine',
+      requestId: request.envelope.requestId,
+      failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
+        errorCode: 'pq_account_foreign_machine' } } };
+  });
+  const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new',
+    input: SessionSpawnNewInputV2Schema.parse({ executionTarget: { serverId: 'srv_home', machineId: 'foreign' },
+      directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
+    requestId: `pq-${type}`, target: { kind: 'machine', machineId: 'foreign' },
+    credentials: { token, encryption }, serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_home' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false,
+    error: "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.",
+    failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'pq_account_foreign_machine' } });
+  expect(result).toMatchObject({ requestId: `pq-${type}` });
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it('projects rootless predecessor handoff custody without re-deciding Home PQ admission', async () => {
+  const machineKey = new Uint8Array(32).fill(41);
+  const encryption = { type: 'dataKey' as const, machineKey,
+    publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot: new Uint8Array(32).fill(42) };
+  const read = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Home already admitted this handoff'));
+  const request = { kind: 'requester_session_handoff_preflight_bootstrap_v1' as const,
+    input: { sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'foreign',
+      targetPath: '/repo', sourceSessionStorageMode: 'persisted' as const } };
+  const prepared = await prepareSessionHandoffRequesterBootstrap({ credentials: { token: 'requester', encryption },
+    serverHttpBaseUrl: 'https://home.example', request });
+  expect(prepared).toEqual({ ...request, requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
+    credentials: { token: 'requester', encryption: { publicKey: encodeBase64(encryption.publicKey), machineKey: encodeBase64(machineKey) } } } });
+  expect(read).not.toHaveBeenCalled();
+});
 
 it.each([
   ['plain', 'preset'], ['e2ee', 'preset'], ['plain', 'hidden'], ['e2ee', 'hidden'], ['plain', 'offline'],

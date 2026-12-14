@@ -24,6 +24,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveRequesterCustodyMachineRpcMethodV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1,
   SessionRequesterHandoffBootstrapRpcRequestV1Schema, sealSessionRequesterHandoffBootstrapRpcRequestV1,
@@ -815,12 +816,7 @@ export async function callExactMachineRpc(params: Readonly<{
             : request.kind === 'requester_session_handoff_workspace_capture_v1'
               ? SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse(request)
               : SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(request);
-        const expectedMethod = privateRequest.kind === 'requester_session_bootstrap_v1'
-          ? (privateRequest.scope === 'workflow_trigger' ? RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY : RPC_METHODS.SESSION_SPAWN_NEW)
-          : privateRequest.kind === 'requester_session_handoff_bootstrap_v1'
-            ? RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3
-            : privateRequest.kind === 'requester_session_handoff_workspace_capture_v1'
-              ? RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3 : RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3;
+        const expectedMethod = resolveRequesterCustodyMachineRpcMethodV1(privateRequest);
         const targetMachineId = privateRequest.kind === 'requester_session_bootstrap_v1'
           ? privateRequest.input.executionTarget.machineId : privateRequest.input.targetMachineId;
         if (params.method !== expectedMethod || targetMachineId !== machineId) throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');

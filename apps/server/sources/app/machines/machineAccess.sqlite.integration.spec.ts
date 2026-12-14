@@ -84,6 +84,105 @@ describe('Machine current access (real SQLite)', () => {
         return inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId, machineId, principal: { kind: 'account', accountId }, level }));
     };
 
+    it('refuses enrolled PQ requester custody through Actions and raw RPC before forwarding while preserving predecessor E2EE grants', async () => {
+        const { owner, machine, key } = await fixture('e2ee');
+        const requester = await account('e2ee');
+        await grant(owner.id, machine.id, requester.id);
+        // The current writer requires PQ OTHER envelopes; this retained LEGACY
+        // tuple is the predecessor storage shape whose read admission must survive.
+        await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: requester.id,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: key, recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey!),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey) } });
+        const own = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.id,
+            installationId: 'own-install', metadata: 'encrypted', daemonState: 'encrypted',
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: tweetnacl.randomBytes(32), recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+        const custodyActions = ['session.spawn_new', 'session.handoff', 'template.instantiate', 'execution.run.start', 'workflow.run.start', 'review.start'];
+        for (const actionId of custodyActions) {
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, actionId }), actionId)
+                .toMatchObject({ kind: 'admitted' });
+        }
+        const rpcMethods = [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
+            RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
+            RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3,
+            RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, SESSION_RPC_METHODS.EXECUTION_RUN_START];
+        await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+        const accountStoredContentCompatibility = evaluateAccountStoredContentCompatibility({ status: 'valid',
+            declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION });
+        const emitWithAck = vi.fn(async () => ({ status: 'source-result' }));
+        const target = { id: 'custody-daemon',
+            data: { clientType: 'machine-scoped', machineId: machine.id, verifiedMachineInstallationId: 'install', accountStoredContentCompatibility },
+            timeout: () => ({ emitWithAck }) };
+        const io = createSocketRoomDiscoveryHarness(async room => room === target.id
+            || rpcMethods.some(method => room === `rpc:${owner.id}:${machine.id}:${method}`) ? [target] : []);
+        const call = async (rpcMethod: string) => {
+            const socket = createAuthenticatedFakeSocket({ data: { accountStoredContentCompatibility } });
+            rpcHandler(requester.id, socket as unknown as Socket, { io });
+            const reply = vi.fn();
+            await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `${machine.id}:${rpcMethod}`, params: {} }, reply);
+            return reply;
+        };
+        expect(await call(RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY))
+            .toHaveBeenCalledWith({ ok: true, result: { status: 'source-result' } });
+        // Raw spawn has always required the custodian; the signed Action above
+        // and Workflow custody RPC are the supported foreign-requester lanes.
+        for (const rpcMethod of [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new']) {
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, rpcMethod }))
+                .toEqual({ kind: 'denied', code: 'custodian_only' });
+        }
+        emitWithAck.mockClear();
+        await createRotatedE2eeAccount({ existingAccountId: requester.id, seed: 103, beforeRotation: async () => {
+            for (const actionId of custodyActions) {
+                expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: own.id, actionId }), actionId)
+                    .toMatchObject({ kind: 'admitted' });
+                const denied = await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, actionId });
+                expect(denied, actionId).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+                if (denied.kind !== 'denied') throw new Error('Expected refusal');
+                expect(projectExternalActionMachineAdmissionRefusalCause(denied)).toEqual({
+                    phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'pq_account_foreign_machine',
+                });
+            }
+            for (const rpcMethod of rpcMethods) {
+                expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, rpcMethod }), rpcMethod)
+                    .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+                const reply = await call(rpcMethod);
+                if (rpcMethod === 'session.spawn_new') {
+                    // This Action ID is not a registered raw socket method.
+                    expect(reply).toHaveBeenCalledWith(expect.objectContaining({ ok: false,
+                        errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
+                } else expect(reply, rpcMethod).toHaveBeenCalledWith(expect.objectContaining({ ok: false,
+                    errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+                    failureCause: expect.objectContaining({ errorCode: 'pq_account_foreign_machine' }) }));
+            }
+            expect(emitWithAck).not.toHaveBeenCalled();
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id,
+                requiredRole: 'use', operationRpcMethod: RPC_METHODS.SPAWN_HAPPY_SESSION }))
+                .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id,
+                actionId: 'execution.run.list', operationRpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_START }))
+                .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+            expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, { actorAccountId: requester.id,
+                machineId: machine.id, purpose: 'workflow' })))
+                .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+        } });
+    });
+
+    it('refuses PQ Session custody reached through Team grants', async () => {
+        const { owner, machine } = await fixture();
+        const requester = await createRotatedE2eeAccount({ seed: 104 });
+        const team = await db.team.create({ data: { name: 'PQ custody Team' } });
+        await db.teamMembership.createMany({ data: [owner.id, requester.accountId].map(accountId => ({
+            teamId: team.id, accountId, role: 'member',
+        })) });
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' })))
+            .toMatchObject({ kind: 'saved' });
+        expect(await access.resolveMachineAdmission({ actorAccountId: requester.accountId, machineId: machine.id,
+            actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+    });
+
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {
         const { owner, machine } = await fixture();
         const outsider = await account();

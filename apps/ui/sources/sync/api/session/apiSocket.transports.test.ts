@@ -60,6 +60,44 @@ async function createViewerRequest() {
 }
 
 describe('apiSocket transports and roles', () => {
+    it('localizes a Home PQ Machine refusal through the real socket RPC failure presenters', async () => {
+        const { createPqAccountForeignMachineFailure } = await import('@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission');
+        const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/resultProjection');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+        const { getErrorMessage } = await import('@/utils/errors/getErrorMessage');
+        const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
+        storage.setState({ machines: { machine: createMachineFixture({ id: 'machine', storageMode: 'plain' }) } });
+        const { apiSocket, socket } = await boot();
+        const refusal = createPqAccountForeignMachineFailure();
+        // registerSocketRpcHandlers.buildForbiddenRpcResponse keeps Machine admission's code in the cause.
+        const rpcRefusal = { ok: false, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            effectAttempted: false, failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error',
+                errorCode: refusal.errorCode, httpStatus: 403 } };
+        const defaultAck = socket.emitWithAck.getMockImplementation()!;
+        socket.emitWithAck.mockImplementation(async (event, payload) => event === SOCKET_RPC_EVENTS.CALL
+            ? rpcRefusal : defaultAck(event, payload));
+        const error: unknown = await apiSocket.machineRPC('machine', RPC_METHODS.SESSION_SPAWN_NEW, {}).catch(error => error);
+        const failure = { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+        expect(failure.errorCode).toBe(rpcRefusal.errorCode);
+        expect(failure.failureCause?.errorCode).toBe(refusal.errorCode);
+        try {
+            for (const language of ['en', 'fr'] as const) {
+                await preloadTranslations(language);
+                setPreferredLanguageFromSettings(language);
+                const expected = t('errors.pqAccountForeignMachine');
+                expect(presentActionExecutionFailure(failure).reason).toBe(expected);
+                expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(expected);
+                expect(getErrorMessage(error)).toBe(expected);
+                expect(expected).not.toBe('errors.pqAccountForeignMachine');
+                if (language === 'fr') expect(presentActionExecutionFailure(failure).reason).not.toBe(refusal.error);
+                expect(presentActionExecutionFailure(failure).technicalDetails)
+                    .toContainEqual(expect.objectContaining({ key: 'causeCode', value: refusal.errorCode }));
+            }
+        } finally {
+            setPreferredLanguageFromSettings('en');
+        }
+    });
     it('classifies unavailable Machine content before sending a read', async () => {
         const { apiSocket } = await boot();
         await expect(apiSocket.machineRPC('missing-machine', 'scm.diff.file', {})).rejects.toMatchObject({

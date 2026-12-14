@@ -12,6 +12,7 @@ import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machin
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 export function resolveMachineAccessWithdrawalCopy(code: unknown): string | null {
     return code === 'access_removed' ? t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) : null;
@@ -994,6 +995,9 @@ export type MachineUnsupportedOperationContext = Readonly<{
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
 ): string | null {
+    if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
+        return t('errors.pqAccountForeignMachine');
+    }
     if (code !== 'requester_account_material_unavailable' || !cause || 'kind' in cause
         || cause.phase !== 'execution_authorization') return null;
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');

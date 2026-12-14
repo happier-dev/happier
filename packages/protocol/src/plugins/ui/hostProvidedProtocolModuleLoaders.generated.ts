@@ -2820,6 +2820,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1': () => require('@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1'),
     '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1': () => require('@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1'),
     '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1': () => require('@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1'),
+    '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission': () => require('@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission'),
     '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1': () => require('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1'),
     '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1': () => require('@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1'),
     '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1': () => require('@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1'),

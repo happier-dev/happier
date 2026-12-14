@@ -2819,6 +2819,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1',
     '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1',
     '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1',
+    '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission',
     '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1',
     '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1',
     '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1',
