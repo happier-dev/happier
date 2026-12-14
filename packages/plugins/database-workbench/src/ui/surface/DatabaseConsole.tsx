@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import {
   ContentInset,
@@ -15,7 +14,6 @@ import {
   Stack,
   Text,
   usePluginTranslation,
-  useSurfaceContext,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
@@ -26,7 +24,7 @@ import {
   useHappierCollectionLayout,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
-import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, useSavedQueryMenu } from './SavedQueries.js';
 import type { ConsoleExecution } from '../console.js';
@@ -188,16 +186,37 @@ const HistoryMenu = React.memo(function HistoryMenu(
   props: Readonly<{
     history: readonly ConsoleHistoryEntry[];
     onPick: (sql: string) => void;
+    clearHistory: () => Promise<void>;
   }>,
 ) {
   const translate = usePluginTranslation();
-  const { mountId } = useSurfaceContext();
+  const host = usePluginHostApi();
   const [open, setOpen] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  const clearing = React.useRef(false);
   // It is kept in the order it ran; the newest leads the list (lab dbConsole/history).
   const newestFirst = React.useMemo(() => [...props.history].reverse(), [props.history]);
   if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
+  const clearHistory = async () => {
+    if (clearing.current) return;
+    clearing.current = true;
+    setExecution({ status: 'pending' });
+    try {
+      if (await host.confirm(translate(
+        'plugins.database.console.clearHistoryConfirmBody',
+        "This removes the list of past queries on this device. Your data and your current draft don't change.",
+      ), { title: translate('plugins.database.console.clearHistoryConfirmTitle', 'Clear database history?') })) {
+        await props.clearHistory();
+        setOpen(false);
+      }
+      setExecution({ status: 'idle' });
+    } catch (error) {
+      setExecution(projectPluginActionRejectionV1(error, translate));
+    } finally {
+      clearing.current = false;
+    }
+  };
   const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
     finishedAt === undefined ? undefined : historyClock.format(finishedAt),
     failed ? translate('plugins.database.console.historyFailed', 'Failed') : undefined,
@@ -238,30 +257,19 @@ const HistoryMenu = React.memo(function HistoryMenu(
               />
             )}
           />
-          {mountId ? (
-            <Action.Control
-              action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
-              variant="plain"
-              title={translate('plugins.database.console.clearHistory', 'Clear history')}
-              controller={{
-                prepare: () => ({ input: { address: { mountId } } }),
-                onSettled(result) {
-                  const settled = projectPluginActionControlExecutionV1(result, translate);
-                  if (isPluginActionConfirmationDeclined(settled)) return;
-                  if (settled.status === 'success' && settled.result && typeof settled.result === 'object'
-                    && 'status' in settled.result && settled.result.status === 'cleared') {
-                    setOpen(false);
-                    return;
-                  }
-                  setExecution(settled);
-                },
-              }}
+          <Button
+            variant="plain"
+            title={translate('plugins.database.console.clearHistory', 'Clear history')}
+            busy={execution.status === 'pending'}
+            disabled={execution.status === 'pending'}
+            onPress={() => { void clearHistory(); }}
+          />
+          {execution.status === 'error' || execution.status === 'outcomeUnknown' ? (
+            <ErrorState
+              layout="line"
+              title={translate('plugins.database.console.clearHistoryUnavailable', "Couldn't clear your history. Try again.")}
             />
           ) : null}
-          {execution.status === 'success' ? <Text tone="secondary" value={translate(
-            'plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.',
-          )} /> : null}
-          <Action.Failure execution={execution} />
         </>
       ) : null}
     </Popover>
@@ -462,8 +470,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
         actions={
           <Row gap="small" align="center">
             <HistoryMenu
+              key={props.targetKey}
               history={sql.history}
               onPick={sql.setText}
+              clearHistory={sql.clearHistory}
             />
             {/* A query is saved against a saved connection; a Dev servers database has none to name. */}
             {descriptor.target.kind === 'connection' && (!savedQuery.saved || savedQuery.badge === 'edited') ? (

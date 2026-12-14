@@ -36,15 +36,22 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
         })();
         return hydration;
     }
-    function commit(change: Change, publishChange = true) {
+    function commit(change: Change, publication: 'immediate' | 'silent' | ((before: ConsoleState) => void) = 'immediate') {
         const pending = draft;
         draft = undefined;
-        const apply: Change = current => change(pending === undefined ? current : { ...current, sql: pending });
-        earlyChanges?.push(apply);
-        if (publishChange) publish(change(state));
+        const applyDraft: Change = current => pending === undefined ? current : { ...current, sql: pending };
+        const afterWrite = typeof publication === 'function' ? publication : undefined;
+        earlyChanges?.push(afterWrite ? applyDraft : current => change(applyDraft(current)));
+        if (publication === 'immediate') publish(change(state));
         async function write() {
-            committed = apply(committed ?? await initialize());
-            await storage.write(committed);
+            const before = applyDraft(committed ?? await initialize());
+            const next = change(before);
+            committed = afterWrite ? before : next;
+            await storage.write(next);
+            if (afterWrite) {
+                committed = next;
+                afterWrite(before);
+            }
         }
         // A hydrated, idle store hands off immediately, while the editor still
         // owns its mount. Preserve intent order behind an outstanding write.
@@ -70,9 +77,15 @@ export function createConsoleState(storage: ConsoleDeviceStorage) {
             publish({ ...state, sql });
             return true;
         },
-        flushDraft() { return draft === undefined ? Promise.resolve() : commit(current => current, false); },
+        flushDraft() { return draft === undefined ? Promise.resolve() : commit(current => current, 'silent'); },
         record(entry: ConsoleHistoryEntry) { return recordMany([entry]); },
         recordMany,
-        clearHistory() { return state.history.length || earlyChanges ? commit(current => ({ ...current, history: [] })) : Promise.resolve(); },
+        clearHistory() {
+            if (!state.history.length && !earlyChanges) return Promise.resolve();
+            return commit(current => ({ ...current, history: [] }), before => {
+                // Only discard the saved prefix. A run can append while the device write is pending.
+                publish({ ...state, history: state.history.slice(before.history.length) });
+            });
+        },
     };
 }

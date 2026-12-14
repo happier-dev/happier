@@ -198,13 +198,13 @@ export const plugin = definePlugin({
             requiredHostMethods: ['executeAction', 'openSurface', 'actionControl'],
         }, {
             id: WORKBENCH_PAGE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'openSurface', 'openResource', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify'],
+            requiredHostMethods: ['executeAction', 'openSurface', 'openResource', 'actionControl', 'replacePageLocation', 'setUnsavedChanges', 'deviceState', 'notify', 'confirm'],
         }, {
             id: WORKBENCH_FILE_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_PAGE_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState'],
+            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'setUnsavedChanges', 'deviceState', 'confirm'],
         }, {
             id: WORKBENCH_RAIL_RENDERER_ID, kind: 'reactNative', artifact: WORKBENCH_RAIL_ARTIFACT_ID,
-            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'openSurface', 'actionControl', 'setUnsavedChanges', 'deviceState', 'notify'],
+            requiredHostMethods: ['executeAction', 'readResource', 'watchResource', 'openSurface', 'actionControl', 'setUnsavedChanges', 'deviceState', 'notify', 'confirm'],
         }],
     },
     events: {

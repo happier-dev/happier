@@ -1865,6 +1865,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.affectedOne'
     | 'plugins.database.console.analyze'
     | 'plugins.database.console.clearHistory'
+    | 'plugins.database.console.clearHistoryConfirmBody'
+    | 'plugins.database.console.clearHistoryConfirmTitle'
     | 'plugins.database.console.clearHistoryUnavailable'
     | 'plugins.database.console.copyPlan'
     | 'plugins.database.console.dismiss'
@@ -7778,6 +7780,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.affectedOne",
   "plugins.database.console.analyze",
   "plugins.database.console.clearHistory",
+  "plugins.database.console.clearHistoryConfirmBody",
+  "plugins.database.console.clearHistoryConfirmTitle",
   "plugins.database.console.clearHistoryUnavailable",
   "plugins.database.console.copyPlan",
   "plugins.database.console.dismiss",

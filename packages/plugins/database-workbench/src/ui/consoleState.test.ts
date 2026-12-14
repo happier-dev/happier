@@ -75,6 +75,23 @@ it('honours clear before hydration and retains only subsequent history', async (
     ]);
 });
 
+it('retains history after a refused clear, even when a new statement is recorded during the write', async () => {
+    let rejectClear!: (error: Error) => void;
+    const clearWrite = new Promise<void>((_resolve, reject) => { rejectClear = reject; });
+    let stored: ConsoleState = { sql: 'SELECT 42', history: [{ sql: 'SELECT old' }] };
+    const console = createConsoleState({ read: async () => stored, write: async state => {
+        if (state.history.length === 0) await clearWrite;
+        stored = state;
+    } });
+    await console.load();
+    const clearing = expect(console.clearHistory()).rejects.toThrow('storage unavailable');
+    const recording = console.record({ sql: 'SELECT new' });
+    rejectClear(new Error('storage unavailable'));
+    await Promise.all([clearing, recording]);
+    expect(console.get()).toEqual({ sql: 'SELECT 42', history: [{ sql: 'SELECT old' }, { sql: 'SELECT new' }] });
+    expect(stored).toEqual(console.get());
+});
+
 it('preserves hydrated history and early edits when a device write fails', async () => {
     let resolveRead!: (state: ConsoleState) => void;
     const delayed = new Promise<ConsoleState>(resolve => { resolveRead = resolve; });

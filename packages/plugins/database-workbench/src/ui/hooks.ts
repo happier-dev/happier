@@ -335,7 +335,7 @@ export function useDatabaseConsole(targetKey: string) {
     const subscribeExecution = useCallback((listener: () => void) => controller.execution.subscribe('run', listener), [controller]);
     const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
     const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
-    return useMemo(() => ({ history, ...execution, setText: controller.setText, setMode: controller.setMode,
+    return useMemo(() => ({ history, ...execution, clearHistory: controller.text.clearHistory, setText: controller.setText, setMode: controller.setMode,
         run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 

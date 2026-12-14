@@ -1,5 +1,5 @@
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
-import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectConsoleHistoryEntry, type ConsoleDeviceStorage, type ConsoleState } from './consoleState.js';
@@ -42,7 +42,9 @@ export function createConsoleDeviceStorage(
         async write(state) {
             const result = await host.deviceState({ operation: 'write', scope: 'plugin', key,
                 value: { sql: state.sql, history: state.history.map(projectConsoleHistoryEntry) } });
-            if (result.status === 'unavailable') throw new Error(`Device draft storage unavailable: ${result.reason}`);
+            if (result.status === 'unavailable') {
+                throw new PluginError({ code: result.reason, message: `Device draft storage unavailable: ${result.reason}` });
+            }
         },
     };
 }

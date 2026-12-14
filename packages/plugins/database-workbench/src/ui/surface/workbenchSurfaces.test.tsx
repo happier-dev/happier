@@ -4102,22 +4102,95 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('clears only the open Environment history after device storage accepts the change', async () => {
+    const saved = new Map<string, JsonValue>();
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>()
+      .mockResolvedValueOnce(false).mockResolvedValue(true);
+    let storageUnavailable = false;
+    const open = async (environmentId: string, instanceId: string) => {
+      const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId: 'source' },
+        deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+      const connected: DatabaseDescriptorV1 = { ...descriptor, target };
+      const actions = createPluginUiActionControlTestHost(async () => ({ ok: false,
+        errorCode: 'plugin_surface_contributed_action_unavailable', error: 'The mounted Action is unavailable in this Environment.',
+      }));
+      return createPluginUiTestkit({
+        identity: { instanceId, mountNonce: instanceId },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+        subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+        surfaceContext: createSurfaceContextFixture({ mountId: instanceId, mount: { kind: 'destination', destination: {
+          pluginId: 'happier.database', localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID,
+        }, container: 'appPage' }, target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: { commit: actions.commit } }),
+        handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected]), confirm,
+          actionControl: actions.handler,
+          deviceState(request) {
+            if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
+            if (request.operation === 'read') {
+              if (!saved.has(request.key)) saved.set(request.key, { sql: 'SELECT 42', history: [{ sql: `SELECT '${environmentId}'` }] });
+              return { status: 'ready', value: saved.get(request.key) ?? null };
+            }
+            if (storageUnavailable) return { status: 'unavailable', reason: 'storage_unavailable' };
+            if (request.operation === 'write') saved.set(request.key, request.value);
+            return { status: 'ready', value: null };
+          },
+        },
+      });
+    };
+    const other = await open('env-b', 'history-b');
+    try {
+      await settle(20);
+      await other.press(await other.getByRole('button', { name: 'History' }));
+      expect(await other.getByRole('button', { name: "SELECT 'env-b'" })).toBeTruthy();
+    } finally { await other.dispose(); }
+
+    const page = await open('env-a', 'history-a');
+    try {
+      await settle(20);
+      await page.press(await page.getByRole('button', { name: 'History' }));
+      const clear = async () => {
+        await page.press(await page.getByRole('button', { name: 'Clear history' }));
+        await settle();
+      };
+      await clear();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(await page.getByRole('button', { name: "SELECT 'env-a'" })).toBeTruthy();
+
+      storageUnavailable = true;
+      await clear();
+      expect(await page.getByText("Couldn't clear your history. Try again.")).toBeTruthy();
+      expect(document.body.textContent).not.toContain('storage_unavailable');
+      expect(await page.getByRole('button', { name: "SELECT 'env-a'" })).toBeTruthy();
+
+      storageUnavailable = false;
+      await clear();
+      expect(await page.queryByRole('button', { name: 'Clear history' })).toBeFalsy();
+      expect(await page.queryByRole('button', { name: 'History' })).toBeFalsy();
+      expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe('SELECT 42');
+    } finally { await page.dispose(); }
+
+    const reopened = await open('env-a', 'history-a-reloaded');
+    try {
+      await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe('SELECT 42'));
+      expect(await reopened.queryByRole('button', { name: 'History' })).toBeFalsy();
+    } finally { await reopened.dispose(); }
+    const otherReopened = await open('env-b', 'history-b-reloaded');
+    try {
+      await settle(20);
+      await otherReopened.press(await otherReopened.getByRole('button', { name: 'History' }));
+      expect(await otherReopened.getByRole('button', { name: "SELECT 'env-b'" })).toBeTruthy();
+    } finally { await otherReopened.dispose(); }
+  });
+
   it('settles a mounted Console Run and saves it to History', async () => {
     type Control = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
     let run: Control | undefined;
     let explain: Control | undefined;
     let analyze: Control | undefined;
-    let clear: Control | undefined;
     const connected = { ...descriptor, origin: { label: 'Supabase' } };
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
-    const review = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
-      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
-    const clearAction = registration.registration('actions', databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1));
-    if (!clearAction) throw new Error('Mounted Workbench history Action was not registered');
     const mountId = 'console-run';
     const sharedScope = createMountedTestScope();
-    let consoleContext: RenderContext | undefined;
     const daemon = daemonAnswers([connected]);
     const renderResult = vi.fn();
     const renderHeader = vi.fn();
@@ -4132,7 +4205,6 @@ describe('Database workbench surfaces', () => {
       return { status: 'ready', value: null };
     });
     function MountedConsole(context: RenderContext) {
-      consoleContext = context;
       const targetKey = databaseTargetKey(connected);
       // Hide this mount before retiring its device-state capability.
       const closing = context.surface.reducedMotion === true;
@@ -4179,30 +4251,12 @@ describe('Database workbench surfaces', () => {
           if (request.kind === 'bind' && request.presentation.title === 'Run') run = control;
           if (request.kind === 'bind' && request.presentation.title === 'Explain') explain = control;
           if (request.kind === 'bind' && request.presentation.title === 'Analyze') analyze = control;
-          if (request.kind === 'bind' && request.presentation.title === 'Clear history') clear = control;
           if (request.kind !== 'prepared') return;
           if (request.requestId === 'analyze-console') {
             expect(request.preparation?.input).toMatchObject({ mode: 'analyze', accessMode: 'read', statement: { sql } });
             return { ok: true, result: { ok: true, operation: 'statement.explain', format: 'text',
               plan: 'Seq Scan on invoices  (cost=0.00..21.40 rows=1140 width=32) (actual time=0.022..0.036 rows=1 loops=1)\nPlanning Time: 0.151 ms\nExecution Time: 0.065 ms',
               completeness: { complete: true } } };
-          }
-          if (request.requestId.startsWith('clear-console-')) {
-            if (!consoleContext) throw new Error('Console context was not mounted');
-            const { hostApi, plugin } = consoleContext;
-            expect(request.preparation?.input).toEqual({ address: { mountId } });
-            if (!review()) return { ok: false, errorCode: 'approval_rejected', error: 'Approval declined' };
-            const result = await clearAction(request.preparation?.input ?? null, {
-              plugin,
-              contribution: { id: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1), qualifiedId: UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1 },
-              invocationSurface: 'ui', signal: control.signal, ephemeralSharedScope: sharedScope,
-              ui: { ...hostApi, context: async options => {
-                const surface = await hostApi.context(options);
-                return { accountScope: surface.accountScope, targetedContributions: surface.targetedContributions ?? null };
-              } },
-            });
-            expect(result).toEqual({ status: 'cleared' });
-            return { ok: true, result };
           }
           if (request.requestId === 'run-invalid-console') {
             expect(request.preparation?.input).toMatchObject({ statement: { sql } });
@@ -4289,19 +4343,7 @@ describe('Database workbench surfaces', () => {
       await editDraft(sql);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
       expect(document.body.textContent).toContain(' · 1 row');
-      expect(clear?.request).toMatchObject({ action: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1) });
-      deviceState.mockClear();
-      await act(async () => { clear?.publish({ kind: 'prepare', requestId: 'clear-console-decline' }); });
-      await settle();
-      expect(deviceState.mock.calls.map(([request]) => request.operation)).not.toContain('write');
-      expect(await fixture.queryByRole('button', { name: 'History' })).toBeTruthy();
-
-      await act(async () => { clear?.publish({ kind: 'prepare', requestId: 'clear-console-confirm' }); });
-      await settle();
-      expect(await fixture.queryByRole('button', { name: 'History' })).toBeFalsy();
-      expect(deviceState.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
-        operation: 'write', value: { sql, history: [] },
-      }));
+      await fixture.press(await fixture.getByRole('button', { name: 'History' }));
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-invalid-console' }); });
       await settle();
@@ -4311,7 +4353,10 @@ describe('Database workbench surfaces', () => {
       expect(document.body.textContent).toContain('database_engine_error');
       expect(document.body.textContent).toContain('42601');
       expect(document.body.textContent).toContain('Use the column i.due_at.');
-      expect(saved).toMatchObject({ history: [{ sql, finishedAt: expect.any(Number), failed: true }] });
+      expect(saved).toMatchObject({ history: [
+        { sql, finishedAt: expect.any(Number), rowCount: '1' },
+        { sql, finishedAt: expect.any(Number), failed: true },
+      ] });
 
       await editDraft('INSERT INTO public.invoices SELECT NULL WHERE false');
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-read-refused' }); });
@@ -4350,7 +4395,7 @@ describe('Database workbench surfaces', () => {
       retired = false;
       await fixture.updateSurface({ ...surface, reducedMotion: false });
       await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(lastEdit));
-    } finally { await fixture.dispose(); await registration.dispose(); }
+    } finally { await fixture.dispose(); }
   });
   it('replaces the dotenv row in mounted Dev servers when the worktree bindings change', async () => {
     const dotenv: DatabaseDescriptorV1 = {
