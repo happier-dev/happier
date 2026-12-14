@@ -1054,6 +1054,36 @@ for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit'])
   });
 }
 
+test('a queued lockfile is rechecked when archive attributes change', async t => {
+  const { repo, base, git, commit } = fixture(t, {
+    'package.json': '{"name":"fixture"}\n',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  });
+  const dependency = 'examples/leaf/package.json';
+  const candidate = commit(dependency, '{"name":"leaf"}\n');
+  git('read-tree', base);
+  const parent = commit('.gitattributes', '/package.json export-ignore\n');
+  const ref = 'refs/heads/lockfile-with-archive-attributes';
+  git('update-ref', ref, base);
+  const nativeSpawnSync = childProcess.spawnSync;
+  const pnpm = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command !== 'pnpm') return nativeSpawnSync(command, args, options);
+    return !existsSync(join(options.cwd, dependency)) || existsSync(join(options.cwd, 'package.json'))
+      ? { status: 0 }
+      : { status: 1, stdout: '', stderr: 'ERR_PNPM_OUTDATED_LOCKFILE' };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { pnpm.mock.restore(); syncBuiltinESMExports(); });
+  let turns = 0;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    if (turns++ === 0) git('update-ref', ref, parent, base);
+    return await run();
+  });
+  assert.equal(result.gate?.check, 'lockfile');
+  assert.equal(git('rev-parse', ref), parent);
+  assert.equal(turns, 2);
+});
+
 test('publication rechecks a removed export when the parent adds an importer', async t => {
   const producer = 'packages/plugin-sdk/scripts/publicationSpecProducer.mjs';
   const importer = 'packages/plugin-sdk/scripts/publicationSpecImporter.mjs';

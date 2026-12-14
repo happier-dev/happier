@@ -454,6 +454,9 @@ export async function finalizeFrozenCommit({
   const rebaseWithoutWorker = async (head, currentHead) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
+    // The frozen lockfile check materializes dependency inputs with git archive.
+    if (changedPaths.some(path => DEPENDENCY_INPUT.test(path))
+      && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
     const prior = replay.passed;
     if (prior && !recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, intervening })) return;
     return await prepare(currentHead, false, intervening);
