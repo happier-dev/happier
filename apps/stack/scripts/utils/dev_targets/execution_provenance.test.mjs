@@ -28,7 +28,7 @@ test('duration p99 uses successful completed records of the requested class with
 });
 
 test('duration p99 is per worker: a slow worker projects its queue with its own run times', async t => {
-  const { readExecutionDurationP99, readExecutionDurationP99ByTarget } = await import('./execution_provenance.mjs');
+  const { readExecutionDurationP99, readExecutionDurationMedianByTarget } = await import('./execution_provenance.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-duration-target-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const durationMs of [50, 60, 70]) {
@@ -40,7 +40,20 @@ test('duration p99 is per worker: a slow worker projects its queue with its own 
   // A worker without its own history uses the class history of every worker.
   assert.equal(await readExecutionDurationP99(root, 'targeted-validation', 'new'), 400);
   assert.equal(await readExecutionDurationP99(root, 'targeted-validation'), 400);
-  assert.deepEqual(await readExecutionDurationP99ByTarget(root, 'targeted-validation'), { fast: 70, slow: 400 });
+  assert.deepEqual(await readExecutionDurationMedianByTarget(root, 'targeted-validation'), { fast: 60, slow: 400 });
+});
+
+test('placement compares workers by their median run time, not a rare long tail', async t => {
+  // 2026-12-14 19:17 UTC: nl3's full-validation p99 was 4,751,122 ms (median
+  // 145,580) and nl1's 2,417,554 (median 33,012), so a 32-minute earlier start
+  // on nl3 lost to nl1's 112-deep queue.
+  const { readExecutionDurationMedianByTarget } = await import('./execution_provenance.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'happier-duration-median-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const runMs of [30_000, 30_000, 30_000, 4_800_000]) {
+    await appendExecutionProvenance(root, { phase: 'completed', target: 'tail', commandClass: 'full-validation', exitCode: 0, durationMs: runMs, runMs });
+  }
+  assert.deepEqual(await readExecutionDurationMedianByTarget(root, 'full-validation'), { tail: 30_000 });
 });
 
 test('duration p99 remains available beyond the whole-file string boundary', async t => {

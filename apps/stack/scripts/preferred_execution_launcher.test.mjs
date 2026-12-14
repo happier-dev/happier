@@ -2670,6 +2670,26 @@ test('AUTO ranks waiting workers by projected finish: queue start plus that work
   assert.equal(result.stdout, 'remote:fast\n', 'a short queue on a slow worker finishes later');
 });
 
+test('AUTO projected finish uses each worker\'s median run time, so one long tail cannot outweigh its queue', { skip: process.platform !== 'linux' }, async t => {
+  // 2026-12-14 19:17 UTC: nl3 projected its focused start 32 minutes before nl1, yet
+  // its full-validation p99 (79 min, median 2.4 min) sent the run to nl1's longer queue.
+  const fixture = await placementFleet(t, {
+    tail: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(8), expectedStartMs: 60_000 }),
+    steady: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(4), expectedStartMs: 1_200_000 }),
+  });
+  const nodeStub = join(fixture.binDir, 'node');
+  await writeFile(nodeStub, (await readFile(nodeStub, 'utf8')).replace('  */native_execution_projection.mjs)',
+    '  */execution_provenance.mjs|*/native_execution_projection.mjs)'));
+  const runs = durations => ({ 'targeted-validation': durations, 'full-validation': durations, validation: durations });
+  await mkdir(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true });
+  await writeFile(join(fixture.stackDir, 'dev-target-command-load-native', 'duration-projection.json'),
+    JSON.stringify({ schemaVersion: 1, durations: {}, targets: {
+      tail: runs([30_000, 30_000, 30_000, 4_800_000]), steady: runs([30_000, 30_000, 30_000, 30_000]) } }));
+  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:tail\n', 'the worker that starts 19 minutes sooner at the same typical speed wins');
+});
+
 // P03-INFRA-SWEEP 2026-11-17: nl1's shared telemetry read "unknown" queue in
 // 33 of 60 one-second samples while its broker held 83 waiters (735 GiB). Light
 // probes rewrote it; heavy placement then read a zero backlog and piled onto nl1.

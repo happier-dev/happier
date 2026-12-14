@@ -177,13 +177,16 @@ export async function readExecutionDurationP99(stackBaseDir, commandClass, targe
   return nearestRankP99(own ?? validDurations(parsed?.durations)[commandClass] ?? []);
 }
 
-/** Worker -> its own p99 for one class, for workers that have history. */
-export async function readExecutionDurationP99ByTarget(stackBaseDir, commandClass) {
+/** Worker -> its own nearest-rank median run time for one class, for workers
+ * that have history. Placement compares typical worker speed: a class mixes
+ * many commands, and its p99 is one rare long run (nl3 full-validation
+ * 2026-12-14: p99 4,751,122 ms, median 145,580). */
+export async function readExecutionDurationMedianByTarget(stackBaseDir, commandClass) {
   const parsed = await readProjectionFile(stackBaseDir);
   const result = {};
   for (const target of Object.keys(parsed?.targets ?? {}).sort()) {
     const durations = validDurations(parsed.targets[target])[commandClass];
-    if (durations) result[target] = nearestRankP99(durations);
+    if (durations?.length) result[target] = [...durations].sort((left, right) => left - right)[Math.ceil(durations.length / 2) - 1];
   }
   return result;
 }
@@ -281,10 +284,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   const p99 = await readExecutionDurationP99(process.argv[3], process.argv[4], process.argv[5]);
   if (p99 !== null) process.stdout.write(String(p99));
 }
-// Placement: one "<worker> <p99Ms>" line per worker with history for the class.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--duration-p99-targets') {
-  const byTarget = await readExecutionDurationP99ByTarget(process.argv[3], process.argv[4]);
-  for (const [target, p99] of Object.entries(byTarget)) process.stdout.write(`${target} ${p99}\n`);
+// Placement: one "<worker> <medianMs>" line per worker with history for the class.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--duration-median-targets') {
+  const byTarget = await readExecutionDurationMedianByTarget(process.argv[3], process.argv[4]);
+  for (const [target, median] of Object.entries(byTarget)) process.stdout.write(`${target} ${median}\n`);
 }
 // The native launcher appends its own audit rows; it folds the completion here.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--record-duration') {
