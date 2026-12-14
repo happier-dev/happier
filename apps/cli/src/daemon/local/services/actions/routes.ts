@@ -140,6 +140,9 @@ async function resolveActionTarget(input: Readonly<{
             && candidate.machineId === input.machineId
         ));
         if (entry) {
+            if (input.request.action === 'terminate_detected' && target.sessionId && entry.provenance?.session?.id !== target.sessionId) {
+                return { reasonCode: 'unknown_inventory_entry' };
+            }
             return { kind: 'inventory_entry', entry };
         }
         const program = snapshot.backgroundPrograms?.find((candidate) => (

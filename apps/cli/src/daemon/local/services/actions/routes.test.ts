@@ -373,6 +373,29 @@ describe('createLocalServiceActionRoutes', () => {
         expect(inventoryRegistry.getSnapshot().entries).toHaveLength(1);
     });
 
+    it('terminates the exact listener only from its owning Session', async () => {
+        const inventoryRegistry = createLocalServiceInventoryRegistry();
+        const entry = inventorySnapshot.entries[0]!;
+        inventoryRegistry.replaceSnapshot({ ...inventorySnapshot, entries: [
+            { ...entry, provenance: { ...entry.provenance, session: { id: 'session-owner' } } },
+            { ...entry, id: 'entry-unscoped' },
+        ] });
+        const terminated: string[] = [];
+        const routes = createLocalServiceActionRoutes({ machineId: 'machine-a', inventoryRegistry,
+            terminateEnabled: () => true, verifyConfirmationNonce: () => true,
+            terminateDetectedService: async ({ entry }) => {
+                terminated.push(entry.id);
+                return { status: 'succeeded' };
+            } });
+        const stop = (inventoryEntryId: string, sessionId: string) => routes.execute({ requestId: 'stop',
+            action: 'terminate_detected', confirmationNonce: 'confirmed', force: false,
+            target: { kind: 'inventory_entry', inventoryEntryId, machineId: 'machine-a', sessionId } });
+        expect(await stop(entry.id, 'session-other')).toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
+        expect(await stop('entry-unscoped', 'session-owner')).toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
+        expect(await stop(entry.id, 'session-owner')).toMatchObject({ status: 'succeeded' });
+        expect(terminated).toEqual([entry.id]);
+    });
+
     // Confirmation gating used to be covered only through the managed stop path. It is a live
     // contract for `terminate_detected`, so it is re-pinned on the surviving action.
     it('requires a confirmation nonce before a confirmation-gated action executes', async () => {
