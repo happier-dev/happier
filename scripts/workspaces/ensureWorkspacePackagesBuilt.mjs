@@ -1377,7 +1377,7 @@ function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies
   return join(getCanonicalHomeDirFromEnv(env), 'cache', 'workspace-package-output', key);
 }
 
-const WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS = 48 * 60 * 60 * 1000;
+const WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS = 12 * 60 * 60 * 1000;
 
 export async function reclaimRetiredPackageOutput(publishing, name, { apply = true, now = Date.now() } = {}) {
   if (!/^[a-f0-9]{64}$/.test(name) || name === basename(publishing)) return;
