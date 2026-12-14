@@ -32,7 +32,6 @@ import {
   resolveSessionControlStopPollIntervalMs,
   resolveSessionControlStopTimeoutMs,
 } from '@/session/transport/shared/sessionTimeouts';
-import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -71,7 +70,7 @@ type StopSessionAttemptResult = StopSessionResult | Readonly<{
  * row INACTIVE? `null` means the row could not be read at all, which is not a
  * liveness answer.
  *
- * The post-stop wait and the confirmed-absent classification below both read
+ * The post-stop read and the confirmed-absent classification below both use
  * THIS fact, so "is it running" has exactly one definition here and no caller
  * forms a second one.
  */
@@ -233,22 +232,6 @@ async function stopSessionOnOwningMachine(params: Readonly<{
     return { status: 'incomplete', reason: 'target_daemon_unavailable', failureCause,
       ...(disposition === 'notSent' ? { effectAttempted: false as const, [MACHINE_STOP_NOT_SENT]: true as const } : {}),
     };
-  }
-}
-
-async function waitForSessionStopResult(params: Parameters<typeof readSessionInactive>[0]): Promise<boolean> {
-  // A fresh inactive row already satisfies this owner's predicate. Open the
-  // event transport only when a later observation is actually necessary.
-  if (await readSessionInactive(params) === true) return true;
-  const events = openSessionEventSource(params);
-  try {
-    while (true) {
-      const revision = events.currentRevision();
-      if (await readSessionInactive(params) === true) return true;
-      if (!(await events.waitForChange(revision, { deadlineMs: null, ...(params.signal ? { signal: params.signal } : {}) }))) return false;
-    }
-  } finally {
-    await events.close();
   }
 }
 
@@ -570,14 +553,14 @@ export async function requestSessionStop(params: Readonly<{
         }
         if (physicalStopResult.status === 'stopped') {
           phase = 'observe_inactive';
-          const stopped = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.inactive_projection', () => waitForSessionStopResult({
+          const sessionInactive = await runTracedExternalActionStage(actionId, traceRequestId, 'stop.inactive_projection', () => readSessionInactive({
             token: params.credentials.token,
             sessionId: resolved.sessionId,
             serverFeaturesSnapshot: params.serverFeaturesSnapshot,
             ...(signal ? { signal } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           }));
-          return stopped
+          return sessionInactive === true
             ? { ok: true, sessionId: resolved.sessionId, stopped: true }
             : {
                 ok: true,
@@ -662,13 +645,13 @@ export async function requestSessionStop(params: Readonly<{
       };
     }
     phase = 'observe_inactive';
-    const stopped = await waitForSessionStopResult({
+    const sessionInactive = await readSessionInactive({
       token: params.credentials.token,
       sessionId: resolved.sessionId,
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(signal ? { signal } : {}),
     });
-    if (stopped) {
+    if (sessionInactive === true) {
       await cleanupStoppedSessionMarkersBestEffort(resolved.sessionId).catch((error: unknown) => {
         logger.debug('[SESSION STOP] Stopped Session marker inventory is unavailable', {
           failureCause: projectActionFailureCauseV1(error, 'stop.marker_inventory_cleanup', { allowUnknownErrorCode: false }),

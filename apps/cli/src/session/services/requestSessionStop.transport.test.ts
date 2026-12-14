@@ -1016,50 +1016,42 @@ describe('requestSessionStop machine transport', () => {
     expect(readPersistedStop()).toBeNull();
   });
 
-  it('waits for inactive evidence without quiet rereads and catches it on reconnect', async () => {
-    boundary.mode = 'stopped';
-    active = true;
-    const result = requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId });
-    await vi.advanceTimersByTimeAsync(0);
-    const reads = vi.mocked(axios.get).mock.calls.length;
-    await vi.advanceTimersByTimeAsync(10_001);
-    expect(vi.mocked(axios.get).mock.calls).toHaveLength(reads);
-    active = false;
-    events.emit('connect');
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(result).resolves.toMatchObject({ ok: true, sessionId, stopped: true });
-    expect(calls.filter((event) => event === SOCKET_RPC_EVENTS.CALL)).toHaveLength(1);
-  });
-
-  it('confirms a stopped Session without opening an unused observation connection', async () => {
-    boundary.mode = 'stopped';
-    await expect(requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId })).resolves.toEqual({
-      ok: true, sessionId, stopped: true,
-    });
-    // One Machine RPC connection is necessary. A fresh inactive HTTP row
-    // already proves the wait predicate, so no observation socket is needed.
-    expect(boundary.connections).toBe(1);
-    expect(issuedMethods).toEqual(['owning-machine:stop-session']);
-  });
-
-  it('rechecks inactivity after subscribing when the projection changes before subscription', async () => {
-    boundary.mode = 'stopped';
-    active = true;
-    const read = vi.mocked(axios.get).getMockImplementation()!;
-    vi.mocked(axios.get).mockImplementation(async (...args) => {
-      const response = await read(...args);
-      if (String(args[0]).endsWith(`/v2/sessions/${sessionId}`) && issuedMethods.length > 0) {
-        // The first post-acknowledgement read captures active=true. The next
-        // read sees the transition even though its socket event was missed.
-        active = false;
+  it.each(['active', 'unreadable', 'inactive'] as const)(
+    'settles a proven Stop after one Home projection read (%s)',
+    async (projection) => {
+      boundary.mode = 'stopped';
+      active = projection !== 'inactive';
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      let projectionReads = 0;
+      vi.mocked(axios.get).mockImplementation(async (...args) => {
+        if (String(args[0]).endsWith(`/v2/sessions/${sessionId}`) && issuedMethods.length > 0) {
+          projectionReads++;
+          if (projection === 'unreadable') throw new axios.AxiosError('Home unavailable', 'EHOSTUNREACH');
+        }
+        return await get(...args);
+      });
+      const cleanup = new AbortController();
+      const observed: unknown[] = [];
+      const operation = requestSessionStop({
+        stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId, signal: cleanup.signal,
+      }).then(result => { observed.push(result); });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+        expect(observed).toEqual([projection === 'inactive'
+          ? { ok: true, sessionId, stopped: true }
+          : { ok: true, sessionId, stopped: false, stopOutcome: {
+              status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
+            } }]);
+        expect(projectionReads).toBe(1);
+        expect(boundary.connections).toBe(1);
+      } finally {
+        cleanup.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        await operation;
       }
-      return response;
-    });
-    const result = requestSessionStop({ stopIntent: 'explicit_stop', credentials, idOrPrefix: sessionId });
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(result).resolves.toEqual({ ok: true, sessionId, stopped: true });
-    expect(boundary.connections).toBe(2);
-  });
+    },
+  );
 
   it.each([false, true])('classifies a real empty Stop owner with session active=%s after decoding its acknowledgement', async (sessionActive) => {
     boundary.mode = 'no_runtime';

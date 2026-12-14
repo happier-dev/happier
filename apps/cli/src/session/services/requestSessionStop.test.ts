@@ -379,29 +379,21 @@ describe('requestSessionStop', () => {
     resolveSessionIdOrPrefixMock.mockResolvedValue({ ok: true, sessionId });
     stopDaemonSessionMock.mockResolvedValue({ status: 'stopped' });
     fetchSessionByIdCompatMock.mockResolvedValue({ id: sessionId, active: true });
-    process.env.HAPPIER_SESSION_STOP_TIMEOUT_MS = '1';
-    process.env.HAPPIER_SESSION_STOP_POLL_INTERVAL_MS = '1';
-
-    try {
-      const { reloadConfiguration } = await import('@/configuration');
-      reloadConfiguration();
-      const { requestSessionStop } = await import('./requestSessionStop');
-      await expect(requestSessionStop({ stopIntent: 'explicit_stop',
-        credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
-        idOrPrefix: sessionId,
-      })).resolves.toEqual({
-        ok: true,
-        sessionId,
-        stopped: false,
-        stopOutcome: {
-          status: 'stopped_projection_unconfirmed',
-          reason: 'relay_inactive_not_observed',
-        },
-      });
-    } finally {
-      delete process.env.HAPPIER_SESSION_STOP_TIMEOUT_MS;
-      delete process.env.HAPPIER_SESSION_STOP_POLL_INTERVAL_MS;
-    }
+    const { reloadConfiguration } = await import('@/configuration');
+    reloadConfiguration();
+    const { requestSessionStop } = await import('./requestSessionStop');
+    await expect(requestSessionStop({ stopIntent: 'explicit_stop',
+      credentials: { token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+      idOrPrefix: sessionId,
+    })).resolves.toEqual({
+      ok: true,
+      sessionId,
+      stopped: false,
+      stopOutcome: {
+        status: 'stopped_projection_unconfirmed',
+        reason: 'relay_inactive_not_observed',
+      },
+    });
 
     expect(isPidSafeHappySessionProcessMock).not.toHaveBeenCalled();
   });
