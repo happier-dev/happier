@@ -1,7 +1,8 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartInteractionProvider, UsageCrew } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
@@ -9,13 +10,14 @@ import {
   type UsageQueryResultSlice,
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
-import { UsageChartPending, UsageCrewBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageCrewBody, UsageScoreBody } from './UsageChartStyleBodies';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { usageChartMetricName } from './usageChartHost';
+import { usageChartClock, usageChartMetricName } from './usageChartHost';
 import { usageCrewLabels } from './usageChartLabels';
+import { formatUsageDurationExact } from './usageHowYouWorkPresentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { lightTheme } from '@/theme';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -29,6 +31,46 @@ vi.mock('react-native-unistyles', async () =>
 
 it('names a chart\'s measure without how its tokens were added up (80B M2)', () => {
   expect(usageChartMetricName('tokens')).toBe(t('usage.board.charts.metric_tokens'));
+});
+
+it.each([720, 390])('distinguishes known idle and unrecorded hours in Score exact values at %s px', async width => {
+  const midnight = Date.UTC(2026, 8, 7);
+  const hour = 3_600_000;
+  const query = normalizeUsageQuery({ period: { startMs: midnight + hour / 2, endMs: midnight + 3 * hour },
+    timeZoneOffsetMinutes: 0, includeActivity: true, includeSessionEvidence: true });
+  const slice = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, asOfMs: midnight + 3 * hour,
+    detail: { status: 'available', facts: [{ kind: 'busy', workId: 'work', evidenceId: 'turn', agentId: 'codex',
+      machineId: null, startMs: midnight + 2 * hour, endMs: midnight + 2.5 * hour }] },
+  }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const chartId = 'score.scoreChart';
+  const idle = `${usageChartClock(1)} ${formatUsageDurationExact(0)}`;
+  const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
+    footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 300 } }}>
+    <ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+      <View testID={testID} accessibilityLabel={`${datum.label}: ${datum.value}`}>{visual}</View>}>
+      <UsageScoreBody id="usage_score" query={query} slice={slice} serverId="home" testID="score" model={{ refresh: async () => {} }} />
+    </ChartInteractionProvider>
+  </WidgetPresentationProvider>);
+
+  try {
+    await screen.pressByTestIdAsync(`${chartId}-values-toggle`);
+    const row = screen.findByTestId(`${chartId}-values-row-0`);
+    expect.soft(row?.props.accessibilityLabel).toContain(idle);
+    expect.soft(row?.props.accessibilityLabel).toContain(`${usageChartClock(0)} ${t('usage.board.charts.notRecorded')}`);
+    expect.soft(row?.props.accessibilityLabel).toContain(`${usageChartClock(2)} ${formatUsageDurationExact(hour / 2)}`);
+
+    if (width === 390) {
+      const plot = screen.findByTestId(`${chartId}.plot`)!;
+      const idleTick = screen.findByTestId(chartId)!.findAll(node => String(node.type) === 'Rect')[0]!;
+      const { x, y, width: tickWidth, height: tickHeight } = idleTick.props;
+      await React.act(async () => plot.findByType(Pressable).props.onPress({
+        nativeEvent: { locationX: x + tickWidth / 2, locationY: y + tickHeight / 2 },
+      }));
+      expect(screen.findByTestId(`${chartId}.hour.0.0.1`)?.props.accessibilityLabel).toMatch(new RegExp(`: ${idle}$`));
+    }
+  } finally {
+    await screen.unmount();
+  }
 });
 
 it.each(['en', 'fr'] as const)('keeps an unreported Crew share quiet in the real %s host while preserving zero', async language => {

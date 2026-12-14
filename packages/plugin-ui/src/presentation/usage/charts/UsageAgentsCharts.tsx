@@ -57,7 +57,11 @@ export type UsageScoreLabels = Readonly<{
   unknownAgent: string;
   /** Names the one row a large cast folds into; without it every Agent keeps its own row. */
   other?: string;
-  values: UsageChartValuesLabels & Readonly<{ agentColumn: string; dayColumn: string; hoursColumn: string; formatHours: (minutesByHour: readonly (number | null)[]) => string }>;
+  values: UsageChartValuesLabels & Readonly<{
+    agentColumn: string; dayColumn: string; hoursColumn: string;
+    /** A day in the Values table, or one plotted hour for its tooltip. */
+    formatHours: (minutesByHour: readonly (number | null)[], focusedHour?: number) => string;
+  }>;
 }>;
 /** A Score names this many Agents; a larger cast folds the rest into one Other row (the values table keeps every Agent). */
 const SCORE_LEADERS = 6;
@@ -110,12 +114,15 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     }));
     return [...own.filter((_, index) => lead.has(index)), { key: 'other', name: props.labels.other, full: props.labels.other, color: ink.neutral, hours }];
   })();
+  const formatHours = props.labels.values.formatHours;
   const datum = (row: ScoreRow, day: number, hour: number, minutes: number) => ({ keyboard: false,
     // A minutes value already names its hour ("10:00 18 min"), so its title stops at the day.
     label: `${props.label} · ${props.model.encoding === 'presence'
       ? `${row.full} · ${props.labels.day(day)} · ${props.labels.clock(hour)}`
       : `${row.full} · ${props.labels.day(day)}`}`,
-    value: props.model.encoding === 'presence' ? props.labels.key.presence : props.labels.values.formatHours(row.hours[day]!.map((value, index) => index === hour ? value : null)) || formatHappierDataValue(minutes),
+    value: props.model.encoding === 'presence' ? props.labels.key.presence
+      : formatHours(row.hours[day]!.map((value, index) => index === hour ? value : null), hour)
+        || `${props.labels.clock(hour)} ${formatHappierDataValue(minutes)}`,
     color: row.color,
   });
   const scoreHit = (index: number, day: number, hour: number,
@@ -199,7 +206,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     <UsageChartValues lead={<UsageChartKey theme={props.theme} items={keyItems} note={props.model.encoding === 'presence' ? props.labels.key.presenceNote : undefined} />} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       hasRows={own.some((row) => row.hours.some((day) => day.some((minutes) => minutes !== null)))}
       table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.dayColumn }, { label: props.labels.values.hoursColumn, priority: 'secondary' }],
-        rows: own.flatMap((row) => row.hours.map((hours, day) => [row.full, props.labels.day(day), props.labels.values.formatHours(hours)] as const)).filter((row) => row[2] !== '') })} />
+        rows: own.flatMap((row) => row.hours.map((hours, day) => [row.full, props.labels.day(day), formatHours(hours)] as const)).filter((row) => row[2] !== '') })} />
   </UsageChartColumn>;
 }
 

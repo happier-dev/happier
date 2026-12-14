@@ -15,7 +15,7 @@ import {
   usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels,
   usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
 } from './usageChartLabels';
-import { formatUsageDuration, usagePlanetLabels } from './usageHowYouWorkPresentation';
+import { formatUsageDuration, formatUsageDurationExact, usagePlanetLabels } from './usageHowYouWorkPresentation';
 import {
   UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, type UsageBodyProps,
   joinUsageCaption, usagePeriodPhrase, useUsageCardCaptionFacts, useUsageAnalyticsView, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
@@ -236,7 +236,12 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
           presence: t('usage.board.charts.scorePresence'), presenceNote: t('usage.board.charts.scorePresenceNote') },
         unknownAgent: usageAgentTitle(''), other: t('usage.modelMix.other'),
         values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), dayColumn: t('usage.board.charts.dateColumn'), hoursColumn: t('usage.board.charts.busyHoursColumn'),
-          formatHours: (minutes) => minutes.flatMap((value, hour) => value ? [`${usageChartClock(hour)} ${formatUsageDuration(value * 60_000)}`] : []).join(', ') } }} />
+          formatHours: (minutes, focusedHour) => {
+            const formatHour = (value: number | null, hour: number) => `${usageChartClock(hour)} ${value === null
+              ? t('usage.board.charts.notRecorded') : formatUsageDurationExact(value * 60_000)}`;
+            if (focusedHour !== undefined) return formatHour(minutes[focusedHour] ?? null, focusedHour);
+            return minutes.some(value => value !== null) ? minutes.map(formatHour).join(', ') : '';
+          } } }} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }
