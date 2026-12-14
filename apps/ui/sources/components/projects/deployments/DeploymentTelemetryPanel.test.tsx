@@ -300,10 +300,11 @@ describe('Environment Telemetry tabs', () => {
       expect(screen.getTextContent()).toContain('Multiple service versions were observed in one window.');
       expect(screen.getTextContent()).toContain('One window has too little recorded traffic.');
       expect(compareCalls()).toHaveLength(1);
-      expect(compareCalls()[0]).toMatchObject({ collectorMachineId: 'collector', input: {
+      expect(compareCalls()[0]?.collectorMachineId).toBe('collector');
+      expect(compareCalls()[0]?.input).toEqual({
         serverId: detail.environment.serverId, environmentId: 'production', serviceName: 'billing-api', windowMs: 86_400_000,
         measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' },
-      } });
+      });
 
       await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
       await settle();
@@ -975,7 +976,7 @@ describe('Environment Telemetry tabs', () => {
         }),
       ]);
       expect(screen.findByTestId('project-deployments.telemetry.query')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('select id, total from invoices where account_id = ?::integer');
+      expect(screen.getTextContent()).toContain('SELECT id, total FROM invoices WHERE account_id = ?::integer');
       expect(screen.getTextContent()).toContain('{"db.query.parameter.1":"[redacted]"}');
 
       // Wide split keeps the list visible beside the selected query and reads the next selected row once.
@@ -988,7 +989,7 @@ describe('Environment Telemetry tabs', () => {
         expect.objectContaining({ actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-1' } }),
         expect.objectContaining({ actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-2' } }),
       ]);
-      expect(screen.getTextContent()).toContain('update invoices set status = ? where id = ?');
+      expect(screen.getTextContent()).toContain('UPDATE invoices SET status = ? WHERE id = ?');
       expect(screen.getTextContent()).toContain('{"1":"[redacted]"}');
       expect(screen.getTextContent()).toContain('{"code":"23505"}');
       expect(screen.getTextContent()).toContain('rollback');
@@ -1016,7 +1017,7 @@ describe('Environment Telemetry tabs', () => {
       if (call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1) {
         attempts += 1;
         if (attempts === 1) return { ok: false, status: 'unavailable', code: 'capture_read_expired' };
-        return { ok: true, source, detail: { sql: 'select 1' } };
+        return { ok: true, source, detail: { sql: 'select 42' } };
       }
       return answers(call);
     });
@@ -1034,7 +1035,7 @@ describe('Environment Telemetry tabs', () => {
       await settle();
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(2);
       expect(screen.findByTestId('project-deployments.telemetry.query.unavailable')).toBeNull();
-      expect(screen.getTextContent()).toContain('select 1');
+      expect(screen.getTextContent()).toContain('SELECT 42');
     } finally {
       await screen.unmount();
     }

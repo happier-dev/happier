@@ -95,7 +95,9 @@ export function telemetryWidgetMeasure(
   route: TelemetryWidgetRouteV1 | null = null,
 ): TelemetryMetricsReadInputV1['measure'] {
   if (metric === 'heap') return { kind: 'runtime', metricName: 'v8js.memory.heap.used', statistic: 'latest' };
-  if (route && telemetryMetricHasRoute(metric)) return { kind: 'route', routes: [route], statistic: metric };
+  if (route && telemetryMetricHasRoute(metric)) {
+    return { kind: 'route', routes: [{ method: route.method, route: route.route }], statistic: metric };
+  }
   return { kind: 'http', statistic: metric };
 }
 
