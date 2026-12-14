@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 
+import { DesignForm } from '../DesignForm.js';
+
 import {
   designAddedViewport,
   designEditedViewport,
