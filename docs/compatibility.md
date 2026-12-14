@@ -6541,6 +6541,13 @@ shape. Its Session attachment inputs remain supported by the shared owners.
 Discussion attachments are new 0.3 development behavior, not a released 0.2
 write format or a promise that old binaries can read new writes.
 
+## Guest reaction Account conversion (0.3 development)
+
+The Discussion Account conversion inventory and signed directive carry guest
+reactions in the optional per-message `guestReactions` field. The guest grant
+and message identify the retained actor and target. Use matching Protocol, Home
+and App builds for this unreleased 0.3 change. There is no mixed-version adapter.
+
 ## Public-profile integration boundary (0.3 development)
 
 Public-profile publication is an unfinished new capability, distinct from the

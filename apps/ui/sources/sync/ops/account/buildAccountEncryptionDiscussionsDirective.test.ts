@@ -21,16 +21,17 @@ async function prepareDiscussionTransitionTarget() {
 }
 
 describe('Account Discussion conversion client', () => {
-    it('opens and reseals a teammate reaction and changes its equality token with the Discussion key', async () => {
+    it.each(['reactions', 'guestReactions'] as const)('opens and reseals %s with the replacement Discussion key', async field => {
         const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
         const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Reactions' } };
         const content = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Discuss' }] } };
         const reaction = { kind: 'unicode' as const, emoji: '👍' };
-        const identity = { targetKind: 'discussion_message' as const, targetId: 'message', actorId: 'teammate' };
+        const identity = { targetKind: 'discussion_message' as const, targetId: 'message',
+            actorId: field === 'reactions' ? 'teammate' : 'guest-grant' };
         const source = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
             encryptedPayload: { t: 'plain' as const, v: reaction } };
         const item = { discussionId: 'discussion', titleContent, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            messages: [{ id: 'message', content, reactions: [source] }], recipients: {
+            messages: [{ id: 'message', content, [field]: [source] }], recipients: {
                 discussionId: 'discussion', ownerAccountId: 'owner', encryptionMode: 'plain' as const, access: 'owner' as const,
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
             } };
@@ -39,22 +40,22 @@ describe('Account Discussion conversion client', () => {
         const converted = encrypted.items[0]!;
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(converted.dataEncryptionKey))
             .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-        const [change] = converted.messages[0]!.reactions ?? [];
+        const [change] = converted.messages[0]![field] ?? [];
         expect(change?.expected).toEqual(source);
-        expect(change?.replacement).toMatchObject({ targetKind: 'discussion_message', targetId: 'message', actorId: 'teammate',
+        expect(change?.replacement).toMatchObject({ ...identity,
             encryptedPayload: { t: 'encrypted' } });
         expect(change?.replacement.equalityToken).not.toBe(source.equalityToken);
         expect(JSON.stringify(change?.replacement)).not.toContain(reaction.emoji);
 
         const reverseInventory = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ ...item,
             titleContent: converted.titleContent, dataEncryptionKey: converted.dataEncryptionKey,
-            messages: [{ id: 'message', content: converted.messages[0]!.content, reactions: [change?.replacement] }],
+            messages: [{ id: 'message', content: converted.messages[0]!.content, [field]: [change?.replacement] }],
             recipients: { ...item.recipients, encryptionMode: 'e2ee', dataEncryptionKey: converted.dataEncryptionKey,
                 callerDataEncryptionKey: converted.dataEncryptionKey },
         }] });
         const plain = await buildAccountEncryptionDiscussionsDirective({ inventory: reverseInventory, fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: encryption, targetEncryption: null, scope });
-        expect(plain.items[0]!.messages[0]!.reactions).toEqual([{ expected: change?.replacement, replacement: source }]);
+        expect(plain.items[0]!.messages[0]![field]).toEqual([{ expected: change?.replacement, replacement: source }]);
     });
 
     it('reseals folder leaf bytes through staged custody and retains empty directories in both directions', async () => {

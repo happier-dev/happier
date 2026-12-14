@@ -33,7 +33,10 @@ import {
     type SessionOwnerMetadataEnvelopeV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
+    openSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1,
+    sealSessionDataKeyBundleV0,
+    StoredContentPublicShareCreateResponseV1Schema,
 } from "@happier-dev/protocol";
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -90,6 +93,9 @@ import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionM
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getDiscussion } from '@/app/discussions/queries';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
+import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 const SESSION_OWNER_MATERIAL = {
     type: "legacy",
@@ -634,6 +640,144 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally {
             await db.messageReaction.deleteMany({ where: reactionIdentity });
             await app.close();
+        }
+    });
+
+    it('converts retained public-share guest reactions on expired Artifact links and rejoins exact replay', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1' });
+        const owner = await createRecipient('plain', 14);
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const app = createTestApp();
+        publicShareRoutes(app);
+        const artifactHeader = { kind: 'design_preview.v1', title: 'Review' };
+        const artifactBody = { body: 'Review' };
+        const reaction = { kind: 'unicode' as const, emoji: '👍' };
+        async function createReview(accountId: string, guestSecret: string) {
+            const artifactId = randomUUID();
+            const lookupId = randomUUID();
+            const headers = { 'x-test-user-id': accountId, ...currentCompatibilityHeaders() };
+            const created = await createArtifact({ artifactId, actorUserId: accountId, kind: tryDeriveArtifactStoredKindV1(artifactHeader),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactHeader)),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactBody)),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            expect(created).toMatchObject({ ok: true });
+            const response = await app.inject({ method: 'POST', url: '/v1/public-shares', headers, payload: {
+                subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1',
+                commentMode: 'open', commentVisibility: 'everyone',
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(response.json());
+            const url = `/v1/public-shares/${lookupId}`;
+            const guest = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': guestSecret };
+            expect((await app.inject({ method: 'GET', url: `${url}/content`, headers: guest })).statusCode).toBe(200);
+            const page = await app.inject({ method: 'GET', url: `${url}/comments`, headers: guest });
+            expect(page.statusCode, page.body).toBe(200);
+            const actorId: string = page.json().guestActorId;
+            return { artifactId, shareId: publicShare.id, url, headers, guest, actorId };
+        }
+
+        async function postAndReact({ url, guest, actorId }: Awaited<ReturnType<typeof createReview>>) {
+            const comment = await app.inject({ method: 'POST', url: `${url}/comments`, headers: guest, payload: {
+                localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Ready to ship' }],
+                    publicReview: { name: 'Guest' } } },
+            } });
+            expect(comment.statusCode, comment.body).toBe(200);
+            const targetId: string = comment.json().comment.id;
+            const identity = { targetKind: 'discussion_message' as const, targetId, actorId };
+            const fact = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                encryptedPayload: { t: 'plain' as const, v: reaction } };
+            const reacted = await app.inject({ method: 'PUT', url: `${url}/comments/${targetId}/reactions`, headers: guest,
+                payload: { operation: 'add', equalityToken: fact.equalityToken, encryptedPayload: fact.encryptedPayload } });
+            expect(reacted.statusCode, reacted.body).toBe(200);
+            return fact;
+        }
+
+        try {
+            const ownerReview = await createReview(owner.id, 'A'.repeat(43));
+            const foreignReview = await createReview(other.id, 'B'.repeat(43));
+            const review = { ...ownerReview, fact: await postAndReact(ownerReview) };
+            const foreign = await postAndReact(foreignReview);
+            const deleted = await postAndReact(review);
+            const guestRows = (targetId: string) => db.publicShareGuestReaction.findMany({ where: { targetId } });
+            expect(await guestRows(deleted.targetId)).toHaveLength(1);
+            const removed = await app.inject({ method: 'DELETE', url: `${review.url}/comments/${deleted.targetId}`, headers: review.guest });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(await guestRows(deleted.targetId)).toEqual([]);
+            await db.publicSessionShare.updateMany({ where: { id: { in: [review.shareId, foreignReview.shareId] } },
+                data: { expiresAt: new Date(0) } });
+            const foreignBefore = await guestRows(foreign.targetId);
+            expect(foreignBefore).toHaveLength(1);
+            const inventoryResponse = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/discussions/inventory',
+                headers: review.headers });
+            expect(inventoryResponse.statusCode, inventoryResponse.body).toBe(200);
+            const inventory = DiscussionAccountEncryptionInventoryV1Schema.parse(inventoryResponse.json());
+            expect(inventory.items).toHaveLength(1);
+            const discussion = inventory.items[0]!;
+            expect(discussion.messages).toEqual([expect.objectContaining({ id: review.fact.targetId, guestReactions: [review.fact] })]);
+            const message = discussion.messages[0]!;
+
+            const contentKey = new Uint8Array(32).fill(17);
+            const seal = async (value: unknown) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, contentKey));
+            const replacement = { ...review.fact, equalityToken: deriveMessageReactionEqualityTokenV1(review.fact, reaction, contentKey),
+                encryptedPayload: { t: 'encrypted' as const, c: await seal(reaction) } };
+            const recipient = { kind: 'other' as const, recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) };
+            const sealKey = (purpose: 'discussion' | 'artifact') => sealAccountRecipientDataKey({
+                purpose, dataKey: contentKey, randomBytes: owner.randomBytes, recipient,
+            });
+            const artifact = await db.artifact.findUniqueOrThrow({ where: { id: review.artifactId } });
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(owner.identity);
+            const request = { toMode: 'e2ee' as const, expectedAccountVersion: (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                expectedSettingsVersion: 0, settingsContent: null,
+                connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const },
+                machines: { action: 'assert_empty' as const }, todos: { action: 'assert_empty' as const },
+                sessions: { action: 'assert_empty' as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                artifacts: { action: 'migrate' as const, items: [{ artifactId: artifact.id,
+                    expectedHeaderVersion: artifact.headerVersion, expectedBodyVersion: artifact.bodyVersion,
+                    expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: (await sealKey('artifact')).encryptedDataKey,
+                    header: await seal(artifactHeader), body: await seal(artifactBody), blobs: [], revisions: [], recipientKeyEnvelopes: [] }] },
+                targetAccountRecipient: owner.enrollment,
+                keyProof: { v: 1 as const, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding },
+            };
+            if (message.content.t !== 'plain' || discussion.titleContent.t !== 'plain') throw new Error('Review fixtures must start Plain');
+            const item = { discussionId: discussion.discussionId, expectedDataEncryptionKey: discussion.dataEncryptionKey,
+                dataEncryptionKey: (await sealKey('discussion')).encryptedDataKey, expectedTitleContent: discussion.titleContent,
+                titleContent: { t: 'encrypted' as const, c: await seal(discussion.titleContent.v) }, recipientKeyEnvelopes: [],
+            };
+            const messageChange = { id: message.id, expectedContent: message.content,
+                content: { t: 'encrypted' as const, c: await seal(message.content.v) } };
+            const migrate = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: review.headers };
+            const incomplete = await signRecipientConversion({ ...request, discussions: { items: [{ ...item, messages: [messageChange] }] } }, owner);
+            const refused = await app.inject({ ...migrate, payload: incomplete });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(await guestRows(review.fact.targetId)).toEqual([{ targetId: review.fact.targetId,
+                guestGrantId: review.fact.actorId, equalityToken: review.fact.equalityToken, encryptedPayload: review.fact.encryptedPayload }]);
+
+            const replacementMessage = { ...messageChange, guestReactions: [{ expected: review.fact, replacement }] };
+            const payload = await signRecipientConversion({ ...request,
+                discussions: { items: [{ ...item, messages: [replacementMessage] }] } }, owner);
+            const response = await app.inject({ ...migrate, payload });
+            expect(response.statusCode, response.body).toBe(200);
+            const readback = await app.inject({ method: 'GET', url: `/v1/public-shares/${review.shareId}/review-comments?artifactId=${artifact.id}`,
+                headers: review.headers });
+            expect(readback.statusCode, readback.body).toBe(200);
+            const facts = readback.json().comments[0].reactions;
+            expect(facts).toEqual([expect.objectContaining({ ...replacement, mine: false })]);
+            expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(facts[0].encryptedPayload.c), contentKey))
+                .toEqual({ status: 'authenticated', value: reaction });
+            const replay = await app.inject({ ...migrate, payload });
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(response.json());
+            expect(await guestRows(review.fact.targetId)).toEqual([{ targetId: review.fact.targetId, guestGrantId: review.fact.actorId,
+                equalityToken: replacement.equalityToken, encryptedPayload: replacement.encryptedPayload }]);
+            expect(await guestRows(foreign.targetId)).toEqual(foreignBefore);
+            expect(await guestRows(deleted.targetId)).toEqual([]);
+        } finally {
+            await app.close();
+            await db.publicSessionShare.deleteMany({ where: { createdByUserId: { in: [owner.id, other.id] } } });
         }
     });
 

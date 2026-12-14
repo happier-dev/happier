@@ -10270,6 +10270,14 @@ re-encrypt Session messages or change a Session's persisted `encryptionMode`.
 Layout-1 owner metadata is different because its owner envelope is Account-scoped and
 must match the Account mode.
 
+Discussion Account conversion includes guest reactions on retained public
+Artifact review messages in its census, transaction and replay check. The
+replacement keeps the same guest grant and validates its census separately
+from authenticated reactions. Owners can still read review history from an
+expired ordinary link.
+Active links and retained Cloud Design publications keep their conversion
+refusal.
+
 The development whole-Account erasure integration checks initial authority and ownership
 before cancelling an active Account-mode transition through the existing transition coordinator.
 Its bounded staging cleanup finishes before the

@@ -12,7 +12,7 @@ import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountE
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { canWriteClassicalRecipientEnvelopeSetInTx, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { classifyReactionRepresentation, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
+import { classifyReactionRepresentation, readMessageReactionsForTargetsInTx, readPublicShareGuestReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 import { projectResourceRecipientEnvelope, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -37,10 +37,10 @@ async function readRows(tx: Tx, accountId: string) {
                     storedSizeBytes: true, removedByAccountId: true } } } },
             keyEnvelopes: { orderBy: { recipientAccountId: 'asc' }, select: { recipientAccountId: true,
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true } } } });
-    const reactionsByTarget = await readMessageReactionsForTargetsInTx(
-        tx, 'discussion_message', rows.flatMap(row => row.messages.map(message => message.id)), { failOnMalformed: true },
-    );
-    return { rows, reactionsByTarget };
+    const messageIds = rows.flatMap(row => row.messages.map(message => message.id));
+    const reactionsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', messageIds, { failOnMalformed: true });
+    const guestReactionsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, messageIds, { failOnMalformed: true });
+    return { rows, reactionsByTarget, guestReactionsByTarget };
 }
 
 /** Owner-only inventory includes archived resources and every retained message. */
@@ -48,7 +48,7 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
     accountId: string; authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAccountEncryptionInventoryV1> {
     const items: DiscussionAccountEncryptionInventoryV1['items'] = [];
-    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
     const taskKeys = await readOwnedTaskMigrationKeysInTx(tx, input.accountId, rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []));
     for (const row of rows) {
         const mode = row.encryptionMode;
@@ -58,12 +58,15 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
             titleContent: StrictSessionStoredMessageContentEnvelopeSchema.parse(row.titleContent),
             messages: row.messages.map(message => {
                 const reactions = reactionsByTarget.get(message.id);
-                if (reactions?.some(fact => classifyReactionRepresentation(fact, mode) !== null)) {
+                const guestReactions = guestReactionsByTarget.get(message.id);
+                const invalid = (fact: ReactionFactV1) => classifyReactionRepresentation(fact, mode) !== null;
+                if (reactions?.some(invalid) || guestReactions?.some(invalid)) {
                     throw new Error('Stored Discussion reaction unavailable');
                 }
                 return { id: message.id,
                     content: StrictSessionStoredMessageContentEnvelopeSchema.parse(message.content),
                     ...(reactions ? { reactions } : {}),
+                    ...(guestReactions ? { guestReactions } : {}),
                     ...removedAttachmentIds(message.attachments),
                     attachments: message.attachments.filter(row => row.removedByAccountId === null).map(attachment => {
                         const encryptionMode = attachment.encryptionMode;
@@ -150,7 +153,7 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
     preparedAttachments?: PreparedDiscussionAttachmentConversions;
     managedTasks?: ReadonlySet<string>;
 }>): Promise<{ status: 'matched' | 'mismatch' }> {
-    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'mismatch' };
     for (const row of rows) {
@@ -165,7 +168,8 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
             || row.messages.some(message => {
                 const replacement = messages.get(message.id);
                 return !replacement || !isDeepStrictEqual(message.content, replacement.content)
-                    || !reactionCensusMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], 'replacement');
+                    || !reactionCensusMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], 'replacement')
+                    || !reactionCensusMatches(guestReactionsByTarget.get(message.id) ?? [], replacement.guestReactions ?? [], 'replacement');
             })) return { status: 'mismatch' };
         for (const message of row.messages) {
             const attachments = messages.get(message.id)?.attachments ?? [];
@@ -198,7 +202,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     targetRecipient?: VerifiedOtherResourceRecipientV1;
     authentication?: SessionAccessAuthentication;
 }>): Promise<{ status: 'applied' | 'migration_incomplete' }> {
-    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget, guestReactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];
@@ -222,7 +226,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                 const replacement = messages.get(message.id);
                 return !replacement || !isDeepStrictEqual(message.content, replacement.expectedContent)
                     || !matchesMode(message.content, input.fromMode) || !matchesMode(replacement.content, input.toMode)
-                    || !reactionConversionMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], input.fromMode, input.toMode);
+                    || !reactionConversionMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], input.fromMode, input.toMode)
+                    || !reactionConversionMatches(guestReactionsByTarget.get(message.id) ?? [], replacement.guestReactions ?? [], input.fromMode, input.toMode);
             })) return { status: 'migration_incomplete' };
         for (const message of row.messages) {
             const replacement = messages.get(message.id)!;
@@ -358,14 +363,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const replacementKeyEnvelopes: Prisma.DiscussionKeyEnvelopeCreateManyInput[] = [];
     const discussionUpdates: Array<Readonly<{ id: string; dataEncryptionKey: Uint8Array<ArrayBuffer>; titleContent: Prisma.InputJsonValue }>> = [];
     const messageUpdates: Array<Readonly<{ id: string; content: Prisma.InputJsonValue }>> = [];
-    const reactionUpdates: Array<Readonly<{
-        targetKind: string;
-        targetId: string;
-        actorId: string;
-        expectedEqualityToken: string;
-        replacementEqualityToken: string;
-        replacementPayload: Prisma.InputJsonValue;
-    }>> = [];
+    const reactionUpdates: ReactionChanges = [];
+    const guestReactionUpdates: ReactionChanges = [];
     const attachmentUpdates: Array<Readonly<{
         blobId: string;
         messageId: string;
@@ -383,16 +382,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         });
         for (const message of item.messages) {
             messageUpdates.push({ id: message.id, content: message.content as Prisma.InputJsonValue });
-            for (const { expected, replacement } of message.reactions ?? []) {
-                reactionUpdates.push({
-                    targetKind: expected.targetKind,
-                    targetId: expected.targetId,
-                    actorId: expected.actorId,
-                    expectedEqualityToken: expected.equalityToken,
-                    replacementEqualityToken: replacement.equalityToken,
-                    replacementPayload: replacement.encryptedPayload,
-                });
-            }
+            for (const change of message.reactions ?? []) reactionUpdates.push(change);
+            for (const change of message.guestReactions ?? []) guestReactionUpdates.push(change);
             for (const attachment of message.attachments ?? []) {
                 const prepared = input.preparedAttachments!.get(discussionConversionAttachmentKey(message.id, attachment.blobId))!;
                 attachmentUpdates.push({
@@ -485,52 +476,55 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
     }
 
-    if (reactionUpdates.length > 1 && canExecuteRaw) {
+    async function rewriteReactionBatches(tableName: 'MessageReaction' | 'PublicShareGuestReaction', changes: ReactionChanges): Promise<boolean> {
         const { sql, identifier } = sqlCtx!;
-        const table = identifier('MessageReaction');
-        const targetKindCol = identifier('targetKind');
+        const table = identifier(tableName);
         const targetIdCol = identifier('targetId');
-        const actorIdCol = identifier('actorId');
+        const accountReactions = tableName === 'MessageReaction';
+        const actorIdCol = identifier(accountReactions ? 'actorId' : 'guestGrantId');
         const tokenCol = identifier('equalityToken');
         const payloadCol = identifier('encryptedPayload');
-        // 2 CASE cols (5 binds/row each) + 4 WHERE binds/row = 14 binds/row.
-        for (const chunk of portableQueryChunks({ values: reactionUpdates, bindingsPerValue: 14, fixedBindings: 0 })) {
-            const tokenCases = sql.join(
-                chunk.map((entry) => sql.sql`WHEN (${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken}) THEN ${entry.replacementEqualityToken}`),
-                ' ',
-            );
-            const payloadCases = sql.join(
-                chunk.map((entry) => sql.sql`WHEN (${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken}) THEN ${jsonExpr(entry.replacementPayload)}`),
-                ' ',
-            );
-            const predicates = sql.join(
-                chunk.map((entry) => sql.sql`(${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken})`),
-                ' OR ',
-            );
-            const updatedCount = await rawTx.$executeRaw!(sql.sql`
+        // Two CASE columns use 4 bindings/row each; the old key predicate uses 3.
+        for (const chunk of portableQueryChunks({ values: changes, bindingsPerValue: 11, fixedBindings: accountReactions ? 1 : 0 })) {
+            const keys = chunk.map(({ expected }) => sql.sql`(${targetIdCol} = ${expected.targetId}
+                AND ${actorIdCol} = ${expected.actorId} AND ${tokenCol} = ${expected.equalityToken})`);
+            const tokens = sql.join(chunk.map(({ replacement }, index) => sql.sql`WHEN ${keys[index]!} THEN ${replacement.equalityToken}`), ' ');
+            const payloads = sql.join(chunk.map(({ replacement }, index) => sql.sql`WHEN ${keys[index]!} THEN ${jsonExpr(replacement.encryptedPayload)}`), ' ');
+            const targets = sql.join(keys, ' OR ');
+            const where = accountReactions ? sql.sql`${identifier('targetKind')} = ${'discussion_message'} AND (${targets})` : targets;
+            // MySQL evaluates SET in order. Match the payload against the old token before replacing it.
+            const updatedCount = await tx.$executeRaw(sql.sql`
                 UPDATE ${table}
-                SET ${tokenCol} = CASE ${tokenCases} ELSE ${tokenCol} END,
-                    ${payloadCol} = CASE ${payloadCases} ELSE ${payloadCol} END
-                WHERE ${predicates}
+                SET ${payloadCol} = CASE ${payloads} ELSE ${payloadCol} END,
+                    ${tokenCol} = CASE ${tokens} ELSE ${tokenCol} END
+                WHERE ${where}
             `);
-            if (Number(updatedCount) !== chunk.length) return { status: 'migration_incomplete' };
+            if (Number(updatedCount) !== chunk.length) return false;
         }
+        return true;
+    }
+
+    if (reactionUpdates.length > 1 && canExecuteRaw) {
+        if (!await rewriteReactionBatches('MessageReaction', reactionUpdates)) return { status: 'migration_incomplete' };
     } else {
-        for (const entry of reactionUpdates) {
+        for (const { expected, replacement } of reactionUpdates) {
             const migrated = await tx.messageReaction.updateMany({
                 where: {
-                    targetKind: entry.targetKind,
-                    targetId: entry.targetId,
-                    actorId: entry.actorId,
-                    equalityToken: entry.expectedEqualityToken,
+                    targetKind: expected.targetKind,
+                    targetId: expected.targetId,
+                    actorId: expected.actorId,
+                    equalityToken: expected.equalityToken,
                 },
                 data: {
-                    equalityToken: entry.replacementEqualityToken,
-                    encryptedPayload: entry.replacementPayload,
+                    equalityToken: replacement.equalityToken,
+                    encryptedPayload: replacement.encryptedPayload,
                 },
             });
             if (migrated.count !== 1) return { status: 'migration_incomplete' };
         }
+    }
+    if (guestReactionUpdates.length > 0 && !await rewriteReactionBatches('PublicShareGuestReaction', guestReactionUpdates)) {
+        return { status: 'migration_incomplete' };
     }
 
     if (attachmentUpdates.length > 1 && canExecuteRaw) {
