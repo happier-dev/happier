@@ -614,10 +614,10 @@ async function finalizeAdmittedCommit({
         }
       }
       const prepared = await prepare(head, [], undefined, runtime, bundled).then(value => ({ value }), error => ({ error }));
-      if (prepared.value?.commit) {
-        previous = prepared.value;
-        publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
-      }
+      // A refused preparation can also lose its turn before the gate can
+      // return the refusal. Time it without treating its checks as reusable.
+      publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
+      if (prepared.value?.commit) previous = prepared.value;
       return prepared;
     };
     do {

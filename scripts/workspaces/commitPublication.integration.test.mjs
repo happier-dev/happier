@@ -1976,7 +1976,7 @@ test('an exclusive holder is visible and a blocked writer reports its wait once'
   assert.equal(existsSync(marker), false);
 });
 
-test('after two moved parents a rendering packet prepares and publishes in its next turn', async t => {
+const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
   allowFixtureCapture(t);
   const input = 'packages/protocol/src/actions/specs/example.ts';
   const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
@@ -1994,6 +1994,7 @@ test('after two moved parents a rendering packet prepares and publishes in its n
     'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
       import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
       import { resolve } from 'node:path';
+      if (${refuses}) throw new Error('fixture renderer refused');
       const outputs = [${JSON.stringify(dto)}, ${JSON.stringify(map)}].map(path => resolve('..', '..', path));
       for (const file of outputs) writeFileSync(file, readFileSync('../../${input}'));
       mkdirSync('node_modules/.cache', { recursive: true });
@@ -2027,10 +2028,19 @@ test('after two moved parents a rendering packet prepares and publishes in its n
     });
   });
   report.mock.restore();
-  assert.ok(result.commit, JSON.stringify(result));
-  assert.equal(turns, 3);
-  assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
-  assert.equal(git('show', result.commit + ':' + dto), source('after'));
+  assert.equal(turns, 3, logs.filter(line => line.includes('progress-turn') || line.includes('lock-yield')).join('\n'));
+  if (refuses) {
+    assert.equal(result.gate?.verdict, 'refused');
+    assert.match(result.gate?.findings.join(' '), /fixture renderer refused/u);
+    assert.equal(git('rev-parse', ref), parents[2]);
+  } else {
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
+    assert.equal(git('show', result.commit + ':' + dto), source('after'));
+  }
   assert.ok(protectedChecks.some(line => line.includes('"segment":"progress-turn"')));
   assert.ok(protectedChecks.every(line => !line.includes('"check":"syntax"')));
 });
+
+protectedRenderTest('prepares and publishes in its next turn', false);
+protectedRenderTest('returns its renderer refusal in its next turn', true);
