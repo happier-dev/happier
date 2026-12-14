@@ -213,6 +213,8 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
                     // default confirmation floor; the document cannot supply
                     // authority or any approval bypass through Action input.
                     authority: 'account_automation',
+                    // The document chose this Action and its input, so it can never answer an approval.
+                    agentAuthoredContent: true,
                     ...(options?.signal ? { signal: options.signal } : {}),
                 });
                 if (!result.ok) return createPluginSurfaceHostApiError(result.errorCode, [result.errorCode]);

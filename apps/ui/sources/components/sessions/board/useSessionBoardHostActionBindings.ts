@@ -12,7 +12,7 @@ import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
 type Execute = (
     actionId: ActionId,
     input: unknown,
-    context: Readonly<{ serverId: string; defaultSessionId: string; surface: 'ui' }>,
+    context: Readonly<{ serverId: string; defaultSessionId: string; surface: 'ui'; agentAuthoredContent: true }>,
 ) => Promise<ActionExecuteResult>;
 
 /**
@@ -49,6 +49,8 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
                     serverId,
                     defaultSessionId: latest.current.sessionId,
                     surface: 'ui',
+                    // The document chose this Action and its input; the click alone cannot answer an approval.
+                    agentAuthoredContent: true,
                 }).then((result) => {
                     if (result.ok) return;
                     publishPresentationNotice({

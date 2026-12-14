@@ -1,4 +1,5 @@
 import { act } from 'react-test-renderer';
+import { vi } from 'vitest';
 
 /**
  * The two real approval writers a surface test needs around the Home
@@ -120,6 +121,58 @@ export async function decideApprovalAsInbox(
         });
     });
     return result!;
+}
+
+/**
+ * Runs an Action the way a document an agent wrote does: through the shipped HTML request
+ * controller, or through the shipped Board button binding. Both use the app's default Action
+ * front door, so the host builds the whole context and a test supplies only the author's choice.
+ * Returns the refusal the document or its viewer receives, or null when the Action was accepted.
+ */
+export async function runActionAsAgentDocument(input: Readonly<{
+    document: 'html' | 'board_button';
+    serverId: string;
+    accountId: string;
+    sessionId: string;
+    actionId: Parameters<Execute>[0];
+    actionInput: unknown;
+}>): Promise<string | null> {
+    if (input.document === 'html') {
+        const { createSessionCallerHostedHtmlRequestController } = await import(
+            '@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController'
+        );
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { resolveScopedPluginSettingsServerIdentity } = await import('@/sync/domains/plugins/settings/scopedPluginSettingsRuntime');
+        const controller = createSessionCallerHostedHtmlRequestController({
+            sessionId: input.sessionId, serverId: input.serverId, accountId: input.accountId,
+            serverIdentityId: resolveScopedPluginSettingsServerIdentity(input.serverId) ?? input.serverId,
+            executeHostAction: createFrontDoorActionExecute(),
+            isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
+            pluginTarget: null, publishResourceEvent: () => {}, notify: () => {},
+        });
+        try {
+            const answer = await controller.handleRequest({
+                requestId: 'document-request', method: 'executeAction',
+                payload: { action: input.actionId, input: input.actionInput } as never,
+            });
+            return answer && typeof answer === 'object' && 'code' in answer ? JSON.stringify(answer.diagnostics) : null;
+        } finally { controller.dispose(); }
+    }
+    const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+    const { useSessionBoardHostActionBindings } = await import('@/components/sessions/board/useSessionBoardHostActionBindings');
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    retirePresentationNotice();
+    const hook = await renderHook(() => useSessionBoardHostActionBindings({
+        serverId: input.serverId, sessionId: input.sessionId, enabled: true,
+    }));
+    try {
+        await act(async () => { hook.getCurrent()('item').invoke({ actionId: input.actionId, input: input.actionInput } as never); });
+        await vi.waitFor(() => { if (hook.getCurrent()('item').pending) throw new Error('document_action_pending'); });
+        return readPresentationNotice()?.message ?? null;
+    } finally {
+        await hook.unmount();
+        retirePresentationNotice();
+    }
 }
 
 /**

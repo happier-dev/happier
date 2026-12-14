@@ -724,6 +724,9 @@ export type ActionExecutorContext = Readonly<{
     context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** Host-stamped native Realtime input: ordinary Actions only, never approval decisions. Not Action/RPC input. */
   nativeRealtimeInput?: true;
+  /** Host-stamped when a document an agent wrote chose this Action and its input, even if a person clicked inside it.
+   * It only refuses approval decisions and never grants anything. Not Action/RPC input. */
+  agentAuthoredContent?: true;
   /** Exact dependency census retained from this host's reviewed Delete click; never Action input or execution authority. */
   reviewedMachineReferences?: import('../../machines/machineReferenceCensusV1.js').MachineReferenceCensusV1;
   /** Host-private custody restored only from a validated, human-approved native review. */

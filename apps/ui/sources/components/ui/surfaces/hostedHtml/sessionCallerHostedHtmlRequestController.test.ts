@@ -523,6 +523,7 @@ describe('Session caller-hosted HTML request controller', () => {
             actionRequestId: 'host-action',
             surface: 'ui',
             authority: 'account_automation',
+            agentAuthoredContent: true,
         });
 
         await expect(controller.handleRequest({

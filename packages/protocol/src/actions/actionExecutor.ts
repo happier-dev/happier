@@ -1386,6 +1386,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       surface: ctx.surface, hasExternalCredential: ctx.externalActionCredential !== undefined,
       actionInput: input,
       ...(ctx.nativeRealtimeInput ? { nativeRealtimeInput: true } : {}),
+      ...(ctx.agentAuthoredContent ? { agentAuthoredContent: true } : {}),
       hasSessionQuestionAnswerOrigin: hasSessionQuestionAnswerOrigin(spec.id, ctx),
     });
     return admission.ok ? null : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };

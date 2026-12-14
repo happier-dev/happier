@@ -29,6 +29,7 @@ describe('useSessionBoardHostActionBindings', () => {
             serverId: 'server-a',
             defaultSessionId: 'session-a',
             surface: 'ui',
+            agentAuthoredContent: true,
         });
         expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: 'Disabled here' });
         await hook.unmount();

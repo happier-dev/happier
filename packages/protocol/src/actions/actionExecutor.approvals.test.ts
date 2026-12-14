@@ -2081,6 +2081,52 @@ describe('createActionExecutor (approvals)', () => {
     expect(sessionPermissionRespond).toHaveBeenCalledOnce();
   });
 
+  it('refuses a decision nested under an Action that agent-authored content started', async () => {
+    const approvalsGet = vi.fn(async () => createApprovalRequest());
+    const approvalsUpdate = vi.fn(async () => ({ ok: true }));
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-approval' }));
+    const sessionPermissionRespond = vi.fn(async () => ({ ok: true }));
+    const executor = createExecutor({ approvalsGet, approvalsUpdate, approvalsCreate, sessionPermissionRespond,
+      // A mounted client command that carries its caller's choice into a child Action.
+      uiCommandPaletteAction: async ({ input, context }) => {
+        const { commandId } = input as { commandId: string };
+        const child = await context.executeOrdinaryChildAction!(...(commandId === 'approve'
+          ? ['approval.request.decide', { artifactId: 'nested-approval', decision: 'approve' }] as const
+          : ['session.permission.respond', { sessionId: 's1', requestId: 'permission-1', decision: 'allow' }] as const));
+        return child.ok ? { ok: true, result: { invoked: true } } : child;
+      } });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+      'ui.command_palette.invoke': ['ui'], 'approval.request.decide': ['ui'], 'session.permission.respond': ['ui'] } });
+    for (const authority of ['present_user', 'account_automation'] as const) {
+      const context = { surface: 'ui', authority, actionsSettings, actionCaller: { kind: 'host' } } as const;
+      for (const commandId of ['approve', 'answer']) {
+        expect(await executor.execute('ui.command_palette.invoke', { commandId }, { ...context, agentAuthoredContent: true }))
+          .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      }
+    }
+    expect(approvalsGet).not.toHaveBeenCalled();
+    expect(approvalsUpdate).not.toHaveBeenCalled();
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(sessionPermissionRespond).not.toHaveBeenCalled();
+    expect(await executor.execute('ui.command_palette.invoke', { commandId: 'answer' },
+      { surface: 'ui', authority: 'present_user', actionsSettings, actionCaller: { kind: 'host' } }))
+      .toMatchObject({ ok: true });
+    expect(sessionPermissionRespond).toHaveBeenCalledOnce();
+  });
+
+  it.each(['agent', 'plugin'] as const)('keeps an enabled %s approval decision that no document chose', async surface => {
+    let request = createApprovalRequest();
+    const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'reviewed' }));
+    const executor = createExecutor({ approvalsGet: async () => request, sessionSendMessage,
+      approvalsUpdate: async (update) => { request = update.request; return { ok: true }; } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'reviewed-approval', decision: 'approve' }, {
+      surface, authority: 'account_automation', defaultSessionId: 'reviewing-session',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'approval.request.decide': [surface] } }),
+      actionCaller: surface === 'plugin' ? { kind: 'plugin', pluginId: 'acme.review' } : { kind: 'host' },
+    })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(sessionSendMessage).toHaveBeenCalledOnce();
+  });
+
   it.each(['agent', 'mcp'] as const)('keeps a person-created request open when %s has no approval delegation', async surface => {
     const origin = buildApprovalExecutionOriginV1({ actionId: 'usage.prices.refresh', input: {},
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

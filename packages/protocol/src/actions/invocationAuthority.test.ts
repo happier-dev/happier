@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveInvocationAuthority } from './invocationAuthority.js';
 import { canCredentialDecideV1, resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { resolveSocketRpcSessionAuthorization } from '../rpc/index.js';
 
 describe('verified invocation authority', () => {
@@ -60,6 +60,37 @@ describe('verified invocation authority', () => {
         grant: API_TOKEN_FULL_GRANT_V1, surface })).toEqual({ ok: false, errorCode: 'present_user_required' });
       expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation',
         grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true }, surface })).toEqual({ ok: true });
+    }
+  });
+  it('lets agent-authored content only refuse: it answers no approval and admits nothing the same call would not', () => {
+    const decisions = new Set<string>(['approval.request.decide', 'session.permission.respond',
+      'execution.run.permission.respond', 'session.permission.remote.respond', 'session.user_action.answer']);
+    const grants = [null, API_TOKEN_FULL_GRANT_V1, { ...API_TOKEN_FULL_GRANT_V1, approve: true }];
+    for (const spec of listActionSpecs()) {
+      for (const authority of ['present_user', 'account_automation'] as const) {
+        for (const surface of ['ui', 'agent', 'mcp', 'plugin', 'api', 'cli', 'voice'] as const) {
+          for (const grant of grants) {
+            const call = { spec, authority, grant, surface };
+            expect(resolveCredentialActionAdmissionV1({ ...call, agentAuthoredContent: true }), `${spec.id} ${surface}`)
+              .toEqual(decisions.has(spec.id) ? { ok: false, errorCode: 'present_user_required' }
+                : resolveCredentialActionAdmissionV1(call));
+          }
+        }
+      }
+    }
+  });
+  it('refuses a question answer from agent-authored content and leaves spoken and Session-origin answers alone', () => {
+    const call = { spec: getActionSpec('session.user_action.answer'), grant: null,
+      actionInput: { requestId: 'q1', answers: [{ question: 'Build this plan?', values: ['confirm'] }] } };
+    for (const answerer of [
+      { authority: 'present_user', surface: 'ui' },
+      { authority: 'present_user', surface: 'voice', nativeRealtimeInput: true },
+      { authority: 'account_automation', surface: 'voice', nativeRealtimeInput: true },
+      { authority: 'account_automation', surface: 'agent', hasSessionQuestionAnswerOrigin: true },
+    ] as const) {
+      expect(resolveCredentialActionAdmissionV1({ ...call, ...answerer })).toEqual({ ok: true });
+      expect(resolveCredentialActionAdmissionV1({ ...call, ...answerer, agentAuthoredContent: true }))
+        .toEqual({ ok: false, errorCode: 'present_user_required' });
     }
   });
   it('admits a credentialed Home approval mint without a second presence floor', () => {

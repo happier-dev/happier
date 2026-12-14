@@ -2454,6 +2454,33 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(dismissal?.params).toMatchObject({ id: 'q2', approved: false, answeringClientCategory: 'web' });
     expect(dismissal?.params).not.toHaveProperty('answers');
   });
+  it.each([
+    ['html', 'approved'], ['html', 'denied'], ['board_button', 'approved'], ['board_button', 'denied'],
+  ] as const)('refuses %s that answers a permission prompt as %s, directly or through an approval for that answer', async (document, decision) => {
+    installSession('prompt-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
+    daemonAnswer = () => ({ ok: true });
+    const { createAgentApprovalRequest, runActionAsAgentDocument } = await import('@/dev/testkit/harness/approvalInbox');
+    const answers = () => outgoing.filter(({ method }) => method === `prompt-session:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`);
+    const run = (actionId: 'session.permission.respond' | 'approval.request.decide', actionInput: unknown) =>
+      runActionAsAgentDocument({ document, serverId, accountId: 'alice', sessionId: 'prompt-session', actionId, actionInput });
+    const answer = { sessionId: 'prompt-session', requestId: 'p1', turnId: 'turn-1', decision };
+    expect(await run('session.permission.respond', answer)).toContain('present_user_required');
+
+    // The agent asks for that same answer as an approval; its document cannot accept it either.
+    const artifactId = await createAgentApprovalRequest({ serverId, actionId: 'session.permission.respond',
+      actionInput: answer, actionRequestId: 'propose-answer', defaultSessionId: 'prompt-session', defaultSessionMachineId: 'machine-a' });
+    for (const choice of ['approve', 'reject'] as const) {
+      expect(await run('approval.request.decide', { artifactId, decision: choice })).toContain('present_user_required');
+    }
+    expect(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null')).toMatchObject({ status: 'open' });
+    expect(answers()).toEqual([]);
+
+    // The person answers the same prompt from the transcript.
+    const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+    await createAppSessionTranscriptActions('prompt-session', serverId)
+      .respondToPermission({ id: 'p1', turnId: 'turn-1', approved: decision === 'approved', decision });
+    expect(answers()).toHaveLength(1);
+  });
   it.each(['approved', 'denied'] as const)('sends a confirmed Voice %s decision through the native permission RPC', async decision => {
     installSession('voice-permission', { machineId: 'machine-a', flavor: 'claude' });
     storage.getState().updateSessionPermissionMode('voice-permission', 'read-only');

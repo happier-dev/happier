@@ -787,7 +787,9 @@ It is not a transport surface: the mounting host supplies the class once, from
 the Session access projection or the surface it read, never from HTML input.
 The shared Actions policy defaults this audience to Off, returning
 `action_disabled` without creating an approval. Own-Session HTML and HTML on
-the viewer's own surfaces that nobody else can edit keep their ordinary policy. A Session's own
+the viewer's own surfaces that nobody else can edit keep their ordinary policy,
+except that no document an agent wrote can answer an approval or permission
+request (see "Documents an agent wrote never answer for the person"). A Session's own
 Board items are not reclassified by Session sharing: an edit recipient of a
 Session can already prompt its owner's agent, which acts with the owner's
 authority. The existing per-target Settings control and
@@ -9965,6 +9967,23 @@ membership in the decided request's target;
 it does not need permission to execute the Action being approved. It may decide
 a request it started itself, except that a token never approves a person-class
 Action (scoped credentials are never a person); it can still reject that request.
+
+**Documents an agent wrote never answer for the person.** In 0.3 development,
+Session HTML (Board items, transcript documents, saved widgets) and typed Board
+buttons choose both the Action and its input, so a click inside one says nothing
+about the approval it would answer. The mounting host stamps
+`agentAuthoredContent` on the Action context, in the hosted HTML request
+controller and in the Board's host-Action binding. `resolveCredentialActionAdmissionV1`
+then refuses `approval.request.decide` (approve, reject and cancel),
+`session.permission.respond`, `execution.run.permission.respond`,
+`session.permission.remote.respond` and `session.user_action.answer` (question,
+plan and confirmation answers) with `present_user_required`, before any
+approval is created and whatever the Account's sign-in or saved Allowed choices
+are. A person's spoken answers keep their own rules. Child Actions inherit the stamp. It is never Action input, is not stored,
+and can only refuse; other Actions keep their ordinary policy. The person still
+answers from the approval card, sheet, Inbox or transcript prompt, and an agent
+reviewer the person enabled or a plugin's own code is not affected.
+
 Browser and computer control/recovery requests (Take control, Hand back, target
 selection, permission-settings recovery, sandbox installation) follow the same
 rules; there is no separate human-only decision list. `decisionAuthority.ts` owns
