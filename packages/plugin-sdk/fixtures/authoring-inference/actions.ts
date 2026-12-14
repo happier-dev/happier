@@ -116,15 +116,10 @@ function remotePermissionResponseInput(
 class ActionsBoundaryFixture implements ActionsService {
   readonly calls: BoundaryCall[] = [];
 
-  async observe<TRef extends FixtureContributionRef>(
-    _action: TRef,
-    _input: NoInfer<TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue>,
-    _invalidate: () => void,
-    _options?: ContributedActionReadObservationOptions,
-  ): Promise<Disposable> {
+  observe: ActionsService['observe'] = async () => {
     throw new PluginError({ code: 'plugin_action_read_observation_unavailable',
       message: 'The external fixture has no connected read observer owner' });
-  }
+  };
 
   async observeAdmittedTargetedOperation<TInput extends JsonValue, TResult extends JsonValue | void>(
     _operation: AdmittedTargetedOperationExecutionHandle<TInput, TResult>,

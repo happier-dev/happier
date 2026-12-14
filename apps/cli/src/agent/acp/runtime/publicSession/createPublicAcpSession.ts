@@ -1058,7 +1058,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     await drainPendingPublications();
     if (activeTurn !== turn || turn.cancelCause || disposed || runtimeEnded) return null;
     const failure = classifyAnsweredTurnFailure(turn, outcome);
-    if (!failure || !isRecord(failure.details) || failure.details.turnFailureContinuation !== true) {
+    const details: unknown = failure?.details;
+    if (!failure || !isRecord(details) || details.turnFailureContinuation !== true) {
       answeredVerdict = { turn, outcome, failure };
       return null;
     }

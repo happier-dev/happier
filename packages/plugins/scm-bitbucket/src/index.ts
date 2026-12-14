@@ -7,3 +7,4 @@ export * from './manifest.js';
 export { PLUGIN_MANIFEST as manifest } from './manifest.js';
 export * from './operations/bitbucketApiAdapter.js';
 export * from './remoteUrl.js';
+export { BITBUCKET_TRIAGE_MUTATION_ACTION_IDS } from './triage/source/mutationContracts.js';
