@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { BackHandler, Keyboard, Platform, StyleSheet as RNStyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
-import { usePopoverBoundary } from './PopoverBoundary';
+import { usePopoverBoundary, usePopoverPaneRef } from './PopoverBoundary';
 import { ItemCompactAccessoryContext } from '@/components/ui/lists/itemCompactAccessory';
 import { usePopoverScrollSourceRef } from './PopoverScrollSource';
 import { requireRadixDismissableLayer } from '@/utils/web/radixCjs';
@@ -436,17 +436,17 @@ function resolveFocusReturnRef(props: Pick<PopoverProps, 'focusReturnRef' | 'anc
 }
 
 /**
- * `auto` hangs a top/bottom popover from the anchor edge that faces the larger side of its boundary: a trigger
+ * `auto` hangs a top/bottom popover from the anchor edge that faces the larger side of its pane: a trigger
  * on the left opens rightward (it never spans the sidebar or rail beside it), one on the right opens leftward.
  */
 function resolvePopoverAnchorEdge(
     align: NonNullable<PopoverPortalOptions['anchorAlign']>,
     anchor: Readonly<{ x: number; width: number }>,
-    boundary: Readonly<{ x: number; width: number }>,
+    pane: Readonly<{ x: number; width: number }>,
 ): 'start' | 'center' | 'end' {
     if (align !== 'auto') return align;
-    const startRoom = boundary.x + boundary.width - anchor.x;
-    const endRoom = anchor.x + anchor.width - boundary.x;
+    const startRoom = pane.x + pane.width - anchor.x;
+    const endRoom = anchor.x + anchor.width - pane.x;
     return startRoom >= endRoom ? 'start' : 'end';
 }
 
@@ -764,6 +764,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const matchAnchorWidthOnPortal = props.portal?.matchAnchorWidth ?? true;
     const sizesToAnchorExplicitly = props.portal?.matchAnchorWidth === true;
     const anchorAlignOnPortal = props.portal?.anchorAlign ?? 'start';
+    const paneRef = usePopoverPaneRef();
+    const facingPaneRef = anchorAlignOnPortal === 'auto' ? paneRef : null;
     const anchorAlignVerticalOnPortal = props.portal?.anchorAlignVertical ?? 'center';
     const topBottomLayoutOnPortal = spansPhone ? 'boundary' : props.portal?.topBottomLayout ?? 'anchored';
     const sizeToContentOnPortal = props.portal?.sizeToContent === true && topBottomLayoutOnPortal === 'anchored';
@@ -1156,6 +1158,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     }));
     const [anchorRectState, setAnchorRectState] = React.useState<WindowRect | null>(null);
     const [boundaryRectState, setBoundaryRectState] = React.useState<WindowRect | null>(null);
+    const [paneRectState, setPaneRectState] = React.useState<WindowRect | null>(null);
     const [contentRectState, setContentRectState] = React.useState<WindowRect | null>(null);
     // The visible surface's height: a native portal box also carries the shadow outset above and below it, which
     // may bleed into the edge padding. Placing by the box height lifted a full-height panel over its trigger.
@@ -1567,6 +1570,20 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 }
             }
 
+            // Without a boundary of its own the popover has the window's room, but `auto` still faces its pane.
+            const paneNode = facingPaneRef?.current ?? null;
+            let paneRect: WindowRect | null = null;
+            if (paneNode && !boundaryNode && !horizontalBoundaryNode) {
+                const [paneWindowRect, anchorWindowRect] = await Promise.all([
+                    measureInWindow(paneNode),
+                    resolvedAnchorMode === 'rect' ? Promise.resolve(anchorRectFromProp) : measureInWindow(anchorNode),
+                ]);
+                if (!isMountedRef.current) return false;
+                if (paneWindowRect && paneWindowRect.width > 0 && anchorWindowRect) {
+                    paneRect = { ...paneWindowRect, x: paneWindowRect.x + (anchorRect.x - anchorWindowRect.x) };
+                }
+            }
+
             const clearanceNode = props.clearanceRef?.current ?? null;
             if (clearanceNode) {
                 // Measured in window space and carried into the anchor's space by the anchor's own window
@@ -1670,6 +1687,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             setComputed((prev) => arePopoverRenderPropsEqual(prev, nextComputed) ? prev : nextComputed);
             setAnchorRectState((prev) => areWindowRectsEqual(prev, anchorRect) ? prev : anchorRect);
             setBoundaryRectState((prev) => areWindowRectsEqual(prev, effectiveBoundaryRect) ? prev : effectiveBoundaryRect);
+            setPaneRectState((prev) => areWindowRectsEqual(prev, paneRect) ? prev : paneRect);
             return true;
         };
 
@@ -1722,7 +1740,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         } else {
             scheduleFrame(() => { void measureWithRetries(0); });
         }
-    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, gap, keyboardBottomInsetProp, maxHeightCap, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
+    }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
 
     React.useLayoutEffect(() => {
         if (!open) return;
@@ -1965,7 +1983,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                     // Fit is the visible surface's: the gutter may overhang the boundary, as the clamp below allows.
                     const startFits = startLeft + desiredWidth - gutter <= boundaryRect.x + boundaryRect.width;
                     const endFits = endLeft + gutter >= boundaryRect.x;
-                    switch (resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, boundaryRect)) {
+                    switch (resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, paneRectState ?? boundaryRect)) {
                         case 'end':
                             return endFits || !startFits ? endLeft : startLeft;
                         case 'center':
@@ -2104,7 +2122,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 const endRoom = anchorRight - boundaryRect.x;
                 const contentWidthCap = Math.max(CONTENT_SIZED_POPOVER_WIDTH.maxPx, matchAnchorWidthOnPortal ? Math.floor(anchorRectState.width) : 0);
                 const fullWidth = Math.min(computed.maxWidth, contentWidthCap);
-                const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, boundaryRect) === 'end';
+                const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, paneRectState ?? boundaryRect) === 'end';
                 const requestedRoom = requestedEnd ? endRoom : startRoom;
                 const otherRoom = requestedEnd ? startRoom : endRoom;
                 const alignEnd = vertical

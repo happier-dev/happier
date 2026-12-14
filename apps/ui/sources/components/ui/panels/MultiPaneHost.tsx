@@ -18,6 +18,7 @@ import { ESCAPE_LAYER_PRIORITIES } from '@/keyboard/escape';
 import { t } from '@/text';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { PopoverPaneProvider } from '@/components/ui/popover/PopoverBoundary';
 import { resolvePaneSurfaceMaterial } from './paneSurfaceMaterial';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { RetainedPanelSurface } from './RetainedPanelSurface';
@@ -406,7 +407,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                             <PaneMainComposerReporterContext.Provider value={reportMainComposer}>
                             <PaneMainTopReporterContext.Provider value={reportMainTop}>
                                 <PaneMainBodyPresentationContext.Provider value={mainPresented && !(rightInMain && rightPresence.present) && !hasMainSurface}>
-                                {main}
+                                <PopoverPaneProvider paneRef={mainColumnNodeRef}>{main}</PopoverPaneProvider>
                                 </PaneMainBodyPresentationContext.Provider>
                             </PaneMainTopReporterContext.Provider>
                             </PaneMainComposerReporterContext.Provider>
@@ -820,7 +821,7 @@ function PaneColumn(props: Readonly<{
                         }}>
                             <PluginSurfaceFocusEligibilityProvider active={props.focusEligible} presentationActive={!hidden}>
                                 {/* A side pane's scrollers never drive the main column's header shade. */}
-                                <PaneHeaderScrollIsolation>{props.children}</PaneHeaderScrollIsolation>
+                                <PaneHeaderScrollIsolation><PopoverPaneProvider paneRef={columnNodeRef}>{props.children}</PopoverPaneProvider></PaneHeaderScrollIsolation>
                             </PluginSurfaceFocusEligibilityProvider>
                             {floating ? (
                                 // The rim runs past the anchored edge, so only the edge that shows (and its corners) is drawn.

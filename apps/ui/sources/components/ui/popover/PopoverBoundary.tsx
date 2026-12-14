@@ -32,3 +32,17 @@ export function usePopoverBoundaryRef() {
 export function usePopoverBoundary(): PopoverBoundary | null {
     return React.useContext(PopoverBoundaryContext);
 }
+
+const PopoverPaneContext = React.createContext<React.RefObject<any> | null>(null);
+
+/**
+ * Declared by the owner of a page or pane column. It bounds nothing (popovers inside keep the window's room):
+ * it only tells an `auto`-aligned popover which side of its own pane its trigger stands on.
+ */
+export function PopoverPaneProvider(props: { paneRef: React.RefObject<any>; children: React.ReactNode }) {
+    return <PopoverPaneContext.Provider value={props.paneRef}>{props.children}</PopoverPaneContext.Provider>;
+}
+
+export function usePopoverPaneRef(): React.RefObject<any> | null {
+    return React.useContext(PopoverPaneContext);
+}
