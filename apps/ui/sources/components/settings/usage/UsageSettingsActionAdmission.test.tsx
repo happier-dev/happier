@@ -1022,19 +1022,20 @@ describe('Usage settings UI Action admission', () => {
         const member = (profileId: string, priority: number) => ({
             profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: null,
         });
-        const response = (selectedId: string, otherId: string, remainingPercent: number) => {
+        const response = (selectedId: string, otherId: string, remainingPercent: number | null) => {
             const selected = member(selectedId, 1);
-            return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: remainingPercent,
+            return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: remainingPercent ?? 1,
                 selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
                     activeProfileId: selectedId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
                     orderedEligibleCandidates: [selected, member(otherId, 2)], candidates: [
-                        { profileId: selectedId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent } },
+                        { profileId: selectedId, decision: 'selected', quotaEvidence: remainingPercent === null
+                            ? { status: 'stale_or_missing' } : { status: 'fresh', remainingPercent } },
                         { profileId: otherId, decision: 'eligible', quotaEvidence: { status: 'fresh', remainingPercent: 5 } },
                     ],
                 } },
             });
         };
-        let selection = response('first-member', 'second-member', 75);
+        let selection = response('first-member', 'second-member', null);
         const quotaChanges = buildProviderAccountUsageMaterialChangesV1('paug_v1_firstmember');
         const publishQuotaChange = () => publishHomeAccountChangeWake(serverId, {
             t: 'account-change',
@@ -1055,8 +1056,13 @@ describe('Usage settings UI Action admission', () => {
             </InjectedAuthProvider>;
             const screen = await renderScreen(picker('first-model'));
             const matchingReading = (percent: string) => screen.findAllByProps({ children: t('usage.board.plans.cellLeft', { percent }) });
+            const missingReading = () => screen.findAllByProps({ children: t('usage.board.plans.whyEvidenceMissing') });
             try {
+                await waitForHomeGovernance(() => expect(missingReading().length).toBeGreaterThan(0));
+                selection = response('first-member', 'second-member', 75);
+                await act(async () => { publishQuotaChange(); });
                 await waitForHomeGovernance(() => expect(matchingReading('75%').length).toBeGreaterThan(0));
+                expect(missingReading()).toHaveLength(0);
                 selection = response('second-member', 'first-member', 90);
                 await act(async () => { publishQuotaChange(); });
                 await waitForHomeGovernance(() => expect(matchingReading('90%').length).toBeGreaterThan(0));

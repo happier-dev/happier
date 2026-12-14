@@ -240,11 +240,13 @@ function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
                 />
                 <Text style={styles.quiet} numberOfLines={1}>
                   {[
-                    pool.selected.remainingPercent !== null
-                      ? t('usage.board.plans.cellLeft', {
-                          percent: `${Math.round(pool.selected.remainingPercent)}%`,
-                        })
-                      : null,
+                    pool.selected.quotaEvidenceStatus === 'stale_or_missing'
+                      ? t('usage.board.plans.whyEvidenceMissing')
+                      : pool.selected.remainingPercent !== null
+                        ? t('usage.board.plans.cellLeft', {
+                            percent: `${Math.round(pool.selected.remainingPercent)}%`,
+                          })
+                        : null,
                     pool.selected.sticky
                       ? t('usage.board.plans.hintSticky')
                       : null,

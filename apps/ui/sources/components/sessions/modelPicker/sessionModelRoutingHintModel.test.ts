@@ -156,6 +156,7 @@ describe('Routing hint in the agent/model picker', () => {
     expect(row.selected).toEqual({
       accountId: 'max',
       remainingPercent: 18,
+      quotaEvidenceStatus: 'fresh',
       sticky: true,
     });
     expect(

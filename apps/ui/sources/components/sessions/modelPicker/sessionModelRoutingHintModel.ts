@@ -1,4 +1,4 @@
-import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import type { ConnectedServicePoolSelectionGetResponseV1, ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiResourceError } from '@happier-dev/plugin-ui/hostApi';
 
@@ -52,6 +52,8 @@ export type SessionModelRoutingHintCandidate = Readonly<{
   remainingPercent: number | null;
 }>;
 
+type QuotaEvidence = ConnectedServicePoolSelectionV1['decisionTrace']['candidates'][number]['quotaEvidence'];
+
 export type SessionModelRoutingHintPool = Readonly<{
   key: string;
   group: Extract<SessionModelRoutingHintTarget, { kind: 'group' }>;
@@ -59,7 +61,10 @@ export type SessionModelRoutingHintPool = Readonly<{
   failure?: PluginUiActionFailureV1;
   /** The account the daemon selector uses now; `sticky` when it stays on it past a preferred one. */
   selected:
-    | (SessionModelRoutingHintCandidate & Readonly<{ sticky: boolean }>)
+    | (SessionModelRoutingHintCandidate & Readonly<{
+        quotaEvidenceStatus: QuotaEvidence['status'] | null;
+        sticky: boolean;
+      }>)
     | null;
   /** The rest of the selector's own preference order within this pool. */
   next: readonly SessionModelRoutingHintCandidate[];
@@ -136,12 +141,13 @@ export function buildSessionModelRoutingHint(
     const evidence = new Map(
       selection.decisionTrace.candidates.map((entry) => [
         entry.profileId,
-        entry.quotaEvidence.status === 'fresh'
-          ? (entry.quotaEvidence.remainingPercent ?? null)
-          : null,
+        entry.quotaEvidence,
       ]),
     );
-    const remaining = (accountId: string) => evidence.get(accountId) ?? null;
+    const remaining = (accountId: string) => {
+      const quota = evidence.get(accountId);
+      return quota?.status === 'fresh' ? (quota.remainingPercent ?? null) : null;
+    };
     const selectedId = selection.selected?.profileId ?? null;
     pools.push({
       key,
@@ -151,6 +157,7 @@ export function buildSessionModelRoutingHint(
         ? {
             accountId: selectedId,
             remainingPercent: remaining(selectedId),
+            quotaEvidenceStatus: evidence.get(selectedId)?.status ?? null,
             sticky: selection.decisionTrace.sticky,
           }
         : null,
