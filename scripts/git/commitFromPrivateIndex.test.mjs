@@ -420,6 +420,53 @@ test('refuses a patch combined with working-tree paths without changing HEAD or 
   assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign working-tree change\n');
 });
 
+test('dry run validates a candidate without moving HEAD or changing the checkout', t => {
+  const f = fixture(t);
+  const head = f.git('rev-parse', 'HEAD').trim();
+  const index = f.git('ls-files', '--stage');
+  f.write('changed', 'candidate bytes\n');
+
+  const dryRun = name => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--dry', '--', name,
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  f.write('broken.mjs', "import './missing.mjs';\n");
+  const refused = dryRun('broken.mjs');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /local import closure/u);
+
+  const result = dryRun('changed');
+  assert.equal(result.status, 0, result.stderr);
+  const candidate = result.stdout.trim();
+  assert.equal(f.git('show', `${candidate}:changed`), 'candidate bytes\n');
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
+  assert.equal(f.git('ls-files', '--stage'), index);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'candidate bytes\n');
+});
+
+test('patches authored before HEAD advanced replay from their explicit base', t => {
+  const f = fixture(t);
+  f.write('changed', 'foreign beginning\nline 2\nline 3\nline 4\nline 5\noriginal tail\n');
+  f.git('add', '--', 'changed');
+  f.git('commit', '-qm', 'test: establish patch context');
+  const authoredAt = f.git('rev-parse', 'HEAD').trim();
+  f.write('changed', 'foreign beginning\nline 2\nline 3\nline 4\nline 5\npacket tail\n');
+  const patchFile = path.join(f.cwd, 'selected.patch');
+  f.write('selected.patch', f.git('diff', '--', 'changed'));
+  f.write('changed', 'foreign beginning\nline 2\nline 3\nline 4 updated\nline 5\noriginal tail\n');
+  f.git('add', '--', 'changed');
+  f.git('commit', '-qm', 'test: advance patch context');
+  const head = f.git('rev-parse', 'HEAD').trim();
+
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--base', authoredAt, '--patch-file', patchFile,
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.git('rev-parse', 'HEAD^').trim(), head);
+  assert.match(f.git('show', 'HEAD:changed'), /line 4 updated\nline 5\npacket tail\n$/u);
+});
+
 test('partial patches preserve excluded work and recovery synchronizes without a second commit', async (t) => {
   const f = fixture(t);
   f.write('changed', 'selected\n');

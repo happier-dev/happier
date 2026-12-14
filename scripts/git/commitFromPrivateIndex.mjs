@@ -273,9 +273,10 @@ export async function reconcileExactTreeCheckout({ repo, commit }) {
 }
 
 export async function commitFromPrivateIndex({
-  cwd = process.cwd(), paths = [], messageFile, patchFile, syncCommit, laneBase = process.env.P03_CP_PACKET_BASE,
+  cwd = process.cwd(), paths = [], messageFile, patchFile, syncCommit, dry = false, laneBase = process.env.P03_CP_PACKET_BASE,
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
+  if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
@@ -302,25 +303,24 @@ export async function commitFromPrivateIndex({
     for (const key of ['user.name', 'user.email']) {
       if (!git('config', '--get', key)) throw new Error(`Missing Git ${key}`);
     }
-    const base = git('rev-parse', 'HEAD');
+    const head = git('rev-parse', 'HEAD');
+    const authoredAt = laneBase ? git('rev-parse', '--verify', '--end-of-options', `${laneBase}^{commit}`) : head;
+    const base = patchFile ? authoredAt : head;
     git('read-tree', base);
-    if (paths.length && laneBase) {
-      const authoredAt = git('rev-parse', '--verify', '--end-of-options', `${laneBase}^{commit}`);
-      if (authoredAt !== base) {
-        try {
-          git('merge-base', '--is-ancestor', authoredAt, base);
-        } catch (error) {
-          if (error.status !== 1) throw error;
-          throw new Error(`Paths base ${authoredAt} is not an ancestor of HEAD ${base}`);
-        }
-        const diff = gitAt(cwd, env);
-        for (const name of paths) {
-          const landed = hunkDiff(diff, name, authoredAt, base);
-          const missing = /^deleted file mode /m.test(landed) && fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false })
-            ? 'the checkout would restore a file deleted after the paths base'
-            : missingHunk(landed, hunkDiff(diff, name, base));
-          if (missing) throw new Error(`Stale checkout at ${name}:${missing}. Paths base ${authoredAt}, HEAD ${base}`);
-        }
+    if (authoredAt !== head) {
+      try {
+        git('merge-base', '--is-ancestor', authoredAt, head);
+      } catch (error) {
+        if (error.status !== 1) throw error;
+        throw new Error(`Packet base ${authoredAt} is not an ancestor of HEAD ${head}`);
+      }
+      const diff = gitAt(cwd, env);
+      for (const name of paths) {
+        const landed = hunkDiff(diff, name, authoredAt, head);
+        const missing = /^deleted file mode /m.test(landed) && fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false })
+          ? 'the checkout would restore a file deleted after the paths base'
+          : missingHunk(landed, hunkDiff(diff, name, head));
+        if (missing) throw new Error(`Stale checkout at ${name}:${missing}. Paths base ${authoredAt}, HEAD ${head}`);
       }
     }
     if (paths.length) git('add', '--', ...paths);
@@ -332,20 +332,20 @@ export async function commitFromPrivateIndex({
     if (committed.some((name) => name === '.project' || name.startsWith('.project/'))) throw new Error('Never stage .project paths');
 
     const packet = { base, tree: git('write-tree') };
-    const message = fs.readFileSync(messageFile, 'utf8');
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
     const result = await withCommittedCommitGate({ repo: cwd }, (loaded, verifyTooling, publication) => {
       tooling = loaded;
-      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling, publication });
+      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', dry, verifyTooling, publication });
     });
     if (result.gate?.verdict === 'incomplete') {
       throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
     }
     if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
     const { commit } = result;
+    if (dry) return commit;
     console.error(`Committed ${commit}`);
     reconcilePublishedCheckout(cwd, env, commit);
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
@@ -373,9 +373,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
+      else if (args[i] === '--dry') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
     }
     installCommitIndexExitSignals();
     try {

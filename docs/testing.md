@@ -931,70 +931,39 @@ focused runs are served in arrival order and later focused runs cannot starve it
 
 #### Publishing a partial commit
 
-Use `commit-partial.sh <message-file> - <patch-file>` for explicit hunks.
-The private-index writer accepts either `--patch-file` or exact working-tree
-paths. Put every intended change in the patch when using patch mode.
-Create the patch with `git diff` and keep its context. Whole-file entries are
-reserved for new files and deletions. The partial writer refuses changes
-under `.project`. A commit to `v0.3` needs one `Lane: <board name>` Git trailer
-so the verifier can route follow-up.
+Use the private-index writer for the exact hunks you own.
 
-The writer composes the packet and checks syntax and local import closure
-using committed Git objects. Dependency input changes also run pnpm's
-lockfile-only consistency check. Existing migration directories are immutable.
-A new migration needs a unique timestamp within its database's migration root.
+```bash
+node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt --patch-file change.patch
+```
 
-The publisher takes one Git ref lock and compares HEAD with the packet's
-parent. When HEAD has advanced, it applies the packet to a private index with
-Git's three-way merge, repeats the packet checks against that tree, and
-publishes using compare-and-swap. A conflict returns `stale_base`. Refresh
-the patch against HEAD and resubmit it. Merge commits retain their original
-parents and require their first parent to match HEAD. An exclusive holder
-records its PID, lane, and start time beside the lock. A writer that waits
-three seconds reports the wait once. Checkout reconciliation and shared-index
-synchronization follow publication. Before moving the checked-out ref, the
-writer logs the index recovery command with the candidate SHA for an
-interruption after publication.
+Generate your patch with Git diff context. Pass `--base <sha>` when the patch
+was authored against an earlier ancestor of HEAD. Use `--dry` to validate and
+print the candidate SHA without moving HEAD, pushing, or reconciling the
+checkout. Exact repository-relative paths after `--` include all working-tree
+changes in those files. Use patch mode for files shared with other lanes.
+Packets exclude `.project` and require one `Lane: <board name>` trailer on v0.3.
 
-The writer loads the publication gate and its repository imports from the
-committed tooling revision. Unpublished gate edits in the shared checkout do
-not affect publication. If the published ref advances to different gate code
-before publication, replay on the new tooling. Develop gate changes in a
-private worktree and publish the verified diff.
+The writer checks syntax, missing names and local import closure through the
+committed gate, along with applicable lockfile and migration checks. Committed
+gate imports come from the tooling revision. Develop gate edits privately.
+A tooling change can require replay with the updated launcher.
 
-On `v0.3` with `origin` configured, the gate pushes the checked commit before
-advancing the local ref. If another writer publishes first, the gate fetches
-that commit, fast-forwards if the checkout permits it, and replays the packet
-through the same checks. A failed push leaves the packet uncommitted locally.
-If Git cannot fast-forward, reconcile the local work and the origin history
-before resubmitting the packet.
+The writer waits for a preparation seat before rendering and checking. It takes
+one publication lock after preparation. If the parent moves, it
+replays against the new parent and reuses checks only while their inputs still
+match. A conflict returns `stale_base`. Refresh the patch and resubmit it.
+Merge packets require their original first parent. On v0.3 the gate pushes
+fast-forward only before updating the local ref by compare-and-swap. It can
+fetch and fast-forward to a competing publication if local work permits it.
+The writer logs the recovery command before moving the checked-out ref and
+reconciles the checkout and shared index after publication. Send dependency
+reconciliation conflicts to the dependency refresh owner.
 
-For packets that touch generated inputs, the gate normally replays, renders and
-checks the candidate before taking the publication lock. The lock protects the
-parent re-read, compare-and-swap and push. Replay reuses passing syntax and local
-import checks when the recorded inputs still match, including resolution probes
-and working-tree producer inputs. After two lost writer turns, a packet with a
-live retained worker and worktree lease can prepare against the current parent
-under the lock. That turn uses its existing admission and releases the lock on
-worker loss or when preparation takes twice the packet's last completed
-preparation time. The gate logs elapsed time, closes a timed-out renderer after
-unlocking, and retries outside the lock. Another packet must advance the parent
-before the same packet can take a second progress turn. When SSH disconnects
-or the worker refuses its disk floor, the gate releases the lock and renderer,
-then prepares the same publication on another eligible worker. A worker
-installation that cannot run the current tooling is replaced outside the lock.
-Cold entry-load workers release each stage’s admission and worktree lease before
-queuing the next stage. The first execution arrival survives dependency preparation.
-
-Action type map outputs, the SDK census and bundled manifests come from the
-resulting candidate tree. The gate drops submitted copies of outputs owned by a
-producer that will run in that turn. A failed renderer leaves the ref unchanged.
-
-For an authorized dependency packet, prefix the partial writer invocation with
-`P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including
-deletions, to paths that still match the landed parent's bytes and mode and
-have no foreign staging. Reported dependency conflicts go through the
-dependency refresh owner with the live manifests and patches.
+Generated files that run in the product land with their inputs. The rolling
+writer derives informational output, including the website catalog. Cold entry-load
+workers release their admission and exact checkout lease between stages, and
+the first execution arrival survives dependency preparation.
 
 The rolling verifier checks the newest committed HEAD for package and app
 type errors, entry-load failures, producer closure, stale generated outputs,

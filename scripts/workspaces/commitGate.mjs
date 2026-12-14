@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -740,22 +739,6 @@ export function reportCommitGateCandidate(result, dry) {
 async function main(args, verifyTooling, publication) {
   const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
   const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-  if (args.includes('--writer-attempt') && process.connected) {
-    // Writers already waiting at deployment use the previous parent's IPC
-    // protocol once. New writers call finalizeFrozenCommit directly.
-    const [{ request, intent }] = await once(process, 'message');
-    try {
-      await send({ attached: true });
-      const result = await finalizeFrozenCommit({ ...request, repo }, value =>
-        writeFileSync(intent, JSON.stringify(value), { mode: 0o600 }));
-      await send({ result });
-    } catch (error) {
-      await send({ error: { message: error.message, exitCode: error.exitCode } });
-    } finally {
-      if (process.connected) process.disconnect();
-    }
-    return 0;
-  }
   if (option('candidate')) {
     if (process.connected) {
       await send('commit-gate-writer-attached');
@@ -782,7 +765,7 @@ async function main(args, verifyTooling, publication) {
 
 export async function runCommitGateCli(args, verifyTooling, { deferCandidateReport = false, installSignals = true, publication } = {}) {
   try {
-    if (installSignals && args.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
+    if (installSignals && args.some(argument => argument.startsWith('--candidate='))) {
       installCommitIndexExitSignals();
     }
     const result = await main(args, verifyTooling, publication);

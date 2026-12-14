@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import childProcess, { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -1747,24 +1747,6 @@ test('the v0.3 publisher requires a Lane trailer', t => {
   assert.match(result.stderr, /Lane:/);
   assert.equal(git('rev-parse', 'refs/heads/v0.3'), base);
 });
-
-test('a writer supervised before cutover can complete its existing packet', { timeout: 10_000 }, async t => {
-  const { repo, git, commit } = fixture(t);
-  const candidate = commit('queued.txt', 'selected\n');
-  const intent = join(repo, '.git', 'legacy-intent');
-  const child = fork(gate, ['--writer-attempt'], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  const messages = [];
-  child.on('message', message => messages.push(message));
-  child.send({ request: { repo, candidate, ref: 'refs/heads/main' }, intent });
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 0);
-  assert.deepEqual(messages[0], { attached: true });
-  assert.equal(messages[1].result.commit, candidate);
-  assert.equal(JSON.parse(readFileSync(intent, 'utf8')).commit, candidate);
-  assert.equal(git('rev-parse', 'HEAD'), candidate);
-});
-
 
 test('publication refuses a multi-file pnpm patch with a missing Git file header', t => {
   const { base, git, commit, publish } = fixture(t);

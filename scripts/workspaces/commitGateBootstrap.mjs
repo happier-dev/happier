@@ -24,7 +24,6 @@ export async function withCommittedCommitGate({
   const toolingGit = gitAt(toolingRepo);
   const gateUrl = pathToFileURL(resolve(toolingRepo, gatePath));
   const publication = { arrivedAt: Date.now() };
-  const retriedPrerequisites = new Set();
   const runAttempt = (loaded, verifyTooling) => run(loaded, verifyTooling, publication);
   try {
     const readTargetTip = () => git('rev-parse', '--verify', targetRef).toString().trim();
@@ -38,32 +37,13 @@ export async function withCommittedCommitGate({
       const result = committedTooling
         ? await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, runAttempt)
         : await runAttempt(await import(gateUrl.href));
-      const reason = result?.gate?.reason;
-      if (reason?.code !== 'stale_publication_tooling' && reason?.code !== 'publication_worker_prerequisite') return result;
+      if (result?.gate?.reason?.code !== 'stale_publication_tooling' || !committedTooling) return result;
       const current = readTargetTip();
-      if (committedTooling && current !== tip
-        && toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
-      if (reason.code === 'stale_publication_tooling') {
-        if (!committedTooling || current === tip) return result;
-      } else {
-        const { renderer } = publication;
-        if (!renderer || !reason.toolingTree || retriedPrerequisites.has(reason.toolingTree)) return result;
-        retriedPrerequisites.add(reason.toolingTree);
-        // The worker has ended its retained render. Settle that custody after
-        // the writer has unwound, then let normal admission prepare its successor.
-        delete publication.renderer;
-        await renderer.close();
-      }
+      if (current === tip || toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
       tip = current;
     }
   } finally {
-    try {
-      await publication.renderer?.close();
-    } catch (error) {
-      console.error(`WARNING HSTACK_PUBLICATION_WORKER_RELEASE: ${error.message}`);
-    } finally {
-      publication.releasePreparation?.();
-    }
+    publication.releasePreparation?.();
   }
 }
 
