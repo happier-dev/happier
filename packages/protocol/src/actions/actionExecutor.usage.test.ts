@@ -5,7 +5,7 @@ import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod } from '
 import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '../usage/resolveUsagePageAggregation.js';
 import { enforceExternalActionResponseEnvelopeLimitV1 } from './externalActionApi.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from './externalActionLimits.js';
-import { UsageAnalyticsQueryResponseSchema } from '../usage/usageAnalyticsContracts.js';
+import { hasUsageEngineTimelineDemand, UsageAnalyticsQueryResponseSchema } from '../usage/usageAnalyticsContracts.js';
 import { decodeBase64 } from '../crypto/base64.js';
 import type { UsageWorkEvidence } from '../usage/usageOutcomeAllocation.js';
 import { resolveInputOptions } from '../inputs/inputOptions.js';
@@ -710,6 +710,50 @@ describe('personal usage Action execution', () => {
     expect([quotaDemands, seriesDemands]).toEqual([0, 0]);
     await executor.execute('usage.export', { ...request, fields: ['series'] }, { surface: 'cli' });
     expect([quotaDemands, seriesDemands]).toEqual([0, 1]);
+  });
+  describe('selected Usage export dependencies', () => {
+    const timeline = [{ bucketStartMs: 100, bucketEndMs: 200, leaders: [] }];
+    const messageStats = { sessionCount: 1, messageCount: 7 };
+    const scopeKeys = [{ dimension: 'model' as const, keys: ['model-a', 'model-b'] }];
+    const ranked = [{ dimension: 'model' as const, totalEntries: 2, returnedEntries: 1, complete: false }];
+    const coverage = { status: 'partial' as const, reasons: ['ranked_truncation' as const], sources: [],
+      missingDimensions: [], range: { complete: true }, ranked };
+
+    it.each([
+      { field: 'engineTimeline', expected: timeline, readsEngines: true },
+      { field: 'modelTimeline', expected: timeline, readsEngines: false },
+      { field: 'messageStats', expected: messageStats, readsEngines: false },
+      { field: 'scopeKeys', expected: scopeKeys, readsEngines: false },
+      { field: 'coverage', expected: coverage, readsEngines: true },
+    ])('preserves $field from the original query', async ({ field, expected, readsEngines }) => {
+      const engineDemands: boolean[] = [];
+      const deps: Partial<ActionExecutorDeps> = { usageActions: {
+        query: async ({ queries }) => resolveUsagePageAggregation({ queries,
+          accounting: queries.map(query => {
+            const engineDemand = hasUsageEngineTimelineDemand(query);
+            engineDemands.push(engineDemand);
+            const modelBreakdown = query.breakdown.includes('model');
+            return { query, status: 'available', value: {
+              ...accounting,
+              ...(engineDemand ? { engineTimeline: timeline } : {}),
+              ...(query.includeModelTimeline ? { modelTimeline: timeline } : {}),
+              ...(query.includeMessageStats || query.includeInsights ? { messageStats } : {}),
+              ...(modelBreakdown ? { coverage, scopeKeys } : {}),
+            } };
+          }),
+        }, bundledUsageModelPriceCatalog),
+      } };
+      const executor = createActionExecutor(deps as ActionExecutorDeps);
+      const exportQuery = { ...query, includeModelTimeline: true, includeInsights: true, breakdown: ['model'], topLimit: 1 };
+      const result = await executor.execute('usage.export', { query: exportQuery, format: 'json', fields: [field] }, { surface: 'cli' });
+      expect(result).toMatchObject({ ok: true, result: { fields: [field] } });
+      if (!result.ok || !result.result || typeof result.result !== 'object' || !('base64' in result.result)) {
+        throw new Error('Expected the Usage export file');
+      }
+      const content = JSON.parse(new TextDecoder().decode(decodeBase64(String(result.result.base64))));
+      expect(content.accounting).toEqual({ [field]: expected });
+      expect(engineDemands).toEqual([readsEngines]);
+    });
   });
   it('keeps typed read denial and late cancellation from disclosing file or accounting bytes', async () => {
     const controller = new AbortController();

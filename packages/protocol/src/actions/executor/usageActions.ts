@@ -26,7 +26,7 @@ import { composePublicUsageRecap } from '../../usage/composePublicUsageRecap.js'
 import { projectUsageQueryDelivery } from '../../usage/projectUsageQueryDelivery.js';
 import { readUsageAppCallsEnvironmentIds } from '../../usage/usageVocabularyV1.js';
 import { isUsageAppCallsReadParentActionIdV1 } from '../../usage/usageActionIdsV1.js';
-import { projectUsageQueryResultIssues } from '../../usage/usageAnalyticsContracts.js';
+import { hasUsageEngineTimelineDemand, projectUsageQueryResultIssues } from '../../usage/usageAnalyticsContracts.js';
 
 export type UsageActionReadChild = (actionId: 'deployments.environments.list' | 'action.invoke' | typeof USAGE_PRICE_ACTION_IDS.get,
   input: unknown, operation?: Readonly<{ signal?: AbortSignal; externalActionTarget?: { kind: 'machine'; machineId: string } }>,
@@ -204,6 +204,8 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
   }
   const request = UsageExportInputSchema.parse(value);
   const fields = new Set(request.fields);
+  // Coverage describes the rankings requested by the original query.
+  const includeCoverage = fields.has('coverage');
   const exportQuery = normalizeUsageQuery({ ...request.query, includeAccounting: true,
     includeComparison: false,
     includeContributions: fields.has('contributions'),
@@ -211,11 +213,11 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     includeSeries: fields.has('series') && request.query.includeSeries,
     includeInsights: fields.has('insights') && request.query.includeInsights,
     includeActivity: fields.has('activity') && request.query.includeActivity,
-    includeLeaders: fields.has('leaders') && request.query.includeLeaders,
-    includeModelTimeline: fields.has('modelTimeline') && request.query.includeModelTimeline,
-    includeEngineTimeline: fields.has('engineTimeline') ? request.query.includeEngineTimeline : undefined,
-    includeMessageStats: fields.has('messageStats') && request.query.includeMessageStats,
-    breakdown: fields.has('breakdowns') ? request.query.breakdown : [],
+    includeLeaders: (fields.has('leaders') || includeCoverage) && request.query.includeLeaders,
+    includeModelTimeline: (fields.has('modelTimeline') || includeCoverage) && request.query.includeModelTimeline,
+    includeEngineTimeline: (fields.has('engineTimeline') || includeCoverage) && hasUsageEngineTimelineDemand(request.query),
+    includeMessageStats: fields.has('messageStats') && (request.query.includeMessageStats || request.query.includeInsights),
+    breakdown: fields.has('breakdowns') || fields.has('scopeKeys') || includeCoverage ? request.query.breakdown : [],
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
   const queried = await read({ queries: [exportQuery] });
   if ('ok' in queried) return queried;
