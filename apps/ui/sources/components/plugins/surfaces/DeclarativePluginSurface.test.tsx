@@ -3,11 +3,14 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { applyAccountSettingsSavedSecretMutation, resolveAccountSettingsPluginSecret, resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginDeclarativeProjectedModelV1Schema} from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
+import { createStablePluginDeclarativeModel } from '@happier-dev/protocol/plugins/contributions/ui/declarativeModel';
+import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { t } from '@/text';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 
 import type { BoundPluginSurfaceController } from './boundPluginSurfaceController';
 import type {
@@ -128,6 +131,57 @@ beforeEach(async () => {
 afterEach(() => {
     ordinarySettingsBoundary.read.mockReset();
     ordinarySettingsBoundary.write.mockReset();
+});
+
+it('keeps an admitted portable Action usable when its declarative surface has no ready Machine', async () => {
+    const pluginId = 'acme.saved-view';
+    const occurrenceId = 'view-occurrence';
+    const openView = { pluginId, localId: 'open-view' };
+    const refresh = { pluginId, localId: 'refresh' };
+    const portableModel = createStablePluginDeclarativeModel({
+        pluginId,
+        occurrenceId,
+        renderer: { id: 'view', kind: 'declarative', root: { kind: 'stack', children: [
+            { kind: 'action', action: openView.localId, label: 'Open saved view' },
+            { kind: 'action', action: refresh.localId, label: 'Refresh' },
+        ] } },
+        settings: [],
+        actions: [openView, refresh],
+        availability: { visible: true, enabledActions: { [`${pluginId}/${refresh.localId}`]: true } },
+    });
+    const resolveContributedAction = (available: boolean) => createPluginUiProjectedActionResolver({
+        [`${pluginId}/${openView.localId}`]: PluginProjectedActionV2Schema.parse({
+            id: openView.localId, pluginId, occurrenceId: 'client-occurrence', title: 'Open saved view',
+            scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', available,
+            execution: { target: 'client', platforms: ['web'], client: { artifactId: 'view-detail', exportName: 'activate' } },
+        }),
+        [`${pluginId}/${refresh.localId}`]: PluginProjectedActionV2Schema.parse({
+            id: refresh.localId, pluginId, occurrenceId: 'daemon-occurrence', title: 'Refresh',
+            scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', available: true,
+            execution: { target: 'daemon' },
+        }),
+    });
+    const execute = vi.fn<BoundPluginSurfaceController['dispatchAction']>(async () => null);
+    const accountLifetime = createAccountLifetime();
+    const mount = (available: boolean) => (
+        <DeclarativePluginSurface pluginId={pluginId} model={portableModel}
+            interactionEnabled daemonInteractionEnabled={false}
+            actionAvailable dispatchAction={execute} resolveContributedAction={resolveContributedAction(available)}
+            openSurface={openSurface} openSurfaceAvailable accountLifetime={accountLifetime} />
+    );
+    const screen = await renderScreen(mount(true));
+    const openControl = `plugin-declarative-action:${pluginId}/${openView.localId}`;
+    const refreshControl = `plugin-declarative-action:${pluginId}/${refresh.localId}`;
+
+    expect(screen.findByTestId(openControl)?.props.disabled).toBe(false);
+    expect(screen.findByTestId(refreshControl)?.props.disabled).toBe(true);
+    await act(async () => { screen.pressByTestId(openControl); });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(openView, undefined);
+    await act(async () => { screen.pressByTestId(refreshControl); });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    await screen.update(mount(false));
+    expect(screen.findByTestId(openControl)?.props.disabled).toBe(true);
 });
 
 describe('DeclarativePluginSurface Account secrets', () => {

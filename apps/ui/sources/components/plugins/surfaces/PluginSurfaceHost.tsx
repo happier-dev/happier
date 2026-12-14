@@ -167,6 +167,7 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import type {
     PluginUiHostedWebProjection,
+    PluginUiProjectedActionResolver,
     PluginUiProjectionModel,
     PluginUiSettingsPageProjection,
     PluginUiPhysicalSurfacePlacementProjection,
@@ -637,6 +638,7 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     /** Daemon-only admission for declarative actions and daemon settings. */
     daemonInteractionEnabled: boolean;
     controller: BoundPluginSurfaceController;
+    resolveContributedAction: PluginUiProjectedActionResolver;
     pluginUiProjection?: PluginUiProjectionModel | null;
     policyContext?: PluginUiPolicyEvaluationContext;
 }>;
@@ -714,6 +716,7 @@ function DeclarativePluginSurfaceDocumentContent(
             focusEligible={props.focusEligible}
             daemonInteractionEnabled={props.daemonInteractionEnabled}
             dispatchAction={props.controller.dispatchAction}
+            resolveContributedAction={props.resolveContributedAction}
             actionAvailable={props.controller.installedMethods.includes('executeAction')}
             actionsReadOnly={props.controller.actionsReadOnly}
             {...(props.composerRef === undefined ? {} : { composerRef: props.composerRef })}
@@ -861,6 +864,7 @@ function DeclarativePluginSurfaceWithDocumentSource(
                 focusEligible={props.focusEligible}
                 daemonInteractionEnabled={props.daemonInteractionEnabled}
                 dispatchAction={props.controller.dispatchAction}
+                resolveContributedAction={props.resolveContributedAction}
                 actionAvailable={props.controller.installedMethods.includes('executeAction')}
                 actionsReadOnly={props.controller.actionsReadOnly}
                 {...(props.composerRef === undefined ? {} : { composerRef: props.composerRef })}
@@ -3930,6 +3934,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 focusEligible={presentationFocusEligible}
                 daemonInteractionEnabled={daemonOwnedInteractionEnabled}
                 dispatchAction={controller.dispatchAction}
+                resolveContributedAction={resolveContributedAction}
                 actionAvailable={controller.installedMethods.includes('executeAction')}
                 actionsReadOnly={controller.actionsReadOnly}
                 {...(composerBinding ? { composerRef: composerBinding.mount.composer } : {})}
@@ -3998,6 +4003,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     focusEligible={presentationFocusEligible}
                     daemonInteractionEnabled={daemonOwnedInteractionEnabled}
                     controller={controller}
+                    resolveContributedAction={resolveContributedAction}
                     pluginUiProjection={mountedPluginUiProjection}
                     policyContext={hasEmbeddedRendererMount ? undefined : policyContext}
                     renderTargetedSurface={hasEmbeddedMount ? undefined : renderTargetedSurface}

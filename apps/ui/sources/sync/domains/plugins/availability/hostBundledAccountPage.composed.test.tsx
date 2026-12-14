@@ -200,8 +200,17 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const widgetManifest = PluginPortableReleaseManifestV1Schema.parse({
         schemaVersion: 2, id: 'happier.cold-widget-fixture', version: manifest.version,
         displayName: 'Cold widget fixture', runtime: { apiVersion: 1 },
-        contributes: { ui: {
-            renderers: [{ id: 'chart', kind: 'declarative', root: { kind: 'text', text: 'Admitted widget model' } }],
+        contributes: { actions: [{ id: 'open-view', title: 'Open saved view', scopes: ['global'], surfaces: ['ui'],
+            placementBindings: [], dangerLevel: 'safe', personOnly: true,
+            execution: { target: 'client', platforms: ['web'], client: { artifactId: 'account-actions', exportName: 'activate' } },
+        }], ui: {
+            renderers: [{ id: 'chart', kind: 'declarative',
+                documentSource: { kind: 'resource', resourceId: 'chart-document' },
+                root: { kind: 'stack', children: [
+                    { kind: 'text', text: 'Admitted widget model' },
+                    { kind: 'action', action: 'open-view', label: 'Open saved view' },
+                ] },
+            }],
             views: [{ id: 'chart', container: 'widget', target: { kind: 'app' }, renderer: 'chart',
                 sizeDeclaration: { sizes: ['small'], defaultSize: 'small' }, title: 'Chart' }],
         } },
@@ -209,8 +218,8 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const widgetDeclaration = {
         pluginId: widgetManifest.id, pluginVersion: widgetManifest.version, displayName: 'Cold widget fixture',
         packageName: '@happier-dev/plugins-cold-widget-fixture',
-        entriesById: projectPluginPortableUiDeclarationsV1(widgetManifest, []),
-        normalizedManifest: widgetManifest, artifactGraphs: [],
+        entriesById: projectPluginPortableUiDeclarationsV1(widgetManifest, [accountGraph]),
+        normalizedManifest: widgetManifest, artifactGraphs: [accountGraph],
         declaredExecution: { daemonActions: false, contributionPoints: false },
     };
     const { projectBundledPluginUiFirstPaintDeclaration } = await import(
@@ -409,7 +418,7 @@ it('presents a retryable declaration read failure on a cold Account route and ad
     }
 });
 
-it('loads the declarative model once when a cold bundled widget is presented', async () => {
+it('loads a cold bundled widget once and enables its projected client Action without a Machine', async () => {
     const pluginId = 'happier.cold-widget-fixture';
     const placementId = `surfacePlacement:${pluginId}:chart`;
     const read = createDeferred<void>();
@@ -449,6 +458,13 @@ it('loads the declarative model once when a cold bundled widget is presented', a
             expect(screen.findAllByProps({ children: 'Admitted widget model' })).not.toHaveLength(0);
         });
         expect(packaged.declarationLoads).toEqual([pluginId]);
+        const actionId = `${pluginId}/open-view`;
+        expect(reader.readAccountUiProjection()?.actionsById[actionId]).toMatchObject({
+            execution: { target: 'client' }, available: true,
+        });
+        const action = screen.findByTestId(`plugin-declarative-action:${actionId}`);
+        expect(action).toBeTruthy();
+        expect(action?.props.disabled).toBe(false);
     } finally {
         packaged.declarationRead = null;
         read.resolve(undefined);

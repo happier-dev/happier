@@ -99,9 +99,11 @@ import { usePluginUiTheme } from './pluginUiThemeProjection';
 import { getPreferredLanguage, t } from '@/text';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type {
-    PluginUiProjectionModel,
-    PluginUiSurfacePlacementProjection,
+import {
+    type PluginUiProjectedActionResolver,
+    isPluginProjectedActionExecutable,
+    type PluginUiProjectionModel,
+    type PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -676,6 +678,8 @@ export function DeclarativePluginSurface(props: Readonly<{
     daemonInteractionEnabled: boolean;
     /** The mounted controller's canonical host facade, never a local dispatcher. */
     dispatchAction: BoundPluginSurfaceController['dispatchAction'];
+    /** The same scoped Action publication captured by the mounted controller. */
+    resolveContributedAction?: PluginUiProjectedActionResolver;
     /** Its factual installation result, after capability/origin/currentness admission. */
     actionAvailable: boolean;
     actionsReadOnly?: boolean;
@@ -917,17 +921,26 @@ export function DeclarativePluginSurface(props: Readonly<{
             });
         }), []);
 
+    const canInvokeAction = React.useCallback((
+        identity: DeclarativeActionBinding['identity'],
+        declaredEnabled: boolean,
+    ) => {
+        if (!props.actionAvailable) return false;
+        const projected = typeof identity === 'string' ? null : props.resolveContributedAction?.(identity);
+        if (projected && projected.execution.target !== 'daemon') {
+            return props.interactionEnabled
+                && isPluginProjectedActionExecutable(projected)
+                && projected.surfaces.includes('ui');
+        }
+        return declaredEnabled && props.daemonInteractionEnabled;
+    }, [props.actionAvailable, props.daemonInteractionEnabled, props.interactionEnabled, props.resolveContributedAction]);
+
     const runAction = React.useCallback((
         binding: DeclarativeActionBinding,
         enabled: boolean,
         pendingKey = binding.qualifiedActionId,
     ) => {
-        if (
-            !props.daemonInteractionEnabled
-            || !enabled
-            || !props.actionAvailable
-            || pendingActionIdsRef.current.has(pendingKey)
-        ) {
+        if (!enabled || pendingActionIdsRef.current.has(pendingKey)) {
             return;
         }
         const scopeSequence = scopeSequenceRef.current;
@@ -941,7 +954,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             scopeSequence,
             props.dispatchAction(binding.identity, binding.input),
         );
-    }, [props.actionAvailable, props.daemonInteractionEnabled, props.dispatchAction, settlePendingAction]);
+    }, [props.dispatchAction, settlePendingAction]);
 
     const runComposerApply = React.useCallback((
         binding: DeclarativeComposerApplyBinding,
@@ -1000,26 +1013,21 @@ export function DeclarativePluginSurface(props: Readonly<{
         const binding = readActionBinding(node, occurrenceId);
         const key = binding?.qualifiedActionId ?? `invalid:${String(node.path)}`;
         const busy = binding !== null && pendingActions.has(binding.qualifiedActionId);
-        const disabled = node.enabled !== true
-            || !props.daemonInteractionEnabled
-            || !props.actionAvailable
-            || !binding
-            || busy;
+        const enabled = binding !== null && canInvokeAction(binding.identity, node.enabled === true);
         return {
             key,
-            disabled,
+            disabled: !enabled || busy,
             busy,
-            ...(binding ? { onPress: () => runAction(binding, true) } : {}),
+            ...(binding ? { onPress: () => runAction(binding, enabled) } : {}),
         };
     }, [
+        canInvokeAction,
         occurrenceId,
         pendingActions,
-        props.actionAvailable,
         props.actionsReadOnly,
         props.applyComposer,
         props.composerApplyAvailable,
         props.composerRef,
-        props.daemonInteractionEnabled,
         props.interactionEnabled,
         runComposerApply,
         runAction,
@@ -1051,10 +1059,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 if (!action?.title) return null;
                 const pendingKey = rowCommandPendingKey(action, context);
                 const busy = pendingActionIdsRef.current.has(pendingKey);
-                const disabled = !action.enabled
-                    || !props.daemonInteractionEnabled
-                    || !props.actionAvailable
-                    || busy;
+                const enabled = canInvokeAction(action.identity, action.enabled);
                 const binding: DeclarativeActionBinding = Object.freeze({
                     identity: action.identity,
                     qualifiedActionId: action.qualifiedId,
@@ -1066,9 +1071,9 @@ export function DeclarativePluginSurface(props: Readonly<{
                     ...(action.icon ? {
                         icon: <Icon name={resolvePluginUiIconName(action.icon, props.environment?.localization.direction)} size={ICON_SIZE.sm} />,
                     } : {}),
-                    disabled,
+                    disabled: !enabled || busy,
                     busy,
-                    onPress: () => runAction(binding, action.enabled, pendingKey),
+                    onPress: () => runAction(binding, enabled, pendingKey),
                 });
             }
 
@@ -1103,12 +1108,11 @@ export function DeclarativePluginSurface(props: Readonly<{
             ? Object.freeze({ ...(primary ? { primary } : {}), secondary })
             : null;
     }, [
+        canInvokeAction,
         collectionCommandCatalog.actions,
         collectionCommandCatalog.destinations,
         occurrenceId,
-        props.actionAvailable,
         props.actionsReadOnly,
-        props.daemonInteractionEnabled,
         props.openSurface,
         props.openSurfaceAvailable,
         props.pluginId,
