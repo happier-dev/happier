@@ -446,9 +446,32 @@ export const AgentRuntimeDaemonServiceRequestV1Schema: z.ZodMiniType<AgentRuntim
   ]),
 }));
 
-function createSessionIdentityResultSchemas() {
+type SessionIdentityResultSchema<Kind extends string, Fields extends z.core.$ZodShape = Record<never, never>> =
+  z.ZodMiniObject<{ kind: z.ZodMiniLiteral<Kind> } & Fields, z.core.$strict>;
+
+export type AgentRuntimeDaemonServiceSessionIdentityResultSchemas = readonly [
+  SessionIdentityResultSchema<'admitted_facts', { facts: typeof AdmittedFactsSchema }>,
+  SessionIdentityResultSchema<'workflow_origin.delivery', { delivery: typeof WorkflowOriginDaemonResultSchema }>,
+  SessionIdentityResultSchema<'connected_account.identity.observed'>,
+  SessionIdentityResultSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
+  SessionIdentityResultSchema<'native_realtime.input.retired'>,
+  SessionIdentityResultSchema<'agent_start.policy', { policy: typeof AgentStartPolicyV1Schema }>,
+  SessionIdentityResultSchema<'execution_run.review_plugin_authority', {
+    authority: z.ZodMiniNullable<z.ZodMiniObject<{
+      sourceCustody: z.ZodMiniType<z.infer<typeof PluginSourceCustodyV1Schema>>;
+      caller: z.ZodMiniNullable<z.ZodMiniType<z.infer<typeof PluginMachineMaterializationRefV1Schema>>>;
+    }, z.core.$strict>>;
+  }>,
+  ...typeof RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS,
+  typeof McpRequestAuthResultV1Schema,
+  typeof McpRequestAuthClosedV1Schema,
+  ...typeof RUNNER_PLUGIN_MCP_RESULTS,
+];
+
+function createSessionIdentityResultSchemas(): AgentRuntimeDaemonServiceSessionIdentityResultSchemas {
   return [
     z.strictObject({ kind: z.literal('admitted_facts'), facts: AdmittedFactsSchema }),
+    z.strictObject({ kind: z.literal('admitted_facts.released') }),
     z.strictObject({ kind: z.literal('workflow_origin.delivery'), delivery: WorkflowOriginDaemonResultSchema }),
     z.strictObject({ kind: z.literal('connected_account.identity.observed') }),
     z.strictObject({ kind: z.literal('native_realtime.input.admission'), admission: NativeRealtimeInputAdmissionV1Schema }),
@@ -597,7 +620,7 @@ function createManagedServerResultSchemas() {
 }
 
 type AgentRuntimeDaemonServiceResultSchemas = readonly [
-  ...ReturnType<typeof createSessionIdentityResultSchemas>,
+  ...AgentRuntimeDaemonServiceSessionIdentityResultSchemas,
   ...ReturnType<typeof createSessionTurnResultSchemas>,
   ...ReturnType<typeof createProviderBindingResultSchemas>,
   ...ReturnType<typeof createManagedServerResultSchemas>,
