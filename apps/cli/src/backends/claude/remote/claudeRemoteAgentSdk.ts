@@ -552,11 +552,6 @@ export async function claudeRemoteAgentSdk(opts: {
     let runtimeSettingsUpdate = Promise.resolve();
     const applyRuntimeSettingsUpdatesIfNeeded = (next: Partial<RuntimeSettingsSnapshot>): Promise<void> => {
         const update = runtimeSettingsUpdate.then(async () => {
-            if (next.permissionMode !== undefined && next.permissionMode !== lastAppliedRuntimeSettings.permissionMode) {
-                await response?.setPermissionMode?.(next.permissionMode);
-                lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, permissionMode: next.permissionMode };
-            }
-
             if (next.model !== undefined && next.model !== lastAppliedRuntimeSettings.model) {
                 await response?.setModel?.(next.model ?? undefined);
                 lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, model: next.model };
@@ -565,6 +560,12 @@ export async function claudeRemoteAgentSdk(opts: {
             if (next.maxThinkingTokens !== lastAppliedRuntimeSettings.maxThinkingTokens && next.maxThinkingTokens !== undefined) {
                 await response?.setMaxThinkingTokens?.(next.maxThinkingTokens ?? null);
                 lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, maxThinkingTokens: next.maxThinkingTokens };
+            }
+
+            // Apply permission changes only after the other settings have been accepted.
+            if (next.permissionMode !== undefined && next.permissionMode !== lastAppliedRuntimeSettings.permissionMode) {
+                await response?.setPermissionMode?.(next.permissionMode);
+                lastAppliedRuntimeSettings = { ...lastAppliedRuntimeSettings, permissionMode: next.permissionMode };
             }
         });
         // A rejected control must not poison later explicit prompt attempts or permission updates.
@@ -1584,21 +1585,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             foregroundTurn = createForegroundTurn();
         };
 
-        const parseLocalPromptCommand = (message: string, special = parseSpecialCommand(message)) =>
-            special.type === 'clear' ? { type: 'clear' } as const
-                : parseCheckpointsCommand(message) ?? parseRewindCommand(message);
-
-        const configurePrompt = async (prompt: ClaudeRemoteProviderAcceptedPrompt): Promise<boolean> => {
-            try {
-                await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(prompt.mode));
-                return true;
-            } catch (error) {
-                reportRuntimeSettingsFailure(error, true);
-                promptSettlements.rejectBeforeEffect(prompt);
-                return false;
-            }
-        };
-
         const scheduleNextMessagePump = () => {
             if (nextMessagePump) return;
 
@@ -1639,10 +1625,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         if (activeTurn && action !== 'steer') {
                             const release = waitForForegroundRelease(activeTurn);
                             if (action === 'interrupt_and_send' && (!waitingForTurn || waitingForTurn === activeTurn)) {
-                                // Reject unusable settings before interrupting the selected foreground.
-                                // Reconcile again at submission if metadata changes while it settles.
-                                if (!parseLocalPromptCommand(selected.message) && !await configurePrompt(selected)) continue;
-                                if (abortSignal.aborted) return;
+                                // The SDK setters change the live query, so the replacement's
+                                // settings are applied only after this foreground has settled.
                                 const requested = await Promise.race([
                                     requestForegroundInterrupt(activeTurn, 'pending-interrupt-and-send'),
                                     release,
@@ -1674,7 +1658,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             continue;
                         }
                         const nextSpecial = parseSpecialCommand(next.message);
-                        const localCommand = parseLocalPromptCommand(next.message, nextSpecial);
+                        const localCommand = nextSpecial.type === 'clear' ? { type: 'clear' } as const
+                            : parseCheckpointsCommand(next.message) ?? parseRewindCommand(next.message);
                         if (localCommand) {
                             const completesLocalTurn = !foregroundTurn;
                             if (startsTurn) await opts.onProviderPromptStarted?.(next.mode);
@@ -1690,7 +1675,13 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
 
                         mode = next.mode;
-                        if (!await configurePrompt(next)) continue;
+                        try {
+                            await applyRuntimeSettingsUpdatesIfNeeded(resolveDesiredRuntimeSettingsSnapshot(next.mode));
+                        } catch (error) {
+                            reportRuntimeSettingsFailure(error, true);
+                            promptSettlements.rejectBeforeEffect(next);
+                            continue;
+                        }
 
                         if (startsTurn) {
                             await opts.onBeforeProviderPrompt?.();

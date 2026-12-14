@@ -2439,11 +2439,16 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('keeps the active turn running if Send Now is rejected by a runtime setting', async () => {
+    it.each(['settings_rejected', 'interrupt_rejected'] as const)('keeps Send Now settings out of the selected foreground when %s', async (rejection) => {
         let finishFirstTurn = () => {};
         const firstTurnFinished = new Promise<void>((resolve) => { finishFirstTurn = resolve; });
+        const observations: string[] = [];
         const onFailure = vi.fn(() => finishFirstTurn());
-        const interrupt = vi.fn(async () => finishFirstTurn());
+        const interrupt = vi.fn(async () => {
+            observations.push('interrupt request');
+            if (rejection === 'interrupt_rejected') throw new Error('Interrupt rejected');
+            finishFirstTurn();
+        });
         const createQuery: NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
             async *[Symbol.asyncIterator]() {
                 if (typeof prompt === 'string') throw new Error('Expected streaming input');
@@ -2451,12 +2456,19 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 for await (const input of prompt) {
                     if (submissions++ > 0) throw new Error('Unexpected Send Now submission');
                     await firstTurnFinished;
+                    observations.push('foreground result');
                     yield { type: 'result', subtype: 'success', user_message_uuid: input.uuid };
                 }
             },
             interrupt,
             close() {},
-            async setModel() { throw new Error('Model rejected'); },
+            async setPermissionMode(permissionMode: string) {
+                observations.push(`permission: ${permissionMode}`);
+            },
+            async setModel(model: string) {
+                observations.push(`model: ${model}`);
+                throw new Error('Model rejected');
+            },
         } as unknown as Query);
         let promptIndex = 0;
         await claudeRemoteAgentSdk({
@@ -2467,7 +2479,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 if (promptIndex === 1) return { message: 'initial', mode: makeMode({ model: 'original' }) };
                 if (promptIndex === 2) return {
                     message: 'replacement',
-                    mode: makeMode({ model: 'rejected' }),
+                    mode: makeMode({ model: 'rejected', permissionMode: 'acceptEdits' }),
                     pendingProviderAction: 'interrupt_and_send',
                     userMessageLocalIds: ['replacement'],
                 };
@@ -2480,7 +2492,9 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             kind: 'rejected_before_effect',
             userMessageLocalIds: ['replacement'],
         }));
-        expect(interrupt).not.toHaveBeenCalled();
+        expect(observations).toEqual(rejection === 'interrupt_rejected'
+            ? ['interrupt request', 'foreground result']
+            : ['interrupt request', 'foreground result', 'model: rejected']);
     });
 
     it('applies live setModel, setPermissionMode, and setMaxThinkingTokens before the next queued message of a daemon-started session', async () => {
