@@ -61,6 +61,8 @@ async function renderCanvas(
   const onCommitChange = vi.fn();
   const onSelectBlock = vi.fn();
   const onEditStep = vi.fn();
+  const onBlockRemoved = vi.fn();
+  const onOpenSettings = vi.fn();
   const screen = await renderScreen(
     <WorkflowEditorCanvas
       highlightedBlockIds={highlightedBlockIds}
@@ -72,6 +74,8 @@ async function renderCanvas(
           changes.push({ draft: next, label, committed });
       }}
       onCommitChange={onCommitChange}
+      onBlockRemoved={onBlockRemoved}
+      onOpenSettings={onOpenSettings}
       selectedBlockId={selectedBlockId}
       onSelectBlock={onSelectBlock}
       onEditStep={onEditStep}
@@ -99,6 +103,8 @@ async function renderCanvas(
     onCommitChange,
     onSelectBlock,
     onEditStep,
+    onBlockRemoved,
+    onOpenSettings,
     ids: () => store.get().blocks.map((block) => block.id),
   };
 }
@@ -111,6 +117,14 @@ describe('workflow canvas authoring', () => {
     expect(screen.findHostByTestId('canvas-node-post')).not.toBeNull();
     expect(changed!.findAll((node) => node.props.testID === 'workflow-agent-change:fetch').length).toBeGreaterThan(0);
     expect(screen.findHostByTestId('workflow-agent-change:post')).toBeNull();
+  });
+
+  it('says under an Agent step\'s name what runs it, as its List card does (LAB-PARITY D3)', async () => {
+    const { screen } = await renderCanvas(null);
+    const engine = screen.findHostByTestId('canvas-node-fetch-engine');
+    // No Agent is chosen in this draft, so the engine owner says so in its own words.
+    expect(engine?.props.children).toBe('agentInput.agent.unselected');
+    expect(screen.findHostByTestId('canvas-node-post-engine')).toBeNull();
   });
 
   it('keeps accepted Run statuses on their step IDs after the draft order changes', async () => {
@@ -147,6 +161,66 @@ describe('workflow canvas authoring', () => {
     for (const testID of ['canvas-edit-step', 'canvas-rename', 'canvas-move']) {
       expect(canvas.screen.root.findAll((node) => node.props.testID === testID)).toHaveLength(0);
     }
+  });
+
+  it('renames a step in place on a double-click and opens it a beat after a single click (C14)', async () => {
+    const canvas = await renderCanvas(null);
+    const click = async (testID: string, detail: number) => {
+      const card = canvas.screen.root.find(
+        (node) => node.props.testID === testID && typeof node.props.onPress === 'function',
+      );
+      await act(async () => card.props.onPress({ nativeEvent: { detail } }));
+    };
+    vi.useFakeTimers();
+    try {
+      await click('canvas-node-fetch', 1);
+      await click('canvas-node-fetch', 2);
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      // The double-click renames; the first click of it never opened the step.
+      expect(canvas.onEditStep).not.toHaveBeenCalled();
+      expect(canvas.screen.root.findAll((node) => node.props.testID === 'canvas-rename-fetch').length).toBeGreaterThan(0);
+      await click('canvas-node-post', 1);
+      expect(canvas.onEditStep).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      expect(canvas.onEditStep).toHaveBeenLastCalledWith(expect.objectContaining({ blockId: 'post' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers Open, Rename, Duplicate and Delete from a step card\'s ⋯, Delete being one labelled edit Undo reverses (C16, C21)', async () => {
+    const canvas = await renderCanvas(null);
+    const choose = async (actionId: string) => {
+      await canvas.screen.pressByTestIdAsync('canvas-node-fetch-actions');
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(canvas.screen.findByTestId(`canvas-node-fetch-actions-${actionId}`)).not.toBeNull();
+      });
+      await canvas.screen.pressByTestIdAsync(`canvas-node-fetch-actions-${actionId}`);
+    };
+    // The menu runs its action a frame after it closes, so each choice waits for what it does.
+    const settled = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
+    await choose('rename');
+    await settled(() => expect(canvas.screen.root.findAll((node) => node.props.testID === 'canvas-rename-fetch').length).toBeGreaterThan(0));
+    await choose('open');
+    await settled(() => expect(canvas.onEditStep).toHaveBeenLastCalledWith(expect.objectContaining({ blockId: 'fetch' })));
+    await choose('duplicate');
+    await settled(() => expect(canvas.changes.at(-1)?.draft.blocks).toHaveLength(definition.blocks.length + 1));
+    await choose('remove');
+    await settled(() => expect(canvas.changes.at(-1)?.draft.blocks.some((block) => block.id === 'fetch')).toBe(false));
+    const removal = canvas.changes.at(-1);
+    // The same labelled edit as the List's Remove, so the editor's Undo names it and puts the step back.
+    expect(removal?.label).toMatch(/^workflows\.editor\.removedBlock/);
+    expect(canvas.onBlockRemoved).toHaveBeenCalledWith(expect.objectContaining({ block: expect.objectContaining({ id: 'fetch' }) }));
+  });
+
+  it('ends the Starts card with Inputs, Defaults and Roles, each opening Workflow settings (C08)', async () => {
+    const canvas = await renderCanvas(null);
+    for (const part of ['inputs', 'defaults', 'roles']) {
+      expect(canvas.screen.findByTestId(`canvas-starts-${part}`)).not.toBeNull();
+    }
+    await canvas.screen.pressByTestIdAsync('canvas-starts-roles');
+    expect(canvas.onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
   it('drops a carried step on a connection as one "Move step" edit and refuses a step from another draft', async () => {

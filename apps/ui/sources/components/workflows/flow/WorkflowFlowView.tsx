@@ -53,11 +53,20 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     onNodeKeyDown: (node: WorkflowFlowNode, key: string) => boolean;
     /** An authored fact read beside the node's run state (a configured retry), never in its place. */
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** A line under a card's name the editor owns (what runs a step); `null` keeps the map's own line. */
+    renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
+    renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
     bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
     header: React.ReactNode;
     footer: React.ReactNode;
 }>;
+
+function readPointerClicks(event: unknown): number {
+    const detail = (event as { nativeEvent?: { detail?: unknown } } | undefined)?.nativeEvent?.detail;
+    return typeof detail === 'number' ? detail : 0;
+}
 
 /**
  * The structural context a node's accessible name has to carry.
@@ -85,7 +94,8 @@ export function WorkflowFlowView(props: Readonly<{
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     projection: WorkflowFlowProjection;
     selectedNodeId: string | null;
-    onSelectNode?: (nodeId: string) => void;
+    /** `pointerClicks`: a pointer click's count on web (2 on a double-click); a key press or a press without one reads 0. */
+    onSelectNode?: (nodeId: string, pointerClicks: number) => void;
     /**
      * Present only for an authored definition; observed activity has no
      * editable target. The target is the projection's answer, so a branch
@@ -164,6 +174,8 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasHoldsList = canvasEdit?.holdsList;
     const canvasBindLeading = canvasEdit?.bindLeading;
     const canvasRenderFact = canvasEdit?.renderFact;
+    const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
+    const canvasRenderMenu = canvasEdit?.renderMenu;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
         const occurrences = runStates?.get(node.nodeId) ?? EMPTY_OCCURRENCES;
@@ -193,6 +205,8 @@ export function WorkflowFlowView(props: Readonly<{
             hasSlots: canvasHoldsList?.(node),
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
+            renderSubtitle: canvasRenderSubtitle,
+            renderMenu: canvasRenderMenu,
         };
     }), [
         projection,
@@ -216,6 +230,8 @@ export function WorkflowFlowView(props: Readonly<{
         canvasHoldsList,
         canvasBindLeading,
         canvasRenderFact,
+        canvasRenderSubtitle,
+        canvasRenderMenu,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);
 
@@ -257,7 +273,7 @@ export function WorkflowFlowView(props: Readonly<{
                 }
                 return;
             }
-            props.onSelectNode?.(node.nodeId);
+            props.onSelectNode?.(node.nodeId, readPointerClicks(event));
         },
     );
     const onOpen = !selectsOccurrence && props.onSelectNode === undefined ? undefined : handleOpen;

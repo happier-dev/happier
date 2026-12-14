@@ -372,7 +372,9 @@ export function WorkflowFieldPair(props: Readonly<{
                 onLayout={track === null || track.width !== null || stacked ? undefined
                     : (event) => track.report(props.trackKey, event.nativeEvent.layout.width)}
             >
-                <Text style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
+                {/* One line (lab BRIEF: one-line labels): a label longer than the column ends in an ellipsis rather than
+                    pushing its control down a line. */}
+                <Text numberOfLines={1} style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
                 {props.marker ?? null}
             </View>
             <View ref={props.valueRef} style={[workflowEditorStyles.actionFieldValue, stacked ? workflowEditorStyles.actionFieldValueStacked : null]}>

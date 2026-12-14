@@ -1,4 +1,4 @@
-import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { collectWorkflowBlockIds, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, findWorkflowBlockListRef, getWorkflowBlockList, insertWorkflowBlock, resolvePreviousResultInputForInsertion, setWorkflowFinalOutput, workflowListOwnerId, type WorkflowBlockKind, type WorkflowBlockListRef, type WorkflowLeafBlockSeed, type WorkflowDefinitionDraftV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { WorkflowStarterExampleSelection, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -155,16 +155,6 @@ export function resolveSelectionAfterRemoval(params: Readonly<{
   const siblings = getWorkflowBlockList(params.draftBeforeRemoval, listRef) ?? [];
   const index = siblings.findIndex((block) => block.id === params.removedBlockId);
   const next = siblings[index + 1] ?? siblings[index - 1];
-  if (next !== undefined) return next.id;
-  switch (listRef.kind) {
-    case 'root':
-      return null;
-    case 'loopBody':
-      return listRef.loopId;
-    case 'ifThen':
-    case 'ifOtherwise':
-      return listRef.ifId;
-    case 'parallelBranch':
-      return listRef.parallelId;
-  }
+  // Then the list's owner (a container, or the step whose "If it fails" this is); a top-level list has none.
+  return next?.id ?? workflowListOwnerId(listRef) ?? null;
 }

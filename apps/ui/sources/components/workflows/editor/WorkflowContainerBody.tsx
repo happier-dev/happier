@@ -1,10 +1,11 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import { View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { InlineTextField, type InlineTextEditor } from '@/components/ui/text/InlineTextField';
 
@@ -186,6 +187,67 @@ export function WorkflowContainerOptionsControl(props: Readonly<{
                     : <Text numberOfLines={1} style={workflowEditorStyles.kindCardNote}>{props.label}</Text>}
                 <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
             </HappierPressable>
+        </View>
+    );
+}
+
+const endListStyles = StyleSheet.create((theme) => ({
+    frame: {
+        borderRadius: theme.borderRadius.lg,
+        borderWidth: 1,
+        paddingVertical: theme.space.s12,
+        paddingRight: theme.space.s12,
+        gap: theme.space.s8,
+    },
+    failure: {
+        backgroundColor: theme.colors.state.danger.background,
+        borderColor: theme.colors.state.danger.border,
+    },
+    always: {
+        backgroundColor: theme.colors.surface.inset,
+        borderColor: theme.colors.border.default,
+    },
+    head: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s8,
+        paddingLeft: theme.space.s12,
+    },
+    title: {
+        ...Typography.variant('label', 'semiBold'),
+        color: theme.colors.text.primary,
+    },
+    note: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+        marginLeft: 'auto',
+        textAlign: 'right',
+    },
+}));
+
+/**
+ * What runs once the run's steps are done (lab wcv2 `canvas-authoring-end`): "When the run fails" on a rose ground,
+ * "Always at the end" on the inset ground, each its title, what starts it, then its own steps.
+ */
+export function WorkflowEndListFrame(props: Readonly<{
+    tone: 'failure' | 'always';
+    title: string;
+    note: string;
+    icon: IconName;
+    testID: string;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return (
+        <View testID={props.testID} style={[endListStyles.frame, props.tone === 'failure' ? endListStyles.failure : endListStyles.always]}>
+            <View style={endListStyles.head}>
+                <Icon name={props.icon} size={ICON_SIZE.xs}
+                    color={props.tone === 'failure' ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />
+                <Text accessibilityRole="header" style={endListStyles.title}>{props.title}</Text>
+                <Text style={endListStyles.note}>{props.note}</Text>
+            </View>
+            {props.children}
         </View>
     );
 }

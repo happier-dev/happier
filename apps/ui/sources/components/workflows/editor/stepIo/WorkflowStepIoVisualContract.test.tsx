@@ -215,7 +215,9 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     const layerStyle = Object.assign({}, ...[layer?.props.style].flat(Infinity).filter(Boolean));
     expect(layerStyle.top).toBe(64);
     expect(screen.findByTestId('wf-step-io-mark')).not.toBeNull();
-    expect(screen.findByTestId('wf-step-io-kind')?.props.children).toBe('workflows.editor.addStep');
+    // The head reads as the lab's (LAB-PARITY D7): the step's number before its name, and what runs it after its kind.
+    expect(screen.findHostByTestId('wf-step-io-number')?.props.children).toBe(2);
+    expect(screen.findHostByTestId('wf-step-io-kind')?.props.children).toBe('workflows.editor.addStep · agentInput.agent.unselected');
     expect(screen.findByTestId('wf-step-io-position')).not.toBeNull();
     // Extract cards is step 2 of 2 (the Repeat is a container, not a numbered step): Next has nowhere to go.
     expect(screen.findByTestId('wf-step-io-next')?.props.disabled).toBe(true);

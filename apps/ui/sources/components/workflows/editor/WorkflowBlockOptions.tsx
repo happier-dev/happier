@@ -813,7 +813,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         row, never clipped (lab E1o). */}
                     <StepOptionRow trackKey="review" label={t('workflows.page.inspector.reviewTitle')} testID={`${testIDPrefix}-review`}
                         note={<Text testID={`${testIDPrefix}-review-note`} style={workflowEditorStyles.actionFieldNote}>{insideEvaluator
-                            ? `${t('workflows.page.inspector.reviewDescription')} ${t('workflows.page.inspector.reviewEvaluator')}`
+                            ? t('workflows.page.inspector.reviewEvaluator')
                             : t('workflows.page.inspector.reviewDescription')}</Text>}>
                         <Switch
                             testID={`${testIDPrefix}-review-switch`}
@@ -846,10 +846,13 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             {settingsTab && props.onShowResult !== undefined ? (
                 <ItemGroup>
                     <BareSectionContent>
-                        <StepOptionRow trackKey="reply" label={t('workflows.page.inspector.resultTitle')}>
-                            <TextLinkButton label={formatWorkflowStepReplySummary(step)} tone="quiet"
-                                onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
-                        </StepOptionRow>
+                        {/* On the same inset as the rows above it, so its label sits on their column. */}
+                        <View style={styles.fieldStackPane}>
+                            <StepOptionRow trackKey="reply" label={t('workflows.page.inspector.resultTitle')}>
+                                <TextLinkButton label={formatWorkflowStepReplySummary(step)} tone="quiet"
+                                    onPress={props.onShowResult} testID={`${testIDPrefix}-replies`} />
+                            </StepOptionRow>
+                        </View>
                     </BareSectionContent>
                 </ItemGroup>
             ) : null}

@@ -616,6 +616,23 @@ it('shows Code and Finish steps in the List and opens each from its own control'
     await screen.unmount();
 });
 
+it('shows a read-only workflow on the Canvas, with its Starts card and zoom but nothing that edits (LAB-PARITY D1)', async () => {
+    const harness = await loadHarness();
+    const change = vi.fn();
+    const screen = await renderBody(harness, { view: 'flow', documentPresentation: { editable: false }, onRunNow: () => {}, onChange: change });
+    expect(screen.findHostByTestId('workflow-editor-flow-starts-when')).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-editor-flow-zoom')).not.toBeNull();
+    const card = screen.findHostByTestId('workflow-editor-flow-node-analyze');
+    expect(card).not.toBeNull();
+    // Nothing on it writes the draft: no slots between steps, no card menu, no F2 rename.
+    expect(screen.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('workflow-editor-flow-slot-'))).toHaveLength(0);
+    expect(screen.findHostByTestId('workflow-editor-flow-node-analyze-actions')).toBeNull();
+    await act(async () => card?.props.onKeyDown?.({ nativeEvent: { key: 'F2' }, preventDefault() {}, stopPropagation() {} }));
+    expect(screen.findHostByTestId('workflow-editor-flow-rename-analyze')).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+    await screen.unmount();
+});
+
 it('renames the focused canvas step inline with F2 without opening Step I/O', async () => {
     const harness = await loadHarness();
     const change = vi.fn();

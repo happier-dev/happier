@@ -197,6 +197,10 @@ type FlowNodeInputs = Readonly<{
     hasSlots?: boolean;
     bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** The editable Canvas's own line under a node's name (what runs a step); `null` keeps the map's line. */
+    renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** The card's own ⋯ on the editable Canvas, after its fact and state. */
+    renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
 }>;
 
 function createNodeSlots(props: FlowNodeInputs) {
@@ -255,6 +259,8 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderSubtitle: (() => {
             if (props.preview === true) return null;
+            const own = props.renderSubtitle?.(node) ?? null;
+            if (own !== null) return own;
             const line = node.finalOutput === true
                 ? t('workflows.finalOutput.title')
                 : node.returns === undefined ? null : t('workflows.page.blocks.returnsFields', { fields: node.returns.join(' · ') });
@@ -289,13 +295,8 @@ function createNodeSlots(props: FlowNodeInputs) {
                 ) : null
             ) : (
                 <>
-                    {/* An authoring fact; a Run's Map shows what is happening, not unset configuration. */}
-                    {!quiet && !props.hasRunStates && node.maxConcurrent === undefined
-                        && (node.kind === 'parallel' || node.repetition?.kind === 'items') ? (
-                        <Text testID={`${testIDPrefix}-node-${node.nodeId}-no-limit`} style={styles.meta}>
-                            {t('workflows.loop.noWorkflowLimit')}
-                        </Text>
-                    ) : null}
+                    {/* No "no limit" line at rest: an unset limit is the healthy default, so the header stays quiet
+                        (DESIGN: healthy state is quiet); the limit itself is set in the group's editor. */}
                     {runState === undefined || runState.occurrenceLabel === undefined || props.itemNamedBySelector ? null : (
                         <Text style={styles.meta}>{runState.occurrenceLabel}</Text>
                     )}
@@ -337,7 +338,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                     )}
                 </>
             );
-            return fact === undefined || fact === null ? status : <View style={styles.statusRow}>{fact}{status}</View>;
+            const menu = props.renderMenu?.(node) ?? null;
+            return (fact === undefined || fact === null) && menu === null
+                ? status : <View style={styles.statusRow}>{fact}{status}{menu}</View>;
         })(),
         renderDetail: (() => {
             if (props.loopView !== undefined && props.loopView.items.length > 1) {
@@ -450,6 +453,8 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'hasSlots',
     'bindLeading',
     'renderFact',
+    'renderSubtitle',
+    'renderMenu',
 ];
 
 /** Retain each node's presentation, rather than coupling every row to the Run's whole state map. */

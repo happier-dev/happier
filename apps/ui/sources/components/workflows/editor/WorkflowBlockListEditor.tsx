@@ -34,17 +34,19 @@ import {
   createWorkflowParallelBranch,
   insertWorkflowBlock,
   moveWorkflowBlock,
-  removeWorkflowBlock,
   setWorkflowStepExecutionField,
   setWorkflowBlockName,
   setWorkflowParallelBranchName,
+  supportsWorkflowFailureHandler,
   updateWorkflowBlock,
+  workflowListOwnerId,
   type WorkflowBlockListRef,
   type WorkflowBlockRemoval,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import {
   insertWorkflowEditorBlock,
-  resolveSelectionAfterRemoval,
   type WorkflowEditorDraft,
 } from '@/sync/domains/workflows/workflowEditorDraft';
 
@@ -59,6 +61,11 @@ import { WorkflowNestedWorkflowBlockEditor } from './WorkflowNestedWorkflowBlock
 import { WorkflowWaitBlockEditor } from './WorkflowWaitBlockEditor';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
+import {
+  duplicateWorkflowBlockAction,
+  removeWorkflowBlockAction,
+  type WorkflowBlockEditActionContext,
+} from './workflowBlockEditActions';
 import { WorkflowGroupEditor } from './WorkflowGroupEditor';
 import { WorkflowLoopEditor, workflowLoopEndsOnItsSteps } from './WorkflowLoopEditor';
 import { WorkflowStepEditor } from './WorkflowStepEditor';
@@ -79,6 +86,7 @@ import {
   WorkflowContainerBody,
   WorkflowContainerLane,
   WorkflowContainerOptionsControl,
+  WorkflowEndListFrame,
   WorkflowSpineSegment,
   type WorkflowSpineReach,
 } from './WorkflowContainerBody';
@@ -99,7 +107,6 @@ import {
   useWorkflowEditorRowsMountOnReach,
   type WorkflowRowEngagement,
 } from './workflowRowEngagement';
-import { duplicateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   useWorkflowDocumentGridStyles, WorkflowDocumentGridContext, workflowEditorStyles,
 } from './workflowEditorStyles';
@@ -270,7 +277,24 @@ export function addWorkflowEditorBlock(params: Readonly<{
     params.requestPromptFocus?.(insertion.block.id);
 }
 
+/** The workflow's own top-level lists: its steps, and what runs once they are done. */
+const WORKFLOW_END_LISTS = ['onRunFailure', 'alwaysAtEnd'] as const;
+type WorkflowEndListKind = (typeof WORKFLOW_END_LISTS)[number];
+const isTopLevelList = (list: WorkflowBlockListRef) =>
+  list.kind === 'root' || list.kind === 'onRunFailure' || list.kind === 'alwaysAtEnd';
+
 export function WorkflowBlockListEditor(
+  props: WorkflowBlockListEditorProps,
+): React.ReactElement {
+  // The Sentence view's one card may be a step that runs after the run (C27): it is shown from its own list.
+  const only = props.list.kind === 'root' ? props.onlyBlockId : undefined;
+  const endList: WorkflowEndListKind | undefined = only === undefined || props.blocks.some((block) => block.id === only)
+    ? undefined : WORKFLOW_END_LISTS.find((kind) => props.draft[kind]?.some((block) => block.id === only));
+  return endList === undefined ? <WorkflowBlockList {...props} />
+    : <WorkflowBlockList {...props} list={{ kind: endList }} blocks={props.draft[endList] ?? []} />;
+}
+
+function WorkflowBlockList(
   props: WorkflowBlockListEditorProps,
 ): React.ReactElement {
   const grid = useWorkflowDocumentGridStyles();
@@ -291,8 +315,8 @@ export function WorkflowBlockListEditor(
   const editable = props.presentation?.editable !== false;
   const slotsFor = props.presentation?.step;
   const scopeLabel = props.scopeLabel ?? t('workflows.a11y.blockList');
-  // Only the root list narrows to one block; nested lists (which inherit these props) keep every row.
-  const onlyBlockId = props.list.kind === 'root' ? props.onlyBlockId : undefined;
+  // Only a top-level list narrows to one block; nested lists (which inherit these props) keep every row.
+  const onlyBlockId = isTopLevelList(props.list) ? props.onlyBlockId : undefined;
   const composerScope = React.useMemo<AuthoringComposerScope>(
     () =>
       props.composerScope.kind === 'session'
@@ -332,9 +356,14 @@ export function WorkflowBlockListEditor(
   );
 
   // One numbering for the whole document (lab E1): leaves 1…n in execution order, containers none.
+  // The steps that run after the run are numbered after it, as the map numbers them.
   const visibleOrdinals = React.useMemo(
-    () => listWorkflowBlockOrdinalsV1(draft.blocks),
-    [draft.blocks],
+    () => listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1({
+      blocks: draft.blocks,
+      ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),
+      ...(draft.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: draft.alwaysAtEnd }),
+    })),
+    [draft.blocks, draft.onRunFailure, draft.alwaysAtEnd],
   );
   const [actionPresentations] = React.useState(() => ({ current: new Map<string, WorkflowActionRowPresentation>() }));
   const nextActionPresentations = new Map<string, WorkflowActionRowPresentation>();
@@ -607,6 +636,59 @@ export function WorkflowBlockListEditor(
         />
       ) : null}
       {list.kind === 'root' && blocks.length > 0 && onlyBlockId === undefined ? props.rootFoot ?? null : null}
+      {list.kind === 'root' && onlyBlockId === undefined ? (
+        <WorkflowEndLists props={props} editable={editable} testIDPrefix={testIDPrefix} />
+      ) : null}
+    </View>
+  );
+}
+
+const END_LIST_PRESENTATION = {
+  onRunFailure: { tone: 'failure', icon: 'warning-circle', title: 'workflows.map.whenRunFails',
+    note: 'workflows.map.whenRunFailsSub', add: 'workflows.stepFailure.addRunFailureSteps' },
+  alwaysAtEnd: { tone: 'always', icon: 'checks', title: 'workflows.map.alwaysAtEnd',
+    note: 'workflows.map.alwaysAtEndSub', add: 'workflows.stepFailure.addAlwaysAtEndSteps' },
+} as const;
+
+/**
+ * What runs once the run's steps are done (C25, lab wcv2 `canvas-authoring-end`): "When the run fails" and "Always
+ * at the end" after the Result, each its own list of this editor. An empty one is offered as a quiet link while
+ * editing, so a workflow without them reads as before.
+ */
+function WorkflowEndLists(params: Readonly<{
+  props: WorkflowBlockListEditorProps;
+  editable: boolean;
+  testIDPrefix: string;
+}>): React.ReactElement | null {
+  const { props, editable, testIDPrefix } = params;
+  const grid = useWorkflowDocumentGridStyles();
+  const empty = WORKFLOW_END_LISTS.filter((kind) => (props.draft[kind]?.length ?? 0) === 0);
+  if (empty.length === WORKFLOW_END_LISTS.length && !editable) return null;
+  return (
+    <View style={[grid.blockColumn, workflowEditorStyles.endLists]}>
+      {WORKFLOW_END_LISTS.map((kind) => {
+        const endBlocks = props.draft[kind] ?? [];
+        if (endBlocks.length === 0) return null;
+        const presentation = END_LIST_PRESENTATION[kind];
+        return (
+          <WorkflowEndListFrame key={kind} tone={presentation.tone} icon={presentation.icon}
+            title={t(presentation.title)} note={t(presentation.note)} testID={`${testIDPrefix}-${kind}`}>
+            <WorkflowBlockListEditor {...props} list={{ kind }} blocks={endBlocks} depth={1} scopeLabel={t(presentation.title)} />
+          </WorkflowEndListFrame>
+        );
+      })}
+      {!editable || empty.length === 0 ? null : (
+        <View style={workflowEditorStyles.endListAdds}>
+          {empty.map((kind) => (
+            <TextLinkButton key={kind} label={t(END_LIST_PRESENTATION[kind].add)} tone="quiet" size="meta" icon="plus"
+              testID={`${testIDPrefix}-offer-${kind}`}
+              onPress={() => addWorkflowEditorBlock({
+                draft: props.readDraft?.() ?? props.draft, list: { kind }, request: { kind: 'step' },
+                onChange: props.onChange, onSelect: props.onSelect, requestPromptFocus: props.requestPromptFocus,
+              })} />
+          ))}
+        </View>
+      )}
     </View>
   );
 }
@@ -640,8 +722,17 @@ function workflowContainerEndsOnLaneInserter(block: WorkflowBlock): boolean {
   if (block.kind === 'if') return (block.otherwise.length > 0 ? block.otherwise : block.then).length > 0;
   if (block.kind === 'parallel') return (block.branches[block.branches.length - 1]?.blocks.length ?? 0) > 0;
   if (block.kind === 'loop') return workflowLoopEndsOnItsSteps(block.repetition) && block.body.length > 0;
-  return false;
+  return workflowFailureSteps(block).length > 0;
 }
+
+/** A leaf's own "If it fails" steps (C24): drawn as a lane under it. */
+function workflowFailureSteps(block: WorkflowBlock): readonly WorkflowBlock[] {
+  return supportsWorkflowFailureHandler(block) ? block.onFailure?.steps ?? [] : [];
+}
+
+/** A block another block can move into: it holds steps of its own. */
+const holdsSteps = (block: WorkflowBlock | undefined) =>
+  block?.kind === 'parallel' || block?.kind === 'loop' || block?.kind === 'if' || block?.kind === 'group';
 
 const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   row: Readonly<{
@@ -736,18 +827,14 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   ): readonly WorkflowBlockAction[] => {
     const actions: WorkflowBlockAction[] = [];
     if (!editable) return actions;
-    actions.push({
-      id: 'duplicate',
-      label: t('common.duplicate'),
-      onSelect: () => {
-        const copy = duplicateWorkflowBlock(readDraft(), block.id);
-        if (copy.blockId === null) return;
-        onChange(copy.draft);
-        onSelect(copy.blockId);
-        if (block.kind === 'step' || block.kind === 'wait')
-          requestPromptFocus?.(copy.blockId);
-      },
-    });
+    const editContext: WorkflowBlockEditActionContext = {
+      readDraft,
+      onChange,
+      onSelect,
+      ...(requestPromptFocus === undefined ? {} : { requestPromptFocus }),
+      onBlockRemoved: (removal) => row.owner.current.onBlockRemoved?.(removal),
+    };
+    actions.push(duplicateWorkflowBlockAction(editContext, block));
     if (index > 0) {
       actions.push({
         id: 'moveUp',
@@ -755,8 +842,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         onSelect: () =>
           onChange(moveWorkflowBlock(readDraft(), block.id, 'up')),
       });
-      const previous = blocks[index - 1];
-      if (previous !== undefined && previous.kind !== 'step') {
+      if (holdsSteps(blocks[index - 1])) {
         actions.push({
           id: 'moveIn',
           label: t('workflows.editor.moveIn'),
@@ -773,7 +859,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           onChange(moveWorkflowBlock(readDraft(), block.id, 'down')),
       });
     }
-    if (list.kind !== 'root') {
+    if (workflowListOwnerId(list) !== undefined) {
       actions.push({
         id: 'moveOut',
         label: t('workflows.editor.moveOut'),
@@ -781,30 +867,22 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           onChange(moveWorkflowBlock(readDraft(), block.id, 'out')),
       });
     }
-    actions.push({
-      id: 'remove',
-      label: t('workflows.editor.remove'),
-      destructive: true,
-      onSelect: () => {
-        // Focus moves to a surviving meaningful control before the row
-        // disappears, so assistive technology is never left on nothing.
-        const survivor = resolveSelectionAfterRemoval({
-          draftBeforeRemoval: readDraft(),
-          removedBlockId: block.id,
-        });
-        onSelect(survivor);
-        if (survivor !== null) requestPromptFocus?.(survivor);
-        const removal = removeWorkflowBlock(readDraft(), block.id);
-        onChange(
-          removal.draft,
-          t('workflows.editor.removedBlock', {
-            block: workflowBlockReferenceLabel(block),
-          }),
-        );
-        if (removal.removal !== null)
-          row.owner.current.onBlockRemoved?.(removal.removal);
-      },
-    });
+    if (supportsWorkflowFailureHandler(block) && workflowFailureSteps(block).length === 0) {
+      actions.push({
+        id: 'addFailureSteps',
+        label: t('workflows.stepFailure.addSteps'),
+        onSelect: () => {
+          const insertion = insertWorkflowEditorBlock(readDraft(), {
+            request: { kind: 'step' },
+            list: { kind: 'stepFailure', stepId: block.id },
+          });
+          onChange(insertion.draft);
+          onSelect(insertion.block.id);
+          requestPromptFocus?.(insertion.block.id);
+        },
+      });
+    }
+    actions.push(removeWorkflowBlockAction(editContext, block));
     return actions;
   };
 
@@ -897,8 +975,9 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     ) : null;
   const isLast = index === blocks.length - 1;
   // The Sentence view's one card (`onlyBlockId`) stands alone: a leaf draws no spine to blocks it does not show.
-  const lonelyLeaf = list.kind === 'root' && props.onlyBlockId !== undefined
-    && block.kind !== 'parallel' && block.kind !== 'loop' && block.kind !== 'if';
+  const failureSteps = workflowFailureSteps(block);
+  const lonelyLeaf = isTopLevelList(list) && props.onlyBlockId !== undefined
+    && block.kind !== 'parallel' && block.kind !== 'loop' && block.kind !== 'if' && failureSteps.length === 0;
   // A lane's last container closes the lane with it: the lane's end inserter and join share its own closing (P2).
   const closesWithLane = editable && isLast && list.kind !== 'root' && workflowContainerEndsOnLaneInserter(block);
   const spineReach: WorkflowSpineReach | null =
@@ -908,6 +987,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         : block.kind === 'parallel' ||
             block.kind === 'loop' ||
             block.kind === 'if' ||
+            failureSteps.length > 0 ||
             props.rootFoot !== undefined
           ? 'end'
           : null
@@ -1668,6 +1748,26 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
               </WorkflowContainerBody>
             </View>
           ) : null}
+
+          {failureSteps.length === 0 || !supportsWorkflowFailureHandler(block) ? null : (
+            // The step's own "If it fails" (C24, lab phone list): a lane under it that says how the run goes on.
+            <WorkflowContainerBody>
+              <WorkflowContainerLane
+                label={t('workflows.stepFailure.title')}
+                content={`${t('workflows.stepFailure.title')} · ${block.onFailure?.then === 'continue'
+                  ? t('workflows.sentence.thenContinue') : t('workflows.sentence.thenStopRun')}`}
+                labelTestID={`${testIDPrefix}-${block.id}-on-failure-label`}
+              >
+                <WorkflowBlockListEditor
+                  {...props}
+                  list={{ kind: 'stepFailure', stepId: block.id }}
+                  blocks={failureSteps}
+                  depth={depth + 1}
+                  scopeLabel={t('workflows.stepFailure.title')}
+                />
+              </WorkflowContainerLane>
+            </WorkflowContainerBody>
+          )}
         </View>
         </WorkflowBlockConditionContext.Provider>
         {row.highlighted ? (
@@ -1675,7 +1775,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         ) : null}
       </View>
       {/* A nested list's last gap appends there; the root's end row adds after its last block. */}
-      {editable && index === blocks.length - 1 && list.kind !== 'root' ? (
+      {editable && index === blocks.length - 1 && list.kind !== 'root'
+        && !(isTopLevelList(list) && props.onlyBlockId !== undefined) ? (
         <View style={closesWithLane ? [grid.laneEndInserter, workflowEditorStyles.laneEndInserterClosing] : grid.laneEndInserter}>
         <WorkflowAddBlockMenu
           composerScope={composerScope}

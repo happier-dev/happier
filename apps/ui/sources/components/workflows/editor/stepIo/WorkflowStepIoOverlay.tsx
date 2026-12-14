@@ -29,6 +29,7 @@ import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -49,6 +50,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import { useWorkflowStepEngineSummary } from '../WorkflowBlockSummary';
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
@@ -160,6 +162,8 @@ export function WorkflowStepIoOverlay(
     onOpenBlock?: (blockId: string) => void;
     /** Where the page's tool band ends: the overlay opens under it. */
     topInsetPx?: number;
+    /** The Agents and models the head's engine line names, as the step's List card reads them. */
+    authoringFacts?: SessionAuthoringControlFacts;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -279,6 +283,8 @@ export function WorkflowStepIoOverlay(
   const kindLabel = kind === null ? null : workflowBlockKindLabel(kind as WorkflowBlock['kind']);
   const kindLine = kindLabel !== null && (name.trim() !== '' || label !== kindLabel) ? kindLabel : null;
   const glyph = kind === null ? null : WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']];
+  // The step's number leads its name (lab `io-*` "2 Extract cards"), from the one ordinal owner.
+  const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];
   const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
   const header = (
@@ -287,6 +293,11 @@ export function WorkflowStepIoOverlay(
         <StepIoMark name={glyph} testID={`${id}-mark`} />
       )}
       <View style={styles.title}>
+        <View style={styles.nameRow}>
+        {stepNumber === null ? null : (
+          <Text testID={`${id}-number`} style={styles.stepNumber}>{stepNumber}</Text>
+        )}
+        <View style={styles.nameField}>
         <InlineTextField
           style={styles.titleText}
           placeholderTone="ink"
@@ -308,7 +319,12 @@ export function WorkflowStepIoOverlay(
             testID: `${id}-name`,
           }}
         />
-        {kindLine === null ? null : (
+        </View>
+        </View>
+        {kind === 'step' && kindLabel !== null ? (
+          <StepIoEngineKindLine draftStore={draftStore} blockId={blockId} kindLabel={kindLabel}
+            authoringFacts={props.authoringFacts} testID={`${id}-kind`} />
+        ) : kindLine === null ? null : (
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
       </View>
@@ -662,6 +678,39 @@ export function WorkflowStepIoFrame(props: Readonly<{
   );
 }
 
+/**
+ * An Agent step's kind line: its kind, then what runs it (lab `io-*` "Agent step · Claude Code · Opus 5.5"), from the
+ * engine owner its List card reads.
+ */
+function StepIoEngineKindLine(props: Readonly<{
+  draftStore: WorkflowEditorDraftStore;
+  blockId: string;
+  kindLabel: string;
+  authoringFacts: SessionAuthoringControlFacts | undefined;
+  testID: string;
+}>): React.ReactElement {
+  const step = useWorkflowEditorSelector(props.draftStore, (draft) => {
+    const block = findWorkflowBlock(draft, props.blockId);
+    return block?.kind === 'step' ? block : null;
+  });
+  if (step === null) return <Text testID={props.testID} style={styles.kindLine} numberOfLines={1}>{props.kindLabel}</Text>;
+  return <StepIoEngineText {...props} step={step} />;
+}
+
+function StepIoEngineText(props: Readonly<{
+  draftStore: WorkflowEditorDraftStore;
+  step: Extract<WorkflowEditorDraft['blocks'][number], { kind: 'step' }>;
+  kindLabel: string;
+  authoringFacts: SessionAuthoringControlFacts | undefined;
+  testID: string;
+}>): React.ReactElement {
+  const defaults = useWorkflowEditorSelector(props.draftStore, (draft) => draft.defaults);
+  const workflowRoles = useWorkflowEditorSelector(props.draftStore, (draft) => draft.roles);
+  const engine = useWorkflowStepEngineSummary({ step: props.step, defaults, workflowRoles,
+    ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }) });
+  return <Text testID={props.testID} style={styles.kindLine} numberOfLines={1}>{`${props.kindLabel} \u00b7 ${engine}`}</Text>;
+}
+
 const styles = StyleSheet.create((theme) => ({
   layer: {
     position: 'absolute',
@@ -696,6 +745,13 @@ const styles = StyleSheet.create((theme) => ({
   headerCompact: { paddingHorizontal: theme.space.s12 },
   backLine: { flexDirection: 'row', alignItems: 'center', paddingTop: theme.space.s8 },
   title: { flex: 1, minWidth: 0 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+  nameField: { flex: 1, minWidth: 0 },
+  stepNumber: {
+    ...Typography.variant('heading', 'semiBold'),
+    ...Typography.tabular(),
+    color: theme.colors.text.secondary,
+  },
   titleText: {
     ...Typography.variant('heading', 'semiBold'),
     color: theme.colors.text.primary,

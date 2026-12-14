@@ -317,6 +317,18 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         flexShrink: 1,
     },
+    /** What runs after the run (C25): one document gap below the Result, its sections a gap apart. */
+    endLists: {
+        paddingTop: theme.space.s20,
+        gap: theme.space.s12,
+    },
+    /** The quiet "Add steps when the run fails" links of an editable workflow without them. */
+    endListAdds: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: theme.space.s16,
+        rowGap: theme.space.s4,
+    },
     /** A block's own "Only when …" line under its heading, on the name column, before its card or lanes (X1). */
     headingCondition: {
         paddingBottom: theme.space.s4,

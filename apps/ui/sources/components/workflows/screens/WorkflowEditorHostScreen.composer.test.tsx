@@ -2181,7 +2181,8 @@ describe('editor workflow composer', () => {
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
         expect(screen.findByTestId('workflow-editor-when')).not.toBeNull();
         await openWhenItRuns(screen);
-        const section = screen.root.findByType(WorkflowTriggerSection);
+        // The read-only Canvas draws the same triggers on its Starts card, as a sentence; this is the card just opened.
+        const section = screen.root.findAllByType(WorkflowTriggerSection).find((node) => node.props.presentation !== 'sentence')!;
         await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
             kind: 'add', clientId: 'personal', trigger: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } },

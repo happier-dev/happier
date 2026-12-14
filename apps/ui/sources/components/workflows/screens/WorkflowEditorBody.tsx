@@ -868,7 +868,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     requestPromptFocus: (blockId: string) => void;
     /** The editor's one step opener (the Step I/O overlay): the Canvas edits a step in place through it. */
     onOpenStep: (target: WorkflowFlowEditTarget) => void;
-    /** The desktop Canvas: authoring on the map. Absent on a phone and for a read-only document. */
+    /** The desktop Canvas: authoring on the map, read-only for a document this person cannot change. Absent on a phone. */
     canvas?: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
         | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'testIDPrefix'>;
     revealIssues?: boolean;
@@ -883,7 +883,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     }, sameFlowFacts);
     // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
     // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
-    const editableLists = props.canvas !== undefined;
+    const editableLists = props.canvas !== undefined && props.documentEditable;
     const { drawn } = facts;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
@@ -1279,6 +1279,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const closeFlowPane = pane.closeRight;
     React.useEffect(() => { if (compactLayout && flowOpen) closeFlowPane(); }, [closeFlowPane, compactLayout, flowOpen]);
     const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
+    const openSettingsDrawer = React.useCallback(() => setDetailsCompanion('settings'), []);
     const liveEventsAnchorRef = React.useRef<View | null>(null);
     const shownCompanion = detailsCompanion;
     const settingsOpen = shownCompanion !== null;
@@ -1440,7 +1441,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const historyActions = <WorkflowEditorHistoryActions testIDPrefix={testIDPrefix} history={props.history} />;
 
     // The mounted editor shares one inspected Run across Output, Canvas and in-place test results.
-    const canvasShown = documentEditable && !compactLayout && (props.view === 'flow' || flowOpen);
+    // A read-only or built-in workflow reads on the same Canvas, its editing affordances off (plan D UD3).
+    const canvasShown = !compactLayout && (props.view === 'flow' || flowOpen);
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
     const latestRunDemanded = explicitRunId === null && (settingsPopoverShown || canvasShown);
     const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
@@ -1481,6 +1483,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             // One overlay per step: opening another starts its tabs and pushed pages fresh.
             key={settingsPopover.blockId}
             draftStore={draftStore}
+            {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}
             blockId={settingsPopover.blockId}
             initialTab={settingsPopover.tab}
             onChange={onChange}
@@ -1658,7 +1661,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ...(props.composerScope === undefined ? {} : { composerScope: props.composerScope }),
                 ...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef }),
                 ...(props.highlightedBlockIds === undefined ? {} : { highlightedBlockIds: props.highlightedBlockIds }),
+                ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
                 triggers: props.triggersSentence ?? null,
+                onOpenSettings: openSettingsDrawer,
+                editable: documentEditable,
+                ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),
                 result: canvasResult,
                 runId: stepIoRunId,
                 runDefinition,

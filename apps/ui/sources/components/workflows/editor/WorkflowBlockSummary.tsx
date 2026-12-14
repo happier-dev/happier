@@ -184,6 +184,25 @@ export const WorkflowBlockSummary = React.memo(function WorkflowBlockSummary(
 const STEP_CARD_PROMPT_LINES = 2;
 
 /**
+ * What runs a step, in words ("Claude · Opus 5.5", a role by its name): its List card and its Canvas card read it
+ * here, so the two never word it apart.
+ */
+export function useWorkflowStepEngineSummary(params: Readonly<{
+  step: WorkflowStep;
+  defaults: Parameters<typeof readWorkflowEngineChoiceV1>[0];
+  workflowRoles: WorkflowEditorDraft['roles'] | undefined;
+  authoringFacts?: SessionAuthoringControlFacts;
+}>): string {
+  const { step, defaults } = params;
+  return useSessionAuthoringEngineSummary({
+    values: resolveEffectiveWorkflowStepExecution({ defaults }, step),
+    engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(defaults, step.execution),
+    workflowRoles: params.workflowRoles,
+    ...(params.authoringFacts === undefined ? {} : { facts: params.authoringFacts }),
+  });
+}
+
+/**
  * An Agent step at rest, in the editor's one card anatomy: the header names what runs it ("Claude ·
  * Opus 5.5", a role by its name), the body is its prompt, the foot says what kind of step it is and
  * what it changes from the workflow ("Workflow defaults").
@@ -203,12 +222,8 @@ function WorkflowStepSummaryCard(props: Readonly<{
   const defaults = draft?.defaults ?? stepPresentation?.defaults ?? {};
   const workflowRoles = draft?.roles ?? stepPresentation?.roles;
   const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
-  const engine = useSessionAuthoringEngineSummary({
-    values: effective,
-    engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(defaults, step.execution),
-    workflowRoles,
-    ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
-  });
+  const engine = useWorkflowStepEngineSummary({ step, defaults, workflowRoles,
+    ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }) });
   const options = useWorkflowStepOptionsSummary(draft, step, stepPresentation);
   const latestActivate = React.useRef(props.onActivate);
   latestActivate.current = props.onActivate;

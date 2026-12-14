@@ -2402,6 +2402,58 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(open.getTextContent()).toContain('workflows.page.blocks.waitSubRoot');
     });
 
+    it('draws a step\'s own If it fails lane and the run\'s end lists, numbered after the run, and adds them (C24, C25)', async () => {
+        const harness = await loadHarness();
+        const draft = {
+            ...buildDraft(harness, [
+                { ...step('work', 'Draft notes'), onFailure: { then: 'continue' as const, steps: [step('rescue', 'Tell the owner')] } },
+                step('plain', 'Publish'),
+            ] as never),
+            onRunFailure: [step('incident', 'File an incident')],
+        };
+        const changes: ReturnType<typeof buildDraft>[] = [];
+        const screen = await renderList(harness, { draft, onChange: (next) => changes.push(next as ReturnType<typeof buildDraft>) });
+        // The step's own failure steps hang under it and say how the run goes on.
+        const lane = screen.findHostByTestId('workflow-editor-work-on-failure-label');
+        expect(lane).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.sentence.thenContinue');
+        expect(screen.findHostByTestId('workflow-editor-rescue-block')).not.toBeNull();
+        // When the run fails holds its steps; Always at the end, empty, is offered.
+        const runFailure = screen.findHostByTestId('workflow-editor-onRunFailure');
+        expect(runFailure?.findAll((node) => node.props?.testID === 'workflow-editor-incident-block').length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('workflow-editor-alwaysAtEnd')).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-offer-onRunFailure')).toBeNull();
+        // One numbering for the document and the map: the run's end steps follow its own.
+        const shown = (id: string) => screen.findHostByTestId(`workflow-editor-step-${id}-label-ordinal`)
+            ?.findAll((node) => typeof node.props?.children === 'string')[0]?.props.children as string | undefined;
+        expect(['work', 'rescue', 'plain', 'incident'].map(shown))
+            .toEqual([1, 2, 3, 4].map((position) => `workflows.editor.stepOrdinal:${JSON.stringify({ position })}`));
+        await screen.pressByTestIdAsync('workflow-editor-offer-alwaysAtEnd');
+        expect(changes.at(-1)?.alwaysAtEnd).toEqual([expect.objectContaining({ kind: 'step' })]);
+        // A step without failure steps starts them from its own menu; a leaf is never offered as a place to move into.
+        await openBlockActionsMenu(screen, 'workflow-editor-step-plain-actions', 'workflow-editor-step-plain-actions-addFailureSteps');
+        expect(screen.findHostByTestId('workflow-editor-step-plain-actions-moveIn')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-plain-actions-addFailureSteps');
+        // The shared dropdown commits after its overlay closes.
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(changes.at(-1)?.blocks[1]).toMatchObject({ id: 'plain', onFailure: { then: 'stop', steps: [expect.objectContaining({ kind: 'step' })] } });
+        });
+    });
+
+    it('shows a step that runs after the run as the Sentence view\'s one card (C27)', async () => {
+        const harness = await loadHarness();
+        const draft = { ...buildDraft(harness, [step('work', 'Draft notes')] as never), alwaysAtEnd: [step('cleanup', 'Remove the worktree')] };
+        const custody = harness.createWorkflowAuthoringComposerCustody(draft.draftId);
+        const screen = await renderScreen(<harness.WorkflowBlockListEditor draft={draft} blocks={draft.blocks} list={{ kind: 'root' }} depth={0}
+            onlyBlockId="cleanup" composerScope={MACHINE_COMPOSER_SCOPE} composerCustody={custody} selectedBlockId={null}
+            validation={harness.validateWorkflowEditorDraft(draft)} onChange={() => {}} onSelect={() => {}} onCustomize={() => {}} />);
+        expect(screen.findHostByTestId('workflow-editor-cleanup-block')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-work-block')).toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-offer-alwaysAtEnd')).toBeNull();
+        await screen.unmount();
+    });
+
     it('numbers leaves 1…n across lanes and bodies, gives containers their mark instead, and agrees with the map (M1 c ruling)', async () => {
         const harness = await loadHarness();
         const { projectWorkflowFlow } = await import('../flow/workflowFlowProjection');

@@ -220,7 +220,7 @@ export const en = {
         runsIn: 'Runs in',
         runsInBoundBySession: 'Continues a session, so it runs in that session.',
         reviewTitle: 'Pause for review',
-        reviewDescription: 'Later steps in this lane wait until you use, edit or regenerate the result. Other work keeps going.',
+        reviewDescription: 'Later steps in this lane wait for your review.',
         reviewEvaluator: 'Each iteration waits for your review.',
         reviewsBeforeContinuing: 'Reviews before continuing',
         resultTitle: 'Returns',

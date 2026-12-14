@@ -466,5 +466,11 @@ describe('workflow editor view state', () => {
     const nestedDraft = draftWith([loop]);
     expect(resolveSelectionAfterRemoval({ draftBeforeRemoval: nestedDraft, removedBlockId: onlyChild }))
       .toBe(loop.id);
+
+    // A step's own "If it fails" list hands selection back to its step; an end list has no owner to return to.
+    const failing = { ...draftWith([{ ...step('work'), onFailure: { then: 'stop' as const, steps: [step('rescue')] } }]),
+      alwaysAtEnd: [step('cleanup')] };
+    expect(resolveSelectionAfterRemoval({ draftBeforeRemoval: failing, removedBlockId: 'rescue' })).toBe('work');
+    expect(resolveSelectionAfterRemoval({ draftBeforeRemoval: failing, removedBlockId: 'cleanup' })).toBeNull();
   });
 });

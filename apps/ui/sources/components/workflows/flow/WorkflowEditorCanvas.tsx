@@ -14,17 +14,19 @@ import {
   HAPPIER_CARRIED_SOURCE_OPACITY,
   type HappierWorkMapSlot,
 } from '@happier-dev/plugin-ui/presentation';
-import { applyWorkflowDefinitionEditsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   walkWorkflowBlocks,
   workflowDefinitionInvocationBlocksV1,
   type WorkflowBlock,
   type WorkflowDefinitionV1,
+  type WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import {
   useEntityDragDomBinding,
   useEntityDragDropRuntime,
@@ -42,6 +44,7 @@ import {
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -55,6 +58,13 @@ import { t } from '@/text';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
+import { useWorkflowStepEngineSummary } from '../editor/WorkflowBlockSummary';
+import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
+import {
+  duplicateWorkflowBlockAction,
+  removeWorkflowBlockAction,
+  type WorkflowBlockEditActionContext,
+} from '../editor/workflowBlockEditActions';
 import {
   createWorkflowEditorReadable,
   useWorkflowEditorSelector,
@@ -98,6 +108,8 @@ type Props = Readonly<{
     committed?: boolean,
   ) => void;
   onCommitChange?: () => void;
+  /** The page's in-place Undo for a removal: the same owner the List reports its removals to. */
+  onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
   selectedBlockId: string | null;
   highlightedBlockIds?: readonly string[];
   onSelectBlock: (blockId: string | null) => void;
@@ -106,6 +118,8 @@ type Props = Readonly<{
   currentWorkflowRef?: string | null;
   /** Every attached trigger, from the trigger owner (its sentence presentation). */
   triggers: React.ReactNode;
+  /** Opens Workflow settings (its inputs, defaults and roles): the Starts card's footer (lab `.wc-start` foot). */
+  onOpenSettings?: () => void;
   /** The workflow's Result, from its owner in the canvas presentation. */
   result: React.ReactNode;
   /** The Run the canvas shows state for: the editor's one inspected-Run answer. */
@@ -115,6 +129,10 @@ type Props = Readonly<{
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
   /** The editor's Account for entity carries; without it a step moves only through Move. */
   dragScope?: EntityDragScopeV1 | null;
+  /** False for a workflow this person cannot change (read-only or built-in): the same map, with nothing that writes. */
+  editable?: boolean;
+  /** The Agents and models a step's engine line names, as the List's step cards read them. */
+  authoringFacts?: SessionAuthoringControlFacts;
   testIDPrefix: string;
 }>;
 
@@ -152,6 +170,9 @@ function usePointerCarriedBlock(
  * a configured retry reads beside the step's run state. Every change is one draft edit through the
  * editor's own change path, so each is one Undo.
  */
+/** The lab's beat between a click and the open, long enough for a double-click to rename instead. */
+const DOUBLE_CLICK_WAIT_MS = 220;
+
 export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const { theme } = useUnistyles();
   const { draftStore, projection, onChange, onSelectBlock, onEditStep, testIDPrefix } =
@@ -179,7 +200,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   React.useLayoutEffect(() => {
     carryingStore.publish();
   });
-  const dragScope = props.dragScope ?? null;
+  const editable = props.editable !== false;
+  const dragScope = editable ? (props.dragScope ?? null) : null;
   const carry = React.useMemo(
     (): CanvasCarry | null =>
       dragScope === null ? null : { runtime, scope: dragScope, draftId, instance },
@@ -195,13 +217,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       ),
     [props.definition],
   );
-  // A node of this draft (not a child workflow's), so it can be renamed or moved here.
+  // A node of this draft (not a child workflow's), so it can be renamed or moved here; none on a read-only map.
   const ownBlock = React.useCallback(
     (node: WorkflowFlowNode): WorkflowBlock | null =>
-      node.nodeId === node.blockId && node.kind !== 'evaluator'
+      editable && node.nodeId === node.blockId && node.kind !== 'evaluator'
         ? (blocksById.get(node.blockId) ?? null)
         : null,
-    [blocksById],
+    [blocksById, editable],
   );
   const highlightedIds = React.useMemo(
     () => props.highlightedBlockIds?.length ? new Set(props.highlightedBlockIds) : null,
@@ -217,11 +239,57 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   // A pressed card is opened, not only selected: the Step I/O overlay is the one way into a step (lab
   // `canvas-authoring` → `io-agent`), so the canvas draws no separate Edit action to press after it.
-  const handleSelectNode = useEventCallback((nodeId: string) => {
+  const openNode = useEventCallback((nodeId: string) => {
     const target = resolveWorkflowFlowEditTarget(projection, nodeId);
     onSelectBlock(target?.blockId ?? nodeId);
     if (target !== null) onEditStep(target);
   });
+  // A double-click renames a step in place (lab round 6b, `canvas-rename`), so a pointer's single click on a
+  // step this draft can rename opens it a beat later; a key press or a press without a click count opens at once.
+  const pendingOpen = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => {
+    if (pendingOpen.current !== null) clearTimeout(pendingOpen.current);
+  }, []);
+  const handleSelectNode = useEventCallback((nodeId: string, pointerClicks: number) => {
+    if (pendingOpen.current !== null) clearTimeout(pendingOpen.current);
+    pendingOpen.current = null;
+    const node = projection.nodesById.get(nodeId);
+    const renameable = node !== undefined && ownBlock(node) !== null;
+    if (renameable && pointerClicks >= 2) {
+      onSelectBlock(nodeId);
+      setRenaming(nodeId);
+      return;
+    }
+    if (renameable && pointerClicks === 1) {
+      pendingOpen.current = setTimeout(() => {
+        pendingOpen.current = null;
+        openNode(nodeId);
+      }, DOUBLE_CLICK_WAIT_MS);
+      return;
+    }
+    openNode(nodeId);
+  });
+  // The card's ⋯ (lab round 6b `canvas › rename › Card ⋯ menu`): Open, Rename, then the List's own Duplicate and
+  // Delete, so a removal is the same one labelled edit the editor's Undo reverses.
+  const renameFromMenu = useEventCallback((blockId: string) => {
+    onSelectBlock(blockId);
+    setRenaming(blockId);
+  });
+  const readDraftForMenu = useEventCallback(() => draftStore.get());
+  const changeFromMenu = useEventCallback((next: WorkflowEditorDraft, label?: string) => onChange(next, label));
+  const selectFromMenu = useEventCallback((blockId: string | null) => onSelectBlock(blockId));
+  const reportRemoval = useEventCallback((removal: WorkflowBlockRemoval) => props.onBlockRemoved?.(removal));
+  const cardEdit = React.useMemo((): WorkflowCanvasCardEdit => ({
+    open: openNode,
+    rename: renameFromMenu,
+    context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
+  }), [changeFromMenu, openNode, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu]);
+  const renderMenu = React.useCallback((node: WorkflowFlowNode) => {
+    const block = ownBlock(node);
+    return block === null ? null : (
+      <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
+    );
+  }, [cardEdit, ownBlock, testIDPrefix]);
   const onNodeKeyDown = React.useCallback((node: WorkflowFlowNode, key: string) => {
     if (key !== 'F2' || ownBlock(node) === null) return false;
     setRenaming(node.blockId);
@@ -242,11 +310,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   }, [draftStore, finishRename, onChange, ownBlock, renaming, testIDPrefix]);
   const holdsList = React.useCallback(
     (node: WorkflowFlowNode) =>
-      resolveWorkflowCanvasNodeList(projection, node) !== null,
-    [projection],
+      editable && resolveWorkflowCanvasNodeList(projection, node) !== null,
+    [editable, projection],
   );
   const renderSlot = React.useCallback(
-    (slot: HappierWorkMapSlot) => (
+    // A read-only map has no "+" between its steps.
+    (slot: HappierWorkMapSlot) => !editable ? null : (
       <WorkflowCanvasSlot
         parentNodeId={slot.parentNodeId}
         index={slot.index}
@@ -268,6 +337,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       carry,
       carryingStore,
       draftStore,
+      editable,
       handleRequestPromptFocus,
       onChange,
       onSelectBlock,
@@ -312,6 +382,18 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     },
     [blocksById, ownBlock, testIDPrefix],
   );
+  // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
+  const authoringFacts = props.authoringFacts;
+  const renderSubtitle = React.useCallback(
+    (node: WorkflowFlowNode) => {
+      const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
+      return block?.kind !== 'step' ? null : (
+        <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
+          testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
+      );
+    },
+    [authoringFacts, blocksById, props.definition, testIDPrefix],
+  );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode) => {
       const block = carry === null ? null : ownBlock(node);
@@ -323,6 +405,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     },
     [carry, ownBlock, testIDPrefix],
   );
+  const inputCount = props.definition.inputs?.length ?? 0;
+  const roleCount = props.definition.roles?.length ?? 0;
   const canvasHeader = React.useMemo(
     () => (
       // The map holds the card's width: the Starts card heads the spine (lab `.wc-start`), or fills a narrow column.
@@ -338,9 +422,20 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           </Text>
         </View>
         {props.triggers}
+        {props.onOpenSettings === undefined ? null : (
+          <View testID={`${testIDPrefix}-starts-settings`} style={styles.startsFoot}>
+            {/* What every run starts with, one press from the settings that hold it. */}
+            <TextLinkButton testID={`${testIDPrefix}-starts-inputs`} tone="quiet" size="meta" icon="code"
+              label={withCount(t('workflows.canvas.inputs'), inputCount)} onPress={props.onOpenSettings} />
+            <TextLinkButton testID={`${testIDPrefix}-starts-defaults`} tone="quiet" size="meta" icon="sliders-horizontal"
+              label={t('workflows.canvas.defaults')} onPress={props.onOpenSettings} />
+            <TextLinkButton testID={`${testIDPrefix}-starts-roles`} tone="quiet" size="meta" icon="users"
+              label={withCount(t('workflows.canvas.roles'), roleCount)} onPress={props.onOpenSettings} />
+          </View>
+        )}
       </SurfaceCard>
     ),
-    [props.triggers, testIDPrefix, theme.colors.text.secondary],
+    [inputCount, props.onOpenSettings, props.triggers, roleCount, testIDPrefix, theme.colors.text.secondary],
   );
   const canvasEdit = React.useMemo(
     (): WorkflowFlowCanvasEdit => ({
@@ -350,6 +445,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       ...(highlightedIds === null ? {} : { renderRowDecoration }),
       renderSlot,
       renderFact,
+      renderSubtitle,
+      renderMenu,
       bindLeading,
       header: canvasHeader,
       footer: props.result,
@@ -363,8 +460,10 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       onNodeKeyDown,
       renderFact,
       renderLabel,
+      renderMenu,
       renderRowDecoration,
       renderSlot,
+      renderSubtitle,
     ],
   );
 
@@ -458,7 +557,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         </View>
       </ScrollView>
       <View style={styles.toolbarLayer} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
-        <View style={styles.zoomPill}>
+        <GlassSurface surfaceGroup="floating" style={styles.zoomPill}>
           <IconButton
             testID={`${testIDPrefix}-zoom-out`}
             iconName="minus"
@@ -496,7 +595,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
               onPress={fit}
             />
           </View>
-        </View>
+        </GlassSurface>
       </View>
     </View>
   );
@@ -792,6 +891,44 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   );
 });
 
+type WorkflowCanvasCardEdit = Readonly<{
+  open: (blockId: string) => void;
+  rename: (blockId: string) => void;
+  context: WorkflowBlockEditActionContext;
+}>;
+
+/** A card's ⋯ on the editable Canvas; its actions are built when it renders, from the canvas's stable handlers. */
+const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props: Readonly<{
+  block: WorkflowBlock;
+  edit: WorkflowCanvasCardEdit;
+  testID: string;
+}>): React.ReactElement | null {
+  const { block, edit } = props;
+  const actions: readonly WorkflowBlockAction[] = [
+    { id: 'open', label: t('common.open'), onSelect: () => edit.open(block.id) },
+    { id: 'rename', label: t('common.rename'), onSelect: () => edit.rename(block.id) },
+    duplicateWorkflowBlockAction(edit.context, block),
+    removeWorkflowBlockAction(edit.context, block),
+  ];
+  return <WorkflowBlockActionsMenu blockLabel={workflowBlockReferenceLabel(block)} actions={actions} testID={props.testID} />;
+});
+
+/** What runs a step, read from the engine owner the List's step card reads, in the card's one subtitle line. */
+function WorkflowCanvasStepEngine(props: Readonly<{
+  step: WorkflowStep;
+  definition: WorkflowDefinitionV1;
+  authoringFacts: SessionAuthoringControlFacts | undefined;
+  testID: string;
+}>): React.ReactElement {
+  const engine = useWorkflowStepEngineSummary({
+    step: props.step,
+    defaults: props.definition.defaults,
+    workflowRoles: props.definition.roles,
+    ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
+  });
+  return <Text testID={props.testID} numberOfLines={1} style={styles.stepEngine}>{engine}</Text>;
+}
+
 function WorkflowCanvasRename(props: Readonly<{
   block: WorkflowBlock;
   onChange: (name: string) => void;
@@ -840,7 +977,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'space-between',
     gap: theme.space.s8,
   },
-  // A flat instrument on the canvas ground (lab `canvas-authoring`): one hairline, no lift.
+  // A floating instrument over the canvas (lab `.wc-zoom`): the floating material's paint, rim and lift
+  // come from its owner; the pill is round.
   zoomPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -848,10 +986,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 36,
     paddingLeft: theme.space.s4,
     paddingRight: theme.space.s12,
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface.elevated,
-    borderWidth: 1,
-    borderColor: theme.colors.border.default,
+    borderRadius: 999,
   },
   fitAction: {
     alignSelf: 'stretch',
@@ -862,6 +997,10 @@ const styles = StyleSheet.create((theme) => ({
     height: 16,
     backgroundColor: theme.colors.border.default,
     marginHorizontal: theme.space.s4,
+  },
+  stepEngine: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
   },
   zoomValue: {
     ...Typography.variant('meta', 'semiBold'),
@@ -891,4 +1030,19 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
   },
+  startsFoot: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: theme.space.s16,
+    marginTop: theme.space.s8,
+    paddingTop: theme.space.s8,
+    borderTopWidth: RNStyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.divider,
+  },
 }));
+
+/** A footer link's count (Inputs 3), left off while there is none. */
+function withCount(label: string, count: number): string {
+  return count === 0 ? label : `${label} ${count}`;
+}
