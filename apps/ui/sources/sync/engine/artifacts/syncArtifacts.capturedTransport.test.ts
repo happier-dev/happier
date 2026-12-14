@@ -8,9 +8,13 @@ import { createArtifactViaApi, createArtifactWithHeaderViaApi, fetchArtifactWith
 
 // HTTP is the only substituted boundary; API, mode, compatibility, and crypto stay real.
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 
 function json(value: unknown, status = 200): Response {
     return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });

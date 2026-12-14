@@ -261,12 +261,16 @@ describe('apiSocket reachability supervision', () => {
             }
             return new Response(null, { status: 200, headers: new Headers() });
         });
-        vi.doMock('@/utils/system/runtimeFetch', () => ({
-            runtimeFetch: runtimeFetchMock,
-            resetRuntimeFetch: () => {},
-            setRuntimeFetch: () => {},
-            get runtimeFetchManualResponse() { return this.runtimeFetch; },
-        }));
+        vi.doMock('@/utils/system/runtimeFetch', () => {
+            // Named first so the getter's `this` is this object, not vi.doMock's Partial<unknown> factory type.
+            const mocked = {
+                runtimeFetch: runtimeFetchMock,
+                resetRuntimeFetch: () => {},
+                setRuntimeFetch: () => {},
+                get runtimeFetchManualResponse() { return this.runtimeFetch; },
+            };
+            return mocked;
+        });
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
@@ -347,12 +351,16 @@ describe('apiSocket reachability supervision', () => {
             }
             return new Response(null, { status: 200, headers: new Headers() });
         });
-        vi.doMock('@/utils/system/runtimeFetch', () => ({
-            runtimeFetch: runtimeFetchMock,
-            resetRuntimeFetch: () => {},
-            setRuntimeFetch: () => {},
-            get runtimeFetchManualResponse() { return this.runtimeFetch; },
-        }));
+        vi.doMock('@/utils/system/runtimeFetch', () => {
+            // Named first so the getter's `this` is this object, not vi.doMock's Partial<unknown> factory type.
+            const mocked = {
+                runtimeFetch: runtimeFetchMock,
+                resetRuntimeFetch: () => {},
+                setRuntimeFetch: () => {},
+                get runtimeFetchManualResponse() { return this.runtimeFetch; },
+            };
+            return mocked;
+        });
 
         const { apiSocket } = await import('./apiSocket');
         vi.useFakeTimers();

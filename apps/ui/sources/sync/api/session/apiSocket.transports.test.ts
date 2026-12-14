@@ -25,12 +25,16 @@ let activeSocket: typeof import('./apiSocket')['apiSocket'] | undefined;
 let resetReachability: (() => Promise<void>) | undefined;
 let coldEnvironmentGraph = false;
 vi.mock('socket.io-client', () => ({ io: (...args: unknown[]) => ioSpy(...args) }));
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: vi.fn(async () => new Response('{}', { status: 200 })),
-    resetRuntimeFetch: () => {},
-    setRuntimeFetch: () => {},
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: vi.fn(async () => new Response('{}', { status: 200 })),
+        resetRuntimeFetch: () => {},
+        setRuntimeFetch: () => {},
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 async function boot(socketRole?: Readonly<{ clientType: 'session-scoped'; sessionId: string }>, encryption: Encryption | null = null,
     serverId = 'socket-test-home') {

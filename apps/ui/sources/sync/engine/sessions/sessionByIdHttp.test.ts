@@ -6,9 +6,13 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 afterEach(() => { runtimeFetch.mockReset(); resetSessionByIdHttpReadsForTests(); });
 const unusedRequest = async (): Promise<Response> => { throw new Error('Captured transport must own the physical read'); };
 

@@ -26,9 +26,13 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
 // The network is the boundary; request transport and protocol parsing stay real.
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 
 const target: EmailPasswordLoginTarget = {
     endpointUrl: 'https://password-home.example.test',

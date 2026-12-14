@@ -69,10 +69,14 @@ vi.mock('@/sync/engine/sessions/sessionById', () => ({
     fetchAndApplySessionById: (params: unknown) => fetchAndApplySessionByIdSpy(params),
 }));
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (...args: unknown[]) => runtimeFetchSpy(...args),
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: (...args: unknown[]) => runtimeFetchSpy(...args),
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 vi.mock('@/sync/api/account/apiAccountEncryptionMode', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/api/account/apiAccountEncryptionMode')>(),

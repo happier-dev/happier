@@ -34,9 +34,13 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
         getCredentialsForServerUrl: async () => ({ token: boundaries.credentialsToken }),
     } });
 });
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: Parameters<typeof boundaries.fetch>) => boundaries.fetch(...args) ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: Parameters<typeof boundaries.fetch>) => boundaries.fetch(...args) ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 // Host event transport is a native boundary; the Browser subscription and engine stay real.
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => undefined }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());

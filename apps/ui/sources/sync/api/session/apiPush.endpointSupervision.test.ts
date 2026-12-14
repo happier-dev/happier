@@ -5,10 +5,14 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: (...args: unknown[]) => runtimeFetchMock(...args),
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 installTokenStorageWebPlatformMocks();
 let storageBoundary: ReturnType<typeof installLocalStorageMock>;

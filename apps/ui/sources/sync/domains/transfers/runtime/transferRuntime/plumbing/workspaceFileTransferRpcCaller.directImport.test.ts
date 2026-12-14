@@ -45,32 +45,36 @@ vi.mock('../routing/resolvePreferScopedMachineRpc', () => ({
     resolvePreferScopedMachineRpc: vi.fn(async () => true),
 }));
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        state.fetchCalls.push({ input, init });
-        const url = String(input);
-        if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/chunks/0')) {
-            return new Response(JSON.stringify({ success: true }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-            });
-        }
-        if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/finalize')) {
-            return new Response(JSON.stringify({ success: true, path: 'nested/file.txt', sizeBytes: 4, sha256: 'sha256:test' }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-            });
-        }
-        if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/abort')) {
-            return new Response(JSON.stringify({ success: true }), {
-                status: 200,
-                headers: { 'content-type': 'application/json' },
-            });
-        }
-        throw new Error(`Unexpected runtimeFetch call: ${url}`);
-    }),
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            state.fetchCalls.push({ input, init });
+            const url = String(input);
+            if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/chunks/0')) {
+                return new Response(JSON.stringify({ success: true }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/finalize')) {
+                return new Response(JSON.stringify({ success: true, path: 'nested/file.txt', sizeBytes: 4, sha256: 'sha256:test' }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            if (url.endsWith('/machine-transfers/direct/imports/direct-upload-1/abort')) {
+                return new Response(JSON.stringify({ success: true }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            throw new Error(`Unexpected runtimeFetch call: ${url}`);
+        }),
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 
 describe('workspaceFileTransferRpcCaller direct import', () => {
     it('passes canonical upload RPC methods through the guarded machine RPC client', async () => {

@@ -9,9 +9,13 @@ import * as sessionPartsRead from './readSessionBatchForAuthority';
 import { countReadBorrowers, countTransportRequests } from '@/dev/testkit';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 afterEach(() => { vi.restoreAllMocks(); runtimeFetch.mockReset(); resetSessionPartsReadsForTests(); });
 
 function fixtureAuthority(request: ServerAccountRequestAuthority['request']): ServerAccountRequestAuthority {

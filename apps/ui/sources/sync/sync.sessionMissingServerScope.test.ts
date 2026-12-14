@@ -145,10 +145,14 @@ async function runtimeFetchThroughSessionReadBatch(input: RequestInfo | URL, ini
     }
     return await sessionReadRuntimeFetch.fetch(input, init);
 }
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: runtimeFetchThroughSessionReadBatch,
-    get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = {
+        runtimeFetch: runtimeFetchThroughSessionReadBatch,
+        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+    };
+    return mocked;
+});
 vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
     runtimeFetchWithServerReachability: (params: Readonly<{
         url: string;
