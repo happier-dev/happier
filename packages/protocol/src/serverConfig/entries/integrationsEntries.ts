@@ -379,7 +379,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Voice sessions per month allowed without a subscription (negative values count as 0).',
+        description: 'Monthly session limit for metered free hosted Voice. Zero or negative values leave the session count uncapped.',
         docs: 'self-hosting/env#voice',
     },
     VOICE_FREE_MINUTES_PER_MONTH: {
@@ -390,7 +390,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Voice minutes per month allowed without a subscription (negative values count as 0).',
+        description: 'Monthly base allowance for hosted Voice. Zero or negative values include no base minutes. Unset self-hosted Homes renew the allowance per session.',
         docs: 'self-hosting/env#voice',
     },
     VOICE_MAX_CONCURRENT_SESSIONS: {
