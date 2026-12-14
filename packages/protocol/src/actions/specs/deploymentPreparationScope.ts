@@ -244,8 +244,8 @@ export const declareDeploymentPreparationScopeV1 = (kind: DeploymentPreparationK
     ...(deployIntent ? [ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1] : []),
   ];
   const setupReads = kind === 'setup' && admission?.operation === 'setup'
-    ? [ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-      ...(admission.catalogSources !== undefined ? [PROJECT_SOURCE_READ_ACTION_ID_V1, ids.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1] : [])] : [];
+    ? [ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1,
+      ...(admission.catalogSources !== undefined ? [ids.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1] : [])] : [];
   const moveEffects = kind === 'move'
     ? [actionId, ids.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
       ...(child && readDeploymentReviewedChildV1(binding, child, child.actionId) ? [child.actionId] : [])] : [];

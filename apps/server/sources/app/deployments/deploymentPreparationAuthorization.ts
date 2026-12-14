@@ -397,7 +397,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
     if (readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1
         && deploymentOperationForRootActionV1(binding.actionId, preparation) === 'teardown') sourceIds.clear();
     if (selectedPreparation?.operation === 'setup' && readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
-        sourceIds.clear();
+        // Keep Sources expanded from the admitted deploy Environments alongside catalog app Sources.
         for (const selected of selectedPreparation.catalogSources ?? []) sourceIds.add(selected.source.id);
     }
     if (preparation?.operation === 'create' && readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1 && !preparation.newProject) {

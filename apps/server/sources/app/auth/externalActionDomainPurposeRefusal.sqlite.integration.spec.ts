@@ -16,6 +16,10 @@ import {
 import {
   ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeV1Schema,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   bindExternalActionExecutionAuthorizationHttpPathV1,
   encodeExternalActionResolvedTargetV1,
   signExternalActionMachineRequestV1,
@@ -35,6 +39,8 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
@@ -151,6 +157,79 @@ async function createFixture() {
   };
   return { account, app, homeId, keys, machine, mint, verify };
 }
+
+it.each([
+  ['machines.setup.plan', 'catalog'], ['machines.setup.apply', 'catalog'],
+  ['machines.setup.plan', 'compose'], ['machines.setup.apply', 'compose'],
+] as const)('admits %s %s app Source reads only within the requester scope', async (actionId, appKind) => {
+  const { account, app, homeId, keys, machine, mint, verify } = await createFixture();
+  try {
+    const sourceId = crypto.randomUUID();
+    await db.projectSource.create({ data: { id: sourceId, name: 'App Source', createdByAccountId: account.id,
+      owner: { kind: 'account', accountId: account.id }, audience: [], attachments: [] } });
+    const templateRef = { sourceId: 'apps', itemId: 'nginx', version: '1',
+      ref: { kind: 'gitTree', repo: 'https://example.com/apps.git', path: 'nginx', commit: 'c'.repeat(40), treeSha: 'd'.repeat(40) } };
+    const target = { homeId, machineId: machine.id };
+    const catalogChild = { sourceIndex: 0, itemIndex: 0, actionId: 'deployments.templates.instantiate', input: {
+      mode: 'apply', serverId: homeId, machineId: machine.id, projectSourceId: sourceId, templateRef,
+      environment: { kind: 'create', name: 'App', requestKey: crypto.randomUUID(), protection: 'nonProduction',
+        purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id },
+      target: { kind: 'new', installationId: machine.installationId }, destination: { kind: 'stored' }, bindings: [],
+      deploy: { requestKey: crypto.randomUUID() },
+    } };
+    const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: account.id,
+      header: new Uint8Array(), body: new Uint8Array(), headerVersion: 1, bodyVersion: 1,
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+    const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: sourceId,
+      createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      controllerMachineId: machine.id, ...content } });
+    const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
+      createdByAccountId: account.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+      targetKind: 'ownServer', state: 'deployed', ...content,
+      machines: { create: { machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' } } } });
+    await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+    const child = appKind === 'catalog' ? catalogChild : { sourceIndex: 0, itemIndex: 0,
+      actionId: 'deployments.deploy', input: { serverId: homeId, environmentId: environment.id,
+        expectedRevision: environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+        requestKey: crypto.randomUUID(), ...content } };
+    const sources = [{ kind: 'accountPresetOpaque', presetId: crypto.randomUUID(), presetRevision: 1,
+      contentEncryptionMode: 'plain' }, { kind: 'direct', setup: {} }];
+    const root = await mint(actionId, { ...target, targets: [{ ...target, sources, appChildren: [child],
+      ...(actionId === 'machines.setup.plan' ? { mode: 'effects' } : { desiredRevision: 0, recipePlans: [] }) }] });
+    if (typeof root === 'string') throw new Error(`Setup did not mint: ${root}`);
+    expect(await verify(root, actionId, 'GET', '/v1/account/encryption/currentness', undefined)).toEqual({ admitted: true });
+    const path = `/v1/projects/sources/${sourceId}?serverId=${encodeURIComponent(homeId)}`;
+    expect(await verify(root, 'projects.sources.read', 'GET', path, undefined)).toEqual({ admitted: true });
+    const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const foreign = await db.projectSource.create({ data: { id: crypto.randomUUID(), name: 'Private Source',
+      createdByAccountId: outsider.id, owner: { kind: 'account', accountId: outsider.id }, audience: [], attachments: [] } });
+    const foreignPath = path.replace(sourceId, foreign.id);
+    expect((await verify(root, 'projects.sources.read', 'GET', foreignPath, undefined)).admitted).toBe(false);
+    expect((await verify(root, 'projects.sources.update', 'PATCH', path.split('?')[0], {})).admitted).toBe(false);
+    // Exercise the real Source route, including requester authentication and response serialization.
+    const sourceApp = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    sourceApp.setValidatorCompiler(validatorCompiler);
+    sourceApp.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(sourceApp);
+    projectSourceRoutes(sourceApp);
+    try {
+      for (const [url, status] of [[path, 200], [foreignPath, 401]] as const) {
+        const response = await sourceApp.inject({ method: 'GET', url, headers: {
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'projects.sources.read',
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+            effectActionId: 'projects.sources.read', target: root.binding.target, installationId: machine.installationId!,
+            requestId: root.binding.requestId, method: 'GET', path: url, body: undefined, privateKey: keys.secretKey }),
+        } });
+        expect(response.statusCode, response.body).toBe(status);
+        if (status === 200) expect(ProjectSourcesReadOutputV1Schema.parse(response.json()))
+          .toMatchObject({ ok: true, source: { id: sourceId } });
+      }
+    } finally { await sourceApp.close(); }
+  } finally { await app.close(); }
+});
 
 it('admits signed Machine pet Preview preparation and keeps Add behind review', async () => {
   const { account, app, homeId, keys, machine, verify } = await createFixture();
