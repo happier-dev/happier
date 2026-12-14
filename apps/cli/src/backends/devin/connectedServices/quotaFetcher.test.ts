@@ -97,7 +97,9 @@ describe('createDevinQuotaFetcher', () => {
         apiKey: 'devin-session-token$test-token',
         ideName: 'devin-cli',
         ideType: 'chisel',
+        ideVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
         extensionName: 'chisel',
+        extensionVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
       });
       expect(snapshot).toMatchObject({ activeAccountId: 'user-123', planLabel: 'Max' });
       expect(snapshot?.meters[0]).toMatchObject({ meterId: 'weekly', remainingPct: 92 });

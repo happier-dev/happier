@@ -19,6 +19,9 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_API_SERVER_URL = 'https://server.codeium.com';
 const GET_USER_STATUS_PATH = '/exa.seat_management_pb.SeatManagementService/GetUserStatus';
+// GetUserStatus returns 400 unless both version fields hold a numeric version. Any numeric version
+// is accepted, so this is the CLI release the contract was checked against, not the installed one.
+const DEVIN_CLIENT_VERSION = '3000.17.16';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -221,7 +224,9 @@ export function createDevinQuotaFetcher(host: ConnectedServiceQuotaFetcherHostPa
               apiKey: record.token.token,
               ideName: 'devin-cli',
               ideType: 'chisel',
+              ideVersion: DEVIN_CLIENT_VERSION,
               extensionName: 'chisel',
+              extensionVersion: DEVIN_CLIENT_VERSION,
               locale: 'en-US',
             },
           }),
