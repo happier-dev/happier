@@ -22,7 +22,7 @@ describe('complete opened Profile catalog', () => {
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }),
       readReferenceGuard: async () => ({ status: 'ready', revision: 1 }), readTransfer: async () => ({ status: 'absent' }),
       readSource: async () => ({}), skillMigration: {
-        readArtifact: async ref => { reads.push(ref.artifactId); return null; },
+        readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => { reads.push(ref.artifactId); return null; })),
         writeRecord: async () => { writes++; return { status: 'updated', revision: 2 }; },
       },
     });
@@ -49,8 +49,8 @@ describe('complete opened Profile catalog', () => {
       readReferenceGuard: async () => ({ status: 'ready' as const, revision: 1 }),
       readTransfer: async () => ({ status: 'absent' as const }), readSource: async () => ({}),
       skillMigration: {
-        readArtifact: async (ref: Readonly<{ artifactId: string }>) => ({ header: {
-          v: 1, kind: 'prompt_bundle.v2', title: 'Bundle', bundleSchemaId: ref.artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' } }),
+        readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => ({ header: {
+          v: 1, kind: 'prompt_bundle.v2', title: 'Bundle', bundleSchemaId: ref.artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' } }))),
         writeRecord: async (next: ProfileRecordV1, expectedRevision: number) => {
           expect(expectedRevision).toBe(revision);
           const mutation = ProfileRowMutationV1Schema.parse({ id: next.id, operation: 'update', expectedRevision,
@@ -60,7 +60,7 @@ describe('complete opened Profile catalog', () => {
           return { status: 'updated' as const, revision };
         },
       },
-    };
+    } satisfies Parameters<typeof loadProfileCatalogV1>[0];
     type Catalog = Awaited<ReturnType<typeof loadProfileCatalogV1>>;
     let publish!: (catalog: Catalog) => void;
     let release!: () => void;
@@ -91,7 +91,9 @@ describe('complete opened Profile catalog', () => {
     }
     stored = ProfileRecordV1Schema.parse({ ...stored, promptStack: [{ id: 'unreadable', enabled: true,
       placement: 'system_append', ref: { kind: 'bundle', artifactId: 'missing' } }] });
-    const unavailable = { ...input, skillMigration: { ...input.skillMigration, readArtifact: async () => null } };
+    const unavailable = { ...input, skillMigration: { ...input.skillMigration,
+      readArtifactHeaders: async refs => refs.map(() => ({ status: 'fulfilled', value: null })),
+    } } satisfies Parameters<typeof loadProfileCatalogV1>[0];
     expect(await loadProfileCatalogV1(unavailable))
       .toMatchObject({ status: 'unavailable' });
     expect(writes).toBe(1);
@@ -107,7 +109,7 @@ describe('complete opened Profile catalog', () => {
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: revision, transferControl: { status: 'absent' } }),
       readReferenceGuard: async () => ({ status: 'ready', revision }), readTransfer: async () => ({ status: 'absent' }),
       readSource: async () => ({}), skillMigration: {
-        readArtifact: async ref => artifactReadable ? capturedPicker.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null : null,
+        readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => artifactReadable ? capturedPicker.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null : null)),
         writeRecord: async (next, expectedRevision) => {
           expect(expectedRevision).toBe(revision);
           const mutation = ProfileRowMutationV1Schema.parse({ id: next.id, operation: 'update', expectedRevision,
@@ -140,10 +142,10 @@ describe('complete opened Profile catalog', () => {
         complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }),
       readReferenceGuard: async () => ({ status: 'ready' as const, revision: 1 }),
       readTransfer: async () => ({ status: 'absent' as const }), readSource: async () => ({}),
-      skillMigration: { readArtifact: async (ref: Readonly<{ artifactId: string }>) => ref.artifactId === 'missing' ? null
-        : { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' } },
+      skillMigration: { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => ref.artifactId === 'missing' ? null
+        : { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' } })),
         writeRecord: async () => { writes++; return { status: 'updated' as const, revision: 2 }; } },
-    };
+    } satisfies Parameters<typeof loadProfileCatalogV1>[0];
     expect(await loadProfileCatalogV1(input)).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
     expect(await loadProfileCatalogV1({ ...input, readPage: async () => ({ ...await input.readPage(), complete: false }) }))
       .toMatchObject({ status: 'partial' });

@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterEach, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -52,8 +53,9 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
     let ruleRecord = PromptLibraryRecordV1Schema.parse({ key: 'skill-rules', value: { v: 1, rules: [] } });
     let rulesRevision = 4;
     const effects: string[] = [];
+    const artifactReads: unknown[] = [];
     let consumedArtifactUnavailable = false;
-    const storedArtifact = (id: string) => ({ id, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+    const storedArtifact = (id: string) => ({ id, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: id,
         bundleSchemaId: id === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' }),
@@ -108,8 +110,26 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
           ruleRecord = PromptLibraryRecordV1Schema.parse(mutation.content.v); rulesRevision++;
           result = { status: 'updated', revision: rulesRevision, cursor: 1 };
         }
+      } else if (url.pathname === '/v1/artifacts/read' && request.method === 'POST') {
+        const input = ArtifactReadBatchHttpInputV1Schema.parse(raw);
+        artifactReads.push(input);
+        if (failure === 'artifact-unavailable') {
+          response.statusCode = 503;
+          result = { error: 'unavailable' };
+        } else {
+          result = { ...('projection' in input ? { projection: input.projection } : {}),
+            items: input.artifactIds.map(artifactId => {
+              if (consumedArtifactUnavailable && artifactId === 'skill') {
+                return { artifactId, ok: false, error: 'artifact_content_unavailable', status: 500, retryable: true };
+              }
+              const { body, ...header } = storedArtifact(artifactId);
+              return { artifactId, ok: true, artifact: 'projection' in input ? header : { ...header, body },
+                ...('projection' in input ? {} : { recipientCensus: null }) };
+            }) };
+        }
       } else if (url.pathname === '/v1/artifacts') result = [storedArtifact('skill')];
       else if (url.pathname.startsWith('/v1/artifacts/')) {
+        artifactReads.push(url.pathname);
         if (failure === 'artifact-unavailable' || consumedArtifactUnavailable && url.pathname.endsWith('/skill')) {
           response.statusCode = 503; result = { error: 'unavailable' };
         }
@@ -171,15 +191,19 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
             expect(events.map(readSessionCapabilityNoticeV1)).toEqual([{ v: 1, items: [{ kind: 'skill', name: 'Skills',
               code: 'skills_unavailable', detail: 'project_skill_migration_unavailable' }] }]);
           } else {
+            // Built-in catalog additions are independent of Project skill migration.
+            const deliveredIds = result.delivery?.items.map(item => item.skillId);
+            expect(deliveredIds).toContain('happier:happier');
             if (failure === 'provided-reach') {
-              // The different Project excludes its migrated skill; the Everywhere guide remains on.
               expect(result.reach?.context).toEqual({ machineId: 'machine', machinePlatform: 'posix',
                 directory: '/elsewhere', projectKey: 'other-project', agentId: 'test' });
-              expect(result.delivery?.items.map(item => item.skillId)).toEqual(['happier:happier']);
+              expect(deliveredIds).not.toContain('skill');
               expect(result.unavailable).toBeUndefined();
               expect(result.plan.items.find(item => item.skillId === 'skill')).toMatchObject({ state: 'off', reason: 'no_rule' });
-              expect(result.plan.items.filter(item => item.state === 'delivered').map(item => item.skillId)).toEqual(['happier:happier']);
-            } else expect(result.delivery?.items.map(item => item.skillId)).toEqual(['skill', 'happier:happier']);
+              expect(result.plan.items.filter(item => item.state === 'delivered').map(item => item.skillId)).toContain('happier:happier');
+            } else {
+              expect(deliveredIds).toContain('skill');
+            }
             if (operationContext) {
               const daemon = getActiveAccountSettingsSnapshot();
               expect(daemon?.scopeKey === snapshot.scopeKey).toBe(false);
@@ -187,6 +211,16 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
             }
           }
           if (failure !== 'rules-conflict') return;
+        }
+        if (failure === 'ready') {
+          const readsBeforeStartup = artifactReads.length;
+          const preparation = await prepareSessionStackSkillMigration({ work: { promptStack: [
+            entry('skill-first', 'skill'), entry('generic', 'generic'), entry('skill-repeat', 'skill'),
+          ] } }, { credentials });
+          expect(preparation).toMatchObject({ status: 'ready', migration: { skillIds: new Set(['skill']) } });
+          expect(artifactReads.slice(readsBeforeStartup)).toEqual([
+            { projection: 'headers', artifactIds: ['skill', 'generic'] },
+          ]);
         }
         const read = await readProjectAccountRows({ credentials, serverId, publication: 'installed' });
         if (failure === 'shared') {

@@ -729,7 +729,7 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
       const entries = unconsumedStackSkillEntriesV1(input.entries, layer, rules.record.value.consumedLegacyEntryIds);
       if (entries.length === 0) return { status: 'ready' };
       const resolved = await withCliPromptLibraryArtifactReader(reader => readStackSkillIdsV1(entries,
-        { readArtifact: reader.readArtifact }), input);
+        { readArtifactHeaders: reader.readSettledArtifactHeaders }), input);
       if (resolved.status !== 'ready') return { status: 'unavailable' };
       const next = migrateStackSkillRulesV1(rules.record.value, entries, layer, { skillIds: resolved.skillIds, nowMs: Date.now() });
       if (next === rules.record.value) return { status: 'ready' };

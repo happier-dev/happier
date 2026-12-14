@@ -1,6 +1,5 @@
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRoleOverrideMutationV1, type RoleOverrideMutationV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, PromptLibraryRowMutationV1Schema,
     PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
     PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
@@ -14,7 +13,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyPromptLibraryCatalogAcknowledgedRecord, type PromptLibraryCatalogProjection } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readCatalogStackSkillHeaders } from './readCatalogStackSkillHeaders';
 import { captureSavedSecretReferenceRevisionsInContext } from './apiSavedSecretCatalog';
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -93,7 +92,6 @@ async function readPromptLibraryRetainedSource(context: PromptLibraryAccountCont
     return source;
 }
 async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext, signal?: AbortSignal): Promise<PromptLibraryCatalogProjection> {
-    const artifactStore = createRoleArtifactStoreV1({ ...context.workflowArtifacts, read: context.readArtifactContent });
     try {
         return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
             let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
@@ -101,13 +99,7 @@ async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext,
                 maintainSource: false, deferEmptyInitialization: true,
                 skillMigration: {
                     writeRecord: input => writePromptLibraryRecordInContext(context, input, signal),
-                    readArtifact: async ref => {
-                        if (ref.serverId !== undefined && !areServerProfileIdentifiersEquivalent(ref.serverId, context.serverId)) return null;
-                        context.assertCurrent();
-                        const artifact = await artifactStore.read(ref.artifactId, { signal });
-                        context.assertCurrent();
-                        return artifact;
-                    },
+                    readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
                 },
                 transfer: {
                     readSourceSnapshot: async () => {

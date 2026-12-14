@@ -1,3 +1,4 @@
+import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { loadProfileCatalogV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -118,18 +119,18 @@ function createCapturedCliProfileStore(input: Readonly<{
     const captured: { source: Awaited<ReturnType<typeof readSourceSnapshot>> | null } = { source: null };
     const catalog = await loadProfileCatalogV1({ ...context, signal: input.signal, readPage, readReferenceGuard, readTransfer,
       ...(migrateSkills ? { skillMigration: {
-        readArtifact: ref => runWithServerHttpBaseUrl(base, async () => {
-          if (ref.serverId !== undefined && ref.serverId !== base
-            && ref.serverId !== input.credentials.requesterSessionCredentialScope?.serverId) {
-            const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: ref.serverId });
-            if (target.applicationUrl.replace(/\/+$/, '') !== base) return null;
-          }
+        readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => readHomeStackSkillHeadersV1(refs, async serverId => {
+          if (serverId === base || serverId === input.credentials.requesterSessionCredentialScope?.serverId) return true;
+          const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: serverId });
+          return target.applicationUrl.replace(/\/+$/, '') === base;
+        }, async ids => {
           await verifyCurrent();
           const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-          const artifact = await createCredentialedAccountArtifactStore(input.credentials).read(ref.artifactId, { signal: input.signal });
+          const headers = await createCredentialedAccountArtifactStore(input.credentials).readHeaders(ids,
+            { signal: input.signal, prepareRecipients: false });
           await verifyCurrent();
-          return artifact;
-        }),
+          return headers;
+        })),
         writeRecord: async (record, expectedRevision) => (async () => {
           const written = await store.writeRecord({ record, expectedRevision, operation: 'update' });
           return written.status === 'updated' ? { status: 'updated' as const, revision: written.revision }

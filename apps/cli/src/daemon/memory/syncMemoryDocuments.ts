@@ -6,7 +6,6 @@ import { PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/pro
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PromptStackPreparationError, resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
 import { createSessionProjectPromptStackPreparation } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
@@ -152,13 +151,7 @@ export async function syncMemoryDocuments(params: Readonly<{
       let partial = false;
       const projections = new Map<string, DeepIndexDocumentIdentity & { entries: readonly DeepIndexDocumentEntry[]; memory: boolean }>();
       const preparation = new Map<string, DeepIndexDocumentIdentity & { loadedFactIds: readonly string[] }>();
-      const reads = new Map<string, Promise<PromptLibraryStoredArtifact | null>>();
       const key = (ref: PromptArtifactRefV1) => JSON.stringify([ref.serverId ?? home.serverId, ref.artifactId]);
-      const readArtifact = (ref: PromptArtifactRefV1) => {
-        let read = reads.get(key(ref));
-        if (!read) { read = reader.readArtifact(ref); reads.set(key(ref), read); }
-        return read;
-      };
       let accountCatalogRefreshed = false;
       let profileCatalogRefreshed = false;
       const admit = async (session?: RawSessionRecord) => {
@@ -225,13 +218,27 @@ export async function syncMemoryDocuments(params: Readonly<{
           ...(project ? { projectEntries: projectContext?.entries ?? [] } : {}),
           scope: { ...prepared?.scope, ...home, ...(project ? { projectKey: project.projectKey } : {}), ...(sessionId ? { sessionId } : {}) }, surface: 'coding',
           memoryEnabled: sessionId ? prepared?.memoryEnabled ?? true : true,
-          readArtifact, readArtifactHeader: reader.readArtifactHeader, signal: params.signal });
+          readArtifact: reader.readArtifact, readArtifactHeaders: reader.readSettledArtifactHeaders,
+          readArtifacts: reader.readArtifacts, signal: params.signal });
         // A missing named Project attachment is incomplete coverage, including
         // after revocation. Optional preparation may skip it for other scopes.
         const incomplete = inventory.admittedEntries.find(entry => entry.outcome === 'unavailable'
           && (project || entry.reason === 'unavailable'));
         if (incomplete?.outcome === 'unavailable') throw new PromptStackPreparationError(incomplete.reason, incomplete.ref);
         nextPhase('artifact_projection');
+        // Header-only admission can leave document bodies unread. The reader
+        // reuses any bodies already loaded during Prompt Stack preparation.
+        const changedRefs = new Map<string, PromptArtifactRefV1>();
+        for (const admitted of inventory.admittedEntries) {
+          if (admitted.ref.kind !== 'doc' || admitted.outcome === 'unavailable') continue;
+          const documentKey = key(admitted.ref);
+          const previousProjection = projections.get(documentKey);
+          if (previousProjection?.revision.headerVersion === admitted.revision.headerVersion
+            && previousProjection.revision.bodyVersion === admitted.revision.bodyVersion) continue;
+          changedRefs.set(documentKey, admitted.ref);
+        }
+        const bodyResults = changedRefs.size ? await reader.readArtifacts([...changedRefs.values()]) : [];
+        const bodiesByDocument = new Map([...changedRefs.keys()].map((documentKey, index) => [documentKey, bodyResults[index]]));
         for (const admitted of inventory.admittedEntries) {
           if (admitted.ref.kind !== 'doc' || admitted.outcome === 'unavailable') continue;
           const documentKey = key(admitted.ref);
@@ -248,7 +255,9 @@ export async function syncMemoryDocuments(params: Readonly<{
           const previousProjection = projections.get(documentKey);
           if (previousProjection?.revision.headerVersion === admitted.revision.headerVersion
             && previousProjection.revision.bodyVersion === admitted.revision.bodyVersion) continue;
-          const artifact = await readArtifact(admitted.ref);
+          const result = bodiesByDocument.get(documentKey);
+          if (result?.status === 'rejected') throw result.reason;
+          const artifact = result?.value;
           if (!artifact || !artifact.body) throw new Error('context_source_unavailable');
           const body: unknown = JSON.parse(artifact.body);
           const entries: DeepIndexDocumentEntry[] = artifact.header?.kind === 'memory_doc.v1'

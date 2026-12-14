@@ -30,8 +30,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { applyAcknowledgedProfileRecord } from '@/sync/store/settings/profileCatalogSnapshot';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
+import { readCatalogStackSkillHeaders } from './readCatalogStackSkillHeaders';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, ProfileTransferMutationV1Schema,
     ProfileTransferMutationResponseV1Schema, assertProfileTransferContentForModeV1,
     type ProfileTransferMutationV1, type ProfileTransferMutationResponseV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -138,13 +137,7 @@ async function readCapturedProfileCatalog(context: ProfileAccountContext, mode: 
         ...(readSource ? { readSource } : {}),
         ...(migrateSkills ? { skillMigration: {
             beforeWrite: beforeSkillMigration,
-            readArtifact: async (ref: PromptArtifactRefV1) => {
-                if (ref.serverId !== undefined && !areServerProfileIdentifiersEquivalent(ref.serverId, context.serverId)) return null;
-                context.assertCurrent();
-                const artifact = await context.workflowArtifacts.read(ref.artifactId, { signal });
-                context.assertCurrent();
-                return artifact;
-            },
+            readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
             writeRecord: async (record: ProfileRecordV1, expectedRevision: number) => {
                 // A descriptive read becomes a migration write only here.
                 return await admitProfileAccount(context, async (captured, currentMode, currentMaterial, writePolicy, readPredecessorHistory) => {

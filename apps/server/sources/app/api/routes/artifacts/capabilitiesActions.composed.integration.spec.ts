@@ -367,8 +367,9 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         const load = () => loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows,
             transfer: { readSourceSnapshot: async () => ({ raw: { promptStacksV1: capturedPickerStack.stacks }, version: 0 }),
                 initializeRecords },
-            skillMigration: { writeRecord, readArtifact: async ref => artifactsAvailable || ref.artifactId !== 'session-control-skill'
-                ? capturedPickerStack.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null : null },
+            skillMigration: { writeRecord, readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref =>
+                artifactsAvailable || ref.artifactId !== 'session-control-skill'
+                    ? capturedPickerStack.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null : null)) },
         });
         const initial = await load();
         const read = readPromptLibraryCatalogRecordV1({ catalog: initial, key: 'skill-rules' });

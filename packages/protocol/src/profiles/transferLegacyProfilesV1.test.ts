@@ -59,7 +59,7 @@ describe('consumed predecessor Profile transfer', () => {
         referenceGuardRevision: stored.revision, transferControl }),
       readReferenceGuard: async () => ({ status: 'ready', revision: stored.revision }),
       readTransfer: async () => transferControl, readSource: async () => cleaned,
-      skillMigration: { readArtifact: async () => ({ header: { v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' } }),
+      skillMigration: { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async () => ({ header: { v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' } }))),
         writeRecord: async (record, expectedRevision) => {
           expect(expectedRevision).toBe(stored.revision);
           stored = { record, revision: stored.revision + 1 };

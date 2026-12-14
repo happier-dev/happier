@@ -1,3 +1,8 @@
+import {
+    ArtifactReadBatchHttpInputV1Schema,
+    ArtifactReadBatchResponseV1Schema,
+    ArtifactReadHeadersBatchResponseV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@/encryption/base64';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -133,6 +138,28 @@ beforeEach(async () => {
         if (path === '/v2/account/settings') { if ((init?.method ?? 'GET') === 'GET') settingsReadCounter.count++; return Response.json({ version: 4, content: { t: 'plain', v: sourceRaw } }); }
         if (path === '/v1/artifacts') return emptyArtifactListFixture(String(url));
         if (path === '/v1/artifacts/a' && profileArtifact) return Response.json(profileArtifact);
+        if (path === '/v1/artifacts/read' && init?.method === 'POST') {
+            const request = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init.body)));
+            const artifact = profileArtifact;
+            const missing = (artifactId: string) => ({
+                artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+            } as const);
+            if ('projection' in request) {
+                return Response.json(ArtifactReadHeadersBatchResponseV1Schema.parse({
+                    projection: 'headers',
+                    items: request.artifactIds.map(artifactId => {
+                        if (!artifact || artifactId !== artifact.id) return missing(artifactId);
+                        const { body: _body, ...header } = artifact;
+                        return { artifactId, ok: true, artifact: header };
+                    }),
+                }));
+            }
+            return Response.json(ArtifactReadBatchResponseV1Schema.parse({
+                items: request.artifactIds.map(artifactId => artifact && artifactId === artifact.id
+                    ? { artifactId, ok: true, artifact, recipientCensus: null }
+                    : missing(artifactId)),
+            }));
+        }
         if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: guardRevision });
         if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
         if (path === '/v1/account/saved-secrets/resources') return readSecretMetadataFixture();
@@ -224,7 +251,7 @@ describe('Profile catalog captured Account transport', () => {
             definition: { kind: 'inline', profile: { v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1 } },
             promptStack: [{ id: 'legacy-skill', enabled: true, placement: 'skill_instructions', ref: { kind: 'bundle', artifactId: 'a' } }] });
         const retainedStack = record.promptStack;
-        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
+        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Skill', bundleSchemaId: 'skills.skill_md_v1' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
                 contentBase64: Buffer.from('---\nname: skill\ndescription: Profile skill\n---\nProfile skill').toString('base64') }], createdAtMs: 1, updatedAtMs: 1 }) }),
@@ -920,7 +947,7 @@ describe('Profile catalog captured Account transport', () => {
     it('merges a composite newly created Resource proof with fresh current revisions of other bindings', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
             profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
-        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
+        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 3,
@@ -948,7 +975,7 @@ describe('Profile catalog captured Account transport', () => {
     it('does not rebase a private Profile Save onto an Artifact revision changed after editor admission', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
             profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
-        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
+        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 4,
@@ -989,7 +1016,7 @@ describe('Profile catalog captured Account transport', () => {
     it('refuses shared-secret deletion when the real opened Profile inventory contains the reference', async () => {
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
             profile: { v: 2, id: 'p', name: 'Published', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
-        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain',
+        profileArtifact = { id: 'a', ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
             header: encodePlainArtifactStoredContent(buildLaunchProfileArtifactHeaderV1(content)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 3,

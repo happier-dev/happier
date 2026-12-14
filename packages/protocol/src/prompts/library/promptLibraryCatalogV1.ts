@@ -49,7 +49,7 @@ type PromptLibraryLoadInputV1 = Readonly<{
   transfer?: PromptLibrarySourceTransferV1;
   nowMs?: () => number;
   skillMigration?: Readonly<{
-    readArtifact: Parameters<typeof readStackSkillIdsV1>[1]['readArtifact'];
+    readArtifactHeaders: Parameters<typeof readStackSkillIdsV1>[1]['readArtifactHeaders'];
     writeRecord(input: Readonly<{ record: PromptLibraryRecordV1; expectedRevision: number }>):
       Promise<ReturnType<typeof PromptLibraryRowMutationResponseV1Schema.parse>>;
   }>;

@@ -7,7 +7,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 import type { MemoryDocumentSearchScope } from './syncMemoryDocuments';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { reloadConfiguration } from '@/configuration';
 import { createCompactSessionListRowFixture, createCompactSessionListQueryResponseFixture, createCurrentSessionProjectionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
@@ -56,6 +56,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   scope: MemoryDocumentSearchScope;
   db: DeepIndexDbHandle;
   dbPath: string;
+  artifactReads: readonly unknown[];
   prepare: (options?: PrepareDocumentsOptions) => Promise<MemoryDocumentSearchScope>;
   fetchProjectFeatures: typeof fetch;
   serverId: string;
@@ -140,6 +141,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   let legacySessionProjection: LegacySessionProjection | undefined;
   let sessionWork: Record<string, unknown> | undefined = memory ? { memoryEnabled: true } : undefined;
   const httpPaths: string[] = [];
+  const artifactReads: unknown[] = [];
   const sessionWorks = new Map<number, Record<string, unknown>>();
   const sessionArtifact = (index: number) => ({ ...artifact, id: `session-context-${index}`,
     header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: `Session context ${index}` }),
@@ -188,6 +190,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     httpPaths.push(`GET ${path}`);
+    if (path.startsWith('/v1/artifacts/')) artifactReads.push(path);
     if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
       if (inventoryState === 'archived' && path === '/v2/sessions') {
         return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
@@ -251,16 +254,21 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
         id: i === 0 ? 'remote-session' : `remote-session-${i}` })),
     }) };
     if (path === '/v1/artifacts/read') {
-      const input = ArtifactReadHeadersBatchInputV1Schema.parse(body);
-      return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: input.artifactIds.map(artifactId => {
+      const input = ArtifactReadBatchHttpInputV1Schema.parse(body);
+      artifactReads.push(input);
+      const items = input.artifactIds.map(artifactId => {
         if (artifactId === artifact.id && artifactState === 'unavailable') throw new Error('Artifact Home unavailable');
         const stored = artifactId === artifact.id && artifactState === 'missing' ? undefined : [artifact,
           ...[...new Set(sessionProjects.values())].map(projectArtifact),
           ...[...sessionWorks.keys()].map(sessionArtifact)].find(row => row.id === artifactId);
         if (!stored) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
         const { body: _body, ...header } = stored;
-        return { artifactId, ok: true, artifact: header };
-      }) }) };
+        return 'projection' in input ? { artifactId, ok: true, artifact: header }
+          : { artifactId, ok: true, artifact: stored, recipientCensus: null };
+      });
+      return { status: 200, data: 'projection' in input
+        ? ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items })
+        : ArtifactReadBatchResponseV1Schema.parse({ items }) };
     }
     return projectAccountRowsReadHttpResponse([
     { key: workspaceKey, revision: 1, content: { t: 'plain', v: { key: workspaceKey, value: {
@@ -299,7 +307,7 @@ async function withCurrentDocumentFixture(run: (fixture: Readonly<{
     expect(scope.state, JSON.stringify({ httpPaths, diagnostics: diagnostics.mock.calls.filter(([message]) =>
       !String(message).includes('Admission phase')) })).toBe('ready');
     admissionPhase = 'fixture_callback';
-    await run({ scope, db, dbPath, prepare, fetchProjectFeatures, serverId, artifactId: artifact.id, credentials,
+    await run({ scope, db, dbPath, artifactReads, prepare, fetchProjectFeatures, serverId, artifactId: artifact.id, credentials,
       setArtifactState: state => { artifactState = state; },
       setCurrentnessStatus: status => { currentnessStatus = status; },
       setSessionDetailUnavailable: unavailable => { sessionDetailUnavailable = unavailable; },
@@ -671,6 +679,28 @@ it('reads shared prompt and Project inventories once per fresh global admission,
     expect((await prepare({ includeArchivedSessions: true })).state).toBe('ready');
     expect(projectRequests() - afterProjects).toBe(1);
   });
+});
+
+it('batches selected document content for one Session admission', async () => {
+  await withCurrentDocumentFixture(async ({ prepare, artifactReads, setSessionWork }) => {
+    const doc = (id: string, artifactId: string) => ({ id, enabled: true, placement: 'system_append',
+      ref: { kind: 'doc', artifactId } });
+    setSessionWork({ memoryEnabled: true, promptStack: [
+      doc('first', 'session-context-1'), doc('second', 'session-context-2'), doc('repeat', 'session-context-1'),
+    ] });
+    setSessionWork({}, 1);
+    setSessionWork({}, 2);
+    const before = artifactReads.length;
+    const result = await prepare({ scope: { type: 'session', sessionId: 'remote-session' } });
+    expect(result.state).toBe('ready');
+    if (result.state !== 'ready') throw new Error('Expected admitted documents');
+    expect(result.eligibleDocuments.map(row => row.ref.artifactId)).toEqual(expect.arrayContaining([
+      'session-context-1', 'session-context-2',
+    ]));
+    expect(artifactReads.slice(before)).toEqual([
+      { artifactIds: expect.arrayContaining(['session-context-1', 'session-context-2']) },
+    ]);
+  }, 'session-machine', true);
 });
 
 it('projects one shared Memory revision once per finite admission across a thousand attaching Sessions', async () => {

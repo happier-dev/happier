@@ -62,10 +62,10 @@ function harness(options: { unreadableRules?: boolean; interruptVoice?: boolean;
     readRows: async () => ({ status: 'listed', rows }),
     nowMs: () => 100,
     skillMigration: { writeRecord,
-      readArtifact: async ref => options.artifactUnavailable ? null : ({ header: {
+      readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => options.artifactUnavailable ? null : ({ header: {
         v: 1, kind: 'prompt_bundle.v2', title: ref.artifactId,
         bundleSchemaId: ref.artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1', futureHeader: true,
-      } }),
+      } }))),
     }, transfer: { readSourceSnapshot: async () => ({ raw, version: 7 }), initializeRecords: initializeEach(writeRecord),
       replaceSource: async input => { raw = input.raw; return { status: 'applied', settingsVersion: 8 }; },
       normalizeHistory: async () => ({ status: 'complete' }),
@@ -82,7 +82,7 @@ describe('predecessor stack → canonical skill destinations', () => {
       readRows: async () => ({ status: 'listed', rows }),
       transfer: { readSourceSnapshot: async () => ({ raw: { promptStacksV1: capturedPicker.stacks }, version: 7 }),
         initializeRecords: initializeEach(writeRecord) },
-      skillMigration: { writeRecord, readArtifact: async ref => capturedPicker.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null },
+      skillMigration: { writeRecord, readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => capturedPicker.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null)) },
     });
     async function writeRecord(input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }) {
       const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision,

@@ -1,3 +1,4 @@
+import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
 import { recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -113,17 +114,20 @@ export function createCliPromptLibraryStore(input: Readonly<{
       readRows,
       skillMigration: {
         writeRecord: value => (() => writeRecord(value))(),
-        readArtifact: ref => runWithServerHttpBaseUrl(base, async () => {
-          if (ref.serverId !== undefined && ref.serverId !== base) {
-            const capturedHomeId = input.credentials.requesterSessionCredentialScope?.serverId
-              ?? (await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: base })).profileId;
-            // The current captured Account can only migrate its own Home's skills.
-            if (!capturedHomeId || !await isServerProfileHomeIdentity(capturedHomeId, ref.serverId)) return null;
-          }
-          await assertCredentialCurrent();
-          const result = await createCredentialedAccountArtifactStore(input.credentials).read(ref.artifactId, { signal: input.signal });
-          await assertCredentialCurrent();
-          return result;
+        readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => {
+          let capturedHomeId: Promise<string | null | undefined> | undefined;
+          return readHomeStackSkillHeadersV1(refs, async serverId => {
+            if (serverId === base) return true;
+            const id = await (capturedHomeId ??= Promise.resolve(input.credentials.requesterSessionCredentialScope?.serverId
+              ?? resolveCliHomeTarget({ kind: 'saved_profile', profileRef: base }).then(target => target.profileId)));
+            return !!id && await isServerProfileHomeIdentity(id, serverId);
+          }, async ids => {
+            await assertCredentialCurrent();
+            const headers = await createCredentialedAccountArtifactStore(input.credentials).readHeaders(ids,
+              { signal: input.signal, prepareRecipients: false });
+            await assertCredentialCurrent();
+            return headers;
+          });
         }),
       },
       ...(onReady ? { onReadyBeforeCleanup: async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {

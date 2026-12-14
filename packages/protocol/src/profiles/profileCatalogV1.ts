@@ -7,7 +7,7 @@ import { resolveProfileCatalogAuthorityV1 } from './read.js';
 import { convertStackSkillEntriesV1, readStackSkillIdsV1 } from '../prompts/library/skills/convertStackSkillEntriesV1.js';
 
 type ProfileSkillMigrationV1 = Readonly<{
-  readArtifact: Parameters<typeof readStackSkillIdsV1>[1]['readArtifact'];
+  readArtifactHeaders: Parameters<typeof readStackSkillIdsV1>[1]['readArtifactHeaders'];
   beforeWrite?(catalog: Extract<ProfileCatalogSnapshotV1, { status: 'partial' }>): Promise<boolean>;
   writeRecord(record: ProfileRecordV1, expectedRevision: number): Promise<
     Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'unavailable' | 'conflict' }>>;

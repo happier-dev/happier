@@ -1,3 +1,4 @@
+import { ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -10,7 +11,7 @@ import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema, Promp
   PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsInitializationV1Schema, openPromptLibraryContentV1, sealPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { PromptBundleArtifactHeaderV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyPromptLibraryCatalogSnapshot, getPromptLibraryCatalogValue,
   resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -371,17 +372,16 @@ describe('Prompt catalog captured Account mutation publication', () => {
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
       if (path === '/v1/artifacts') return Response.json([]);
-      if (path.startsWith('/v1/artifacts/')) {
-        if (artifactUnavailable) return Response.json({ error: 'not_found' }, { status: 404 });
-        const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
-        const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: id,
-          bundleSchemaId: id === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' });
-        const body = PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
-          { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(`---\nname: ${id}\ndescription: Fixture skill\n---\nUse the fixture.`).toString('base64') },
-        ] });
-        return Response.json({ id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
-          header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
-          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+      if (path === '/v1/artifacts/read' && init?.method === 'POST') {
+        const { artifactIds } = ArtifactReadHeadersBatchInputV1Schema.parse(JSON.parse(String(init.body)));
+        return Response.json({ projection: 'headers', items: artifactIds.map(artifactId => {
+          if (artifactUnavailable) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: artifactId,
+            bundleSchemaId: artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' });
+          return { artifactId, ok: true, artifact: { id: artifactId, ownerAccountId: accountId, access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', header: encodePlainArtifactStoredContent(header),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+        }) });
       }
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [...rows].map(([key, row]) => {
         const content = sealPromptLibraryContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'plain', material: null, record: row.record });

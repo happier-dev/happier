@@ -18,20 +18,20 @@ describe('stack skill conversion', () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     let genericRead = false;
-    const pending = readStackSkillIdsV1(entries, { readArtifact: async ref => {
+    const pending = readStackSkillIdsV1(entries, { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => {
       if (ref.artifactId === 'lint') await held;
       if (ref.artifactId === 'generic') genericRead = true;
       return { header: { v: 1, kind: 'prompt_bundle.v2', title: ref.artifactId,
         bundleSchemaId: ref.artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1' } };
-    } });
+    })) });
     try { await vi.waitFor(() => expect(genericRead).toBe(true)); }
     finally { release(); }
     expect(await pending).toEqual({ status: 'ready', skillIds: new Set(['lint', 'off']) });
   });
   it('classifies the captured real 0.2 picker vector through tolerant stored readers', async () => {
     const stored = predecessorPickerStack.stacks.surfaces.coding.map(entry => PromptStackEntryV1StoredSchema.parse({ ...entry, future: true }));
-    const read = await readStackSkillIdsV1(stored, { readArtifact: async ref =>
-      predecessorPickerStack.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null });
+    const read = await readStackSkillIdsV1(stored, { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref =>
+      predecessorPickerStack.artifacts.find(artifact => artifact.id === ref.artifactId) ?? null)) });
     expect(read.status).toBe('ready');
     if (read.status !== 'ready') throw new Error('Captured predecessor vector unavailable');
     expect(convertStackSkillEntriesV1(stored, { kind: 'account' }, read)).toMatchObject({
@@ -58,8 +58,8 @@ describe('stack skill conversion', () => {
   });
   it('preserves disabled inherited references through classification as a session exclusion', async () => {
     const inherited = [{ ...entries[2]!, id: 'inherited' }];
-    const classified = await readStackSkillIdsV1(inherited, { readArtifact: async () => ({ header: {
-      v: 1, kind: 'prompt_bundle.v2', title: 'Disabled skill', bundleSchemaId: 'skills.skill_md_v1' } }) });
+    const classified = await readStackSkillIdsV1(inherited, { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async () => ({ header: {
+      v: 1, kind: 'prompt_bundle.v2', title: 'Disabled skill', bundleSchemaId: 'skills.skill_md_v1' } }))) });
     if (classified.status !== 'ready') throw new Error('Disabled exclusion authority unavailable');
     const result = convertStackSkillEntriesV1([], { kind: 'session' }, { ...classified,
       disabledInheritedEntryIds: ['inherited'], disabledInheritedEntries: inherited });
@@ -86,11 +86,11 @@ describe('stack skill conversion', () => {
     expect(appendMigratedStackSkillRulesV1(off, entries, { kind: 'project', projectKey: 'project-a' }, { skillIds, nowMs: 200 })).toEqual(off);
   });
   it('refuses an unreadable candidate rather than dropping its source and resolves generic headers accurately', async () => {
-    expect(await readStackSkillIdsV1(entries, { readArtifact: async () => null })).toEqual({ status: 'unavailable' });
-    const read = await readStackSkillIdsV1(entries, { readArtifact: async ref => ({ header: {
+    expect(await readStackSkillIdsV1(entries, { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async () => null)) })).toEqual({ status: 'unavailable' });
+    const read = await readStackSkillIdsV1(entries, { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async ref => ({ header: {
       v: 1, kind: 'prompt_bundle.v2', title: ref.artifactId,
       bundleSchemaId: ref.artifactId === 'generic' ? 'bundle.generic_v1' : 'skills.skill_md_v1', future: true,
-    } }) });
+    } }))) });
     expect(read.status).toBe('ready');
     if (read.status === 'ready') expect([...read.skillIds]).toEqual(['lint', 'off']);
   });

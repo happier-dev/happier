@@ -1,4 +1,4 @@
-import type { PromptArtifactRefV1 } from '../promptArtifactRefsV1.js';
+import type { PromptStackSystemAppendInputV1 } from '../resolvePromptStackSystemAppendBlocksV1.js';
 import type { PromptStackEntryV1 } from '../promptStacksV1.js';
 import { isPromptStackSystemAppendPlacementV1 } from '../promptPlacementV1.js';
 import { PromptBundleArtifactHeaderV1Schema } from '../promptBundleShapeV1.js';
@@ -32,9 +32,30 @@ export function unconsumedStackSkillEntriesV1(entries: readonly PromptStackEntry
     && !consumed.has(ruleIdFor(layer, entry.id)!));
 }
 
+type StackSkillHeaderRead = NonNullable<PromptStackSystemAppendInputV1['readArtifactHeaders']>;
+type StackSkillHeaderResult = Awaited<ReturnType<StackSkillHeaderRead>>[number];
+
+/** Account catalogs only read Artifact headers admitted by their captured Home. */
+export async function readHomeStackSkillHeadersV1(
+  refs: Parameters<StackSkillHeaderRead>[0],
+  isHome: (serverId: string) => boolean | Promise<boolean>,
+  readHeaders: (ids: readonly string[]) => Promise<readonly StackSkillHeaderResult[]>,
+): Promise<readonly StackSkillHeaderResult[]> {
+  const admissions = await Promise.allSettled(refs.map(async ref =>
+    ref.serverId === undefined || await isHome(ref.serverId) ? ref.artifactId : null));
+  const ids = [...new Set(admissions.flatMap(result =>
+    result.status === 'fulfilled' && result.value !== null ? [result.value] : []))];
+  const headers = ids.length ? await readHeaders(ids) : [];
+  const byId = new Map(ids.map((id, index) => [id, headers[index]]));
+  return admissions.map(result => {
+    if (result.status === 'rejected') return result;
+    return (result.value === null ? undefined : byId.get(result.value)) ?? { status: 'fulfilled', value: null };
+  });
+}
+
 /** Classification reads the Artifact authority before any destination or source mutation. */
 export async function readStackSkillIdsV1(entries: readonly PromptStackEntryV1[], port: Readonly<{
-  readArtifact(ref: PromptArtifactRefV1): Promise<Readonly<{ header: unknown }> | null>;
+  readArtifactHeaders: NonNullable<PromptStackSystemAppendInputV1['readArtifactHeaders']>;
 }>): Promise<Readonly<{ status: 'ready'; skillIds: ReadonlySet<string> }> | Readonly<{ status: 'unavailable' }>> {
   const seen = new Set<string>();
   const refs = entries.filter(entry => {
@@ -44,11 +65,11 @@ export async function readStackSkillIdsV1(entries: readonly PromptStackEntryV1[]
     seen.add(key);
     return true;
   }).map(entry => entry.ref);
-  // Independent authorities must all be classified, but one slow read need not gate the others.
-  const opened = await Promise.all(refs.map(async ref => {
-    try { return PromptBundleArtifactHeaderV1Schema.safeParse((await port.readArtifact(ref))?.header); }
-    catch { return null; }
-  }));
+  if (refs.length === 0) return { status: 'ready', skillIds: new Set() };
+  const results = await port.readArtifactHeaders(refs).catch(() => null);
+  if (!results || results.length !== refs.length) return { status: 'unavailable' };
+  const opened = Array.from(results, result => result?.status === 'fulfilled'
+    ? PromptBundleArtifactHeaderV1Schema.safeParse(result.value?.header) : null);
   if (opened.some(header => !header?.success)) return { status: 'unavailable' };
   return { status: 'ready', skillIds: new Set(refs.filter((_ref, index) => {
     const header = opened[index];

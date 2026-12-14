@@ -109,7 +109,7 @@ describe('Prompt library destination authority', () => {
       });
     const loading = loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () => ({ status: 'listed', rows }),
       onReadyBeforeCleanup: async catalog => { expect(readPromptLibraryCatalogRecordV1({ catalog, key: 'skill-rules' }).status).toBe('ready'); published = true; },
-      skillMigration: { readArtifact: async () => { started(); await held; return { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Legacy', bundleSchemaId: 'skills.skill_md_v1' } }; },
+      skillMigration: { readArtifactHeaders: async refs => Promise.allSettled(refs.map(async () => { started(); await held; return { header: { v: 1, kind: 'prompt_bundle.v2', title: 'Legacy', bundleSchemaId: 'skills.skill_md_v1' } }; })),
         writeRecord: async ({ record }) => { const index = rows.findIndex(row => row.key === record.key);
           rows[index] = { key: record.key, revision: 2, content: { t: 'plain', v: record } };
           return { status: 'updated', revision: 2, cursor: 2 }; } },
