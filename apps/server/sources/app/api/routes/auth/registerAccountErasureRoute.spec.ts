@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema } from "@happier-dev/protocol/auth/accountErasure";
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
@@ -105,7 +106,7 @@ describe("registerAccountErasureRoute", () => {
             app.decorate("disconnectAccountSockets", () => undefined);
             registerAccountErasureRoute(app, { fetchImpl });
         }, async app => {
-            const request = (payload: unknown) => app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+            const request = (payload: unknown) => injectJson(app, { method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
                 headers: { "x-test-user-id": "store-subscriber" }, payload });
             const first = await request({ confirmation: "DELETE" });
             expect(first.statusCode).toBe(409);

@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
@@ -291,7 +292,7 @@ describe("accountRoutes (/v2/account/settings/history) (integration)", () => {
             const mutation = { expectedSettingsVersion: 2, expectedProfileTransferRevision: "absent",
                 expectedEncryptionCurrentness: { mode: "plain", signingKeyFingerprint: null, contentKeyFingerprint: null },
                 expectedContent: previous, operation: { kind: "normalize", removedRoots: [], content: cleaned, savedSecretTransfers: [transfer] } };
-            const postHistory = (payload: unknown) => app.inject({ method: "POST", url: "/v2/account/settings/history/1/mutate", headers, payload });
+            const postHistory = (payload: unknown) => injectJson(app, { method: "POST", url: "/v2/account/settings/history/1/mutate", headers, payload });
             expect((await postHistory({ ...mutation, operation: { ...mutation.operation,
                 savedSecretTransfers: [{ ...transfer, expectedRevision: 2 }] } })).json()).toEqual({ status: "conflict" });
             expect((await postHistory({ ...mutation, operation: { ...mutation.operation, removedRoots: ["inferenceOpenAIKey"] } })).json())

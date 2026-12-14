@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as logging from '@/utils/logging/log';
@@ -121,7 +122,7 @@ describe('deployment App enrollment through ordinary registration', () => {
                 expect(ordinary.statusCode, ordinary.body).toBe(200);
                 expect(reads.filter(read => read.model === 'Deployment')).toHaveLength(0);
             } finally { stopObserving(); }
-            const admit = (body: unknown = enrollment, signed = true, url = path) => app.inject({ method: 'POST', url, payload: body,
+            const admit = (body: unknown = enrollment, signed = true, url = path) => injectJson(app, { method: 'POST', url, payload: body,
                 headers: { authorization: `Bearer ${bearer}`,
                     ...(signed ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher(body, url) } : {}) } });
             const accepted = await admit();

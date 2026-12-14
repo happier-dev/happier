@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
@@ -53,7 +54,7 @@ describe('Machine Pool delete consent through the Action and Home (SQLite)', () 
                         input: { poolId, expectedRevision: 0 } } } });
             expect(minted.statusCode, minted.body).toBe(200);
             const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            const prepare = (path: string, body: unknown) => app.inject({
+            const prepare = (path: string, body: unknown) => injectJson(app, {
                 method: 'POST', url: path, payload: body, headers: {
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,

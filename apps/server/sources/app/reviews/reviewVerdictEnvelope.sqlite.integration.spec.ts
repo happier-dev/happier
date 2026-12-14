@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
@@ -55,7 +56,7 @@ describe('Review verdict content envelope', () => {
     });
     await withAuthenticatedTestApp(registerHttpRoutes, async (app) => {
       const post = (tail: string, payload: unknown) =>
-        app.inject({
+        injectJson(app, {
           method: 'POST',
           url: `/v1/reviews/${reviewId}/${tail}`,
           headers: { 'x-test-user-id': owner.id },

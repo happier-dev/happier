@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -83,7 +84,7 @@ it('preserves recipient-authored resource ciphertext when that recipient convert
         };
         await withAuthenticatedTestApp(registerReviewCommentRoutes, async app => {
             const request = async (request: Parameters<Parameters<typeof executeReviewCommentTransportV1>[0]['request']>[0]) => {
-                const response = await app.inject({ method: request.method.toUpperCase() as 'GET' | 'POST', url: request.path,
+                const response = await injectJson(app, { method: request.method.toUpperCase() as 'GET' | 'POST', url: request.path,
                     headers: { 'x-test-user-id': recipient.id }, payload: request.body, query: request.query });
                 expect(response.statusCode, response.body).toBe(200);
                 return response.json() as unknown;

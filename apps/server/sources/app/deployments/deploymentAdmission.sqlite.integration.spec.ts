@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
@@ -490,7 +491,7 @@ describe('current Source deployment authority', () => {
         const before = await snapshot();
         // Real HTTP schema, registration, mutation owner and transaction; authentication is the transport fixture boundary.
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const update = (payload: unknown) => app.inject({ method: 'PATCH',
+            const update = (payload: unknown) => injectJson(app, { method: 'PATCH',
                 url: `/v1/deployments/environments/${created.environmentId}`, headers: { 'x-test-user-id': owner.id }, payload });
             const refused = await update({ ...input, preparedBindings: { ...input.preparedBindings, grants: [] } });
             expect(refused.statusCode, refused.body).toBe(409);

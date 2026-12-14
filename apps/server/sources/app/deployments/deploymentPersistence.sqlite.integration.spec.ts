@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as deploymentDiagnosticLog from '@/utils/logging/log';
@@ -998,7 +999,7 @@ describe('deployment storage real SQLite boundary', () => {
                 if (!spec.serverTransport) throw new Error('Expected existing storage route');
                 const wire = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
                     inputSchema: DeploymentActionInputSchemasV1[actionId], input: value });
-                const response = await app.inject({ method: wire.method, url: wire.path,
+                const response = await injectJson(app, { method: wire.method, url: wire.path,
                     headers: { 'x-test-user-id': owner.id }, ...(wire.body ? { payload: wire.body } : {}) });
                 return DeploymentActionOutputSchemasV1[actionId].parse(response.json());
             };

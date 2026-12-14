@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -77,7 +78,7 @@ describe('Resource existence is not disclosed to callers without access (SQLite)
             actorAccountId: string,
             payload: unknown,
           ) =>
-            app.inject({
+            injectJson(app, {
               method: 'POST',
               url,
               headers: headers(actorAccountId),

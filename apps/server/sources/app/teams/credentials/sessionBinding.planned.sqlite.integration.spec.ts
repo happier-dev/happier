@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPlannedSessionTeamCredentialFixture as fixture, createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION, TEST_TEAM_AUTHENTICATION } from "./sessionBinding.testkit";
 import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams";
@@ -516,7 +517,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         const currentness = { homeId: f.homeId, managedId: f.row.id,
             controller: { machineId: f.controller.id, installationId: f.controller.installationId! },
             requestId: f.row.admittedActionRequestId, expectedIntentRevision: 0 };
-        const post = (path: string, payload: unknown) => app.inject({ method: 'POST',
+        const post = (path: string, payload: unknown) => injectJson(app, { method: 'POST',
             url: `/v1/machines/managed/controller/${path}`, headers: { 'x-test-user-id': f.custodian.id }, payload });
         try {
             for (const [path, payload] of [['admit-control', admission], ['submit-intent', currentness]] as const) {

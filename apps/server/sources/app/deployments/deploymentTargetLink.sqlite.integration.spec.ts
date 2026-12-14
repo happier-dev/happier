@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -791,7 +792,7 @@ describe('current runtime membership replacement', () => {
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(teardownEnvelope) }, { input: teardownInput });
                 await withAuthenticatedTestApp(registerDeploymentRoutes, async real => {
                     const invoke = (path: string, effectActionId: 'deployments.teardown' | 'deployments.domains.add', payload: unknown) =>
-                        real.inject({ method: 'POST', url: path, payload, headers: {
+                        injectJson(real, { method: 'POST', url: path, payload, headers: {
                             [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: teardownAuthorization.token,
                             [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
                             [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),

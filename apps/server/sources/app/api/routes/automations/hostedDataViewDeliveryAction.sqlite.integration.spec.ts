@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -38,10 +39,10 @@ it('preserves the missing-destination refusal when schedule setup resolves the d
     });
     if (request.method !== 'POST') throw new Error('The hosted delivery Action must prepare through POST');
     await withAuthenticatedTestApp(registerHostedDataViewRoutes, async app => {
-        const reply = await app.inject({
+        const reply = await injectJson(app, {
             method: request.method, url: request.path,
-            payload: JSON.stringify(request.body),
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            payload: request.body,
+            headers: { authorization: `Bearer ${token}` },
         });
         expect(reply.statusCode, reply.body).toBe(409);
         expect(HostedDataViewPrepareDeliveryResultV1Schema.parse(reply.json())).toEqual({

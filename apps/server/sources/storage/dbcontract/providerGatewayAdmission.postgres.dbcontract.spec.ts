@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -56,7 +57,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('G
             content: { t: 'plain', v: catalog }, referencedSavedSecretIds: [ref], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] });
         const app = createAuthenticatedTestApp(); registerProviderConnectionsRoutes(app);
         const headers = { 'x-test-user-id': account.id };
-        const post = (body: unknown) => app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers, payload: body });
+        const post = (body: unknown) => injectJson(app, { method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers, payload: body });
         const originalTransaction = db.$transaction;
         try {
             const created = await post(payload);

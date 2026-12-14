@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { beforeAll, afterAll, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
@@ -130,7 +131,7 @@ it.each([
         ...content, referencedSavedSecretRevisions: captures, grants: [],
         targetLinkContent: { targetLinkId: link.id, expectedTargetLinkRevision: link.revision, ...linkCandidate } };
     await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-        const save = (payload: unknown) => app.inject({ method: 'POST',
+        const save = (payload: unknown) => injectJson(app, { method: 'POST',
             url: `/v1/deployments/environments/${created.environmentId}/bindings`, headers: { 'x-test-user-id': owner.id }, payload });
         // A valid existing build recipient must not make an old seal replaceable.
         for (const grants of [[{ ...registryGrant, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer, ciphertext: 'changed-caller-seal' }) }],

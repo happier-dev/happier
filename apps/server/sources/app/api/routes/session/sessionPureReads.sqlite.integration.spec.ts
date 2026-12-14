@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_READ, SessionInputAdmissionReceiptV1Schema, SessionMessagesPageV1Schema, createSessionSubagentCustodyKeyV1 } from "@happier-dev/protocol";
 
@@ -213,7 +214,7 @@ describe("authenticated Session pure reads (SQLite integration)", () => {
             ];
             const expected: unknown[] = [];
             for (const request of requests) {
-                const response = await app.inject({ ...request, headers });
+                const response = await injectJson(app, { ...request, headers });
                 expect(response.statusCode, request.url).toBe(200);
                 expected.push(response.json());
             }
@@ -233,7 +234,7 @@ describe("authenticated Session pure reads (SQLite integration)", () => {
                 .finally(() => { writeSettled = true; });
             const completed = new Map<string, unknown>();
             const reads = requests.map(async request => {
-                const response = await app.inject({ ...request, headers });
+                const response = await injectJson(app, { ...request, headers });
                 expect(response.statusCode, request.url).toBe(200);
                 completed.set(request.url, response.json());
             });

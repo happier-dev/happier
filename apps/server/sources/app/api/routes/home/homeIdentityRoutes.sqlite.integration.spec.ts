@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import type { WorkOS } from "@workos-inc/node";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -56,7 +57,7 @@ describe("Home company-sign-in transport", () => {
         const owner = await db.account.create({ data: { homeRole: "owner" } });
         const admin = await db.account.create({ data: { homeRole: "admin" } });
         const member = await db.account.create({ data: {} });
-        const request = (actorAccountId: string, path: string, payload: unknown) => app.inject({
+        const request = (actorAccountId: string, path: string, payload: unknown) => injectJson(app, {
             method: "POST", url: `/v1/home/identity/${path}`,
             headers: { "x-test-user-id": actorAccountId }, payload,
         });

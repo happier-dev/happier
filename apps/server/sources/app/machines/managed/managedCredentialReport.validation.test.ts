@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { describe, expect, it } from 'vitest';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerManagedMachineRoutes } from './managedRoutes';
@@ -20,7 +21,7 @@ describe('managed native credential report HTTP validation', () => {
                 ...disposition,
             },
         };
-        const post = (body: unknown) => app.inject({ method: 'POST', url: '/v1/machines/managed/controller/report',
+        const post = (body: unknown) => injectJson(app, { method: 'POST', url: '/v1/machines/managed/controller/report',
             headers: { 'x-test-user-id': 'report-account' }, payload: body });
         try {
             const malformed = await post(payload);

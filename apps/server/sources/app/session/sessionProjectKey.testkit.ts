@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -60,7 +61,7 @@ export function sessionProjectKeyContractTests(): void {
             agentState: { ciphertext: '{}', expectedVersion: 0 },
             ...(projectKey === undefined ? {} : { projectKey }),
         });
-        const patch = (payload: unknown, accountId = owner.id) => app.inject({ method: 'PATCH',
+        const patch = (payload: unknown, accountId = owner.id) => injectJson(app, { method: 'PATCH',
             url: `/v2/sessions/${session.id}`, headers: headers(accountId), payload });
         const read = async (accountId: string) => {
             const response = await app.inject({ method: 'GET', url: '/v2/sessions', headers: headers(accountId) });

@@ -1,3 +1,4 @@
+import { injectJson } from "@/testkit/injectJson";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -29,7 +30,7 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
     async function invoke(payload: unknown, options: { legacy?: boolean; method?: "GET" | "POST"; path?: string } = {}) {
         let result!: { statusCode: number; body: string; json: () => unknown };
         await withAuthenticatedTestApp(machinesRoutes, async app => {
-            const response = await app.inject({ method: options.method ?? "POST", url: options.path ?? "/v1/machines", headers: {
+            const response = await injectJson(app, { method: options.method ?? "POST", url: options.path ?? "/v1/machines", headers: {
                 "x-test-user-id": accountId,
                 ...(options.legacy ? {} : buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)),
             }, ...(payload === undefined ? {} : { payload }) });
