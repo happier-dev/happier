@@ -194,7 +194,8 @@ from this current-work projection.
 
 - `usage-report`
   - `{ key, sessionId?, tokens, cost }`
-  - Stores usage report and optionally emits `ephemeral` usage for the session.
+  - Stores a session report by account, session, and caller-supplied key and optionally emits `ephemeral` usage for the session.
+  - The development CLI uses a stable report key per live Claude inference when the assistant message supplies an inference ID. Repeated observations update the same report. Each report stays in its first receipt-time bucket. The relay continues to read older session-level reports as stored. Recovering a transcript does not reconstruct missing usage reports.
 
 - `machine-alive`
   - `{ machineId, time }`

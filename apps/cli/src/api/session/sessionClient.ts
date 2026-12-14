@@ -33,7 +33,7 @@ import {
     type ClaudeJsonlMessageIdentity,
     type CommittedClaudeJsonlMessageBaseline,
 } from '@/backends/claude/utils/claudeJsonlMessageKey';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
     openAgentStateRequestSettlement,
     sealAgentStateRequestSettlement,
@@ -4192,10 +4192,13 @@ export class ApiSessionClient extends EventEmitter {
     private applyClaudeSessionMessageAuxiliaryEffects(body: RawJSONLines): void {
         // Track usage from assistant messages
         if (body.type === 'assistant' && body.message?.usage) {
-            try {
-                this.sendUsageData(body.message.usage, body.message.model);
-            } catch (error) {
-                logger.debug('[SOCKET] Failed to send usage data:', serializeAxiosErrorForLog(error));
+            const inferenceId = readNonBlankOpaqueIdentifier(body.message.id);
+            if (inferenceId) {
+                try {
+                    this.sendUsageData(body.message.usage, inferenceId, body.message.model);
+                } catch (error) {
+                    logger.debug('[SOCKET] Failed to send usage data:', serializeAxiosErrorForLog(error));
+                }
             }
         }
 
@@ -5443,10 +5446,8 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    /**
-     * Send usage data to the server
-     */
-    sendUsageData(usage: Usage, model?: string) {
+    /** Claude can publish several observations for one inference. The relay upserts by report key. */
+    private sendUsageData(usage: Usage, inferenceId: string, model?: string) {
         // Calculate total tokens
         const totalTokens = usage.input_tokens + usage.output_tokens + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
 
@@ -5454,7 +5455,7 @@ export class ApiSessionClient extends EventEmitter {
 
         // Transform Claude usage format to backend expected format
         const usageReport = {
-            key: 'claude-session',
+            key: `claude-inference:${createHash('sha256').update(inferenceId).digest('hex')}`,
             sessionId: this.sessionId,
             tokens: {
                 total: totalTokens,
