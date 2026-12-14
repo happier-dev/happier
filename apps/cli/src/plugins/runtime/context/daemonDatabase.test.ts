@@ -914,7 +914,8 @@ describe('plugin daemon database owner', () => {
         const paths = resolvePluginStorePaths({ happyHomeDir });
         let growthAllowance = 40 * 1024;
         const limits = {
-            maximumDatabaseBytes: 64 * 1024,
+            // Two empty incremental-auto_vacuum DBs hold 2 x 16 KiB (including 4 KiB ptrmap page each) + 40 KiB growth.
+            maximumDatabaseBytes: 72 * 1024,
             maximumInputBytes: 64 * 1024,
             maximumResultBytes: 16 * 1024,
             maximumResultRows: 100,

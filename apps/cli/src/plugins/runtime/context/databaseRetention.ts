@@ -18,6 +18,7 @@ export async function runDatabaseRetention(input: Readonly<{
     maximumResultRows: number;
     operation: DaemonDatabaseRetentionOperation;
     onRetention?: DaemonDatabaseRetentionCallback;
+    onCommittedPrune?: (changes: number) => void;
 }>): Promise<DaemonDatabaseRetentionPassResult> {
     const ageMs = input.days * 86_400_000;
     const cutoff = input.nowMs - ageMs;
@@ -66,6 +67,7 @@ export async function runDatabaseRetention(input: Readonly<{
                 : { ...(await input.database.execute(deleteSql, values)), keys: [] };
             changes = chunk.changes;
             pruned += changes;
+            if (changes > 0) input.onCommittedPrune?.(changes);
             if (changes && chunk.keys.length) input.onRetention?.({ table: declaration.table, keys: chunk.keys });
         } while (changes === input.maximumAffectedRows);
         const oldest = (await input.database.query(`SELECT MIN(${timeColumn}) AS oldest FROM ${table}`))[0]?.oldest;

@@ -113,6 +113,12 @@ type DatabaseEntry = {
     readPendingPageBytes: (() => Promise<number>) | null;
     /** Connection-local SQLite policy is reapplied only when the child changes. */
     configuredWorkerSessionId: number | null;
+    /** True once the persisted header is confirmed in auto_vacuum=INCREMENTAL (2). */
+    incrementalAutoVacuumVerified: boolean;
+    /** True while a prior retention DELETE still owes a queued page-reclamation pass. */
+    pendingPageReclaim: boolean;
+    /** True once this owner entry has checked or reclaimed pre-existing freelist pages on a retention pass. */
+    coldFreelistChecked: boolean;
     closed: boolean;
 };
 
@@ -680,15 +686,22 @@ function readPragmaNumber(
     return value;
 }
 
-async function assertDatabaseQuota(
+async function readDatabasePageBytes(
     worker: DaemonDatabaseWorkerLease,
-    maximumDatabaseBytes: number | undefined,
     options?: DaemonDatabaseWorkerRequestOptions,
 ): Promise<number> {
     const accounting = await worker.readPageAccounting(options);
     const pageSize = readPragmaNumber(accounting, 'page_size');
     const pageCount = readPragmaNumber(accounting, 'page_count', true);
-    const pageBytes = pageSize * pageCount;
+    return pageSize * pageCount;
+}
+
+async function assertDatabaseQuota(
+    worker: DaemonDatabaseWorkerLease,
+    maximumDatabaseBytes: number | undefined,
+    options?: DaemonDatabaseWorkerRequestOptions,
+): Promise<number> {
+    const pageBytes = await readDatabasePageBytes(worker, options);
     if (maximumDatabaseBytes !== undefined && pageBytes > maximumDatabaseBytes) {
         fail('daemon_database_quota_exceeded', 'SQLite database exceeds the daemon database byte budget');
     }
@@ -727,9 +740,19 @@ async function configureHostDatabase(
     options?: DaemonDatabaseWorkerRequestOptions,
 ): Promise<void> {
     if (entry.configuredWorkerSessionId === worker.sessionId) return;
+    // Set incremental auto_vacuum before journal_mode=WAL initializes page 1 on
+    // a new database so post-retention incremental_vacuum can reclaim pages.
+    await worker.exec('PRAGMA auto_vacuum=INCREMENTAL', options);
     await worker.exec('PRAGMA journal_mode=WAL', options);
     await worker.exec('PRAGMA synchronous=NORMAL', options);
     await worker.exec('PRAGMA foreign_keys=ON', options);
+    if (!entry.incrementalAutoVacuumVerified) {
+        entry.incrementalAutoVacuumVerified = readPragmaNumber(
+            await worker.get('PRAGMA auto_vacuum', [], options),
+            'auto_vacuum',
+            true,
+        ) === 2;
+    }
     if (fixedMaximumDatabaseBytes !== undefined) {
         const pageSize = readPragmaNumber(await worker.get('PRAGMA page_size', [], options), 'page_size');
         if (fixedMaximumDatabaseBytes < pageSize) {
@@ -1506,6 +1529,9 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             pageBytes: null,
             retainedOverheadBytes: 0,
             configuredWorkerSessionId: null,
+            incrementalAutoVacuumVerified: false,
+            pendingPageReclaim: false,
+            coldFreelistChecked: false,
             readPendingPageBytes: null,
             closed: false,
         };
@@ -1772,6 +1798,83 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         invalidatePersistedCensus();
     };
 
+    const reclaimRetainedPages = async (
+        entry: DatabaseEntry,
+        hasPrunedRows: boolean,
+        operation?: DaemonDatabaseRetentionOperation,
+    ): Promise<void> => await queueEntry({
+        entry,
+        ownerSignal: params.signal,
+        isOccurrenceCurrent: params.isOccurrenceCurrent,
+        assertOwnerUsable: () => assertOwnerUsable(),
+        operation: async () => await withHostDatabase({
+            entry,
+            limits,
+            fixedMaximumDatabaseBytes,
+            signal: params.signal,
+            isOccurrenceCurrent: params.isOccurrenceCurrent,
+        }, async (context) => {
+            const requestOptions = context.requestOptionsFor();
+            const autoVacuum = entry.incrementalAutoVacuumVerified
+                ? 2
+                : readPragmaNumber(
+                    await context.worker.get('PRAGMA auto_vacuum', [], requestOptions),
+                    'auto_vacuum',
+                    true,
+                );
+            if (autoVacuum === 2) {
+                entry.incrementalAutoVacuumVerified = true;
+                if (!hasPrunedRows && entry.coldFreelistChecked) return;
+            }
+            if (!hasPrunedRows) {
+                const freelistCount = readPragmaNumber(
+                    await context.worker.get('PRAGMA freelist_count', [], requestOptions),
+                    'freelist_count',
+                    true,
+                );
+                if (freelistCount === 0) return;
+            }
+            await operation?.beforeEffect?.();
+            context.assertUsable();
+            if (autoVacuum === 2) {
+                // Run incremental_vacuum before wal_checkpoint(TRUNCATE) so the
+                // shrunken page count flushes to the main file and truncates WAL.
+                await context.worker.exec('PRAGMA incremental_vacuum', requestOptions);
+            } else {
+                // Legacy databases created before incremental auto_vacuum need a
+                // one-time host VACUUM rewrite to persist auto_vacuum=INCREMENTAL
+                // and reclaim freed pages into the logical quota.
+                await context.worker.exec('PRAGMA auto_vacuum=INCREMENTAL', requestOptions);
+                let upgraded = false;
+                try {
+                    await context.worker.exec('VACUUM', requestOptions);
+                    upgraded = true;
+                } catch (error) {
+                    // A legacy database pinned right at max_page_count can lack the
+                    // single pointer-map page needed until more rows are pruned.
+                    if ((error as { code?: unknown })?.code !== 'daemon_database_quota_exceeded') {
+                        throw error;
+                    }
+                }
+                if (upgraded) {
+                    entry.incrementalAutoVacuumVerified = readPragmaNumber(
+                        await context.worker.get('PRAGMA auto_vacuum', [], requestOptions),
+                        'auto_vacuum',
+                        true,
+                    ) === 2;
+                }
+            }
+            await context.worker.exec('PRAGMA wal_checkpoint(TRUNCATE)', requestOptions);
+            const pageBytes = await readDatabasePageBytes(context.worker, requestOptions);
+            entry.pageBytes = pageBytes;
+            invalidatePersistedCensus();
+            if (entry.retainedOverheadBytes > 0) {
+                const census = await readCensus(requestOptions.signal);
+                entry.retainedOverheadBytes = Math.max(0, (census.get(basename(entry.filePath)) ?? 0) - pageBytes);
+            }
+        }),
+    });
+
     return Object.freeze({
         storage,
         async prepareDatabase(name, options) {
@@ -1791,9 +1894,18 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                     }
                 }
                 if (!entry || !await entry.initialized) continue;
-                const pass = await runDatabaseRetention({ database: publicHandle(entry), retention: declaration.retention,
+                const activeEntry = entry;
+                const pass = await runDatabaseRetention({ database: publicHandle(activeEntry), retention: declaration.retention,
                     days: retentionDays, nowMs, maximumAffectedRows: limits.maximumAffectedRows, maximumResultRows: limits.maximumResultRows, operation,
-                    onRetention: change => params.onRetention?.(declaration.id, change) });
+                    onRetention: change => params.onRetention?.(declaration.id, change),
+                    onCommittedPrune: () => {
+                        activeEntry.pendingPageReclaim = true;
+                    } });
+                if (activeEntry.pendingPageReclaim || !activeEntry.incrementalAutoVacuumVerified || !activeEntry.coldFreelistChecked) {
+                    await reclaimRetainedPages(activeEntry, activeEntry.pendingPageReclaim, operation);
+                    activeEntry.pendingPageReclaim = false;
+                    activeEntry.coldFreelistChecked = true;
+                }
                 result.pruned += pass.pruned;
                 if (pass.nextDueAtMs !== null) result.nextDueAtMs = Math.min(result.nextDueAtMs ?? Infinity, pass.nextDueAtMs);
             }
