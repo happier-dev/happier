@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
+import { readSupporterCodeForCheckout, SUPPORTER_CODE_PATTERN } from '../engines/supporterCheckout';
 
 /**
  * Polar's success URL carries a checkout ID. Hand off only the code stored by the checkout in this tab.
  * The app verifies the code against the settled purchase when the buyer explicitly applies it.
  */
-// SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). The test checks the two agree.
-export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
+export { SUPPORTER_CODE_PATTERN };
 const POLAR_CHECKOUT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function supporterAppLink(code: string): string {
@@ -17,8 +16,7 @@ function readCode(): string | null {
   const checkoutIds = new URLSearchParams(window.location.search).getAll('checkout_id');
   if (checkoutIds.length !== 1 || !POLAR_CHECKOUT_ID_PATTERN.test(checkoutIds[0] ?? '')) return null;
   try {
-    const raw = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
-    return raw && SUPPORTER_CODE_PATTERN.test(raw) ? raw : null;
+    return readSupporterCodeForCheckout(checkoutIds[0]!);
   } catch {
     // Private windows and blocked storage throw; the page still thanks them.
     return null;

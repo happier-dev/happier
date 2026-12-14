@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SupporterCodeV1Schema } from '../../../../../packages/protocol/src/plans/supporterV1';
-import { SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
+import { mountSupporterCheckout, SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
 import {
   SUPPORTER_CODE_PATTERN,
   SupporterCodeIsland,
@@ -14,11 +14,11 @@ import {
 const VALID = '0123456789abcdef0123456789abcdef';
 const CHECKOUT_ID = 'c6260ca3-e2f4-4d02-9d09-66e36196db10';
 
-async function mountWith(stored: string | null, search = `?checkout_id=${CHECKOUT_ID}`) {
+async function mountWith(stored: string | null | undefined, search = `?checkout_id=${CHECKOUT_ID}`) {
   window.history.replaceState(null, '', `/thanks${search}`);
   if (stored === null)
     window.sessionStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
-  else window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, stored);
+  else if (stored !== undefined) window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, stored);
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -74,6 +74,31 @@ describe('/thanks supporter code', () => {
     expect(container.querySelector('code')).toBeNull();
     expect(container.querySelector('a')).toBeNull();
     await unmount();
+  });
+
+  it("keeps a finished checkout's code on its return page after a later checkout starts", async () => {
+    const first = await mountWith(VALID);
+    expect(first.container.querySelector('code')?.textContent).toBe(VALID);
+    await first.unmount();
+
+    // The visitor starts a second checkout through the real Plans form, then abandons it.
+    const form = document.createElement('form');
+    form.innerHTML = '<button type="submit" data-polar-checkout="https://buy.polar.sh/fixture-once">Buy</button>';
+    document.body.append(form);
+    const destinations: string[] = [];
+    mountSupporterCheckout(form, (url) => destinations.push(url));
+    form.dispatchEvent(new SubmitEvent('submit', { cancelable: true, submitter: form.querySelector('button') }));
+    const second = new URL(destinations[0]!).searchParams.get('reference_id');
+    expect(second).toMatch(SUPPORTER_CODE_PATTERN);
+    expect(second).not.toBe(VALID);
+
+    const reloaded = await mountWith(undefined);
+    expect(reloaded.container.querySelector('code')?.textContent).toBe(VALID);
+    await reloaded.unmount();
+
+    const secondReturn = await mountWith(undefined, '?checkout_id=7d1e0f52-3a4b-4c5d-8e9f-0a1b2c3d4e5f');
+    expect(secondReturn.container.querySelector('code')?.textContent).toBe(second);
+    await secondReturn.unmount();
   });
 
   it('never shows a stored value the app would reject, and says where the purchase went', async () => {
