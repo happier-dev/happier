@@ -201,12 +201,35 @@ describe('ProjectGroupHeader menu items', () => {
             collapsed={false} onToggleCollapse={vi.fn()}
         />);
         const menu = dropdownMenuSpy.mock.calls.at(-1)?.[0];
-        expect(menu?.items.map((item: { id: string }) => item.id)).toEqual(['addFolder']);
+        expect(menu?.items.map((item: { id: string }) => item.id)).toEqual(['newSession', 'addFolder']);
         await act(async () => { menu.onSelect('addFolder'); });
         expect(onAddFolder).toHaveBeenCalledOnce();
         const create = screen.tree.root.findAll((node) => node.props.accessibilityLabel === 'newSession.title');
         expect(create).not.toHaveLength(0);
         await act(async () => { create[0].props.onPress({ stopPropagation() {} }); });
+        expect(onCreateSession).toHaveBeenCalledOnce();
+    });
+
+    it('reads like the Section menu: New session here, New folder, Open project, each with its glyph (lab fFolders-projmenu)', async () => {
+        const { ProjectGroupHeader } = await import('./sessionListChrome');
+        const onCreateSession = vi.fn();
+        const onOpenProject = vi.fn();
+        const item = {
+            type: 'header', title: '/repo', headerKind: 'project', groupKey: 'project:menu-order', projectKey: 'project-repo',
+            workspaceKey: 'legacy_repo', workspaceScopeHint: { serverId: 'server_a', machineId: 'machine_a', rootPath: '/repo' },
+        } as const;
+        await renderScreen(<ProjectGroupHeader
+            item={item as any} displayTitle="happier" hasCustomLabel={false} canOpenProject={true}
+            onCreateSession={onCreateSession} onAddFolder={vi.fn()} onOpenProject={onOpenProject}
+            onRename={vi.fn()} onReset={vi.fn()} onMoveUp={vi.fn()} onMoveDown={vi.fn()}
+            collapsed={false} onToggleCollapse={vi.fn()}
+        />);
+        const menu = dropdownMenuSpy.mock.calls.at(-1)?.[0];
+        const items = menu.items as Array<{ id: string; icon?: unknown; category?: string }>;
+        expect(items.map(entry => entry.id).slice(0, 3)).toEqual(['newSession', 'addFolder', 'openProject']);
+        expect(items.filter(entry => !entry.icon).map(entry => entry.id)).toEqual([]);
+        expect(menu.separateCategories).toBe(true);
+        await act(async () => { menu.onSelect('newSession'); });
         expect(onCreateSession).toHaveBeenCalledOnce();
     });
 
@@ -569,7 +592,7 @@ describe('ProjectGroupHeader menu items', () => {
         expect(latestMenuProps.items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ category: 'remove', disabled: false }));
         const iconItem = latestMenuProps.items.find((item: any) => item.id === 'icon');
-        expect(iconItem.submenu.items).toEqual(expect.arrayContaining([
+        expect(iconItem.submenu.readChoices()).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'icon:rocket', checked: true }),
             expect.objectContaining({ id: 'icon:eye', checked: false }),
         ]));
@@ -625,6 +648,13 @@ describe('ProjectGroupHeader menu items', () => {
         );
         const empty = await renderScreen(header(0));
         expect(empty.getTextContent()).toContain('sessionsList.sectionDropHint');
+        standardCleanup();
+        // A folder holding only folders is not an empty place: its subfolders are where sessions go (lab fFolders).
+        const parent = await renderScreen(React.cloneElement(header(0), { hasFolders: true }));
+        expect(parent.getTextContent()).not.toContain('sessionsList.sectionDropHint');
+        standardCleanup();
+        const again = await renderScreen(header(0));
+        expect(again.getTextContent()).toContain('sessionsList.sectionDropHint');
         // Nothing to archive in a proven-empty section.
         expect((dropdownMenuSpy.mock.calls.at(-1)?.[0] as any).items.find((item: any) => item.id === 'archive-all'))
             .toEqual(expect.objectContaining({ disabled: true }));
@@ -891,6 +921,7 @@ describe('ProjectGroupHeader menu items', () => {
             />,
         );
         expect(screen.root.findAllByProps({ accessibilityLabel: 'machine.launchNewSessionInDirectory' })).toHaveLength(0);
+        expect((dropdownMenuSpy.mock.calls.at(-1)?.[0].items as Array<{ id: string }>).map(entry => entry.id)).not.toContain('newSession');
     });
 
     it('folds from its label and keeps its own actions beside it, outside the label press', async () => {

@@ -12,7 +12,7 @@ import { usePinnedBoardRows } from '@/components/boards/usePinnedBoardRows';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { SessionListOlderSessionsRow } from './SessionListOlderSessionsRow';
 import { sessionListStyles } from './sessionListStyles';
-import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
+import { isSessionListHeaderDirectlyUnderParent, resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 import { readSessionLastFocusedAt, useSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
@@ -51,7 +51,7 @@ import {
     type SessionListRowFacts,
 } from './sessionListRowFacts';
 import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
-import { resolveSessionSectionDraftAnchor, useSessionSectionDraft, type SessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
+import { resolveSessionSectionDraftAnchor, useSessionSectionDraft, type SessionSectionDraftController, type SessionSectionDraftParent } from '@/components/sessions/organization/useSessionSectionDraft';
 import { normalizeSessionListIdentityDisplay } from './SessionListIdentity';
 import { SessionItem } from './SessionItem';
 import type { WorkflowRunItemProps } from './row/WorkflowRunItemBody';
@@ -1710,11 +1710,13 @@ export function useSessionListViewStateFromPaneState(
     const requestNewSection = React.useCallback(async (
         serverId: string | null,
         create: (name: string) => Promise<boolean>,
+        parent?: SessionSectionDraftParent,
     ): Promise<boolean> => {
+        // A folder is named under its parent's heading the same way (lab `fFolders-newfold`).
         if (resolveSessionSectionDraftAnchor(renderedListItemsRef.current, {
-            serverId, sections: sectionMoveSourcesRef.current?.sections ?? [],
-        })) return requestSectionDraft(serverId, create);
-        return (await createSessionFolderWithPrompt(create)) ?? false;
+            serverId, sections: sectionMoveSourcesRef.current?.sections ?? [], parentGroupKey: parent?.groupKey,
+        })) return requestSectionDraft(serverId, create, parent);
+        return (await createSessionFolderWithPrompt(create, parent ? 'folder' : 'section')) ?? false;
     }, [requestSectionDraft]);
     const resolveSessionTitleForTreeRow = React.useCallback((sourceRowId: string): string | null => {
         const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
@@ -1798,6 +1800,7 @@ export function useSessionListViewStateFromPaneState(
             project: { projectKey: readSessionListItemProjectKey(item), workspace: item.workspace },
             iconColor,
             canCreate: true,
+            showUnavailable: true,
         });
     }, [findSessionItemForTreeRow]);
     const moveTreeRowToSection = React.useCallback((sourceRowId: string, sourceLabel: string, choice: SessionSectionMoveChoice) => {
@@ -1850,7 +1853,7 @@ export function useSessionListViewStateFromPaneState(
                 projectTitle: readSessionListProjectDisplay(item, sources.projectDisplayByKey)?.title ?? null,
                 project: { projectKey, workspace: item.type === 'session' ? item.workspace : folderWorkspace,
                     ...(folderWorkspace?.t === 'workspaceRef' ? { workspaceId: folderWorkspace.workspaceRefId } : {}) },
-                ...(folder && !folderWorkspace ? { unassignedLabel: t('sessionsList.sectionsMenuTitle') } : {}),
+                ...(folderId ? { movingFolderId: folderId } : { showUnavailable: true }),
                 canCreate: item.type === 'session',
                 ...(item.type === 'session' ? { onCreate: () => moveTreeRowToSection(sourceRowId, sourceLabel, { kind: 'new' }) } : {}),
                 readDestination: (entry) => {
@@ -1954,6 +1957,8 @@ export function useSessionListViewStateFromPaneState(
         const membership = projectSessionFolderSubtreeMembership(sections,
             organizationListViewState.sectionMemberSessionKeysBySectionKey,
             new Set(sectionGroupKeysWithRowsSignature.split('\n')));
+        const parentGroupKeys = new Set(sections.flatMap(section => section.parentId
+            ? [buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId })] : []));
         return new Map(sections.map((section) => {
             const complete = organizationListViewState.sectionMembershipCompleteByServerId[section.address.serverId] === true;
             const groupKey = buildSessionSectionGroupKey(section.address);
@@ -1962,6 +1967,7 @@ export function useSessionListViewStateFromPaneState(
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
                 ...(complete ? { memberCount: subtree?.count ?? 0 } : {}),
                 hasRowsInView: subtree?.hasVisibleMembers ?? false,
+                hasFolders: parentGroupKeys.has(groupKey),
             }] as const;
         }));
     }, [organizationListViewState.sectionMemberSessionKeysBySectionKey,
@@ -1991,12 +1997,12 @@ export function useSessionListViewStateFromPaneState(
             : readSessionListHeaderProjectRef(item) ?? resolveDurableWorkspaceRefForSessionListHeader(item);
         const serverId = item.serverId ?? project?.serverId ?? item.workspace?.serverId;
         if (!serverId || (!project && !item.folderId)) return;
-        runOrganizationMutation(async () => {
-            const scope = await getAvailableOrganizationMutationScope(serverId);
-            await createSessionFolderWithPrompt(name => writeSessionSectionDefinition({ scope, actionId: 'session.folders.create',
-                input: item.folderId ? { name, parentId: item.folderId } : { name, project } }), 'folder');
-        });
-    }, [getAvailableOrganizationMutationScope, runOrganizationMutation]);
+        await requestNewSection(serverId, async (name) => {
+            await writeSessionSectionDefinition({ scope: await getAvailableOrganizationMutationScope(serverId),
+                actionId: 'session.folders.create', input: item.folderId ? { name, parentId: item.folderId } : { name, project } });
+            return true;
+        }, item.groupKey ? { groupKey: item.groupKey, level: resolveSessionListTreeLevel(item) + 1 } : undefined);
+    }, [getAvailableOrganizationMutationScope, requestNewSection]);
 
     const router = useRouter();
     const handleCreateSessionInSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
@@ -2547,8 +2553,7 @@ export function useSessionListViewStateFromPaneState(
         const headers = new Set<SessionListIndexItem>();
         const homes = new Set<string>();
         renderedListItems.forEach((item, index) => {
-            // A Project label directly under its section's label sits tight to it.
-            if (item.type === 'header' && item.headerKind === 'project' && renderedListItems[index - 1]?.type === 'header') headers.add(item);
+            if (isSessionListHeaderDirectlyUnderParent(renderedListItems[index - 1], item)) headers.add(item);
             if (item.type === 'session' && item.serverId) homes.add(item.serverId);
         });
         return { firstInSectionHeaders: headers, rowHomeIds: [...homes] };
@@ -2724,8 +2729,10 @@ export function useSessionListViewStateFromPaneState(
     const sectionDraftAnchor = React.useMemo(
         () => sectionDraftOpen ? resolveSessionSectionDraftAnchor(renderedListItems, {
             serverId: sectionDraft.draft?.serverId ?? null, sections: organizationListViewState.sections,
+            parentGroupKey: sectionDraft.draft?.parent?.groupKey,
         }) : null,
-        [organizationListViewState.sections, renderedListItems, sectionDraft.draft?.serverId, sectionDraftOpen],
+        [organizationListViewState.sections, renderedListItems, sectionDraft.draft?.parent?.groupKey, sectionDraft.draft?.serverId,
+            sectionDraftOpen],
     );
     const openNewSection = React.useCallback(() => { void handleCreateSection(activeOrganizationServerId); },
         [activeOrganizationServerId, handleCreateSection]);

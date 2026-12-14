@@ -9319,6 +9319,11 @@ export const ru: TranslationStructure = {
     newSection: "Новый раздел",
     sectionNamePlaceholder: "Название раздела",
     sectionCreateFailed: "Не удалось создать раздел. Нажмите Enter, чтобы повторить.",
+    folderCreateFailed: "Не удалось создать папку. Нажмите Enter, чтобы повторить.",
+    folderDeleteFailed: ({ name }: { name: string }) => `Не удалось удалить ${name}. Ничего не перемещено.`,
+    sectionRemoveFailed: ({ name }: { name: string }) => `Не удалось убрать ${name}. Ничего не перемещено.`,
+    moveSheetOtherProjectFolder: ({ project }: { project: string }) => `Только сессии ${project}`,
+    moveFolderToTopLevel: "Сделать разделом",
     sectionChangeIcon: "Сменить значок",
     sectionIcons: {
         list: "Строки",

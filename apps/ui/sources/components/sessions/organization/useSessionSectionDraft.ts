@@ -4,13 +4,24 @@ import { resolveSessionSectionCreatePlacementV1 } from '@happier-dev/protocol/se
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionSectionGroupKey, type SessionSection } from '@/sync/domains/session/organization/sections';
 
-/** The one inline New section field a list shows (lab `clsections:custom`), at most one at a time. */
+import { describeSessionFolderWriteFailure } from './sessionSectionEditing';
+
+/**
+ * Where a draft folder is named: under its parent's heading (a Section, a folder or a Project group), one tree level
+ * in (lab `fFolders-newfold`). A Section draft has none; it lands among the Sections.
+ */
+export type SessionSectionDraftParent = Readonly<{ groupKey: string; level: number }>;
+
+/** The one inline New section or New folder field a list shows (lab `clsections:custom`), at most one at a time. */
 export type SessionSectionDraft = Readonly<{
     key: number;
     serverId: string | null;
+    kind: 'section' | 'folder';
+    parent: SessionSectionDraftParent | null;
     name: string;
     phase: 'editing' | 'creating';
-    failed: boolean;
+    /** Why the last create failed, from the owner's typed cause; the typed name stays so Enter tries again. */
+    failure: string | null;
 }>;
 
 /** Where the field draws, using the create owner's admitted neighbor before the ordinary-group fallback. */
@@ -19,8 +30,8 @@ export type SessionSectionDraftAnchor = Readonly<{ groupKey: string; placement: 
 export type SessionSectionDraftController = Readonly<{
     draft: SessionSectionDraft | null;
     anchor: SessionSectionDraftAnchor | null;
-    /** Opens the field on a Home; `create` runs on Enter and says whether the section exists. */
-    request: (serverId: string | null, create: (name: string) => Promise<boolean>) => Promise<boolean>;
+    /** Opens the field on a Home; `create` runs on Enter and says whether the section or folder exists. */
+    request: (serverId: string | null, create: (name: string) => Promise<boolean>, parent?: SessionSectionDraftParent) => Promise<boolean>;
     /** Column-level New section (View ⋯ / Organize): the list's own create on the active Home. */
     openNew: () => void;
     submit: (name: string) => void;
@@ -38,7 +49,14 @@ const LEADING_HEADER_KINDS: ReadonlySet<string> = new Set(['attention', 'needsYo
 export function resolveSessionSectionDraftAnchor(items: ReadonlyArray<SessionListIndexItem>, source: Readonly<{
     serverId: string | null;
     sections: readonly SessionSection[];
+    /** A folder is named directly under its parent's heading, or nowhere when that heading is not drawn. */
+    parentGroupKey?: string | null;
 }>): SessionSectionDraftAnchor | null {
+    if (source.parentGroupKey) {
+        const parentGroupKey = source.parentGroupKey;
+        return items.some(item => item.type === 'header' && item.groupKey === parentGroupKey)
+            ? { groupKey: parentGroupKey, placement: 'after' } : null;
+    }
     if (source.serverId) {
         const sections = source.sections.filter(section => section.address.serverId === source.serverId);
         const placement = resolveSessionSectionCreatePlacementV1(sections.map(section => ({
@@ -76,13 +94,18 @@ export function useSessionSectionDraft(): Omit<SessionSectionDraftController, 'a
         setDraft((value) => value?.key === key ? null : value);
     }, []);
 
-    const request = React.useCallback((serverId: string | null, create: (name: string) => Promise<boolean>) => (
+    const request = React.useCallback((
+        serverId: string | null,
+        create: (name: string) => Promise<boolean>,
+        parent?: SessionSectionDraftParent,
+    ) => (
         new Promise<boolean>((resolve) => {
             const previous = pending.current;
             if (previous) settle(previous.key, false);
             const key = ++nextKey.current;
             pending.current = { key, create, settle: resolve };
-            setDraft({ key, serverId, name: '', phase: 'editing', failed: false });
+            setDraft({ key, serverId, kind: parent ? 'folder' : 'section', parent: parent ?? null,
+                name: '', phase: 'editing', failure: null });
         })
     ), [settle]);
 
@@ -94,14 +117,18 @@ export function useSessionSectionDraft(): Omit<SessionSectionDraftController, 'a
             settle(current.key, false);
             return;
         }
-        setDraft((value) => value?.key === current.key ? { ...value, name, phase: 'creating', failed: false } : value);
-        void current.create(name).catch(() => false).then((created) => {
+        setDraft((value) => value?.key === current.key ? { ...value, name, phase: 'creating', failure: null } : value);
+        void current.create(name).then(
+            (created) => ({ created, error: undefined as unknown }),
+            (error: unknown) => ({ created: false, error }),
+        ).then(({ created, error }) => {
             if (created) {
                 settle(current.key, true);
                 return;
             }
-            // A failed create keeps what the person typed, so Enter can try again.
-            setDraft((value) => value?.key === current.key ? { ...value, phase: 'editing', failed: true } : value);
+            // A failed create keeps what the person typed and says why, so Enter can try again.
+            setDraft((value) => value?.key === current.key
+                ? { ...value, phase: 'editing', failure: describeSessionFolderWriteFailure(error, value.kind) } : value);
         });
     }, [settle]);
 

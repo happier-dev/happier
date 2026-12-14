@@ -79,7 +79,8 @@ export function buildSessionFolderMoveSelectionStep(params: Readonly<{
         sections: groupSessionFolderMoveItems(params.items).map((group, index) => ({
             kind: 'static', id: `folders:${index}`, ...(group.title ? { title: group.title } : {}),
             options: group.items.map(item => {
-                const refusal = item.checked ? null : params.readRefusal?.(item.id);
+                // A row the list itself refuses says its own reason; the rest ask the destination's owner.
+                const refusal = item.checked ? null : item.disabled && item.subtitle ? item.subtitle : params.readRefusal?.(item.id);
                 return buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
                     disabled: Boolean(params.busy || params.disabledReason || refusal || item.disabled || item.checked),
                     ...(refusal ? { subtitle: refusal } : {}),

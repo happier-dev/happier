@@ -10810,6 +10810,11 @@ export const zhHans: TranslationStructure = {
     newSection: "新建分区",
     sectionNamePlaceholder: "分区名称",
     sectionCreateFailed: "无法创建该分区。按回车键重试。",
+    folderCreateFailed: "无法创建该文件夹。按回车键重试。",
+    folderDeleteFailed: ({ name }: { name: string }) => `无法删除 ${name}。没有移动任何内容。`,
+    sectionRemoveFailed: ({ name }: { name: string }) => `无法移除 ${name}。没有移动任何内容。`,
+    moveSheetOtherProjectFolder: ({ project }: { project: string }) => `仅包含 ${project} 的会话`,
+    moveFolderToTopLevel: "设为分区",
     sectionChangeIcon: "更换图标",
     sectionIcons: {
         list: "列表",

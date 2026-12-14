@@ -9,6 +9,8 @@ import Animated, {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -16,7 +18,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { t } from '@/text';
 
 import { sessionListStyles } from '../shell/sessionListStyles';
-import { resolveSessionSectionIcon } from './sessionSectionIcons';
+import { SESSION_FOLDER_ICON, resolveSessionSectionIcon } from './sessionSectionIcons';
 import type { SessionSectionDraft } from './useSessionSectionDraft';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
@@ -56,14 +58,12 @@ const stylesheet = StyleSheet.create((theme) => ({
   key: {
     color: theme.colors.text.tertiary,
   },
-  failed: {
-    color: theme.colors.state.danger.textForeground,
-  },
 }));
 
 /**
- * The inline New section field (lab `clsections:custom`): a section header that is still being named,
- * growing in from nothing (220 ms), with the place it will hold under it. Enter creates, Escape leaves.
+ * The inline New section or New folder field (lab `clsections:custom`, `fFolders-newfold`): a heading that is still
+ * being named, growing in from nothing (220 ms), with the place it will hold under it. A folder stands one tree step in
+ * under its parent's heading. Enter creates, Escape leaves; a failed create keeps the name and says why on that line.
  */
 export function SessionSectionDraftField(
   props: Readonly<{
@@ -77,6 +77,8 @@ export function SessionSectionDraftField(
   const reducedMotion = useReducedMotionPreference();
   const [name, setName] = React.useState(props.draft.name);
   const creating = props.draft.phase === 'creating';
+  const folder = props.draft.kind === 'folder';
+  const indentPx = (props.draft.parent?.level ?? 0) * resolveHappierCollectionTreeChildIndentPx();
   const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
   const height = useSharedValue(0);
   const inputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
@@ -123,14 +125,16 @@ export function SessionSectionDraftField(
       <View
         onLayout={handleLayout}
         style={[
-          styles.block,
+          // A folder heading directly under its parent adds no gap (the tree rule); a new Section parts like one.
+          props.draft.parent ? null : styles.block,
           { position: 'absolute', left: 0, right: 0, top: 0 },
+          indentPx > 0 ? { paddingLeft: indentPx } : null,
         ]}
       >
         <View style={styles.field}>
           <View style={styles.mark}>
             <Icon
-              name={resolveSessionSectionIcon(null)}
+              name={folder ? SESSION_FOLDER_ICON : resolveSessionSectionIcon(null)}
               size={13}
               color={theme.colors.text.tertiary}
             />
@@ -142,9 +146,9 @@ export function SessionSectionDraftField(
             onChangeText={setName}
             editable={!creating}
             autoFocus
-            placeholder={t('sessionsList.sectionNamePlaceholder')}
+            placeholder={folder ? t('sessionsList.folderNamePlaceholder') : t('sessionsList.sectionNamePlaceholder')}
             placeholderTextColor={theme.colors.text.tertiary}
-            accessibilityLabel={t('sessionsList.newSection')}
+            accessibilityLabel={folder ? t('sessionsList.newFolderDefaultName') : t('sessionsList.newSection')}
             returnKeyType="done"
             blurOnSubmit={false}
             onSubmitEditing={() => props.onSubmit(name)}
@@ -161,24 +165,19 @@ export function SessionSectionDraftField(
             ↵
           </Text>
         </View>
-        <View
-          style={sessionListStyles.sectionQuietHint}
-        >
-          <Text
-            variant="meta"
-            numberOfLines={1}
-            style={
-              props.draft.failed
-                ? styles.failed
-                : sessionListStyles.sectionDropHintText
-            }
-          >
-            {props.draft.failed
-              ? t('sessionsList.sectionCreateFailed')
-              : touchPrimary
-                ? t('sessionsList.sectionDropHintTouch')
-                : t('sessionsList.sectionDropHint')}
-          </Text>
+        <View style={sessionListStyles.sectionQuietHint}>
+          {props.draft.failure ? (
+            <RowStatusLine
+              tone="bad"
+              text={props.draft.failure}
+              numberOfLines={2}
+              testID="session-section-draft-failure"
+            />
+          ) : (
+            <Text variant="meta" numberOfLines={1} style={sessionListStyles.sectionDropHintText}>
+              {touchPrimary ? t('sessionsList.sectionDropHintTouch') : t('sessionsList.sectionDropHint')}
+            </Text>
+          )}
         </View>
       </View>
     </Animated.View>

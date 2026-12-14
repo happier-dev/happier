@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 
-import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
+import { isSessionListHeaderDirectlyUnderParent, resolveSessionListTreeLevel } from './sessionListTreeLevel';
 
 type Header = Extract<SessionListIndexItem, { type: 'header' }>;
 type Row = Extract<SessionListIndexItem, { type: 'session' }>;
@@ -120,5 +120,22 @@ describe('session list tree level', () => {
         row({ groupKind: 'folder', groupKey: 'g', folderDepth: 2, workspace }),
       ),
     ).toBe(3);
+  });
+
+  it('sits a heading tight under its parent label, never under a sibling or a row', () => {
+    const key = (sectionId: string) => buildSessionSectionGroupKey({ serverId: 'srv', sectionId });
+    const release = header({ headerKind: 'folder', groupKey: key('release'), folderDepth: 0 });
+    const hotfixes = header({ headerKind: 'folder', groupKey: key('hotfixes'), folderDepth: 1 });
+    const relay = header({ headerKind: 'folder', groupKey: key('relay'), folderDepth: 2 });
+    const sibling = header({ headerKind: 'folder', groupKey: key('drafts'), folderDepth: 2 });
+    expect(isSessionListHeaderDirectlyUnderParent(release, hotfixes)).toBe(true);
+    expect(isSessionListHeaderDirectlyUnderParent(hotfixes, relay)).toBe(true);
+    expect(isSessionListHeaderDirectlyUnderParent(relay, sibling)).toBe(false);
+    expect(isSessionListHeaderDirectlyUnderParent(row({ groupKind: 'folder', groupKey: key('hotfixes'), folderDepth: 1 }), relay)).toBe(false);
+    // A Project's folder under the Project label, and a Project label under a section label.
+    const project = header({ headerKind: 'project', workspace });
+    expect(isSessionListHeaderDirectlyUnderParent(project, header({ headerKind: 'folder', workspace, folderDepth: 0 }))).toBe(true);
+    expect(isSessionListHeaderDirectlyUnderParent(header({ headerKind: 'sessions' }), project)).toBe(true);
+    expect(isSessionListHeaderDirectlyUnderParent(undefined, hotfixes)).toBe(false);
   });
 });

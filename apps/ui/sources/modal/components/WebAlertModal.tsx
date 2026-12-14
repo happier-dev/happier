@@ -13,6 +13,7 @@ import { ModalCardFrame } from './card/ModalCardFrame';
 import { ModalChoiceRow } from './card/ModalChoiceRow';
 import { ModalCommands } from './ModalCommands';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 
 
 interface WebAlertModalProps {
@@ -75,6 +76,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     toggleDescription: {
         color: theme.colors.text.secondary,
     },
+    failure: {
+        marginTop: theme.space.s12,
+    },
     facts: {
         marginTop: theme.space.s12,
         gap: theme.space.s4,
@@ -100,9 +104,17 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
     const styles = stylesheet;
     const isConfirm = config.type === 'confirm';
     const [checked, setChecked] = React.useState(false);
+    const [failure, setFailure] = React.useState<string | null>(null);
     const [confirming, attemptConfirm] = useHappyAction(async (selected: boolean) => {
         if (config.type !== 'confirm' || !onConfirm) return;
-        await config.beforeConfirm?.();
+        try {
+            await config.beforeConfirm?.();
+        } catch (error) {
+            // The decision stays open with its reason; nothing settled, so Try again runs the same operation.
+            if (!config.describeFailure) throw error;
+            setFailure(config.describeFailure(error));
+            return;
+        }
         if (config.toggle) onConfirm(true, selected);
         else onConfirm(true);
     });
@@ -135,7 +147,8 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
     const buttons = isConfirm
         ? [
             { text: config.cancelText || t('common.cancel'), style: 'cancel' as const },
-            { text: config.confirmText || t('common.ok'), style: config.destructive ? 'destructive' as const : 'default' as const }
+            { text: failure ? t('common.retry') : config.confirmText || t('common.ok'),
+                style: config.destructive ? 'destructive' as const : 'default' as const }
         ]
         : (config.buttons && config.buttons.length > 0)
             ? config.buttons
@@ -205,6 +218,11 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                                 ) : null}
                             </View>
                         </HappierPressable>
+                    ) : null}
+                    {failure ? (
+                        <View style={styles.failure}>
+                            <RowStatusLine tone="bad" text={failure} numberOfLines={3} testID="web-modal-failure" />
+                        </View>
                     ) : null}
                     {/* What the choice changes, one fact per line: the label at the start, the value at the end in figures. */}
                     {isConfirm && config.facts && config.facts.length > 0 ? (

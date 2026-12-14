@@ -11446,6 +11446,11 @@ localTailscale: {
     newSection: "新しいセクション",
     sectionNamePlaceholder: "セクション名",
     sectionCreateFailed: "セクションを作成できませんでした。Enter キーでもう一度試せます。",
+    folderCreateFailed: "フォルダーを作成できませんでした。Enter キーでもう一度試せます。",
+    folderDeleteFailed: ({ name }: { name: string }) => `${name} を削除できませんでした。何も移動していません。`,
+    sectionRemoveFailed: ({ name }: { name: string }) => `${name} を削除できませんでした。何も移動していません。`,
+    moveSheetOtherProjectFolder: ({ project }: { project: string }) => `${project} のセッションのみ`,
+    moveFolderToTopLevel: "セクションにする",
     sectionChangeIcon: "アイコンを変更",
     sectionIcons: {
         list: "ライン",

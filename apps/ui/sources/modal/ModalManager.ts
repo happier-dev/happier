@@ -197,6 +197,7 @@ class ModalManagerClass implements IModal {
                 confirmText: options?.confirmText,
                 destructive: options?.destructive,
                 beforeConfirm: options?.beforeConfirm,
+                describeFailure: options?.describeFailure,
                 focusReturnRef: options?.focusReturnRef,
                 commandBridge: options?.commandBridge,
             } as ModalShowConfig);
@@ -343,6 +344,7 @@ class ModalManagerClass implements IModal {
             onConfirmContext: options?.onConfirmContext,
             onAnswer: options?.onAnswer,
             beforeConfirm: options?.beforeConfirm,
+            describeFailure: options?.describeFailure,
         } as ModalShowConfig);
 
         return new Promise<string | null>((resolve) => {

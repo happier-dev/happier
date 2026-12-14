@@ -63,6 +63,32 @@ describe('WebAlertModal', () => {
         expect(StyleSheet.flatten(label?.props.style)?.color).toBe(lightTheme.colors.state.danger.textForeground);
     });
 
+    it('keeps a failed decision open with the owner\'s reason and Try again, never a second alert', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const { Modal } = await import('@/modal');
+        const { act } = await import('react');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const onConfirm = vi.fn();
+        let attempts = 0;
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'delete', type: 'confirm', title: 'Delete “Hotfixes”?', confirmText: 'Delete folder', destructive: true,
+            beforeConfirm: async () => { attempts += 1; if (attempts === 1) throw new Error('Failed to fetch'); },
+            describeFailure: () => 'Couldn’t delete Hotfixes. Nothing was moved.',
+        }} onClose={() => {}} onConfirm={onConfirm} />);
+        const confirm = () => screen.findByTestId('web-modal-confirm');
+        await act(async () => { confirm().props.onPress(); });
+        await act(async () => { await Promise.resolve(); });
+        expect(onConfirm).not.toHaveBeenCalled();
+        expect(alert).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('Couldn’t delete Hotfixes. Nothing was moved.');
+        expect(screen.getTextContent()).not.toContain('Failed to fetch');
+        expect(screen.getTextContent()).not.toContain('Delete folder');
+        await act(async () => { confirm().props.onPress(); });
+        await act(async () => { await Promise.resolve(); });
+        expect(onConfirm).toHaveBeenCalledWith(true);
+        alert.mockRestore();
+    });
+
     it('draws a confirmation\'s option title in text ink so it reads on a dark card', async () => {
         const { WebAlertModal } = await import('./WebAlertModal');
         const { lightTheme } = await import('@/theme');

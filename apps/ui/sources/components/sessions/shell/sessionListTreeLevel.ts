@@ -26,6 +26,19 @@ export function resolveSessionListTreeLevel(item: SessionListIndexItem): number 
     return 1 + normalizeDepth(item.folderDepth);
 }
 
+/**
+ * A heading directly under its parent's label adds no gap of its own (owner rule: directly under its section's label it
+ * adds nothing): a Project label under a section label, and a folder heading under the label one tree level out.
+ */
+export function isSessionListHeaderDirectlyUnderParent(
+    previous: SessionListIndexItem | undefined,
+    item: SessionListIndexItem,
+): boolean {
+    if (item.type !== 'header' || previous?.type !== 'header') return false;
+    if (item.headerKind === 'project') return true;
+    return item.headerKind === 'folder' && resolveSessionListTreeLevel(previous) < resolveSessionListTreeLevel(item);
+}
+
 function normalizeDepth(depth: number | undefined): number {
     return typeof depth === 'number' && Number.isFinite(depth) ? Math.max(0, Math.trunc(depth)) : 0;
 }

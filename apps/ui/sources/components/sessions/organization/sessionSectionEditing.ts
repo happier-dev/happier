@@ -5,12 +5,23 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
 
 /**
  * The person's answers for a section's definition writes, shared by the list's group menu and the
  * Settings organizer. Each caller writes the answer through the section Actions on its own Home.
  */
+
+/**
+ * Why a section or folder write failed, said where it happened (lab `fFolders-states`): the owner's typed cause when it
+ * names one the person can act on, otherwise the write's own sentence. Never the transport's prose ("Failed to fetch").
+ */
+export function describeSessionFolderWriteFailure(error: unknown, kind: 'section' | 'folder', fallback?: string): string {
+  return resolveActionExecutionErrorMessage(error,
+    fallback ?? (kind === 'folder' ? t('sessionsList.folderCreateFailed') : t('sessionsList.sectionCreateFailed')),
+    { closedCodesOnly: true });
+}
 
 /** New (no current name) or rename. Null when the person cancels, clears the name or keeps it. */
 export async function requestSessionSectionName(
@@ -29,7 +40,7 @@ export async function requestSessionSectionName(
       ...(beforeConfirm ? { beforeConfirm: async (value: string) => {
         const trimmed = value.trim();
         if (trimmed && trimmed !== currentName) await beforeConfirm(trimmed);
-      } } : {}),
+      }, describeFailure: (error: unknown) => describeSessionFolderWriteFailure(error, kind) } : {}),
     },
   );
   const trimmed = name?.trim();
@@ -61,7 +72,8 @@ export function confirmSessionFolderArchive(title: string, count: number | undef
 }
 
 /**
- * Remove asks once (P5 F4, lab fFolders-del). A folder (inside a Section or a Project) is deleted: one sentence names
+ * Remove asks once (P5 F4, lab fFolders-del); a failed write keeps the confirmation open with its reason and Try again
+ * (lab fFolders-states 6). A folder (inside a Section or a Project) is deleted: one sentence names
  * its subfolders and counts its sessions that move up into its parent, and that nothing is deleted with it. A Section
  * is removed: its sessions return to their projects. Both confirm with the destructive verb they name.
  */
@@ -87,7 +99,8 @@ export async function confirmSessionSectionRemoval(
       t('sessionsList.deleteFolderConfirmDescription', {
         folders: childNames, sessionCount: sessionNames.length, name, parent: parentName,
       }),
-      { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove },
+      { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove,
+        describeFailure: error => describeSessionFolderWriteFailure(error, 'folder', t('sessionsList.folderDeleteFailed', { name })) },
     );
   }
   const contents = [...childNames, ...sessionNames];
@@ -95,7 +108,8 @@ export async function confirmSessionSectionRemoval(
   return await Modal.confirm(
     t('sessionsList.removeSectionConfirmTitle', { name }),
     contents.length ? [description, ...contents].join('\n') : description,
-    { confirmText: t('sessionsList.removeSection'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove },
+    { confirmText: t('sessionsList.removeSection'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove,
+      describeFailure: error => describeSessionFolderWriteFailure(error, 'section', t('sessionsList.sectionRemoveFailed', { name })) },
   );
 }
 

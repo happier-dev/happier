@@ -427,6 +427,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     });
 
     const staticMenuItems = resolveProjectGroupHeaderMenuItems({
+        canCreateSession,
         canOpenProject,
         canAddFolder: sessionFoldersFeatureEnabled && workspace !== null,
         canRename: Boolean(item.projectKey) && item.workspace?.t !== 'managedSessions',
@@ -453,7 +454,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         // Beside Rename: both are the project's identity.
         const renameIndex = staticMenuItems.findIndex((entry) => entry.id === 'rename');
         const at = renameIndex >= 0 ? renameIndex + 1 : staticMenuItems.length;
-        return [...staticMenuItems.slice(0, at), colorItem, ...staticMenuItems.slice(at)];
+        return [...staticMenuItems.slice(0, at), { ...colorItem, category: 'edit' }, ...staticMenuItems.slice(at)];
     }, [actionIconColor, canSetColor, customColorPickerLoading, customColors, projectColor, staticMenuItems, theme]);
     const menuEnabled = menuItems.length > 0;
     const colorDotPaint = resolveSessionAppearanceColor(projectColor, theme);
@@ -501,6 +502,8 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                             }, () => {
                                 Modal.alert(t('common.error'), t('errors.unknownError'));
                             });
+                        } else if (itemId === 'newSession') {
+                            onCreateSession();
                         } else if (itemId === 'moveUp') {
                             props.onMoveUp?.();
                         } else if (itemId === 'moveDown') {
@@ -521,6 +524,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                     matchTriggerWidth={false}
                     maxWidthCap={220}
                     showCategoryTitles={false}
+                    separateCategories
                     popoverPortalWebTarget="body"
                     trigger={({ toggle }) => (
                         <HappierPressable
@@ -634,6 +638,8 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     memberCount?: number;
     /** Whether this view draws any of its members; a counted section with none says where they are. */
     hasRowsInView?: boolean;
+    /** It holds folders, so its emptiness is not a place to drag into: no "Drag sessions here" under it. */
+    hasFolders?: boolean;
     collapsed: boolean;
     onToggleCollapse: () => void;
     onNewSession?: () => void;
@@ -788,7 +794,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     </>
                 )}
             />
-            {props.memberCount === 0 && !props.collapsed && !displayLocked ? (
+            {props.memberCount === 0 && props.hasFolders !== true && !props.collapsed && !displayLocked ? (
                 // Under a finger the place is a destination you move to (Organize, the move sheet); the hint
                 // is a note, not a control, so it keeps the list row's own height.
                 <View style={styles.sectionQuietHint}

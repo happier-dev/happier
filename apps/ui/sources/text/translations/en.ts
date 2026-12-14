@@ -12162,6 +12162,11 @@ const enSessionsList = {
   newSection: "New section",
   sectionNamePlaceholder: "Section name",
   sectionCreateFailed: "Couldn’t create this section. Press Enter to try again.",
+  folderCreateFailed: "Couldn’t create this folder. Press Enter to try again.",
+  folderDeleteFailed: ({ name }: { name: string }) => `Couldn’t delete ${name}. Nothing was moved.`,
+  sectionRemoveFailed: ({ name }: { name: string }) => `Couldn’t remove ${name}. Nothing was moved.`,
+  moveSheetOtherProjectFolder: ({ project }: { project: string }) => `Holds ${project} sessions only`,
+  moveFolderToTopLevel: 'Make it a section',
   sectionChangeIcon: "Change icon",
   sectionIcons: {
       list: "Lines",

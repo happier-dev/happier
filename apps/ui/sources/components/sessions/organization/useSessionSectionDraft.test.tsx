@@ -82,8 +82,10 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
 
   it('keeps the entered name when creation fails, and a cancel settles the request as not created', async () => {
     const { ref } = await mountController();
+    const { HappyError } = await import('@/utils/errors/errors');
+    // The transport's prose never reaches the person; the owner's typed cause does.
     const create = vi.fn(async () => {
-      throw new Error('offline');
+      throw new HappyError('Failed to fetch', false, { code: 'server_unreachable' });
     });
     let settled: boolean | null = null;
     await act(async () => {
@@ -97,7 +99,7 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
     expect(ref.current!.draft).toMatchObject({
       phase: 'editing',
       name: 'Payments',
-      failed: true,
+      failure: "Can't reach this Home",
     });
     expect(settled).toBeNull();
 
@@ -106,6 +108,26 @@ describe('useSessionSectionDraft (inline New section, lab clsections:custom)', (
     });
     expect(settled).toBe(false);
     expect(ref.current!.draft).toBeNull();
+  });
+
+  it('names a folder under its parent heading, one level in, and says a failure in the folder’s words', async () => {
+    const { ref } = await mountController();
+    const { resolveSessionSectionDraftAnchor } = await import('./useSessionSectionDraft');
+    await act(async () => {
+      void ref.current!.request('home-a', async () => {
+        throw new Error('unclassified');
+      }, { groupKey: 'section:hotfixes', level: 2 });
+    });
+    expect(ref.current!.draft).toMatchObject({ kind: 'folder', parent: { groupKey: 'section:hotfixes', level: 2 } });
+    const items = [header('section:release', 'folder'), header('section:hotfixes', 'folder'), header('project:a', 'project')];
+    expect(resolveSessionSectionDraftAnchor(items, { serverId: 'home-a', sections: [], parentGroupKey: 'section:hotfixes' }))
+      .toEqual({ groupKey: 'section:hotfixes', placement: 'after' });
+    // Its parent is not drawn (collapsed away, filtered): no place to name it in the list.
+    expect(resolveSessionSectionDraftAnchor(items, { serverId: 'home-a', sections: [], parentGroupKey: 'section:gone' })).toBeNull();
+    await act(async () => {
+      ref.current!.submit('Rollback');
+    });
+    expect(ref.current!.draft).toMatchObject({ name: 'Rollback', phase: 'editing', failure: 'Couldn’t create this folder. Press Enter to try again.' });
   });
 
   it('an empty name cancels, and a second request supersedes the first', async () => {

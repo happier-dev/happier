@@ -89,7 +89,8 @@ type SessionListHeaderItemProps = Readonly<{
     onFolderDropResult?: (event: UseSessionInlineDragDropResultEvent) => void;
 }>;
 
-export type SessionSectionHeaderFacts = Readonly<{ icon: string | null; memberCount?: number; hasRowsInView?: boolean }>;
+/** `hasFolders`: it holds folders of its own, so it is not an empty place to drag into (lab `fFolders`). */
+export type SessionSectionHeaderFacts = Readonly<{ icon: string | null; memberCount?: number; hasRowsInView?: boolean; hasFolders?: boolean }>;
 
 /**
  * A group header, and the inline New section field when the list is naming one where it will land
@@ -163,6 +164,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 icon={sectionFacts?.icon ?? null}
                 memberCount={sectionFacts?.memberCount}
                 hasRowsInView={sectionFacts?.hasRowsInView}
+                hasFolders={sectionFacts?.hasFolders}
                 collapsed={props.collapsedKeys[collapseKey] === true}
                 onToggleCollapse={() => props.onToggleCollapse(collapseKey)}
                 onNewSession={props.newSessionEnabled !== false && props.onCreateSessionInSection
@@ -177,7 +179,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 onMoveUp={moveActionHandlers?.onMoveUp}
                 onMoveDown={moveActionHandlers?.onMoveDown}
                 item={props.item}
-                first={props.first}
+                first={props.first === true || props.firstInSection === true}
                 onRegisterDropTarget={props.onRegisterSessionFolderDropTarget}
             />
         );

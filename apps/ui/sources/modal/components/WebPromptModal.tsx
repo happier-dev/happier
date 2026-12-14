@@ -11,6 +11,7 @@ import { ModalCardFrame } from './card/ModalCardFrame';
 import { ModalChoiceRow } from './card/ModalChoiceRow';
 import { ModalCommands } from './ModalCommands';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
@@ -49,6 +50,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignSelf: 'stretch',
         marginTop: theme.space.s16,
     },
+    failure: {
+        alignSelf: 'stretch',
+        marginTop: theme.space.s8,
+    },
 }));
 
 export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true, visible = true, zIndexBase, onExited }: WebPromptModalProps) {
@@ -70,9 +75,17 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
         return config.onAnswer ? config.onAnswer(value, context) : true;
     }, [config.onAnswer, config.onConfirmContext, onClose, onConfirm]);
 
+    const [failure, setFailure] = useState<string | null>(null);
     const [confirming, attemptConfirm] = useHappyAction(async (value: string, context?: ActionExecutorContext) => {
         if (didResolveRef.current) return;
-        await config.beforeConfirm?.(value);
+        try {
+            await config.beforeConfirm?.(value);
+        } catch (error) {
+            // The typed value stays and the reason sits under it; confirming again retries.
+            if (!config.describeFailure) throw error;
+            setFailure(config.describeFailure(error));
+            return;
+        }
         await resolveAndClose(value, context);
     });
 
@@ -146,6 +159,11 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
                             onSubmitEditing={handleConfirm}
                             returnKeyType="done"
                         />
+                        {failure ? (
+                            <View style={styles.failure}>
+                                <RowStatusLine tone="bad" text={failure} numberOfLines={3} testID="web-prompt-failure" />
+                            </View>
+                        ) : null}
                     </View>
                 
                     <ModalChoiceRow choices={[

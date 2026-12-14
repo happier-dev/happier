@@ -65,6 +65,11 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     destructive?: boolean;
     /** Await the operation before settling. A rejected operation leaves the dialog open for retry. */
     beforeConfirm?: () => Promise<void>;
+    /**
+     * Why `beforeConfirm` failed, in the owner's words: the dialog keeps its decision open, says the reason under the
+     * message and offers Try again (lab `fFolders-states` 6), instead of a second alert over it.
+     */
+    describeFailure?: (error: unknown) => string;
 }
 
 export interface PromptModalConfig extends BaseModalConfig {
@@ -78,6 +83,8 @@ export interface PromptModalConfig extends BaseModalConfig {
     inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
     /** Await the operation before settling. A rejected operation keeps the input for retry. */
     beforeConfirm?: (value: string) => Promise<void>;
+    /** Why `beforeConfirm` failed, said under the field (the confirm dialog's `describeFailure`); the input stays. */
+    describeFailure?: (error: unknown) => string;
     /** The mounted confirm command's actor, before the prompt settles its existing string result. */
     onConfirmContext?: (context: ActionExecutorContext) => void;
     /** For a prompt that owns a write, let Confirm return that operation's settlement. */
@@ -300,6 +307,7 @@ export interface IModal {
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];
+        describeFailure?: ConfirmModalConfig['describeFailure'];
         focusReturnRef?: FocusReturnRef;
         /** Dismiss when the operation that owns this decision can no longer execute. */
         signal?: AbortSignal;
@@ -313,6 +321,7 @@ export interface IModal {
         inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
         commandBridge?: BaseModalConfig['commandBridge'];
         beforeConfirm?: PromptModalConfig['beforeConfirm'];
+        describeFailure?: PromptModalConfig['describeFailure'];
         onConfirmContext?: PromptModalConfig['onConfirmContext'];
         onAnswer?: PromptModalConfig['onAnswer'];
     }): Promise<string | null>;

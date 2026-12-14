@@ -82,6 +82,41 @@ describe('Move to section menu (lab clsections:menu)', () => {
         ]);
     });
 
+    it('lists another Project’s folders under Unavailable, each with the Project rule’s reason (lab fFolders-moveto)', () => {
+        const drafts = section('drafts', 'Drafts', { project: { t: 'workspaceScope', serverId: 'home-a', machineId: 'm', rootPath: '/src/website' } });
+        const items = buildSessionSectionMoveMenuItems({
+            serverId: 'home-a', sections: [section('reviews', 'Reviews'), opaqueLegacyLeads, drafts],
+            currentSectionIds: ['reviews'], projectTitle: 'happier', canCreate: false,
+            project: { projectKey: { serverId: 'home-a', projectKey: 'ref-happier' } },
+            showUnavailable: true,
+        });
+        expect(items.map(item => [item.title, item.category ?? '', item.disabled ?? false, item.subtitle ?? ''])).toEqual([
+            ['Reviews', 'Sections', false, ''],
+            ['Back to happier', 'happier', false, ''],
+            ['Leads', 'happier', false, ''],
+            ['Drafts', 'Unavailable', true, 'Holds website sessions only'],
+        ]);
+        // A workflow may be filed in any Project's folder: nothing is unavailable to it.
+        expect(buildSessionSectionMoveMenuItems({ serverId: 'home-a', sections: [drafts], currentSectionIds: [null], showUnavailable: true,
+            projectTitle: null, canCreate: false, entityKind: 'workflow' }).map(item => item.title)).toContain('Drafts');
+    });
+
+    it('a folder’s own Move to refuses itself and its subfolders with the reason, and offers to make it a section', () => {
+        const sections = [section('release', 'Release'), section('hotfixes', 'Hotfixes', { parentId: 'release' }),
+            section('relay', 'Relay', { parentId: 'hotfixes' }), section('reviews', 'Reviews')];
+        const items = buildSessionSectionMoveMenuItems({
+            serverId: 'home-a', sections, currentSectionIds: ['release'], projectTitle: null, canCreate: false,
+            movingFolderId: 'hotfixes',
+        });
+        expect(items.map(item => [item.title, item.disabled ?? false, item.subtitle ?? ''])).toEqual([
+            ['Release', false, ''],
+            ['Hotfixes', true, 'A folder can’t go inside itself'],
+            ['Relay', true, 'A folder can’t go inside itself'],
+            ['Reviews', false, ''],
+            ['Make it a section', false, ''],
+        ]);
+    });
+
     it('reads no choice from another menu’s item ids', () => {
         expect(readSessionSectionMoveMenuChoice('session.rename')).toBeNull();
         expect(readSessionSectionMoveMenuChoice('session.section.move:section:')).toBeNull();
