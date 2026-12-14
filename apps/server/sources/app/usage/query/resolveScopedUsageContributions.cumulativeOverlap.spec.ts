@@ -19,6 +19,21 @@ function checkpoint(id: string, time: number, input: number, cacheRead: number |
 }
 
 describe('cumulative overlap accounting', () => {
+    it('reconciles daily native totals after a refused checkpoint arrives late', () => {
+        const day = 86_400_000;
+        const first = { ...checkpoint('first', day, 100, null, 'same'), agentId: 'codex', modelId: 'gpt-5.3-codex' };
+        const middle = { ...checkpoint('middle', 2 * day, 250, null, 'same'), agentId: 'codex', modelId: 'gpt-5.3-codex' };
+        const last = { ...checkpoint('last', 3 * day, 400, null, 'same'), agentId: 'codex', modelId: 'gpt-5.4' };
+        const dailyModelInputs = (rows: readonly ScopedUsageEventRow[]) => {
+            const result = resolveScopedUsageContributions(rows);
+            return result.totalContributions.map(({ observedAt, modelId, tokens }) => [observedAt.getTime(), modelId, tokens.input]);
+        };
+        expect(dailyModelInputs([first, last])).toEqual([[day, 'gpt-5.3-codex', 100], [3 * day, 'gpt-5.4', 300]]);
+        const inOrder = dailyModelInputs([first, middle, last]);
+        expect(inOrder).toEqual([[day, 'gpt-5.3-codex', 100], [2 * day, 'gpt-5.3-codex', 150], [3 * day, 'gpt-5.4', 150]]);
+        expect(dailyModelInputs([first, last, { ...middle, createdAt: new Date(4 * day) }])).toEqual(inOrder);
+    });
+
     it.each([
         ['declared overlap', true, [100, 100, 130, 170]],
         ['declared disjoint', false, [100, 120, 160, 208]],

@@ -21,6 +21,10 @@ type PostJsonResult = Readonly<{ ok: true; data?: unknown }>;
 /** Home's v2 usage-event ingest route; the Session-socket `usage-event` is its transport twin. */
 const USAGE_EVENT_INGEST_PATH = '/v2/usage-events';
 
+// At 2,048 rows, a newer-as-of replay took 3.3 s on SQLite and 5.8 s on PostgreSQL.
+// An 8,192-row replay exhausted PostgreSQL's transaction deadline.
+export const NATIVE_USAGE_UPLOAD_WINDOW_ROWS = 2_048;
+
 type NativeIngestRefusalCode = UsageEventIngestRefusalCode | ActionCredentialScopeDeniedFailureV1['errorCode'];
 type PostJsonAttempt = PostJsonResult | Readonly<{
     ok: false;
@@ -62,10 +66,16 @@ type UsageObservationPublishInput = Readonly<{
     externalKey?: string | null;
     metadata?: Record<string, unknown>;
 }>;
-type UsageObservationPublishFailure = Exclude<UsageObservationPublishResult, { status: 'sent' }>;
+type UsageObservationPublishFailure = Exclude<UsageObservationPublishResult, { status: 'sent' }> & Readonly<{
+    cause?: 'batch-refused';
+}>;
 type NativeUsageBatchPublishResult = Readonly<{
     acknowledgedCount: number;
     failure?: UsageObservationPublishFailure;
+}>;
+type NativeUsageRequestGroupResult = NativeUsageBatchPublishResult & Readonly<{
+    split?: 'transaction' | 'body-limit';
+    usedSingletonFallback?: true;
 }>;
 
 /** The acknowledgement of the Session-socket `usage-event`, as the Home's ingest owner returns it. */
@@ -119,6 +129,8 @@ export function createUsageObservationPublisher(params: Readonly<{
     emitUsageEvent: (request: UsageEventIngestRequest, signal?: AbortSignal) => Promise<unknown> | null;
 }>) {
     let currentToken = params.token;
+    let nativeBatchRows = NATIVE_USAGE_UPLOAD_WINDOW_ROWS;
+    let bodyLimited = false;
 
     function publishFailure(error: unknown): UsageObservationPublishFailure {
         logger.warn('[USAGE] Failed to publish usage observation (non-fatal)', serializeAxiosErrorForLog(error));
@@ -183,9 +195,10 @@ export function createUsageObservationPublisher(params: Readonly<{
             ? { status: 'unsupported' } : publishFailure(result.error);
     }
 
-    async function publishNativeRequests(requests: readonly UsageEventIngestRequest[], signal?: AbortSignal): Promise<NativeUsageBatchPublishResult> {
+    async function publishNativeRequests(requests: readonly UsageEventIngestRequest[], signal: AbortSignal | undefined,
+        recoveringTransaction: boolean): Promise<NativeUsageRequestGroupResult> {
         if (signal?.aborted) return { acknowledgedCount: 0, failure: { status: 'failed' } };
-        if (requests.length > 1) {
+        if (requests.length > 1 || recoveringTransaction) {
             const response = await postWithBearerRecovery(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, { events: requests }, true, signal);
             if (response.ok) {
                 const parsed = UsageNativeEventIngestBatchResponseSchema.safeParse(response.data);
@@ -198,38 +211,67 @@ export function createUsageObservationPublisher(params: Readonly<{
                 if (!failure) return { acknowledgedCount };
                 const errorCode = readUsageEventIngestRefusalCode(failure.error, failure.status);
                 return { acknowledgedCount, failure: errorCode ? { status: 'failed', errorCode }
-                    : failure.status === 400 ? { status: 'unsupported' } : { status: 'failed' } };
+                    : { status: 'failed', cause: 'batch-refused' },
+                    ...(!errorCode && failure.status === 500 && requests.length > 1 ? { split: 'transaction' as const } : {}) };
             }
             if (response.errorCode) return { acknowledgedCount: 0, failure: { status: 'failed', errorCode: response.errorCode } };
-            // Older Homes and body limits can reject a batch before ingest.
-            // A lost acknowledgement can leave a committed prefix, which is safe to replay by key.
-            if (!isUnsupportedHttpStatus(response.status) && response.status !== 413
-                && response.status !== null && response.status < 500) {
+            if (response.status === 413 && requests.length > 1) return { acknowledgedCount: 0, split: 'body-limit' };
+            // With a lost acknowledgement, stop this pass. A later wake replays
+            // the same keys with a smaller request if this one timed out.
+            if (!isUnsupportedHttpStatus(response.status) && response.status !== 413) {
+                if (response.status === 504 || response.status === 524 || (axios.isAxiosError(response.error)
+                    && (response.error.code === 'ETIMEDOUT' || response.error.code === 'ECONNABORTED'))) {
+                    nativeBatchRows = Math.max(1, Math.floor(requests.length / 2));
+                }
                 return { acknowledgedCount: 0, failure: publishFailure(response.error) };
             }
         }
         let acknowledgedCount = 0;
+        const usedSingletonFallback = requests.length > 1 ? { usedSingletonFallback: true as const } : {};
         for (const request of requests) {
-            if (signal?.aborted) return { acknowledgedCount, failure: { status: 'failed' } };
+            if (signal?.aborted) return { acknowledgedCount, failure: { status: 'failed' }, ...usedSingletonFallback };
             const result = await publishOverHttp(request, true, signal);
-            if (result.status !== 'sent') return { acknowledgedCount, failure: result };
+            if (result.status !== 'sent') return { acknowledgedCount, failure: result, ...usedSingletonFallback };
             acknowledgedCount++;
         }
-        return { acknowledgedCount };
+        return { acknowledgedCount, ...usedSingletonFallback };
     }
 
     return {
         async publishNativeBatch(inputs: readonly (UsageObservationPublishInput & { subject: UsageNativeAccountingSubject })[],
-            signal?: AbortSignal): Promise<NativeUsageBatchPublishResult> {
+            signal?: AbortSignal, checkpointFallback?: (acknowledgedCount: number) => Promise<void>): Promise<NativeUsageBatchPublishResult> {
             let acknowledgedCount = 0;
+            let fallbackConfirmations = 0;
             let requests: UsageEventIngestRequest[] = [];
             let budget = createServerHttpRequestBodyItemBudgetV1({ events: [] });
             const flush = async () => {
-                const result = await publishNativeRequests(requests, signal);
-                acknowledgedCount += result.acknowledgedCount;
+                let offset = 0;
+                let recoveringTransaction = false;
+                while (offset < requests.length) {
+                    const group = requests.slice(offset, offset + nativeBatchRows);
+                    const result = await publishNativeRequests(group, signal, recoveringTransaction);
+                    offset += result.acknowledgedCount;
+                    acknowledgedCount += result.acknowledgedCount;
+                    if (result.usedSingletonFallback || (bodyLimited && group.length === 1)) {
+                        fallbackConfirmations += result.acknowledgedCount;
+                        if (fallbackConfirmations >= NATIVE_USAGE_UPLOAD_WINDOW_ROWS) {
+                            await checkpointFallback?.(acknowledgedCount);
+                            fallbackConfirmations = 0;
+                        }
+                    }
+                    if (result.split) {
+                        bodyLimited ||= result.split === 'body-limit';
+                        recoveringTransaction ||= result.split === 'transaction';
+                        nativeBatchRows = Math.max(1, Math.floor(group.length / 2));
+                        continue;
+                    }
+                    if (result.failure) return result.failure;
+                    // Recover capacity from confirmed groups so a single refused row does not throttle other sources.
+                    nativeBatchRows = Math.min(NATIVE_USAGE_UPLOAD_WINDOW_ROWS, Math.max(nativeBatchRows, group.length * 2));
+                }
                 requests = [];
                 budget = createServerHttpRequestBodyItemBudgetV1({ events: [] });
-                return result.failure;
+                return undefined;
             };
             for (const input of inputs) {
                 if (signal?.aborted) return { acknowledgedCount, failure: { status: 'failed' } };
@@ -244,6 +286,10 @@ export function createUsageObservationPublisher(params: Readonly<{
                     if (!budget.tryAdmit(request)) return { acknowledgedCount, failure: { status: 'failed' } };
                 }
                 requests.push(request);
+                if (requests.length >= nativeBatchRows) {
+                    const failure = await flush();
+                    if (failure) return { acknowledgedCount, failure };
+                }
             }
             const failure = await flush();
             return failure ? { acknowledgedCount, failure } : { acknowledgedCount };

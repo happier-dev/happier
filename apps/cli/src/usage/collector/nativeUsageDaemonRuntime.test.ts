@@ -39,6 +39,63 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 describe('native usage daemon lifetime', () => {
+    it('checkpoints an acknowledged fallback window before sending more from the daemon runtime', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-fallback-'));
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
+            source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
+        const window = 2_048;
+        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true,
+            pending: Array.from({ length: window + 1 }, (_, index) => ({
+                nativeSessionId: 'native', observedAt: index + 10,
+                observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: `paid-${index}`, modelId: 'model',
+                    tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                    cost: null, contextUsedTokens: null, contextWindowTokens: null },
+            })),
+        }] });
+        const { promise: held, resolve: release } = Promise.withResolvers<void>();
+        const { promise: finalRequest, resolve: lastStarted } = Promise.withResolvers<void>();
+        let singles = 0;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            if (new URL(url).pathname === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                throw Object.assign(new Error('Batch ingest unavailable'), { response: { status: 404 } });
+            }
+            if (new URL(url).pathname !== '/v2/usage-events') throw new Error('Unexpected Usage request');
+            if (++singles === window + 1) {
+                lastStarted();
+                await held;
+            }
+            return { status: 200, data: { ok: true } };
+        });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
+                query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const registration = registerMachineExternalSessionsRpcHandlers({
+            rpcHandlerManager: { registerHandler: vi.fn() } as never,
+            nativeUsage: { authority, installationId: 'installation', activeServerDir: directory,
+                serverHttpBaseUrl: 'https://native-fallback.test', token, storage,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
+        });
+        try {
+            await finalRequest;
+            const [source] = (await store.load()).sources;
+            expect(source.pending).toHaveLength(1);
+            expect(source.pending[0].observation.key).toBe(`paid-${window}`);
+            release();
+            await vi.waitFor(async () => expect((await store.load()).sources[0].pending).toHaveLength(0));
+        } finally {
+            release();
+            await registration.dispose();
+            post.mockRestore(); features.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('resumes independent connectivity consumers while a consented usage publication is held', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-reconnect-'));
         const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };

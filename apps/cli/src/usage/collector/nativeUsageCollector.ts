@@ -2,7 +2,7 @@ import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsRe
 import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
-import { isNativeUsageIngestRefusalCode, type createUsageObservationPublisher } from '../createUsageObservationPublisher';
+import { NATIVE_USAGE_UPLOAD_WINDOW_ROWS, isNativeUsageIngestRefusalCode, type createUsageObservationPublisher } from '../createUsageObservationPublisher';
 import type { NativeUsageCaptureAuthority, NativeUsageCaptureSource, NativeUsageCaptureStore } from './nativeUsageCaptureState';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { AsyncLock } from '@/utils/lock';
@@ -13,6 +13,7 @@ import { logger } from '@/ui/logger';
 import { createNativeUsageAccountingIdentityCache } from './nativeUsageAccountingIdentity';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { isDeepStrictEqual } from 'node:util';
+import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
 export type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 
@@ -32,7 +33,9 @@ function applyCaptureSourceDescriptor(current: NativeUsageCaptureSource, descrip
     else if (descriptor.rootKind === undefined) delete current.rootKind;
 }
 function isNativeIngestError(errorCode: string | undefined): boolean {
-    return isNativeUsageIngestRefusalCode(errorCode) || errorCode?.startsWith('native_ingest_') === true;
+    return isNativeUsageIngestRefusalCode(errorCode) || errorCode?.startsWith('native_ingest_') === true
+        || errorCode?.startsWith('native_project_') === true || errorCode === 'native_inference_identity_unavailable'
+        || errorCode?.startsWith('native_session_link_') === true;
 }
 
 type PendingObservation = NativeUsageCaptureSource['pending'][number];
@@ -63,8 +66,10 @@ export type NativeUsageCollectorDependencies = Readonly<{
     deleteHistory(source: NativeUsageCaptureSource, dateRange?: UsageSourceDateRangeV1): Promise<{ success: true; deletedEventCount: number }>;
     nativeSessionLinks?: Readonly<{
         waitForBackfill(): Promise<boolean>;
-        resolve(source: NativeUsageCaptureSource, threads: ReadonlyMap<string, SessionThread>, signal: AbortSignal): Promise<
-            ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>>;
+        resolve(source: NativeUsageCaptureSource, threads: ReadonlyMap<string, SessionThread>, signal: AbortSignal): Promise<{
+            claims: ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>;
+            failed: boolean;
+        }>;
     }>;
     budgetRegistry: ExecutionBudgetRegistry;
     /** Content-free reader wake when the source view changes, including explicit import progress. */
@@ -82,8 +87,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     };
     type Lifetime = {
         sourceId: string; controller: AbortController; dirty: boolean; publish: boolean;
+        refusedRows: Map<string, string>;
         changedNativeSessions?: Map<string, Set<string> | null>;
         readingViewObserved?: true;
+        unwrittenCheckpoint?: { rows: ReadonlySet<PendingObservation>; failure?: string };
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
     };
@@ -149,18 +156,17 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 for (const [key] of linkCandidates(sessionKey, row)) keys.add(key);
             } else keys.add(linkKeyOf(sessionKey, row.sessionSourceFields));
         }
-        for (const key of Object.keys(source.threadLinks)) {
-            if (!keys.has(key)) delete source.threadLinks[key];
-        }
+        source.threadLinks = Object.fromEntries(Object.entries(source.threadLinks).filter(([key]) => keys.has(key)));
     }
-    async function commit(mutate: (next: NativeUsageCaptureSource[]) => void, retireAfterSave?: readonly string[], shouldWrite?: () => boolean) {
+    async function commit(mutate: (next: NativeUsageCaptureSource[]) => boolean, retireAfterSave?: readonly string[]) {
         const retirements = await stateLock.inLock(async () => {
-            if (shouldWrite && !shouldWrite()) return;
-            const next = structuredClone(sources);
-            mutate(next);
-            // Never move the in-memory frontier ahead of durable pending custody.
-            await input.store.save({ v: 1, authority: input.authority, sources: next });
-            sources = next;
+            const startedAtMs = performance.now();
+            const next = sources.map(source => ({ ...source }));
+            if (mutate(next)) {
+                // Swap the committed snapshot only after the atomic state write.
+                await input.store.save({ v: 1, authority: input.authority, sources: next }, startedAtMs);
+                sources = next;
+            }
             // Abort stale capture before a waiting writer can use the saved state.
             return retireAfterSave?.map(retire);
         });
@@ -170,154 +176,145 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     async function error(life: Lifetime, code: string) {
         if (!isActive(life)) return;
         await commit(next => {
-            if (isActive(life)) next.find(source => source.sourceId === life.sourceId)!.error = code;
+            if (!isActive(life)) return false;
+            const source = next.find(candidate => candidate.sourceId === life.sourceId)!;
+            if (source.error === code) return false;
+            source.error = code;
+            return true;
         });
     }
     function importProgress(run: ImportRun) {
         return { startedAtMs: run.startedAtMs, sessionCount: run.sessions.size,
             ...(run.dateRange ? { dateRange: { ...run.dateRange } } : {}) };
     }
-    function recordImportOutcome(source: NativeUsageCaptureSource, run: ImportRun) {
-        source.latestImport = source.error
-            ? { ...importProgress(run), status: 'failed', errorCode: source.error }
-            : { ...importProgress(run), status: 'complete' };
-    }
     async function settleImport(life: Lifetime) {
         const run = life.importRun;
         if (!run || !isActive(life)) return;
         await commit(next => {
-            if (!isActive(life)) return;
+            if (!isActive(life)) return false;
             const source = next.find(candidate => candidate.sourceId === life.sourceId)!;
-            recordImportOutcome(source, run);
+            const previous = source.latestImport;
+            source.latestImport = source.error
+                ? { ...importProgress(run), status: 'failed', errorCode: source.error }
+                : { ...importProgress(run), status: 'complete' };
+            return !isDeepStrictEqual(previous, source.latestImport);
         });
         delete life.importRun;
     }
-    type Publication = Readonly<{ acknowledged: ReadonlySet<string>; failure: string | undefined }>;
-    function discardAcknowledged(source: NativeUsageCaptureSource, acknowledged: ReadonlySet<string>) {
-        if (acknowledged.size) {
-            source.pending = source.pending.filter(row => !acknowledged.has(externalKeyOf(source, row) ?? ''));
-            retainPendingThreadLinks(source);
+    type Publication = { failure?: string; stopped?: true };
+    function pendingWindowFull(source: NativeUsageCaptureSource) {
+        if (source.pending.length >= NATIVE_USAGE_UPLOAD_WINDOW_ROWS) return true;
+        const window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+        return source.pending.some(row => !window.tryAdmit(row));
+    }
+    async function settlePublication(life: Lifetime, failure?: string, confirmed: ReadonlySet<PendingObservation> = new Set()) {
+        try {
+            await commit(next => {
+                if (!isActive(life)) return false;
+                const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                const previousError = current.error;
+                if (confirmed.size) {
+                    current.pending = current.pending.filter(row => !confirmed.has(row));
+                    retainPendingThreadLinks(current);
+                }
+                if (!previousError || isNativeIngestError(previousError)) {
+                    if (failure) current.error = failure;
+                    else delete current.error;
+                }
+                return confirmed.size > 0 || previousError !== current.error;
+            });
+        } catch (error) {
+            if (confirmed.size) {
+                life.unwrittenCheckpoint = { rows: confirmed, failure };
+                logger.warn('[USAGE] Native usage acknowledgement checkpoint failed');
+            }
+            throw error;
+        }
+        if (confirmed.size) {
+            delete life.unwrittenCheckpoint;
+            const source = requireSource(life.sourceId);
             identityCache.prunePending(source.agent, source.sourceKey, source.pending);
         }
     }
-    async function settlePublication(
-        life: Lifetime,
-        last: Publication | undefined,
-        ready?: Publication,
-        backfillUnavailable = false,
-    ) {
-        if (!isActive(life) || (!last && !ready && !backfillUnavailable && !life.importRun)) return;
-        // The passes admit disjoint rows. Preserve a typed refusal from
-        // either pass ahead of generic failures while the refused row is pending.
-        const readyFailure = ready?.failure;
-        const linkedFailure = last?.failure;
-        const pendingFailure = linkedFailure === 'invalid-params'
-            || (isNativeUsageIngestRefusalCode(linkedFailure) && !isNativeUsageIngestRefusalCode(readyFailure))
-            ? linkedFailure : readyFailure ?? linkedFailure;
-        let nextError: string | undefined;
-        let finishedImport: ImportRun | undefined;
-        await commit(next => {
-            const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
-            if (last) discardAcknowledged(current, last.acknowledged);
-            if (nextError === undefined) delete current.error;
-            else current.error = nextError;
-            if (finishedImport) recordImportOutcome(current, finishedImport);
-        }, undefined, () => {
-            if (!isActive(life)) return false;
-            const current = requireSource(life.sourceId);
-            finishedImport = !life.dirty && !life.publish ? life.importRun : undefined;
-            if (!last && !ready && !backfillUnavailable) {
-                nextError = current.error;
-                return finishedImport !== undefined;
-            }
-            // Publication cannot hide a failed source read.
-            nextError = current.error && !isNativeIngestError(current.error) && current.error !== 'native_project_identity_unavailable'
-                ? current.error : (ready || last ? pendingFailure : current.error)
-                    ?? (backfillUnavailable ? 'native_ingest_unavailable' : undefined);
-            return Boolean(last?.acknowledged.size) || nextError !== current.error || finishedImport !== undefined;
-        });
-        if (finishedImport && life.importRun === finishedImport) delete life.importRun;
-    }
-    async function publish(life: Lifetime) {
+    async function publish(life: Lifetime): Promise<Publication> {
+        const checkpoint = life.unwrittenCheckpoint;
+        if (checkpoint) await settlePublication(life, checkpoint.failure, checkpoint.rows);
+        if (!isActive(life)) return { stopped: true };
         const source = requireSource(life.sourceId);
         const resolveProject = input.beginProjectResolution?.(life.controller.signal);
         const links = input.nativeSessionLinks;
-        if (!links) {
-            await settlePublication(life, await publishRows(life, resolveProject));
-            return;
+        const refusedRows = life.refusedRows;
+        const attemptedRefusals = new Set<PendingObservation>();
+        if (!links || !source.pending.length) {
+            const result = await publishRows(life, resolveProject, refusedRows, attemptedRefusals);
+            await settlePublication(life, result.failure);
+            return result;
         }
         const threadLinks = { ...source.threadLinks };
         const unresolved = new Map<string, SessionThread>();
+        const claimsPresent = (row: PendingObservation) => {
+            const sessionKey = sessionKeyOf(source, row);
+            if (!sessionKey) return true;
+            if (!row.alternateSessionSourceFields) return Object.hasOwn(threadLinks, linkKeyOf(sessionKey, row.sessionSourceFields));
+            for (const [key] of linkCandidates(sessionKey, row)) if (!Object.hasOwn(threadLinks, key)) return false;
+            return true;
+        };
         for (const row of source.pending) {
             const sessionKey = sessionKeyOf(source, row);
-            if (!sessionKey) continue;
-            const key = linkKeyOf(sessionKey, row.sessionSourceFields);
-            if (!Object.hasOwn(threadLinks, key)) unresolved.set(key, row);
-            for (const fields of row.alternateSessionSourceFields ?? []) {
-                const alternateKey = linkKeyOf(sessionKey, fields ?? undefined);
-                if (!Object.hasOwn(threadLinks, alternateKey)) {
-                    unresolved.set(alternateKey, { nativeSessionId: row.nativeSessionId, sessionSourceFields: fields ?? undefined });
+            if (!sessionKey || (refusedRows.size > 0 && refusedRows.has(externalKeyOf(source, row) ?? ''))) continue;
+            for (const [key, fields] of linkCandidates(sessionKey, row)) {
+                if (!Object.hasOwn(threadLinks, key) && !unresolved.has(key)) {
+                    unresolved.set(key, { nativeSessionId: row.nativeSessionId, sessionSourceFields: fields });
                 }
             }
         }
-        if (!unresolved.size) {
-            await settlePublication(life, await publishRows(life, resolveProject));
-            return;
+        // Ready rows can publish while Machine identity backfill is still unavailable.
+        const ready = await publishRows(life, resolveProject, refusedRows, attemptedRefusals, claimsPresent);
+        if (!isActive(life)) return ready;
+        if (ready.stopped || !unresolved.size) {
+            await settlePublication(life, ready.failure);
+            return ready;
         }
-        // The Machine backfill gates only admission of a previously unseen
-        // external Session link. Publish ready rows first, including proven absences.
-        const wasWaiting = (row: PendingObservation) => {
-            const sessionKey = sessionKeyOf(source, row);
-            return !!sessionKey && (unresolved.has(linkKeyOf(sessionKey, row.sessionSourceFields))
-                || row.alternateSessionSourceFields?.some(fields => unresolved.has(linkKeyOf(sessionKey, fields ?? undefined))));
-        };
-        const ready = await publishRows(life, resolveProject, row => !wasWaiting(row));
-        if (!isActive(life)) return;
-        if (ready?.acknowledged.size) await commit(next => {
-            if (isActive(life)) discardAcknowledged(next.find(candidate => candidate.sourceId === life.sourceId)!, ready.acknowledged);
-        });
-        if (!isActive(life)) return;
-        if (!(await raceWithAbort(links.waitForBackfill(), life.controller.signal))) {
-            await settlePublication(life, undefined, ready, true);
-            return;
+        if (!await raceWithAbort(links.waitForBackfill(), life.controller.signal)) {
+            const failure = ready.failure ?? 'native_session_link_backfill_unavailable';
+            await settlePublication(life, failure);
+            return { failure, stopped: true };
         }
-        if (!isActive(life)) return;
-        const claims = await links.resolve(source, unresolved, life.controller.signal).catch(() => undefined);
-        if (!isActive(life)) return;
-        let resolvedCount = 0;
-        for (const key of unresolved.keys()) {
-            const link = claims?.get(key);
-            if (link === undefined) break;
-            threadLinks[key] = link;
-            resolvedCount++;
+        let claims: Awaited<ReturnType<NonNullable<NativeUsageCollectorDependencies['nativeSessionLinks']>['resolve']>>;
+        try {
+            claims = await links.resolve(source, unresolved, life.controller.signal);
+        } catch {
+            const failure = 'native_session_link_lookup_failed';
+            await settlePublication(life, failure);
+            return { failure, stopped: true };
         }
-        let linked: Publication | undefined;
-        if (resolvedCount) {
-            linked = await publishRows(life, resolveProject, row => {
-                const sessionKey = sessionKeyOf(source, row);
-                if (!sessionKey || !wasWaiting(row)) return false;
-                return Object.hasOwn(threadLinks, linkKeyOf(sessionKey, row.sessionSourceFields))
-                    && (row.alternateSessionSourceFields?.every(fields => Object.hasOwn(threadLinks, linkKeyOf(sessionKey, fields ?? undefined))) ?? true);
-            }, threadLinks);
-        }
-        await settlePublication(life, linked, ready, resolvedCount !== unresolved.size);
+        if (!isActive(life)) return ready;
+        for (const [key, link] of claims.claims) if (unresolved.has(key)) threadLinks[key] = link;
+        const linked = await publishRows(life, resolveProject, refusedRows, attemptedRefusals, claimsPresent,
+            claims.claims.size ? threadLinks : undefined, ready.failure);
+        const failure = linked.stopped ? linked.failure
+            : claims.failed ? 'native_session_link_lookup_failed'
+            : linked.failure ?? ([...unresolved.keys()].some(key => !Object.hasOwn(threadLinks, key))
+                ? 'native_session_link_unresolved' : undefined);
+        await settlePublication(life, failure);
+        return { ...linked, failure, ...(claims.failed ? { stopped: true } : {}) };
     }
     async function publishRows(
         life: Lifetime,
         resolveProject: ReturnType<NonNullable<NativeUsageCollectorDependencies['beginProjectResolution']>> | undefined,
-        admit?: (row: NativeUsageCaptureSource['pending'][number]) => boolean,
+        refusedRows: Map<string, string>,
+        attemptedRefusals: Set<PendingObservation>,
+        admit: (row: PendingObservation) => boolean = () => true,
         threadLinks?: NativeUsageCaptureSource['threadLinks'],
-    ): Promise<Publication | undefined> {
+        previousFailure?: string,
+    ): Promise<Publication> {
         let source = requireSource(life.sourceId);
-        const pending = () => admit ? source.pending.filter(admit) : source.pending;
-        const acknowledged = new Set<string>();
-        let failure: string | undefined;
-        // One Account admission per distinct local witness in this finite job,
-        // never one request per inference or an independent Project cache.
-        const projects = new Map<string, Promise<{ projectKey: string; workspaceId?: string } | null>>();
-        for (const row of pending()) {
+        let failure = previousFailure;
+        type ProjectAttribution = { projectKey: string; workspaceId?: string };
+        const projects = new Map<string, Promise<ProjectAttribution | null>>();
+        for (const row of source.pending) {
+            if (!row.project || !admit(row) || attemptedRefusals.has(row) || (refusedRows.size > 0 && refusedRows.has(externalKeyOf(source, row) ?? ''))) continue;
             const witness = row.project;
-            if (!witness) continue;
             const key = JSON.stringify(witness);
             if (!projects.has(key)) projects.set(key, (async () => {
                 try { return await resolveProject?.(witness) ?? null; }
@@ -325,89 +322,154 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             })());
         }
         const accepted = new Map(await Promise.all([...projects].map(async ([key, result]) => [key, await result] as const)));
-        if (!isActive(life)) return;
-        if (threadLinks || [...accepted.values()].some(value => value !== null)) {
-            // Claims and Project witnesses must both be durable before any
-            // outward publication. Their acknowledgement is a later save.
+        if (!isActive(life)) return {};
+        const hasAttribution = Boolean(threadLinks || [...accepted.values()].some(value => value !== null));
+        // A legacy backlog may fit v1 only before admitting its missing links.
+        // The raw witnesses and cursor are already durable. Use the admitted
+        // attribution for this drain and checkpoint only its confirmations.
+        const deferAttributionSave = hasAttribution && pendingWindowFull(source);
+        if (hasAttribution && !deferAttributionSave) {
+            // Persist link admission before publication so replay uses the same witness.
             await commit(next => {
-                if (!isActive(life)) return;
+                if (!isActive(life)) return false;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                let changed = false;
                 if (threadLinks) {
+                    const previous = current.threadLinks;
                     current.threadLinks = threadLinks;
                     retainPendingThreadLinks(current);
+                    changed = !isDeepStrictEqual(previous, current.threadLinks);
                 }
-                for (const row of current.pending) {
-                    if (!row.project || (admit && !admit(row))) continue;
+                current.pending = current.pending.map(row => {
+                    if (!row.project || !admit(row) || attemptedRefusals.has(row) || (refusedRows.size > 0 && refusedRows.has(externalKeyOf(source, row) ?? ''))) return row;
                     const project = accepted.get(JSON.stringify(row.project));
-                    if (!project) continue;
-                    Object.assign(row, project);
-                    delete row.project;
-                }
+                    if (!project) return row;
+                    const { project: _witness, ...resolved } = row;
+                    changed = true;
+                    return { ...resolved, ...project };
+                });
+                return changed;
             });
             source = requireSource(life.sourceId);
         }
-        const batch: Array<Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number] & { externalKey: string; observedAt: number }> = [];
-        const sendBatch = async () => {
-            const result = await input.publishNativeBatch(batch, life.controller.signal);
-            for (const row of batch.slice(0, result.acknowledgedCount)) {
-                acknowledged.add(row.externalKey);
-                const run = life.importRun;
-                if (!run || !isActive(life)) continue;
-                run.sessions.add(row.subject.nativeSessionKey);
-                const range = run.dateRange;
-                run.dateRange = range ? { startMs: Math.min(range.startMs, row.observedAt), endMs: Math.max(range.endMs, row.observedAt) }
-                    : { startMs: row.observedAt, endMs: row.observedAt };
+        const linkSource = deferAttributionSave && threadLinks ? { ...source, threadLinks } : source;
+
+        type PublishInput = Parameters<NativeUsageCollectorDependencies['publishNativeBatch']>[0][number];
+        // Keep disk checkpoints at the measured legacy drain size while the
+        // publisher bounds each Home transaction independently.
+        let window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+        let batch: Array<{ observation: PendingObservation; request: PublishInput }> = [];
+        const sendWindow = async (): Promise<boolean> => {
+            const confirmed = new Set<PendingObservation>();
+            let offset = 0;
+            let stopped = false;
+            const confirm = (from: number, to: number) => {
+                for (let i = from; i < to; i++) {
+                    const row = batch[i];
+                    if (!row) break;
+                    confirmed.add(row.observation);
+                    const run = life.importRun;
+                    if (!run || !isActive(life)) continue;
+                    run.sessions.add(row.request.subject.nativeSessionKey);
+                    const observedAt = row.observation.observedAt;
+                    run.dateRange = run.dateRange
+                        ? { startMs: Math.min(run.dateRange.startMs, observedAt), endMs: Math.max(run.dateRange.endMs, observedAt) }
+                        : { startMs: observedAt, endMs: observedAt };
+                }
+            };
+            while (offset < batch.length && isActive(life)) {
+                let checkpointed = 0;
+                const result = await input.publishNativeBatch(batch.slice(offset).map(row => row.request), life.controller.signal,
+                    async acknowledgedCount => {
+                        confirm(offset + checkpointed, offset + acknowledgedCount);
+                        await settlePublication(life, failure, confirmed);
+                        confirmed.clear();
+                        checkpointed = acknowledgedCount;
+                    });
+                confirm(offset + checkpointed, offset + result.acknowledgedCount);
+                offset += result.acknowledgedCount;
+                if (offset >= batch.length && !result.failure) break;
+                const code = result.failure?.errorCode;
+                const skipped = result.failure?.status === 'skipped';
+                const rowRefused = skipped || code === 'invalid-params' || code === 'native-link-not-found' || code === 'session-not-found';
+                const cause = code ?? (skipped ? 'native_ingest_row_unbuildable'
+                    : result.failure?.cause === 'batch-refused' ? 'native_ingest_batch_refused'
+                        : result.failure?.status === 'unsupported' ? 'native_ingest_unsupported' : 'native_ingest_unavailable');
+                if (!rowRefused) {
+                    failure = cause;
+                    stopped = true;
+                    break;
+                }
+                failure ??= cause;
+                const refused = batch[offset++];
+                if (refused) {
+                    attemptedRefusals.add(refused.observation);
+                    const key = refused.request.externalKey;
+                    if (code && key) refusedRows.set(key, cause);
+                }
             }
-            if (result.failure) {
-                failure = result.failure.errorCode
-                    ?? (result.failure.status === 'unsupported' ? 'native_ingest_unsupported' : 'native_ingest_unavailable');
-            }
-            return !result.failure && result.acknowledgedCount === batch.length;
+            // Persist the confirmed prefix of each window even on a later scope failure.
+            if (confirmed.size) await settlePublication(life, failure, confirmed);
+            batch = [];
+            window = createServerHttpRequestBodyItemBudgetV1({ events: [] });
+            return stopped;
         };
-        let retryHead = isNativeIngestError(source.error);
-        for (const observation of pending()) {
+        for (const observation of source.pending) {
             if (!isActive(life)) break;
-            if (observation.project) {
-                failure = 'native_project_identity_unavailable';
-                if (retryHead) break;
+            const externalKey = externalKeyOf(source, observation);
+            const knownRefusal = externalKey ? refusedRows.get(externalKey) : undefined;
+            if (knownRefusal) {
+                failure ??= knownRefusal;
+                continue;
+            }
+            if (!admit(observation) || attemptedRefusals.has(observation)) continue;
+            const admittedProject = deferAttributionSave && observation.project
+                ? accepted.get(JSON.stringify(observation.project)) : undefined;
+            if (observation.project && !admittedProject) {
+                failure ??= 'native_project_identity_unavailable';
+                attemptedRefusals.add(observation);
                 continue;
             }
             const nativeSessionKey = sessionKeyOf(source, observation);
-            const externalKey = externalKeyOf(source, observation);
-            if (!nativeSessionKey || !externalKey) { failure = 'native_inference_identity_unavailable'; break; }
+            if (!nativeSessionKey || !externalKey) {
+                failure ??= 'native_inference_identity_unavailable';
+                attemptedRefusals.add(observation);
+                continue;
+            }
             const overlap = identityCache.overlapIdentity(source.agent, source.sourceKey, observation.nativeSessionId, observation.inferenceId);
-            batch.push({
+            const request: PublishInput = {
                 subject: { kind: 'native', machineId: input.authority.machineId, agent: source.agent,
                     sourceRootKey: source.sourceId, nativeSessionKey },
-                nativeSessionLink: resolvedSessionLink(source, observation, nativeSessionKey),
+                nativeSessionLink: resolvedSessionLink(linkSource, observation, nativeSessionKey),
                 observation: observation.observation, observedAt: observation.observedAt, externalKey,
-                projectKey: observation.projectKey, workspaceId: observation.workspaceId,
+                projectKey: admittedProject?.projectKey ?? observation.projectKey,
+                workspaceId: admittedProject?.workspaceId ?? observation.workspaceId,
                 accounting: { ...observation.accounting, ...overlap, status: source.coverage?.complete ? 'available' : 'partial',
                     ...(source.coverage ? { historyComplete: source.coverage.complete } : {}),
                     ...(source.asOf !== undefined ? { asOfMs: source.asOf } : {}),
                     ...(observation.inferenceId ? { inferenceKey: externalKey } : {}) },
-            });
-            if (retryHead) {
-                // Acknowledging the isolated head unlocks the tail in this pass.
-                if (!await sendBatch()) return isActive(life) ? { acknowledged, failure } : undefined;
-                batch.length = 0;
-                retryHead = false;
+            };
+            if (!window.tryAdmit(request)) {
+                if (batch.length && await sendWindow()) return { failure, stopped: true };
+                if (!window.tryAdmit(request)) {
+                    failure ??= 'native_ingest_row_unbuildable';
+                    attemptedRefusals.add(observation);
+                    continue;
+                }
             }
+            batch.push({ observation, request });
         }
-        if (batch.length && isActive(life)) await sendBatch();
-        // A retired scope keeps pending even if its old in-flight request was acknowledged.
-        // Replay is safe at the existing ingest idempotency owner.
-        if (!isActive(life) || (!acknowledged.size && !failure)) return undefined;
-        return { acknowledged, failure };
+        if (batch.length && isActive(life) && await sendWindow()) return { failure, stopped: true };
+        return { failure };
     }
-    async function capture(life: Lifetime, changes: Lifetime['changedNativeSessions'], continuation: boolean): Promise<'reading' | 'done'> {
+    async function capture(life: Lifetime, changes: Lifetime['changedNativeSessions'], continuation: boolean): Promise<'reading' | 'captured' | 'done'> {
         let replayReplacement = true;
         let observedFiles = continuation ? undefined : life.subscription?.readObservation?.().changedFiles;
         while (isActive(life)) {
             const source = requireSource(life.sourceId);
             // Failed source reads leave the retained cursor uncertain; the next
             // admitted invalidation reconciles it rather than skipping evidence.
-            const uncertain = source.error && !isNativeIngestError(source.error) && source.error !== 'native_project_identity_unavailable';
+            const uncertain = source.error && !isNativeIngestError(source.error);
             const readAccounting = life.subscription?.readAccounting ?? input.readAccounting;
             const addressed = uncertain ? undefined : changes;
             const inferences = addressed ? [...addressed].flatMap(([nativeSessionId, ids]) =>
@@ -415,33 +477,48 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             const result = await readAccounting(source, life.controller.signal,
                 addressed ? [...addressed.keys()] : undefined, uncertain ? undefined : observedFiles,
                 inferences?.length ? inferences : undefined);
-            // A continuation or replacement replay resumes the whole frontier.
+            // After a replacement, replay the whole source rather than the changed file subset.
             observedFiles = undefined;
+            changes = undefined;
             if (!isActive(life)) return 'done';
             if (!result.ok) { await error(life, result.code === 'unavailable' ? 'source_unavailable' : result.code); return 'done'; }
             const value = result.value;
             if (value.outcome === 'unchanged') {
                 if (source.error && !isNativeIngestError(source.error)) await commit(next => {
-                    if (isActive(life)) delete next.find(candidate => candidate.sourceId === life.sourceId)!.error;
+                    if (!isActive(life)) return false;
+                    const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                    if (!current.error || isNativeIngestError(current.error)) return false;
+                    delete current.error;
+                    return true;
                 });
                 return 'done';
             }
             if (value.outcome === 'source_replaced' || value.outcome === 'gap_or_cursor_expired') {
                 await commit(next => {
-                    if (!isActive(life)) return;
+                    if (!isActive(life)) return false;
                     const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
+                    if (current.cursor === undefined && current.coverage?.complete === false && current.coverage.reason === value.outcome) return false;
                     delete current.cursor;
                     current.coverage = { complete: false, reason: value.outcome };
+                    return true;
                 });
-                if (replayReplacement) { replayReplacement = false; continue; }
-                await error(life, value.outcome); return 'done';
+                if (replayReplacement) {
+                    replayReplacement = false;
+                    continue;
+                }
+                await error(life, value.outcome);
+                return 'done';
             }
             if (value.outcome !== 'advanced') { await error(life, value.outcome); return 'done'; }
             if (value.coverage.reason === 'reading' && value.nextCursor === source.cursor) { await error(life, 'accounting_cursor_not_advanced'); return 'done'; }
             await commit(next => {
-                if (!isActive(life)) return;
+                if (!isActive(life)) return false;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
-                const retained = new Map(current.pending.map((row, index) => [externalKeyOf(current, row), index]));
+                const { asOf, coverage, cursor, error: previousError } = current;
+                let changedRows = false;
+                if (value.observations.length) current.pending = [...current.pending];
+                const retained = new Map(value.observations.length
+                    ? current.pending.map((row, index) => [externalKeyOf(current, row), index] as const) : []);
                 for (const row of value.observations) {
                     current.asOf = Math.max(current.asOf ?? row.observedAt, row.observedAt);
                     const key = externalKeyOf(current, row);
@@ -450,14 +527,25 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         // One inference may be copied into another qualified Browse source.
                         // Preserve the claims until the existing resolver admits attribution.
                         const sessionKey = input.nativeSessionLinks ? sessionKeyOf(current, row) : undefined;
-                        current.pending[index] = sessionKey ? retainLinkCandidates(sessionKey, row, current.pending[index]!) : row;
-                    } else { current.pending.push(row); if (key) retained.set(key, current.pending.length - 1); }
+                        const previous = current.pending[index]!;
+                        const replacement = sessionKey ? retainLinkCandidates(sessionKey, row, previous) : row;
+                        if (!isDeepStrictEqual(previous, replacement)) {
+                            current.pending[index] = replacement;
+                            changedRows = true;
+                        }
+                    } else {
+                        current.pending.push(row);
+                        if (key) retained.set(key, current.pending.length - 1);
+                        changedRows = true;
+                    }
                 }
                 current.cursor = value.nextCursor;
                 if (current.coverage?.reason !== 'source_replaced' && current.coverage?.reason !== 'gap_or_cursor_expired') current.coverage = value.coverage;
                 if (!isNativeIngestError(current.error)) delete current.error;
+                return changedRows || cursor !== current.cursor || asOf !== current.asOf
+                    || previousError !== current.error || !isDeepStrictEqual(coverage, current.coverage);
             });
-            return value.coverage.reason === 'reading' ? 'reading' : 'done';
+            return value.coverage.reason === 'reading' ? 'reading' : 'captured';
         }
         return 'done';
     }
@@ -493,33 +581,54 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         life.dirty ||= read;
         life.publish = true;
         if (life.task) return life.task;
-        const before = input.onSourceChanged ? beforeActivation ?? projectSource(requireSource(life.sourceId), false) : undefined;
+        const before = input.onSourceChanged ? beforeActivation ?? projectSource(requireSource(life.sourceId), false, life.unwrittenCheckpoint) : undefined;
         const task = Promise.resolve().then(async () => {
             let continuation = false;
-            while (isActive(life) && (life.dirty || life.publish)) {
+            let stoppedPublication: Lifetime['refusedRows'] | undefined;
+            while (isActive(life) && life.publish) {
                 const readNow = life.dirty;
-                const changes: Lifetime['changedNativeSessions'] = continuation ? undefined : life.changedNativeSessions;
-                life.dirty = false; life.publish = false;
+                const sourceError = requireSource(life.sourceId).error;
+                const reconcile = continuation || Boolean(sourceError && !isNativeIngestError(sourceError));
+                const changes = reconcile ? undefined : life.changedNativeSessions;
+                life.dirty = false;
+                life.publish = false;
                 life.changedNativeSessions = undefined;
-                if (readNow) {
-                    continuation = (await capture(life, changes, continuation)) === 'reading';
-                    if (continuation) {
-                        life.dirty = true;
-                        life.changedNativeSessions = undefined;
-                    }
-                } else {
-                    continuation = false;
-                }
                 const beforeProgress = input.onSourceChanged && life.importRun ? importProgress(life.importRun) : undefined;
-                if (isActive(life)) await publish(life);
-                if (life.importRun && isActive(life) && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
+                if (requireSource(life.sourceId).pending.length) {
+                    let publicationStopped = stoppedPublication === life.refusedRows;
+                    if (!publicationStopped) {
+                        const attempt = life.refusedRows;
+                        publicationStopped = (await publish(life)).stopped === true;
+                        if (publicationStopped && !life.publish) stoppedPublication = attempt;
+                    }
+                    if (publicationStopped && pendingWindowFull(requireSource(life.sourceId))) {
+                        // A later wake, including reconnect, can resume from the durable frontier.
+                        life.dirty ||= readNow;
+                        life.changedNativeSessions = undefined;
+                        continue;
+                    }
+                }
+                if (!isActive(life)) break;
+                if (readNow) {
+                    const progress = await capture(life, changes, reconcile);
+                    continuation = progress === 'reading';
+                    life.dirty ||= continuation;
+                    if (continuation || progress === 'captured' && requireSource(life.sourceId).pending.length
+                        && stoppedPublication !== life.refusedRows) life.publish = true;
+                }
+                if (life.importRun && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
                     input.onSourceChanged?.();
                 }
             }
+            await settleImport(life);
         }).catch(async () => {
             if (isActive(life)) {
-                await error(life, 'accounting_read_failed');
-                await settleImport(life);
+                life.dirty = true;
+                life.changedNativeSessions = undefined;
+                if (!life.unwrittenCheckpoint) {
+                    await error(life, 'accounting_read_failed');
+                    await settleImport(life);
+                }
             }
         });
         life.task = task;
@@ -532,7 +641,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             // A reader that actually saw "reading" needs the settled view too,
             // even when the durable source projection did not change.
             if (isActive(life) && before
-                && (readingViewObserved || !isDeepStrictEqual(before, projectSource(requireSource(life.sourceId), false)))) {
+                && (readingViewObserved || !isDeepStrictEqual(before, projectSource(requireSource(life.sourceId), false, life.unwrittenCheckpoint)))) {
                 input.onSourceChanged?.();
             }
         }).catch(() => {});
@@ -542,7 +651,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     async function activate(sourceId: string, explicitImport = false) {
         const source = requireSource(sourceId);
         if (lifetime.signal.aborted || !source.consented || (!source.supported && !source.pending.length) || active.has(sourceId)) return;
-        const life: Lifetime = { sourceId, controller: new AbortController(), dirty: false, publish: false };
+        const life: Lifetime = { sourceId, controller: new AbortController(), dirty: false, publish: false, refusedRows: new Map() };
         if (explicitImport) life.importRun = { startedAtMs: Date.now(), sessions: new Set() };
         active.set(sourceId, life);
         if (!source.supported) {
@@ -582,8 +691,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         }
         await life.task?.catch(() => {});
     }
-    function projectSource(source: NativeUsageCaptureSource, reading: boolean): UsageSourceV1 {
-        const unavailable = source.error === 'source_unavailable' || source.error === 'agent_unavailable' || source.error === 'unavailable';
+    function projectSource(source: NativeUsageCaptureSource, reading: boolean, checkpoint?: Lifetime['unwrittenCheckpoint']): UsageSourceV1 {
+        const errorCode = checkpoint ? 'native_ingest_checkpoint_failed' : source.error;
+        const unavailable = errorCode === 'source_unavailable' || errorCode === 'agent_unavailable' || errorCode === 'unavailable';
         return {
             serverId: input.authority.serverId, machineId: input.authority.machineId, sourceId: source.sourceId,
             agent: source.agent, externalSessionSource: source.source,
@@ -591,17 +701,17 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             ...(source.accountingSources ? { accountingSources: source.accountingSources } : {}),
             root: { kind: source.rootKind ?? 'default', path: source.root },
             consent: source.consented ? 'enabled' : 'disabled',
-            status: unavailable ? 'unavailable' : source.error === 'unsupported' || source.error === 'native_ingest_unsupported' ? 'unsupported'
-                : source.error ? 'error' : !source.supported ? 'unsupported' : reading ? 'reading' : source.consented ? 'ready' : source.cursor ? 'stopped' : 'found',
+            status: unavailable ? 'unavailable' : errorCode === 'unsupported' || errorCode === 'native_ingest_unsupported' ? 'unsupported'
+                : errorCode ? 'error' : !source.supported ? 'unsupported' : reading ? 'reading' : source.consented ? 'ready' : source.cursor ? 'stopped' : 'found',
             coverage: !source.supported ? 'unsupported' : !source.coverage ? 'unknown' : source.coverage.complete ? 'complete' : 'partial',
-            pendingCount: source.pending.length, asOfMs: source.asOf ?? null,
-            ...(source.error ? { errorCode: source.error } : {}),
+            pendingCount: source.pending.length - (checkpoint?.rows.size ?? 0), asOfMs: source.asOf ?? null,
+            ...(errorCode ? { errorCode } : {}),
             ...(source.latestImport ? { latestImport: source.latestImport } : {}),
         };
     }
     function view(source: NativeUsageCaptureSource): UsageSourceV1 {
         const life = active.get(source.sourceId);
-        const result = projectSource(source, !!life?.task);
+        const result = projectSource(source, !!life?.task, life?.unwrittenCheckpoint);
         if (life?.importRun) result.latestImport = { ...importProgress(life.importRun), status: 'reading' };
         if (life && result.status === 'reading') life.readingViewObserved = true;
         return result;
@@ -635,9 +745,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await commit(next => {
                 checkSignal(signal);
                 const source = next.find(candidate => candidate.sourceId === sourceId)!;
+                const { consented, latestImport } = source;
                 source.consented = enabled;
                 const interrupted = active.get(sourceId)?.importRun;
                 if (interrupted) source.latestImport = { ...importProgress(interrupted), status: 'failed', errorCode: 'cancelled' };
+                return consented !== enabled || !isDeepStrictEqual(latestImport, source.latestImport);
             }, [sourceId]);
             if (enabled) await activate(sourceId, true);
             else if (wasConsented) input.onSourceChanged?.();
@@ -665,7 +777,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     else {
                         const proposed = { ...current };
                         applyCaptureSourceDescriptor(proposed, descriptor);
-                        if (!isDeepStrictEqual(current, proposed)) updates.set(sourceId, descriptor);
+                        if (!isDeepStrictEqual(projectCaptureSourceDescriptor(current), projectCaptureSourceDescriptor(proposed))) {
+                            updates.set(sourceId, descriptor);
+                        }
                     }
                 }
                 const changedConsented = sources.filter(source => source.consented
@@ -678,6 +792,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         if (current) applyCaptureSourceDescriptor(current, descriptor);
                         else next.push({ ...descriptor, sourceId, consented: false, pending: [] });
                     }
+                    return true;
                 }, changedConsented);
                 else await Promise.all(changedConsented.map(retire));
                 // Inventory disappearance is not permission to drop custody or an override.
@@ -706,13 +821,19 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 checkSignal(signal);
                 const replacementId = sourceRootKey(descriptor);
                 await commit(next => {
-                    next.find(source => source.sourceId === sourceId)!.consented = false;
+                    const prior = next.find(source => source.sourceId === sourceId)!;
+                    const wasConsented = prior.consented;
+                    prior.consented = false;
                     const current = next.find(source => source.sourceId === replacementId);
-                    if (current) {
-                        applyCaptureSourceDescriptor(current, descriptor, true);
-                        current.consented = false;
+                    if (!current) {
+                        next.push({ ...descriptor, sourceId: replacementId, consented: false, pending: [] });
+                        return true;
                     }
-                    else next.push({ ...descriptor, sourceId: replacementId, consented: false, pending: [] });
+                    const before = projectCaptureSourceDescriptor(current);
+                    const changedConsent = wasConsented || current.consented;
+                    applyCaptureSourceDescriptor(current, descriptor, true);
+                    current.consented = false;
+                    return changedConsent || !isDeepStrictEqual(before, projectCaptureSourceDescriptor(current));
                 }, replacementId === sourceId ? [sourceId] : [sourceId, replacementId]);
                 // Disabled roots have no capture task to publish their settled metadata.
                 if (!isDeepStrictEqual(previous, sources.map(view))) input.onSourceChanged?.();
@@ -728,11 +849,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 // A crash after server success must not resurrect it through pending replay.
                 await commit(next => {
                     const current = next.find(candidate => candidate.sourceId === sourceId)!;
+                    const { consented, pending } = current;
                     current.consented = false;
-                    current.pending = current.pending.filter(row => (range?.startMs !== undefined && row.observedAt < range.startMs)
+                    current.pending = pending.filter(row => (range?.startMs !== undefined && row.observedAt < range.startMs)
                         || (range?.endMs !== undefined && row.observedAt > range.endMs));
-                    retainPendingThreadLinks(current);
-                    identityCache.prunePending(current.agent, current.sourceKey, current.pending);
+                    const dropped = pending.length !== current.pending.length;
+                    if (dropped) {
+                        retainPendingThreadLinks(current);
+                        identityCache.prunePending(current.agent, current.sourceKey, current.pending);
+                    }
+                    return consented || dropped;
                 }, [sourceId]);
                 const current = requireSource(sourceId);
                 if (previous.consented || previous.pending.length !== current.pending.length) input.onSourceChanged?.();
@@ -754,13 +880,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         },
         async flushPending() {
             await initialize();
-            await Promise.all([...active.values()].map(life => queue(life, false)));
+            await Promise.all([...active.values()].map(life => life.task ?? queue(life, false)));
         },
         async retryPendingPublication() {
             await initialize();
             await Promise.all(sources.flatMap(source => {
                 const life = active.get(source.sourceId);
-                return life && source.pending.length > 0 ? [queue(life, false)] : [];
+                if (!life || !source.pending.length) return [];
+                life.refusedRows = new Map();
+                return [queue(life, false)];
             }));
         },
         async dispose() {

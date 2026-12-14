@@ -6,9 +6,11 @@ import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/ext
 import { AgentExternalSessionAccountingObservationSchema, AgentExternalSessionAccountingCoverageSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { UsageNativeSessionLinkSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageSourceImportV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
-import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
+import { logger } from '@/ui/logger';
+import { openProtectedLocalStateFileWithStats, writeProtectedLocalStateFileAtomic } from '@/utils/fs/protectedLocalState';
 
 export const NativeUsageCaptureAuthoritySchema = z.strictObject({
     serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)),
@@ -46,14 +48,23 @@ export const NativeUsageCaptureStateSchema = z.strictObject({
 });
 export type NativeUsageCaptureState = z.infer<typeof NativeUsageCaptureStateSchema>;
 const StoredNativeUsageCaptureStateSchema = createStoredReadSchema(NativeUsageCaptureStateSchema);
+// The collector owns the typed sources. Check the envelope without copying its rows again.
+const NativeUsageCaptureWriteEnvelopeSchema = z.extend(NativeUsageCaptureStateSchema, {
+    sources: z.custom<NativeUsageCaptureSource[]>(Array.isArray),
+});
 export type NativeUsageCaptureStore = Readonly<{
     load(): Promise<NativeUsageCaptureState>;
-    save(state: NativeUsageCaptureState): Promise<void>;
+    save(state: NativeUsageCaptureState, commitStartedAtMs?: number): Promise<void>;
 }>;
 
 export function createNativeUsageCaptureStore(input: Readonly<{
     path: string; authority: NativeUsageCaptureAuthority; storage: DeviceLocalSecretStorage;
 }>): NativeUsageCaptureStore {
+    let sealedBytes = 0;
+    let largeLoadStartedAtMs: number | undefined;
+    // Report large legacy custody while it exceeds one Home upload window.
+    const reportLargeCustody = () => sealedBytes >= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1;
+    const pendingRows = (state: NativeUsageCaptureState) => state.sources.reduce((total, source) => total + source.pending.length, 0);
     function validate(state: NativeUsageCaptureState): NativeUsageCaptureState {
         if (state.authority.serverId !== input.authority.serverId
             || state.authority.accountId !== input.authority.accountId
@@ -64,9 +75,19 @@ export function createNativeUsageCaptureStore(input: Readonly<{
     }
     return {
         async load() {
+            largeLoadStartedAtMs = undefined;
+            const startedAtMs = performance.now();
             let ciphertext: string;
             try {
-                ciphertext = await readProtectedLocalStateFile(input.path);
+                const { handle, stats } = await openProtectedLocalStateFileWithStats(input.path, 'r');
+                try {
+                    sealedBytes = stats.size;
+                    if (reportLargeCustody()) {
+                        logger.warnLocalFile('[USAGE] Loading large pending accounting state', { sealedBytes, pendingRows: null });
+                        logger.flushSync();
+                    }
+                    ciphertext = await handle.readFile('utf8');
+                } finally { await handle.close(); }
             } catch (error) {
                 if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
                     return { v: 1, authority: input.authority, sources: [] };
@@ -75,11 +96,36 @@ export function createNativeUsageCaptureStore(input: Readonly<{
             }
             const value = input.storage.openJson({ purpose: 'usage_accounting_capture', ciphertext });
             if (value === null) throw new Error('Invalid sealed native accounting custody');
-            return validate(StoredNativeUsageCaptureStateSchema.parse(value));
+            const state = validate(StoredNativeUsageCaptureStateSchema.parse(value));
+            if (reportLargeCustody()) {
+                largeLoadStartedAtMs = startedAtMs;
+                logger.warnLocalFile('[USAGE] Loaded large pending accounting state', {
+                    sealedBytes, pendingRows: pendingRows(state), loadMs: Math.round(performance.now() - startedAtMs),
+                });
+                logger.flushSync();
+            }
+            return state;
         },
-        async save(state) {
-            const ciphertext = input.storage.sealJson({ purpose: 'usage_accounting_capture', value: validate(NativeUsageCaptureStateSchema.parse(state)) });
+        async save(state, commitStartedAtMs) {
+            const startedAtMs = performance.now();
+            const largeCheckpoint = reportLargeCustody();
+            if (largeCheckpoint) {
+                logger.warnLocalFile('[USAGE] Saving pending accounting drain checkpoint', { sealedBytes, pendingRows: pendingRows(state) });
+                logger.flushSync();
+            }
+            NativeUsageCaptureWriteEnvelopeSchema.parse(state);
+            const ciphertext = input.storage.sealJson({ purpose: 'usage_accounting_capture', value: validate(state) });
             await writeProtectedLocalStateFileAtomic(input.path, ciphertext);
+            sealedBytes = ciphertext.length;
+            if (largeCheckpoint) {
+                const finishedAtMs = performance.now();
+                logger.warnLocalFile('[USAGE] Saved pending accounting drain checkpoint', {
+                    sealedBytes, pendingRows: pendingRows(state), saveMs: Math.round(finishedAtMs - startedAtMs),
+                    commitMs: Math.round(finishedAtMs - (commitStartedAtMs ?? startedAtMs)),
+                    ...(largeLoadStartedAtMs === undefined ? {} : { loadToFirstSaveMs: Math.round(finishedAtMs - largeLoadStartedAtMs) }),
+                });
+                largeLoadStartedAtMs = undefined;
+            }
         },
     };
 }

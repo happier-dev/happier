@@ -139,7 +139,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                     if (hasQualifiedSources && !sourceAgents.length) await acquireBoundary(source.agent);
                     const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(sourceAgents), source.agent)
                         ?? resolveBundledAgentIdFromContributionIdentity(source.agent);
-                    if (!agentId) return new Map();
+                    if (!agentId) return { claims: new Map(), failed: false };
                     const sourceKeyOwner = hasQualifiedSources
                         ? createExternalSessionSourceKeyOwnerFromAgentProjection({ agents: sourceAgents }, agentId, source.source)
                         : null;
@@ -158,12 +158,12 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                             machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
                         }, sourceKey));
                     }
-                    const indexed = await lookupClaimedExternalSessionIdentities({ token: input.token, tags: [...tags.values()], signal });
+                    const { claims: indexed, failed } = await lookupClaimedExternalSessionIdentities({ token: input.token, tags: [...tags.values()], signal });
                     for (const [key, tag] of tags) {
                         const claim = indexed.get(tag);
                         if (claim !== undefined) claims.set(key, claim);
                     }
-                    return claims;
+                    return { claims, failed };
                 },
             },
         } : {}),
@@ -268,8 +268,8 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 async dispose() { disposed = true; await refreshDemand?.catch(() => {}); await demand?.dispose(); },
             };
         },
-        publishNativeBatch: async (observations, signal) => await publisher.publishNativeBatch(observations,
-            signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal),
+        publishNativeBatch: async (observations, signal, checkpointFallback) => await publisher.publishNativeBatch(observations,
+            signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, checkpointFallback),
         deleteHistory: async (source, dateRange) => {
             lifetime.signal.throwIfAborted();
             const response = await axios.post(`${input.serverHttpBaseUrl}/v2/usage-events/delete-native-history`, {
