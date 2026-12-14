@@ -145,6 +145,8 @@ export function createUiWebExportStartupStallGuard(params: {
 }): StartupStallGuard {
     const timeoutMs = resolveUiWebExportStartupStallTimeoutMs(params.env);
     const pollMs = resolveUiWebExportStartupStallPollMs(params.env);
+    const watchMetroProgress = resolveUiWebExportFallbackToMetro(params.env)
+        || readPositiveEnvInt(params.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS, 0) > 0;
     let interval: ReturnType<typeof setInterval> | null = null;
     let stopped = false;
     let settled = false;
@@ -223,6 +225,7 @@ export function createUiWebExportStartupStallGuard(params: {
             // can be delayed long enough for the hard timeout to win the race.
             if (stdoutText.includes(STARTUP_MARKER) || stderrText.includes(STARTUP_MARKER)) {
                 markerSeen = true;
+                if (!watchMetroProgress) return;
                 markerSeenAtMs = Date.now();
                 lastProgressAtMs = markerSeenAtMs;
                 lastMetroBundleProgressToken = readLatestMetroBundleProgressToken(`${stdoutText}\n${stderrText}`);
@@ -242,6 +245,10 @@ export function createUiWebExportStartupStallGuard(params: {
             rejectGuard(error);
             return;
         }
+
+        // Expo suppresses bundle progress in non-interactive mode and stages static assets first.
+        // For export-only runs the build deadline bounds this quiet phase unless explicitly overridden.
+        if (!watchMetroProgress) return;
 
         const exportProgress = await readExportProgressSnapshot(params.stagingDir);
         const exportProgressChanged = didExportProgressChange(lastExportProgress, exportProgress);
