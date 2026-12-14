@@ -160,6 +160,13 @@ describe('getPendingMessageVisualState', () => {
         }), options)).toMatchObject({ kind: 'queued', queuedReason });
     });
 
+    it('says when a message that asked to join the turn falls back to waiting for it', () => {
+        expect(getPendingMessageVisualState(pendingMessage({
+            pendingRequestedAction: { v: 1, kind: 'steer_if_active' },
+        }), { runtimeReachable: true, foregroundState: 'active_unsteerable' }))
+            .toMatchObject({ kind: 'queued', queuedReason: 'steer_unavailable_waiting_for_turn' });
+    });
+
     it('lets a head urgent exact action bypass automatic-timing defer reasons', () => {
         expect(getPendingMessageVisualState(pendingMessage({
             pendingRequestedAction: { v: 1, kind: 'send_now' },

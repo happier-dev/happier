@@ -691,6 +691,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     // A delivery action that needs review is this message's own problem and says so.
                     : visualState.queuedReason === 'unsupported_action'
                         ? t('session.pendingMessages.queuedReasons.unsupportedAction')
+                    // A message that asked to join the turn but has to wait says so on its own row.
+                    : visualState.queuedReason === 'steer_unavailable_waiting_for_turn'
+                        ? t('session.pendingMessages.queuedReasons.steerUnavailableWaitingForTurn')
                     // Held behind a blocked row is this queue's own fact, not the Session's: say it here.
                     : visualState.queuedReason === 'waiting_for_blocked_predecessor'
                         ? t('session.pendingMessages.queuedReasons.waitingForBlockedPredecessor')
@@ -707,6 +710,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // message, the current turn).
         const queuedReasonLabel = visualState.queuedReason === 'waiting_for_foreground_turn'
             ? t('session.pendingMessages.queuedReasons.waitingForForegroundTurn')
+            : visualState.queuedReason === 'steer_unavailable_waiting_for_turn'
+                ? t('session.pendingMessages.queuedReasons.steerUnavailableWaitingForTurn')
             : visualState.queuedReason === 'waiting_for_runtime_activity'
                 ? t('session.pendingMessages.queuedReasons.waitingForRuntimeActivity')
                 : visualState.queuedReason === 'runtime_activity_unknown'

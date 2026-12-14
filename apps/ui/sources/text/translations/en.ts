@@ -11288,6 +11288,7 @@ const enSession = {
       waitingForBlockedPredecessor: 'Behind a blocked message',
       waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `Waiting for “${excerpt}”`,
       waitingForRuntime: 'Waiting for the session runtime',
+      steerUnavailableWaitingForTurn: 'Can’t steer this turn right now · sends when it finishes',
       unsupportedAction: 'Delivery action needs review',
     },
     deliveryBlockedReasons: {
@@ -16366,16 +16367,12 @@ const enSettingsSession = {
         'Always keep messages queued until you resume the session.',
     },
     title: 'Message sending',
-    footer:
-      'Controls what happens when you send a message while the agent is running.',
-    queueInAgentTitle: 'Queue in agent (current)',
-    queueInAgentSubtitle:
-      'Write to transcript immediately; agent processes when ready.',
-    interruptTitle: 'Interrupt & send',
-    interruptSubtitle: 'Abort current turn, then send immediately.',
-    pendingTitle: 'Pending until ready',
-    pendingSubtitle:
-      'Keep messages in a pending queue; agent pulls when ready.',
+    footer: 'Choose what happens when you send a message while the agent is working.',
+    busySend: {
+      addToTurnSubtitle: 'The agent reads it right away and keeps working, like typing in its own terminal. If it can’t take the message mid-turn, the message waits in Pending until the turn ends.',
+      waitForTurnSubtitle: 'Keep the message in Pending, where you can edit or reorder it, and send it when the turn finishes.',
+      interruptSubtitle: 'Stop what the agent is doing and send the message right away.',
+    },
     pendingDrainModeTitle: 'Pending queue processing',
     pendingDrainModeFooter:
       'Choose whether the agent takes one queued message per ready boundary or batches the whole pending queue.',
@@ -16397,17 +16394,6 @@ const enSettingsSession = {
       afterRuntimeIdleTitle: 'After all runtime work is idle',
       afterRuntimeIdleSubtitle:
         'Keep queued messages waiting until the foreground turn is ready and background runtime activity is idle.',
-    },
-    busySteerPolicyTitle: 'When the agent is busy (steer-capable)',
-    busySteerPolicyFooter:
-      'If the agent supports in-flight steering, choose whether messages steer immediately or go to Pending first.',
-    busySteerPolicy: {
-      steerImmediatelyTitle: 'Steer immediately',
-      steerImmediatelySubtitle:
-        'Send right away and steer the current turn (no interrupt).',
-      queueForReviewTitle: 'Queue in Pending',
-      queueForReviewSubtitle:
-        'Put messages into Pending first; send later using “Steer now”.',
     },
     nonSteerablePromptTitle: "When a message can't steer the active turn",
     nonSteerablePromptFooter:

@@ -51,7 +51,8 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
     | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
     | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'collectionColumnPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
-    | 'sessionListStatusWords' | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
+    | 'sessionListStatusWords' | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'
+    | 'sessionMessageSendMode' | 'sessionBusySteerSendPolicy'>;
 
 export type PortableAccountSettingBindingV1 = Readonly<{
     scope: 'account'; kind: 'owner'; access: 'read_write' | 'read_only' | 'sensitive';
@@ -111,6 +112,43 @@ export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindin
     },
     mutate: mutateExternalSessionsAutoLinkSource,
     mutatePersisted: mutateExternalSessionsAutoLinkSource,
+};
+/**
+ * The one user-facing answer to "when you send while the agent is working". It is a view over the
+ * two persisted keys the delivery decision consumes, so older clients sharing the Account keep
+ * reading values they understand. With a Pending-capable CLI, `agent_queue` and `server_pending`
+ * take the same durable Pending path with the same requested action; only the busy policy and
+ * `interrupt` change what a mid-turn send does, so both modes map onto the same answer.
+ */
+export const SESSION_BUSY_SEND_BEHAVIORS = ['add_to_turn', 'wait_for_turn', 'interrupt'] as const;
+export type SessionBusySendBehavior = (typeof SESSION_BUSY_SEND_BEHAVIORS)[number];
+type SessionBusySendSettings = Pick<AccountSettings, 'sessionMessageSendMode' | 'sessionBusySteerSendPolicy'>;
+export function isSessionBusySendBehavior(value: unknown): value is SessionBusySendBehavior {
+    return (SESSION_BUSY_SEND_BEHAVIORS as readonly unknown[]).includes(value);
+}
+export function resolveSessionBusySendBehavior(settings: Readonly<{
+    messageSendMode: SessionBusySendSettings['sessionMessageSendMode'];
+    busySteerSendPolicy: SessionBusySendSettings['sessionBusySteerSendPolicy'];
+}>): SessionBusySendBehavior {
+    if (settings.messageSendMode === 'interrupt') return 'interrupt';
+    return settings.busySteerSendPolicy === 'server_pending' ? 'wait_for_turn' : 'add_to_turn';
+}
+/** Persisted writes for a chosen answer; `interrupt` leaves the irrelevant busy policy untouched. */
+export function getSessionBusySendBehaviorSettings(behavior: SessionBusySendBehavior): Partial<SessionBusySendSettings> {
+    switch (behavior) {
+        case 'add_to_turn': return { sessionMessageSendMode: 'server_pending', sessionBusySteerSendPolicy: 'steer_immediately' };
+        case 'wait_for_turn': return { sessionMessageSendMode: 'server_pending', sessionBusySteerSendPolicy: 'server_pending' };
+        case 'interrupt': return { sessionMessageSendMode: 'interrupt' };
+    }
+}
+export const sessionBusySendBehaviorStorage: PortableAccountSettingBindingV1 = { ...owner,
+    allowedValues: SESSION_BUSY_SEND_BEHAVIORS,
+    read: settings => resolveSessionBusySendBehavior({
+        messageSendMode: settings.sessionMessageSendMode, busySteerSendPolicy: settings.sessionBusySteerSendPolicy,
+    }),
+    parse: value => isSessionBusySendBehavior(value) ? { success: true, value } : { success: false },
+    // Equal writes return their patch too: a null patch means the owner refused the value.
+    mutate: (_settings, value) => isSessionBusySendBehavior(value) ? getSessionBusySendBehaviorSettings(value) : null,
 };
 export const sessionReminderPresetStorage: PortableAccountSettingBindingV1 = { ...owner,
     read: settings => settings.sessionReminderPresetsV1,
@@ -598,6 +636,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
         case 'artifactCollectionDisplayStorageBinding': return artifactCollectionDisplayStorageBinding;
         case 'externalSessionsAutoLinkSourceStorage': return externalSessionsAutoLinkSourceStorage;
         case 'sessionReminderPresetStorage': return sessionReminderPresetStorage;
+        case 'sessionBusySendBehavior': return sessionBusySendBehaviorStorage;
         case 'instructionsAgentEditsStorage': return instructionsAgentEditsStorage;
         case 'account.directConnections': return directConnectionsStorage;
         case 'profiles.defaultEnvironment.showFirst': return defaultEnvironmentShowFirstStorage;

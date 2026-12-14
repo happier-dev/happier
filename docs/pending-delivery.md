@@ -49,6 +49,17 @@ for that message. A normal tap keeps the saved behavior; dismissal preserves the
 draft. Dictation, Stop, pending-message editing, routed messages, and armed Agent
 or route continuations retain their own actions without this menu.
 
+The saved behavior is one setting, **While the agent is working**: **Steer** (the
+default), **Queue** or **Interrupt**. It is a view over the two stored keys
+`sessionMessageSendMode` and `sessionBusySteerSendPolicy`, resolved and written by
+`sessionBusySendBehavior.ts` in Protocol for both the settings page and Settings
+Actions. With a Pending-capable CLI, `agent_queue` and `server_pending` take the
+same Pending path, so they show as the same choice, and no stored pair changes how
+a message is sent. An explicit per-message **Steer now** keeps its `steer_now`
+action when the Session is inactive or offline. A `steer_if_active` row that cannot
+steer the active turn shows the `steer_unavailable_waiting_for_turn` wait reason.
+Automatic resume lives in its own **Inactive sessions** group.
+
 Composer shortcuts in development source use the platform modifier: Command on
 Apple platforms and Control elsewhere. Normal submit follows the saved delivery
 preference. `Mod+Enter` selects the other noninterrupting action (steer when the

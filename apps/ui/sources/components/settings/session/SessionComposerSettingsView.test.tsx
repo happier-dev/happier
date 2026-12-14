@@ -103,14 +103,37 @@ describe('SessionComposerSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings.sessionInactiveResumePolicy).toBe('when_available'));
     });
 
-    it('keeps steering and pending-queue choices visible but locked, with the reason, while nothing can use them', async () => {
+    it('opens on the stored answer and leaves both stored keys as they were', async () => {
+        // The pair-by-pair mapping is the resolver's table test in submitMode.test.ts; this proves the page shows it and writes nothing.
         const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
         const screen = await renderSettingsView(React.createElement(SessionComposerSettingsView));
+        expect(findChoice(screen, 'settings-composer-send-mode')?.props.value).toBe('add_to_turn');
+        const { sessionMessageSendMode, sessionBusySteerSendPolicy } = storage.getState().settings;
+        expect({ sessionMessageSendMode, sessionBusySteerSendPolicy }).toEqual({ sessionMessageSendMode: 'agent_queue', sessionBusySteerSendPolicy: 'steer_immediately' });
+    });
+    it('offers one choice for sends while the agent works and writes both stored keys together', async () => {
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(React.createElement(SessionComposerSettingsView));
+        const stored = () => {
+            const { sessionMessageSendMode, sessionBusySteerSendPolicy } = storage.getState().settings;
+            return { sessionMessageSendMode, sessionBusySteerSendPolicy };
+        };
 
-        // The default send mode queues in the agent: steering applies, the pending queue does not.
-        expect(findChoice(screen, 'settings-composer-busy-steer')?.props.disabled).toBe(false);
+        // The legacy "Queue in agent" value with steering takes the same path as the default: add to the turn.
+        const choice = findChoice(screen, 'settings-composer-send-mode');
+        expect(choice?.props.value).toBe('add_to_turn');
+        expect(choice?.props.options.map((option: { id: string }) => option.id)).toEqual(['add_to_turn', 'wait_for_turn', 'interrupt']);
+        expect(findChoice(screen, 'settings-composer-busy-steer')).toBeNull();
+        // Every send passes through Pending first, so its queue settings always apply.
         expect(findChoice(screen, 'settings-composer-pending-drain')).toBeNull();
-        expect(findChoice(screen, 'settings-composer-pending-timing')?.props.disabled).toBe(true);
+        expect(findChoice(screen, 'settings-composer-pending-timing')?.props.disabled).toBeFalsy();
+
+        await screen.pressByTestIdAsync('settings-composer-send-mode:wait_for_turn');
+        await vi.waitFor(() => expect(stored()).toEqual({ sessionMessageSendMode: 'server_pending', sessionBusySteerSendPolicy: 'server_pending' }));
+        await screen.pressByTestIdAsync('settings-composer-send-mode:interrupt');
+        await vi.waitFor(() => expect(stored()).toEqual({ sessionMessageSendMode: 'interrupt', sessionBusySteerSendPolicy: 'server_pending' }));
+        await screen.pressByTestIdAsync('settings-composer-send-mode:add_to_turn');
+        await vi.waitFor(() => expect(stored()).toEqual({ sessionMessageSendMode: 'server_pending', sessionBusySteerSendPolicy: 'steer_immediately' }));
     });
 });
 

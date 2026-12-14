@@ -43,6 +43,8 @@ export type PendingMessageVisualState = Readonly<{
     queuedRequestedAction?: NonNullable<PendingMessage['pendingRequestedAction']>['kind'];
     queuedReason?:
         | 'waiting_for_foreground_turn'
+        /** Asked to join the running turn, but the agent cannot take it mid-turn right now. */
+        | 'steer_unavailable_waiting_for_turn'
         | 'waiting_for_runtime_activity'
         | 'runtime_activity_unknown'
         | 'waiting_for_predecessor'
@@ -562,7 +564,11 @@ function derivePendingMessageQueuedReason(
     if (isUrgent) return undefined;
     if (context.hasBlockedEarlierRow) return 'waiting_for_blocked_predecessor';
     if (context.hasEarlierRow) return 'waiting_for_predecessor';
-    if (context.foregroundState !== 'ready') return 'waiting_for_foreground_turn';
+    if (context.foregroundState !== 'ready') {
+        return action === 'steer_if_active' && context.foregroundState === 'active_unsteerable'
+            ? 'steer_unavailable_waiting_for_turn'
+            : 'waiting_for_foreground_turn';
+    }
     if (context.deliveryTiming !== 'after_runtime_idle') return undefined;
     if (context.runtimeActivity === 'active') return 'waiting_for_runtime_activity';
     if (context.runtimeActivity !== 'idle') return 'runtime_activity_unknown';

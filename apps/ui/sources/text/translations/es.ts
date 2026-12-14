@@ -10347,6 +10347,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             waitingForBlockedPredecessor: 'Detrás de un mensaje bloqueado',
             waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `Esperando «${excerpt}»`,
             waitingForRuntime: 'Esperando el entorno de ejecución de la sesión',
+            steerUnavailableWaitingForTurn: 'No se puede insertar en este turno ahora · se enviará cuando termine',
             unsupportedAction: 'La acción de entrega necesita revisión',
           },
           deliveryBlockedReasons: {
@@ -14752,16 +14753,12 @@ settingsSession: {
           manualSubtitle: 'Mantener siempre los mensajes en cola hasta que reanudes la sesión.',
         },
         title: "Envío de mensajes",
-        footer:
-          "Controla lo que ocurre cuando envías un mensaje mientras el agente está ejecutándose.",
-        queueInAgentTitle: "En cola en el agente (actual)",
-        queueInAgentSubtitle:
-          "Escribe en la transcripción de inmediato; el agente lo procesa cuando esté listo.",
-        interruptTitle: "Interrumpir y enviar",
-        interruptSubtitle: "Aborta el turno actual y envía de inmediato.",
-        pendingTitle: "Pendiente hasta estar listo",
-        pendingSubtitle:
-          "Mantén los mensajes en una cola de pendientes; el agente los toma cuando esté listo.",
+        footer: 'Elige qué ocurre cuando envías un mensaje mientras el agente trabaja.',
+        busySend: {
+          addToTurnSubtitle: 'El agente lo lee al momento y sigue trabajando, como si escribieras en su propio terminal. Si no puede aceptarlo a mitad de turno, el mensaje espera en Pendientes hasta que termine el turno.',
+          waitForTurnSubtitle: 'Deja el mensaje en Pendientes, donde puedes editarlo o reordenarlo, y lo envía cuando termine el turno.',
+          interruptSubtitle: 'Detiene lo que hace el agente y envía el mensaje de inmediato.',
+        },
         pendingDrainModeTitle: "Procesamiento de pendientes",
         pendingDrainModeFooter:
           "Elige si el agente toma un mensaje por cada punto de disponibilidad o agrupa toda la cola pendiente.",
@@ -14783,17 +14780,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "Cuando toda la actividad esté inactiva",
           afterRuntimeIdleSubtitle:
             "Mantén los mensajes en cola hasta que el turno principal esté listo y la actividad en segundo plano esté inactiva.",
-        },
-        busySteerPolicyTitle: "Cuando el agente está ocupado (con dirección)",
-        busySteerPolicyFooter:
-          "Si el agente admite dirección en caliente, elige si los mensajes dirigen de inmediato o van primero a Pendientes.",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "Dirigir de inmediato",
-          steerImmediatelySubtitle:
-            "Envía al instante y dirige el turno actual (sin interrumpir).",
-          queueForReviewTitle: "Poner en Pendientes",
-          queueForReviewSubtitle:
-            "Pon los mensajes primero en Pendientes; envíalos después con \"Dirigir ahora\".",
         },
         nonSteerablePromptTitle: 'Cuando un mensaje no puede dirigir el turno activo',
         nonSteerablePromptFooter: 'Los cambios de modo de permisos y /clear o /compact no pueden aplicarse a mitad de turno. Elige qué hace Happier con esos mensajes mientras el agente está ocupado.',

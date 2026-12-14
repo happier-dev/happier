@@ -10577,6 +10577,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             waitingForBlockedPredecessor: 'Dietro un messaggio bloccato',
             waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `In attesa di «${excerpt}»`,
             waitingForRuntime: 'In attesa del runtime della sessione',
+            steerUnavailableWaitingForTurn: 'Non può essere inserito in questo turno ora · verrà inviato alla fine',
             unsupportedAction: 'L’azione di consegna richiede una verifica',
           },
           deliveryBlockedReasons: {
@@ -14977,16 +14978,12 @@ settingsSession: {
           manualSubtitle: 'Mantieni sempre i messaggi in coda finché non riprendi la sessione.',
         },
         title: "Invio messaggi",
-        footer:
-          "Controlla cosa succede quando invii un messaggio mentre l'agente è in esecuzione.",
-        queueInAgentTitle: "Accoda nell'agente (attuale)",
-        queueInAgentSubtitle:
-          "Scrivi subito nella trascrizione; l'agente elabora quando è pronto.",
-        interruptTitle: "Interrompi e invia",
-        interruptSubtitle: "Interrompi il turno corrente, poi invia subito.",
-        pendingTitle: "In attesa finché pronto",
-        pendingSubtitle:
-          "Mantieni i messaggi in una coda in attesa; l'agente li prende quando è pronto.",
+        footer: 'Scegli cosa succede quando invii un messaggio mentre l’agente lavora.',
+        busySend: {
+          addToTurnSubtitle: 'L’agente lo legge subito e continua a lavorare, come scrivere nel suo terminale. Se non può accettarlo a metà turno, il messaggio attende in In sospeso fino alla fine del turno.',
+          waitForTurnSubtitle: 'Tiene il messaggio in In sospeso, dove puoi modificarlo o riordinarlo, e lo invia a fine turno.',
+          interruptSubtitle: 'Ferma ciò che l’agente sta facendo e invia subito il messaggio.',
+        },
         pendingDrainModeTitle: "Elaborazione della coda in attesa",
         pendingDrainModeFooter:
           "Scegli se l'agente prende un messaggio per ogni punto di disponibilità o raggruppa tutta la coda in attesa.",
@@ -15008,17 +15005,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "Quando tutta l'attività è inattiva",
           afterRuntimeIdleSubtitle:
             "Mantieni i messaggi in coda finché il turno principale è pronto e l'attività in background è inattiva.",
-        },
-        busySteerPolicyTitle: "Quando l'agente è occupato (con steering)",
-        busySteerPolicyFooter:
-          "Se l'agente supporta lo steering in corso, scegli se i messaggi devono fare steering subito o passare prima in In attesa.",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "Steering immediato",
-          steerImmediatelySubtitle:
-            "Invia subito e fai steering del turno corrente (senza interruzione).",
-          queueForReviewTitle: "Accoda in In attesa",
-          queueForReviewSubtitle:
-            "Metti i messaggi prima in In attesa; inviali dopo con \"Guida ora\".",
         },
         nonSteerablePromptTitle: 'Quando un messaggio non può guidare il turno attivo',
         nonSteerablePromptFooter: 'Le modifiche alla modalità permessi e /clear o /compact non possono essere applicate a metà turno. Scegli cosa fa Happier con questi messaggi mentre l\'agente è occupato.',

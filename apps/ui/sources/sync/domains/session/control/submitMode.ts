@@ -295,7 +295,8 @@ export function decideSessionMessageDelivery(opts: {
             pendingSupportState,
             requestedAction: {
                 v: 1,
-                kind: opts.forceImmediate === true ? 'send_now' : 'enqueue',
+                kind: opts.forceImmediate === true ? 'send_now'
+                    : opts.explicitMode === 'agent_queue' ? 'steer_now' : 'enqueue',
             },
         };
     }
@@ -326,7 +327,7 @@ export function decideSessionMessageDelivery(opts: {
             pendingSupportState,
             requestedAction: {
                 v: 1,
-                kind: 'enqueue',
+                kind: opts.explicitMode === 'agent_queue' ? 'steer_now' : 'enqueue',
             },
         };
     }

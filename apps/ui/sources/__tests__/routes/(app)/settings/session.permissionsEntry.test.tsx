@@ -165,7 +165,7 @@ describe('Session settings (Permissions entry)', () => {
         const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
 
         expect(screen.findRowByTitle('settingsFeatures.enterToSend')).toBeNull();
-        expect(screen.findRowByTitle('settingsSession.messageSending.queueInAgentTitle')).toBeNull();
+        expect(screen.findRowByTitle('settingsSessionPages.composer.sendModeTitle')).toBeNull();
         expect(screen.findRowByTitle('settingsSession.providerUsageGauge.visibilityTitle')).toBeNull();
         expect(screen.findRowByTitle('settingsSession.replayResume.enabledTitle')).toBeNull();
         expect(screen.findRowByTitle('profiles.tmux.spawnSessionsTitle')).toBeNull();

@@ -16,7 +16,7 @@ import { useComposerKeepsFocusAfterSend } from '@/components/sessions/agentInput
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { readComposerBannerCollapse, useComposerBannerCollapseRecord, writeComposerBannerCollapse } from '@/sync/domains/state/composerBannerUiState';
 import { clearExplicitlyCollapsedComposerBanners, getExplicitlyCollapsedComposerBannerKinds } from '@/components/sessions/composerBanners/composerBannerCollapse';
-import type { BusySteerSendPolicy, MessageSendMode } from '@/sync/domains/session/control/submitMode';
+import { resolveSessionBusySendBehavior, type SessionBusySendBehavior } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type { NewSessionAfterSendMode, NewSessionPresentationModeV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import {
     SESSION_INACTIVE_RESUME_POLICY_VALUES,
@@ -48,8 +48,8 @@ const CHIP_DENSITY_DESCRIPTION_KEYS: Record<ChipDensity, TranslationKeyNoParams>
 
 export const SessionComposerSettingsView = React.memo(function SessionComposerSettingsView() {
     const { theme } = useUnistyles();
-    const [messageSendMode, setMessageSendMode] = useSettingMutable('sessionMessageSendMode');
-    const [busySteerSendPolicy, setBusySteerSendPolicy] = useSettingMutable('sessionBusySteerSendPolicy');
+    const messageSendMode = useSetting('sessionMessageSendMode');
+    const busySteerSendPolicy = useSetting('sessionBusySteerSendPolicy');
     const [nonSteerableSendPrompt, setNonSteerableSendPrompt] = useSettingMutable('sessionNonSteerableSendPrompt');
     const [pendingQueueDeliveryTiming, setPendingQueueDeliveryTiming] = useSettingMutable('sessionPendingQueueDeliveryTiming');
     const [sessionInactiveResumePolicy, setSessionInactiveResumePolicy] = useSettingMutable('sessionInactiveResumePolicy');
@@ -79,8 +79,10 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
         : t('settingsFeatures.enterToSendDisabled');
 
     const normalizedHistoryScope: AgentInputHistoryScope = agentInputHistoryScope === 'global' ? 'global' : 'perSession';
-    const normalizedSendMode: MessageSendMode =
-        messageSendMode === 'interrupt' || messageSendMode === 'server_pending' ? messageSendMode : 'agent_queue';
+    const busySendBehavior = resolveSessionBusySendBehavior({ messageSendMode, busySteerSendPolicy });
+    const setBusySendBehavior = React.useCallback((value: SessionBusySendBehavior) => {
+        void setSetting(SESSION_COMPOSER_SETTINGS.settings.sendMode, value);
+    }, [setSetting]);
     const inactiveResumePolicyOptions = SESSION_INACTIVE_RESUME_POLICY_VALUES.map((policy) => {
         switch (policy) {
             case 'when_available':
@@ -103,9 +105,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                 };
         }
     });
-    // Steering choices only apply while a send waits for the agent; the pending queue only when something goes to Pending.
-    const busySteerApplies = normalizedSendMode === 'agent_queue' || normalizedSendMode === 'server_pending';
-    const pendingQueueMayBeUsed = normalizedSendMode === 'server_pending' || busySteerSendPolicy === 'server_pending';
     const settings = SESSION_COMPOSER_SETTINGS.settings;
 
     return (
@@ -201,42 +200,18 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
 
             <ItemGroup title={t('settingsSession.messageSending.title')} description={t('settingsSession.messageSending.footer')}>
                 <SettingAnchor setting={settings.sendMode}>
-                    <SegmentedChoiceItem<MessageSendMode>
+                    <SegmentedChoiceItem<SessionBusySendBehavior>
                         subtitleLines={0}
                         testID="settings-composer-send-mode"
                         testIDPrefix="settings-composer-send-mode"
                         title={t(settings.sendMode.titleKey)}
                         options={[
-                            { id: 'agent_queue', label: t('settingsSessionPages.composer.sendQueue'), description: t('settingsSession.messageSending.queueInAgentSubtitle') },
-                            { id: 'interrupt', label: t('settingsSessionPages.composer.sendInterrupt'), description: t('settingsSession.messageSending.interruptSubtitle') },
-                            { id: 'server_pending', label: t('settingsSessionPages.composer.sendPending'), description: t('settingsSession.messageSending.pendingSubtitle') },
+                            { id: 'add_to_turn', label: t('settingsSessionPages.composer.addToTurn'), description: t('settingsSession.messageSending.busySend.addToTurnSubtitle') },
+                            { id: 'wait_for_turn', label: t('settingsSessionPages.composer.waitForTurn'), description: t('settingsSession.messageSending.busySend.waitForTurnSubtitle') },
+                            { id: 'interrupt', label: t('settingsSessionPages.composer.stopAndSend'), description: t('settingsSession.messageSending.busySend.interruptSubtitle') },
                         ]}
-                        value={normalizedSendMode}
-                        onChange={setMessageSendMode}
-                    />
-                </SettingAnchor>
-                <SettingAnchor setting={settings.busySteer}>
-                    <SegmentedChoiceItem<BusySteerSendPolicy>
-                        subtitleLines={0}
-                        testID="settings-composer-busy-steer"
-                        testIDPrefix="settings-composer-busy-steer"
-                        title={t(settings.busySteer.titleKey)}
-                        subtitle={busySteerApplies ? undefined : t('settingsSessionPages.composer.busySteerInactive')}
-                        disabled={!busySteerApplies}
-                        options={[
-                            {
-                                id: 'steer_immediately',
-                                label: t('settingsSession.messageSending.busySteerPolicy.steerImmediatelyTitle'),
-                                ...(busySteerApplies ? { description: t('settingsSession.messageSending.busySteerPolicy.steerImmediatelySubtitle') } : {}),
-                            },
-                            {
-                                id: 'server_pending',
-                                label: t('settingsSession.messageSending.busySteerPolicy.queueForReviewTitle'),
-                                ...(busySteerApplies ? { description: t('settingsSession.messageSending.busySteerPolicy.queueForReviewSubtitle') } : {}),
-                            },
-                        ]}
-                        value={busySteerSendPolicy === 'server_pending' ? 'server_pending' : 'steer_immediately'}
-                        onChange={setBusySteerSendPolicy}
+                        value={busySendBehavior}
+                        onChange={setBusySendBehavior}
                     />
                 </SettingAnchor>
                 <SettingRow
@@ -255,6 +230,12 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     showChevron={false}
                     onPress={() => setNonSteerableSendPrompt(nonSteerableSendPrompt === 'off' ? 'on' : 'off')}
                 />
+            </ItemGroup>
+
+            <ItemGroup
+                title={t('settingsSessionPages.composer.inactiveSessionsSection')}
+                description={t('settingsSessionPages.composer.inactiveSessionsDescription')}
+            >
                 <SettingAnchor setting={settings.inactiveResume}>
                     <SegmentedChoiceItem<SessionInactiveResumePolicy>
                         subtitleLines={0}
@@ -270,9 +251,7 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
 
             <ItemGroup
                 title={t('settingsSessionPages.composer.pendingSection')}
-                description={pendingQueueMayBeUsed
-                    ? t('settingsSessionPages.composer.pendingDescription')
-                    : t('settingsSessionPages.composer.pendingInactive')}
+                description={t('settingsSessionPages.composer.pendingDescription')}
             >
                 <SettingAnchor setting={settings.pendingTiming}>
                     <SegmentedChoiceItem<PendingQueueDeliveryTiming>
@@ -280,7 +259,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                         testID="settings-composer-pending-timing"
                         testIDPrefix="settings-composer-pending-timing"
                         title={t(settings.pendingTiming.titleKey)}
-                        disabled={!pendingQueueMayBeUsed}
                         options={[
                             { id: 'after_foreground_ready', label: t('settingsSessionPages.composer.timingAfterReply'), description: t('settingsSession.messageSending.pendingDeliveryTiming.afterForegroundReadySubtitle') },
                             { id: 'after_runtime_idle', label: t('settingsSessionPages.composer.timingWhenIdle'), description: t('settingsSession.messageSending.pendingDeliveryTiming.afterRuntimeIdleSubtitle') },

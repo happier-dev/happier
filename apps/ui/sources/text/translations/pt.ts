@@ -10454,6 +10454,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           waitingForBlockedPredecessor: 'Atrás de uma mensagem bloqueada',
           waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `Aguardando “${excerpt}”`,
           waitingForRuntime: 'Aguardando o runtime da sessão',
+          steerUnavailableWaitingForTurn: 'Não é possível inserir neste turno agora · será enviada quando terminar',
           unsupportedAction: 'A ação de entrega precisa de revisão',
         },
         deliveryBlockedReasons: {
@@ -14869,16 +14870,12 @@ settingsSession: {
           manualSubtitle: 'Sempre manter as mensagens na fila até você retomar a sessão.',
         },
         title: "Envio de mensagens",
-        footer:
-          "Controla o que acontece quando você envia uma mensagem enquanto o agente está em execução.",
-        queueInAgentTitle: "Enfileirar no agente (atual)",
-        queueInAgentSubtitle:
-          "Escreva na transcrição imediatamente; o agente processa quando estiver pronto.",
-        interruptTitle: "Interromper e enviar",
-        interruptSubtitle: "Abortar o turno atual e enviar imediatamente.",
-        pendingTitle: "Pendente até estar pronto",
-        pendingSubtitle:
-          "Mantenha mensagens em uma fila de pendentes; o agente puxa quando estiver pronto.",
+        footer: 'Escolha o que acontece quando você envia uma mensagem enquanto o agente trabalha.',
+        busySend: {
+          addToTurnSubtitle: 'O agente lê na hora e continua trabalhando, como digitar no próprio terminal dele. Se não puder aceitar no meio do turno, a mensagem espera em Pendentes até o turno terminar.',
+          waitForTurnSubtitle: 'Mantém a mensagem em Pendentes, onde você pode editá-la ou reordená-la, e envia quando o turno terminar.',
+          interruptSubtitle: 'Para o que o agente está fazendo e envia a mensagem na hora.',
+        },
         pendingDrainModeTitle: "Processamento da fila pendente",
         pendingDrainModeFooter:
           "Escolha se o agente pega uma mensagem por vez quando fica pronto ou agrupa toda a fila pendente.",
@@ -14900,17 +14897,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "Quando toda atividade estiver ociosa",
           afterRuntimeIdleSubtitle:
             "Mantém mensagens enfileiradas até o turno principal estar pronto e a atividade em segundo plano estar ociosa.",
-        },
-        busySteerPolicyTitle: "Quando o agente está ocupado (com direção)",
-        busySteerPolicyFooter:
-          "Se o agente suporta direção em voo, escolha se as mensagens direcionam imediatamente ou vão para Pendente primeiro.",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "Direcionar imediatamente",
-          steerImmediatelySubtitle:
-            "Enviar na hora e direcionar o turno atual (sem interrupção).",
-          queueForReviewTitle: "Enfileirar em Pendente",
-          queueForReviewSubtitle:
-            "Coloque as mensagens primeiro em Pendente; envie depois usando \"Direcionar agora\".",
         },
         nonSteerablePromptTitle: 'Quando uma mensagem não pode direcionar o turno ativo',
         nonSteerablePromptFooter: 'Mudanças do modo de permissões e /clear ou /compact não podem ser aplicadas no meio do turno. Escolha o que o Happier faz com essas mensagens enquanto o agente está ocupado.',

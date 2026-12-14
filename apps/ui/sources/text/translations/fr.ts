@@ -10187,6 +10187,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             waitingForBlockedPredecessor: 'Derrière un message bloqué',
             waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `En attente de « ${excerpt} »`,
             waitingForRuntime: 'En attente du runtime de la session',
+            steerUnavailableWaitingForTurn: 'Impossible d’orienter ce tour pour l’instant · partira à la fin',
             unsupportedAction: 'L’action de livraison doit être vérifiée',
           },
           deliveryBlockedReasons: {
@@ -14590,16 +14591,12 @@ settingsSession: {
           manualSubtitle: 'Toujours garder les messages en attente jusqu’à la reprise de la session.',
         },
         title: "Envoi des messages",
-        footer:
-          "Contrôle ce qui se passe quand tu envoies un message pendant que l’agent tourne.",
-        queueInAgentTitle: "Mettre en file dans l’agent (actuel)",
-        queueInAgentSubtitle:
-          "Écrit dans le transcript immédiatement ; l’agent traite quand il est prêt.",
-        interruptTitle: "Interrompre et envoyer",
-        interruptSubtitle: "Interrompt le tour en cours, puis envoie immédiatement.",
-        pendingTitle: "En attente jusqu’à disponibilité",
-        pendingSubtitle:
-          "Garde les messages dans une file d’attente ; l’agent les récupère quand il est prêt.",
+        footer: 'Choisis ce qui se passe quand tu envoies un message pendant que l’agent travaille.',
+        busySend: {
+          addToTurnSubtitle: 'L’agent le lit tout de suite et continue de travailler, comme si tu tapais dans son propre terminal. S’il ne peut pas le prendre en cours de tour, le message attend dans En attente jusqu’à la fin du tour.',
+          waitForTurnSubtitle: 'Garde le message dans En attente, où tu peux le modifier ou le réordonner, et l’envoie à la fin du tour.',
+          interruptSubtitle: 'Arrête ce que fait l’agent et envoie le message tout de suite.',
+        },
         pendingDrainModeTitle: "Traitement de la file d’attente",
         pendingDrainModeFooter:
           "Choisis si l’agent prend un seul message en file chaque fois qu’il est prêt ou s’il traite toute la file d’un coup.",
@@ -14621,17 +14618,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "Après l’inactivité de tout le runtime",
           afterRuntimeIdleSubtitle:
             "Garde les messages en file jusqu’à ce que le tour principal soit prêt et que l’activité de runtime en arrière-plan soit inactive.",
-        },
-        busySteerPolicyTitle: "Quand l’agent est occupé (steering possible)",
-        busySteerPolicyFooter:
-          "Si l’agent gère le steering en cours de tour, choisis si les messages le pilotent immédiatement ou passent d’abord en file d’attente.",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "Piloter immédiatement",
-          steerImmediatelySubtitle:
-            "Envoie tout de suite et pilote le tour en cours (sans interruption).",
-          queueForReviewTitle: "Mettre en file d’attente",
-          queueForReviewSubtitle:
-            "Met d’abord les messages en file d’attente ; envoie-les ensuite avec « Piloter maintenant ».",
         },
         nonSteerablePromptTitle: 'Quand un message ne peut pas piloter le tour en cours',
         nonSteerablePromptFooter: 'Les changements de mode de permission ainsi que /clear ou /compact ne peuvent pas s’appliquer en cours de tour. Choisis ce que Happier fait de ce type de message quand l’agent est occupé.',

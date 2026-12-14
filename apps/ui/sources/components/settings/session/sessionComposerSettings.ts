@@ -1,5 +1,6 @@
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { defineSettingsPage, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
+import { sessionBusySendBehaviorStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 
 /** The searchable settings of Sessions › Composer (a sub-page linked from Sessions). */
 export const SESSION_COMPOSER_SETTINGS = defineSettingsPage({
@@ -25,9 +26,13 @@ export const SESSION_COMPOSER_SETTINGS = defineSettingsPage({
         sending: {
             titleKey: 'settingsSession.messageSending.title',
             settings: {
-                sendMode: {},
-                busySteer: {},
+                sendMode: { storage: sessionBusySendBehaviorStorage },
                 nonSteerablePrompt: {},
+            },
+        },
+        inactiveSessions: {
+            titleKey: 'settingsSessionPages.composer.inactiveSessionsSection',
+            settings: {
                 inactiveResume: {},
             },
         },

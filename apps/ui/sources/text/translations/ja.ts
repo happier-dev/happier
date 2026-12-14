@@ -10658,6 +10658,7 @@ localTailscale: {
           waitingForBlockedPredecessor: 'ブロックされたメッセージの後ろ',
           waitingForNamedMessage: ({ excerpt }: { excerpt: string }) => `「${excerpt}」を待っています`,
           waitingForRuntime: 'セッションのランタイムを待っています',
+          steerUnavailableWaitingForTurn: '今はこのターンに挿入できません · 終了後に送信されます',
           unsupportedAction: '配信アクションの確認が必要です',
         },
         deliveryBlockedReasons: {
@@ -15052,16 +15053,12 @@ settingsSession: {
         manualSubtitle: 'セッションを再開するまで、常にメッセージをキューに残します。',
       },
       title: "メッセージ送信",
-      footer:
-        "エージェント実行中にメッセージを送信したときの挙動を設定します。",
-        queueInAgentTitle: "エージェントにキュー（現在）",
-        queueInAgentSubtitle:
-          "すぐにトランスクリプトに書き込み、エージェントが準備できたら処理します。",
-        interruptTitle: "中断して送信",
-        interruptSubtitle: "現在のターンを中断し、すぐに送信します。",
-        pendingTitle: "準備できるまで保留",
-        pendingSubtitle:
-          "メッセージを保留キューに保持し、準備ができたらエージェントが取り込みます。",
+      footer: 'エージェントの作業中にメッセージを送ったときの動作を選びます。',
+      busySend: {
+        addToTurnSubtitle: 'エージェントがすぐに読み取り、作業を続けます。ターミナルに直接入力するのと同じです。ターンの途中で受け取れない場合は、ターンが終わるまで保留中で待機します。',
+        waitForTurnSubtitle: 'メッセージを保留中に置き、編集や並べ替えをしたうえで、ターンが終わったら送信します。',
+        interruptSubtitle: 'エージェントの作業を止めて、すぐにメッセージを送信します。',
+      },
         pendingDrainModeTitle: "保留キューの処理",
         pendingDrainModeFooter:
           "エージェントが準備できるたびに1件だけ処理するか、保留キュー全体をまとめて処理するかを選びます。",
@@ -15083,17 +15080,6 @@ settingsSession: {
           afterRuntimeIdleTitle: "すべての実行がアイドルになった後",
           afterRuntimeIdleSubtitle:
             "前面のターンが準備でき、バックグラウンド実行がアイドルになるまでキュー内のメッセージを待機させます。",
-        },
-        busySteerPolicyTitle: "エージェントが忙しいとき（ステア可能）",
-        busySteerPolicyFooter:
-          "エージェントが実行中ステアリングをサポートしている場合、すぐにステアするか、先に保留へ送るかを選びます。",
-        busySteerPolicy: {
-          steerImmediatelyTitle: "すぐにステア",
-          steerImmediatelySubtitle:
-            "すぐに送信して現在のターンをステアします（中断なし）。",
-          queueForReviewTitle: "保留にキュー",
-          queueForReviewSubtitle:
-            "まず保留に入れ、後で「今すぐステア」で送信します。",
         },
         nonSteerablePromptTitle: 'メッセージがアクティブなターンに反映できないとき',
         nonSteerablePromptFooter: '権限モードの変更や /clear・/compact はターンの途中では適用できません。エージェントが処理中のとき、こうしたメッセージをどう扱うか選択します。',

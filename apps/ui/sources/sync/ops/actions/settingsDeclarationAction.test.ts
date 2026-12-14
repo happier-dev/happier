@@ -3493,6 +3493,20 @@ describe('declared settings owner', () => {
         }
     });
 
+    it('writes both stored send keys from the one busy-send choice and keeps an unchanged answer writable', async () => {
+        const owner = createOwner(undefined, true);
+        const stored = () => ({ mode: owner.account().sessionMessageSendMode, policy: owner.account().sessionBusySteerSendPolicy });
+        const set = (value: string) => owner.action({ actionId: 'settings.set', input: { anchor: 'session.composer.sendMode', value } });
+        expect(await set('wait_for_turn')).toEqual({ anchor: 'session.composer.sendMode', value: 'wait_for_turn' });
+        expect(stored()).toEqual({ mode: 'server_pending', policy: 'server_pending' });
+        expect(await set('wait_for_turn')).toEqual({ anchor: 'session.composer.sendMode', value: 'wait_for_turn' });
+        expect(await set('interrupt')).toEqual({ anchor: 'session.composer.sendMode', value: 'interrupt' });
+        expect(stored()).toEqual({ mode: 'interrupt', policy: 'server_pending' });
+        expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'session.composer.sendMode' } }))
+            .toEqual({ anchor: 'session.composer.sendMode', value: 'interrupt' });
+        expect(await set('agent_queue')).toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+    });
+
     it.each([{ os: 'web', desktop: true }, { os: 'ios', desktop: false }] as const)('round-trips admitted scalar declarations on $os through the canonical schemas', async (host) => {
             // Other declared owners (for example Voice endpoint configuration)
             // still use their existing host trust boundary in this broad fixture.
