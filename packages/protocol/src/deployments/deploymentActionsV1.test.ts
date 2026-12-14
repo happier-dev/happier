@@ -111,6 +111,29 @@ describe('Environment controller placement', () => {
     expect(reads).toBe(0);
   });
 
+  it('routes native drift to each addressed member when the Environment has no controller', async () => {
+    const actionId = 'deployments.drift.read';
+    const inputFor = (machineId: string) => DeploymentActionInputSchemasV1[actionId].parse({
+      serverId: 'home', environmentId: 'environment', deploymentId: 'release',
+      targetLinkId: 'link', machineId, installationId: `installed-${machineId}`, expectedRevision: 1,
+      service: { kind: 'deployment', machineId, environmentId: 'environment',
+        environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' },
+    });
+    const controllerless = { readEnvironmentController: async () => ({ ok: true as const, machineId: null }) };
+    await expect(resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, inputFor('member-a'), controllerless))
+      .resolves.toEqual({ ok: true, machineId: 'member-a' });
+    await expect(resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, inputFor('member-b'), controllerless))
+      .resolves.toEqual({ ok: true, machineId: 'member-b' });
+  });
+
+  it('preserves a Home refusal before placing an addressed native read', async () => {
+    const refusal = { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' } as const;
+    const input = { serverId: 'home', environmentId: 'environment', machineId: 'member' };
+    await expect(resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.drift.read', input, {
+      readEnvironmentController: async () => refusal,
+    })).resolves.toEqual(refusal);
+  });
+
   it('uses the exact service receiver already carried by a Restart', async () => {
     const actionId = 'deployments.restart';
     const input = DeploymentActionInputSchemasV1[actionId].parse({

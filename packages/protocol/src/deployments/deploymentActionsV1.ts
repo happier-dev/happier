@@ -13,7 +13,8 @@ import {
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
-  isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentReadActionIdV1, type DeploymentActionIdV1,
+  isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentNativeReadActionIdV1,
+  isDeploymentReadActionIdV1, type DeploymentActionIdV1,
 } from './deploymentActionIdsV1.js';
 import type { ActionExecutionPlacement } from '../actions/actionSpecs.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
@@ -1335,9 +1336,10 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
   }
   const controller = await options.readEnvironmentController({ serverId: input.serverId, environmentId: input.environmentId });
   if (!controller.ok) return controller;
+  // An admitted native read addresses an installed member or its captured builder.
+  if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
   if (controller.machineId === null) return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
     ? deploymentControllerMissingFailureV1() : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-  // Selected native reads may be served by a member of the Environment.
   return { ok: true, machineId: authoredMachineId ?? controller.machineId };
 }
 
