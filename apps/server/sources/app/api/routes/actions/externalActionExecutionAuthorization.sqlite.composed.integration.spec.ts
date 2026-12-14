@@ -17037,6 +17037,51 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each([
+        ['session.goal.get', {}], ['session.goal.set', { objective: 'Finish the release notes' }], ['session.goal.clear', {}],
+        ['session.usageLimit.waitResume.enable', {}], ['session.usageLimit.waitResume.cancel', {}], ['session.usageLimit.checkNow', {}],
+    ] as const)("admits a Use guest's signed %s on their own stopped Session and refuses the Machine owner's", async (actionId, operands) => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            active: true,
+        } });
+        await db.machineGrant.create({ data: { principalKind: 'account',
+            machineId: fixture.machine.id, accountId: fixture.account.id,
+            accessLevel: "view", createdByAccountId: custodian.id,
+        } });
+        const homeId = await getOrCreateServerIdentityId();
+        const createStoppedSession = async (accountId: string) => {
+            const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: JSON.stringify({ machineId: fixture.machine.id }), active: false } });
+            await db.accessKey.create({ data: { accountId, sessionId: session.id, machineId: fixture.machine.id, data: 'opaque-session-key' } });
+            await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId, accountId,
+                sessionId: session.id, machineId: fixture.machine.id, installationId: fixture.machine.installationId } } });
+            return session.id;
+        };
+        const own = await createStoppedSession(fixture.account.id);
+        const owners = await createStoppedSession(custodian.id);
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const guestToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const mintControl = (sessionId: string) => app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${guestToken}` },
+                payload: { v: 1, machineId: fixture.machine.id, envelope: { v: 1, requestId: crypto.randomUUID(),
+                    target: { kind: 'session', sessionId }, input: { sessionId, ...operands } } } });
+            const minted = await mintControl(own);
+            expect(minted.statusCode, minted.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()).binding).toMatchObject({
+                accountId: fixture.account.id, custodianAccountId: custodian.id, actionId, target: { kind: 'session', sessionId: own } });
+            const refused = await mintControl(owners);
+            expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+        } finally { await app.close(); }
+    });
+
     it("admits a Use guest's signed Fork Machine-wide, while the Session read its requester carrier makes refuses another person's Session", async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });

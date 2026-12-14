@@ -15,7 +15,7 @@ import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/ag
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -119,7 +119,8 @@ import {
 } from '@/sync/ops/sessionUsageLimitRecovery';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectSessionReferenceFailure, resolveServerIdForSession } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
+import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
@@ -173,7 +174,7 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -1372,17 +1373,22 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!selected.ok) return selected;
       requestedMachineId = selected.machineId;
     }
-    const mountedMachineId = args.context.executionRunTargetMachineId
-      ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
     const reviewStart = args.actionId === REVIEW_START_ACTION_ID_V1;
     const sessionRollback = args.actionId === SESSION_ROLLBACK_ACTION_ID_V1;
-    const sessionId = (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
-    if (sessionRollback && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    // A control of one existing Session: that Session, not the mounted one, names the Machine.
+    const sessionControl = !reviewStart && !sessionRollback && originalSpec.success && getActionSpec(originalSpec.data).executionPlacement === 'session'
+      && hasDeclaredActionDaemonIngress(getActionSpec(originalSpec.data), 'ui');
+    const mountedMachineId = sessionControl ? undefined : args.context.executionRunTargetMachineId
+      ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
+    const sessionId = sessionControl ? resolveSessionIdFromInput(pluginInput, args.context) ?? undefined
+      : (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
+    const requiresSessionTarget = sessionControl || sessionRollback;
+    if (requiresSessionTarget && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     const externalTarget = args.context.externalActionTarget;
     const readAfterAddress = projectExternalSessionReadAfterAddressV1(args.actionId, args.input,
       externalTarget, args.context.defaultSessionId);
     if (!readAfterAddress.ok) return { ok: false, errorCode: readAfterAddress.errorCode, error: readAfterAddress.errorCode };
-    if (sessionRollback && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
+    if (requiresSessionTarget && externalTarget?.kind === 'session' && externalTarget.sessionId !== sessionId) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     if (sessionId && accountContext) {
@@ -1391,7 +1397,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const explicitMachineId = externalTarget?.kind === 'machine' ? externalTarget.machineId : undefined;
     if (requestedMachineId && (mountedMachineId && requestedMachineId !== mountedMachineId
-      || sessionRollback && explicitMachineId && requestedMachineId !== explicitMachineId)) {
+      || requiresSessionTarget && explicitMachineId && requestedMachineId !== explicitMachineId)) {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     const machineId = requestedMachineId ?? mountedMachineId;
@@ -1401,7 +1407,7 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext,
     );
     const sessionTarget = readAfterAddress.sessionTarget
-      ?? (sessionRollback && sessionId ? { kind: 'session' as const, sessionId } : undefined);
+      ?? (requiresSessionTarget && sessionId ? { kind: 'session' as const, sessionId } : undefined);
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });
     const addressedContext = { ...args.context, externalActionTarget: address };
@@ -1432,7 +1438,7 @@ function deferActionPort<T>(create: () => T): () => T {
     // Credential-free codecs still need caller provenance: an unstamped
     // managed request is automation at the receiver, even after a UI press.
     const needsInvocation = machineOwnedAction && context.surface !== 'plugin'
-      && (reviewStart || sessionRollback || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
+      && (reviewStart || requiresSessionTarget || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
         || originalSpec.success && getActionSpec(originalSpec.data).originalExecution?.requesterCredentials === 'none'
         || context.presentUserApproval?.actionId === args.actionId
         || doesExternalActionConsumeRequesterAccountContentV1({ actionId: args.actionId, input: args.input,
@@ -6113,11 +6119,22 @@ function deferActionPort<T>(create: () => T): () => T {
     return disposition.kind === 'refused' ? projectSessionSpawnNewRefusalFailureV1(disposition.result) : disposition.kind;
   };
 
+  /** An open Session answers its own Goal and usage-limit controls; its Machine runs them once nothing else can. */
+  const isAnsweredByLiveSession = (actionId: ActionId, input: unknown, context: ActionExecutorContext): boolean => {
+    const usageLimit = Object.values<string>(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1).includes(actionId);
+    if (!usageLimit && !Object.values<string>(SESSION_GOAL_ACTION_IDS_V1).includes(actionId)) return false;
+    const sessionId = resolveSessionIdFromInput(input, context);
+    const session = sessionId ? storage.getState().sessions[sessionId] : undefined;
+    if (!usageLimit) return hasRuntimeSessionGoalControls(session ?? { active: false });
+    return session?.active !== false && !(sessionId && usageLimitRecoveryOptions(sessionId, context.serverId).machineOnly);
+  };
+
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input)) {
+      if (isAnsweredByLiveSession(actionId, input, context)) return null;
       // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return context;

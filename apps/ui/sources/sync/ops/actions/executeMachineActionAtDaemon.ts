@@ -1,6 +1,6 @@
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_START_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -35,8 +35,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     const spec = getActionSpec(parsed.data);
     if (!hasDeclaredActionDaemonIngress(spec, 'ui')) return false;
     const placement = resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui');
-    return placement === 'machine' || placement === 'session'
-        && (parsed.data === REVIEW_START_ACTION_ID_V1 || parsed.data === SESSION_ROLLBACK_ACTION_ID_V1);
+    return placement === 'machine' || placement === 'session';
 }
 
 /** Runs the Machine-owned Action; a review digest means the person confirmed the review the Machine carried back. */

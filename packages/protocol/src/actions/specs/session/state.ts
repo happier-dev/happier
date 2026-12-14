@@ -687,6 +687,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.goal.get', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Get session goal',
     description: 'Get the editable session goal when the provider supports native goals.',
@@ -714,6 +715,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.goal.set', executionPlacement: 'session', approval: {result: 'none'},
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set session goal',
@@ -761,6 +763,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.goal.clear', executionPlacement: 'session', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Clear session goal',

@@ -2,7 +2,7 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isHostExternalSessionActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { isSessionActionRpcMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -142,13 +142,10 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       // The credentialed executor retains current-Session scope and approval policy.
       const daemonExternalSessionAction = builtIn.success && isHostExternalSessionActionId(builtIn.data)
         && (context?.surface === 'mcp' ? spec?.surfaces.mcp : spec?.surfaces.agent);
-      const daemonUsageLimitRecovery = actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
-        || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel
-        || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
       const daemonSessionEffect = executionPlacement === 'session'
         && (actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive'
           || actionId === 'session.fork' || actionId === 'session.open' || actionId === SECRET_REQUEST_ACTION_ID_V1
-          || daemonExternalSessionAction || daemonUsageLimitRecovery);
+          || daemonExternalSessionAction || isSessionUsageLimitDaemonControlActionIdV1(actionId));
       // Persisted readers are Machine-placed so an offline Session does not need
       // its original runner. Keep their established credentialed implementation.
       const persistedRead = executionPlacement === 'machine'

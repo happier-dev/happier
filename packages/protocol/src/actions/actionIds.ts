@@ -563,10 +563,26 @@ export function isCurrentUiContextActionId(actionId: string): actionId is
   return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
 }
 
-export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
+export const SESSION_GOAL_ACTION_IDS_V1 = Object.freeze({
+  get: 'session.goal.get',
+  set: 'session.goal.set',
+  clear: 'session.goal.clear',
+} as const);
+
+const SESSION_USAGE_LIMIT_DAEMON_CONTROL_ACTION_IDS_V1 = {
   waitResumeEnable: 'session.usageLimit.waitResume.enable',
   waitResumeCancel: 'session.usageLimit.waitResume.cancel',
   checkNow: 'session.usageLimit.checkNow',
+} as const;
+
+const sessionUsageLimitDaemonControlActionIds = new Set<string>(Object.values(SESSION_USAGE_LIMIT_DAEMON_CONTROL_ACTION_IDS_V1));
+
+export function isSessionUsageLimitDaemonControlActionIdV1(actionId: string): boolean {
+  return sessionUsageLimitDaemonControlActionIds.has(actionId);
+}
+
+export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
+  ...SESSION_USAGE_LIMIT_DAEMON_CONTROL_ACTION_IDS_V1,
   consumeResetCredit: 'session.usageLimit.consumeResetCredit',
 } as const);
 

@@ -7,7 +7,8 @@ import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { findActionSpec, getActionSpec, hasDeclaredActionDaemonIngress } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -161,7 +162,13 @@ type ResolveMachine = (params: Readonly<{
 type ResolveSessionMachine = (params: Readonly<{
     accountId: string;
     sessionId: string;
+    admittedWork?: true;
 }>) => Promise<string | null>;
+
+const sessionControlActionIds = new Set<string>([
+    ...Object.values(SESSION_GOAL_ACTION_IDS_V1),
+    ...Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1),
+]);
 
 type MintExecutionAuthorization = (
     binding: ExternalActionExecutionAuthorizationMintInput,
@@ -652,8 +659,9 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     // Input is admitted to Pending, whose committed target survives a planned
     // publisher replacement. A live socket is authority for runtime effects,
     // not a prerequisite for the Session's existing input custody.
-    const resolveSessionInputMachine: ResolveSessionMachine = params.resolveSessionMachine ?? (async ({ accountId, sessionId }) => {
-        const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId);
+    const resolveSessionInputMachine: ResolveSessionMachine = params.resolveSessionMachine ?? (async ({ accountId, sessionId, admittedWork }) => {
+        const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId,
+            admittedWork ? { admittedWork } : undefined);
         return target?.accountId === accountId ? target.machineId : null;
     });
     const mintExecutionAuthorization = params.mintExecutionAuthorization
@@ -666,9 +674,16 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin } : {}),
         } satisfies MachineOperationRequesterContext;
         const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(request.actionId, request.envelope);
-        // Setting or cancelling a reset hold edits Pending custody too, so a stopped Session keeps it.
+        const actionSpec = findActionSpec(request.actionId);
+        // The signed relay has admitted the exact Session and Machine. Read its committed placement even when the Runner is stopped.
+        const admittedSessionControl = request.admittedMachine && sessionControlActionIds.has(request.actionId)
+            && actionSpec?.executionPlacement === 'session'
+            && actionSpec.originalExecution?.machineAdmission === 'requester_own_work' && hasDeclaredActionDaemonIngress(actionSpec, 'ui');
+        // Pending reset holds and daemon-owned recovery controls can address a stopped Session.
         const resolveTargetSessionMachine = request.actionId === 'session.message.send' || machineRuntimeDemand === 'required'
-            || findActionSpec(request.actionId)?.originalExecution?.nativePurpose === 'pending_reset_start'
+            || actionSpec?.originalExecution?.nativePurpose === 'pending_reset_start'
+            || isSessionUsageLimitDaemonControlActionIdV1(request.actionId)
+            || admittedSessionControl
             ? resolveSessionInputMachine : resolveSessionMachine;
         const target = request.envelope.target;
         if (!target) {
@@ -768,6 +783,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 resolveTargetSessionMachine({
                     accountId: request.principal.accountId,
                     sessionId: target.sessionId,
+                    ...(admittedSessionControl ? { admittedWork: true as const } : {}),
                 })
             ), request.envelope.requestId);
             if (resolved.kind === 'failed') {

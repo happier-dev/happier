@@ -13,6 +13,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import type { resolveUsageLimitRecoveryEnabled, usageLimitRecoveryDisabledResult } from '@/features/usageLimitRecoveryFeatureGate';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { normalizeSessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUsageLimitWaitResumeEnable' | 'sessionUsageLimitWaitResumeCancel' | 'sessionUsageLimitCheckNow' | 'sessionUsageLimitSwitchAccountNow' | 'sessionUsageLimitConsumeResetCredit'>;
 
 
@@ -81,8 +82,7 @@ export function createCliUsageLimitRecoveryActionDeps(
     const [{ readRuntimeAuthUsageLimitRecoveryAttemptId }, { readLatestUsageLimitFailureIssue }] = await Promise.all([import("@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl"), import("@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue")]);
     const daemonOwnedCheck = operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
     if (transport.rawSession.active === true && !daemonOwnedCheck) {
-      const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
-      return normalizeUsageLimitRecoveryOperationResult(await callSessionRpcForTransport(
+      return normalizeSessionUsageLimitRecoveryOperationResultV1(await callSessionRpcForTransport(
         transport,
         operation === 'enable'
           ? SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE
@@ -138,7 +138,8 @@ export function createCliUsageLimitRecoveryActionDeps(
       context?.signal?.throwIfAborted();
       return normalizeUsageLimitRecoveryOperationResult(projectUsageLimitRecoveryMachineFailure(error), { sessionId: transport.sessionId });
     }
-    return normalizeUsageLimitRecoveryOperationResult(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
+    // The local handler also returns private metadata for its scheduler. Action output only carries the public result.
+    return normalizeSessionUsageLimitRecoveryOperationResultV1(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
   };
   return {
 

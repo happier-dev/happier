@@ -25,6 +25,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -275,6 +276,50 @@ describe('withDefaultActionExecuteContext', () => {
         });
         expect(result, JSON.stringify({ result, routes: harness.requests.map(({ path }) => path) }))
             .toMatchObject({ ok: true, result: receipt });
+    });
+
+    it.each([
+        ['session.goal.set', { objective: 'Finish the release notes' }, { ok: true }],
+        ['session.goal.clear', {}, { ok: true }],
+        ['session.usageLimit.waitResume.cancel', {}, { ok: true, status: 'cancelled' }],
+    ] as const)('runs %s on a stopped Session at its own Machine as the person, not the Machine owner', async (actionId, operands, reply) => {
+        const serverId = await addHome({ currentAccount: true, collaboration: true });
+        const sessionId = 'stopped-session';
+        harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
+            id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: false, activeAt: 2,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+            metadata: JSON.stringify({ machineId: 'shared-machine', path: '/workspace', host: 'shared-host' }),
+            agentStateVersion: 1, agentState: null, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+            responsibleAccountId: null, responsibleAccount: null,
+        } } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: false,
+            encryptionMode: 'plain', metadata: { machineId: 'shared-machine', path: '/workspace', host: 'shared-host' } })]);
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        let effects = 0;
+        await answerExternalActionAccountForHome(harness, serverId, {
+            actionId, sessionId, machineId: 'shared-machine', tokenEpoch: 0, requesterInvocation: 'required',
+            custodian: { accountId: 'machine-custodian', displayName: 'Machine custodian' }, sharedMachineRole: 'use',
+            execute(input, context) {
+                effects += 1;
+                expect(input).toMatchObject({ sessionId, ...operands });
+                expect(context.authorization.binding).toMatchObject({
+                    accountId: ACCOUNT_ID, machineId: 'shared-machine', target: { kind: 'session', sessionId },
+                });
+                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+                return { ...reply, sessionId };
+            },
+        });
+        const { createDefaultActionExecutor } = await loadExecutor();
+        const result = await createDefaultActionExecutor().execute(actionId, { sessionId, ...operands }, {
+            serverId, surface: 'ui', authority: 'present_user',
+        });
+        expect(result, JSON.stringify({ result, routes: harness.requests.map(({ path }) => path) }))
+            .toMatchObject({ ok: true, result: reply });
+        expect(effects).toBe(1);
+        expect(rpc.machine).not.toHaveBeenCalled();
     });
 
     beforeEach(async () => {

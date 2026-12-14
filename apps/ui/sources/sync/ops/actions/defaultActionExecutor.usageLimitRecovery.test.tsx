@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec, hasDeclaredActionDaemonIngress } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -138,6 +139,21 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
                 return { ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } };
             });
         });
+        // A declared control runs as the person at the Session's Machine, which carries its own review back to them.
+        const signed = hasDeclaredActionDaemonIngress(getActionSpec(actionId), 'ui');
+        if (signed) {
+            home.answer(serverId, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: createPlainSessionByIdResponseFixture(session) });
+            const refusal = { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                details: { review: { actionArgs: { sessionId: session.id, ...args }, preview: { title: label, summary: label } }, reviewDigest: 'r'.repeat(43) } };
+            const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+            await answerExternalActionAccountForHome(home, serverId, { actionId, sessionId: session.id, machineId: machine.id, tokenEpoch: 0,
+                requesterInvocation: 'required', failure: value => value === refusal ? refusal : null,
+                execute(input, { invocation }) {
+                    if (!invocation.presentUserConfirmation) return refusal;
+                    effects.push({ method, payload: input });
+                    return { ok: true, sessionId: session.id, status: 'waiting' };
+                } });
+        }
         let pending: Promise<unknown> | undefined;
         let outcome: unknown;
         let ready = false;
@@ -172,6 +188,8 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
             } else {
                 expect(outcome).toMatchObject({ ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } });
                 expect(effects).toEqual([{ method, payload: expect.objectContaining({ sessionId: session.id, ...args }) }]);
+                // The Machine's daemon owns an Agent's approval of the same control.
+                if (signed) return;
                 const agentResult = await createDefaultActionExecutor().execute(actionId, { sessionId: session.id, ...args }, {
                     surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId, defaultSessionId: session.id,
                 });

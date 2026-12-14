@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveAccountScopedCipherKeyV2 } from '../../crypto/accountScopedCipher.js';
 import { RpcError } from '../../rpc/errors.js';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope, readMachineActionRpcResult } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
@@ -86,6 +87,19 @@ describe('Machine RPC refusal admission before Action output validation', () => 
     expect(readMachineActionRpcResult(failure)).toBe(failure);
     expect(readActionFailureEnvelope(failure)).toEqual(failure);
     expect(readActionFailureEnvelope({ error: 'display fact', errorCode: 'display_code' })).toBeNull();
+  });
+
+  it('reports the cipher owner’s re-link requirement when dispatch has only predecessor content custody', () => {
+    let failure: unknown;
+    try {
+      resolveAccountScopedCipherKeyV2({ type: 'dataKey', machineKey: new Uint8Array(32) }, 'provider_account_usage_snapshot');
+    } catch (error) {
+      failure = error;
+    }
+    expect(normalizeActionExecutorThrownError(failure, 'dispatch')).toMatchObject({
+      errorCode: 're_link_required',
+      failureCause: { phase: 'dispatch', errorCode: 're_link_required' },
+    });
   });
 
   it('preserves the RPC manager paused-admission details', () => {
