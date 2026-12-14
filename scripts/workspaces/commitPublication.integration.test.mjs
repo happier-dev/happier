@@ -599,8 +599,10 @@ for (const [indirect, staleCopy] of [[false, false], [true, false], [false, true
   });
 }
 
-for (const staleCopy of [false, true]) {
-  test('a source packet must publish or name an outdated product declaration and plugin entry (' + staleCopy + ')', async t => {
+for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle']) {
+  test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
+    const staleCopy = scenario === 'stale copies';
+    const retry = scenario === 'reuse bundle' || scenario === 'rerender bundle';
     allowFixtureCapture(t);
     const input = 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -611,10 +613,18 @@ for (const staleCopy of [false, true]) {
         declarationDigest: title, canonicalDeclarationDigest: title },
       inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
     });
+    const schema = 'apps/server/prisma/schema.prisma';
+    const pluginMetadata = 'packages/plugins/design/src/metadata.mjs';
+    const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
+    t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
     const source = title => 'export const title = ' + JSON.stringify(title) + ';';
     const entrySource = title => 'export const bundledTitle = ' + JSON.stringify(title) + ';';
     const { repo, git, base, commit } = fixture(t, {
       [input]: source('before'),
+      [schema]: 'original',
+      [pluginMetadata]: 'export const label = "initial";',
+      'apps/server/scripts/schemaSync.ts': 'export {};',
+
       [asset]: encoded('before'),
       [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
       [entry]: entrySource('before'),
@@ -626,19 +636,21 @@ for (const staleCopy of [false, true]) {
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
       'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
       'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-        import { writeFileSync } from 'node:fs';
+        import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
         if (!process.argv.includes('--workspace') || !process.argv.includes('plugins-design')) {
           throw new Error('plugin declaration producer requires the changed workspace');
         }
+        appendFileSync(${JSON.stringify(renderLog)}, 'render\\n');
+        const { label } = await import(pathToFileURL(${JSON.stringify(pluginMetadata)}).href);
         const { title } = await import(pathToFileURL(${JSON.stringify(input)}).href);
         writeFileSync(${JSON.stringify(asset)}, renderIndexedBundledDeclaration({
           summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
             declarationDigest: title, canonicalDeclarationDigest: title },
           inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
         }));
-        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify(title) + ';');
+        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify(label === 'initial' ? title : title + label) + ';');
       `,
     });
     const ref = 'refs/heads/v0.3';
@@ -648,7 +660,17 @@ for (const staleCopy of [false, true]) {
       commit(asset, encoded('stale packet'));
       candidate = commit(entry, entrySource('stale packet'));
     }
-    const result = await finalizeFrozenCommit({ repo, candidate, ref });
+    let turns = 0;
+    let parent;
+    if (retry) {
+      git('read-tree', base);
+      parent = commit(schema, 'new parent');
+      if (scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
+    }
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+      if (turns++ === 0 && parent) git('update-ref', ref, parent, base);
+      return withCommitLock(options, run);
+    });
     if (staleCopy) {
       assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
       assert.ok(result.gate.findings.some(finding => finding.includes(asset)));
@@ -657,7 +679,13 @@ for (const staleCopy of [false, true]) {
     } else {
       assert.ok(result.commit, JSON.stringify(result));
       assert.equal(git('show', result.commit + ':' + asset), encoded('after').trim());
-      assert.equal(git('show', result.commit + ':' + entry), entrySource('after'));
+      assert.equal(git('show', result.commit + ':' + entry), entrySource(
+        scenario === 'rerender bundle' ? 'after latest' : 'after'));
+      if (retry) {
+        assert.equal(result.head, parent);
+        const runs = readFileSync(renderLog, 'utf8').trim().split('\n');
+        assert.equal(runs.length, scenario === 'reuse bundle' ? 1 : 2);
+      }
     }
   });
 }

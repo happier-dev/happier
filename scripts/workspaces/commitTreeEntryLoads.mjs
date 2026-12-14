@@ -1463,7 +1463,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, inputs, translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
+    return { files, inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
+      translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
       verified: path => productPaths.has(path) };
   });
 }

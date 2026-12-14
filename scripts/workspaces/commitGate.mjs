@@ -381,7 +381,7 @@ async function finalizeAdmittedCommit({
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const replay = {};
-  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime) => {
+  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle) => {
     const prepareStarted = performance.now();
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
@@ -448,8 +448,8 @@ async function finalizeAdmittedCommit({
         const started = performance.now();
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env };
-          const bundled = defersSharedBundledPluginRender(changedPaths)
-            ? undefined : await renderBundledProductOutputs(options);
+          const bundled = preparedBundle ?? (defersSharedBundledPluginRender(changedPaths)
+            ? undefined : await renderBundledProductOutputs(options));
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
@@ -476,7 +476,8 @@ async function finalizeAdmittedCommit({
           const staleProducts = suppliedProducts.filter(path => changed.has(path));
           if (staleProducts.length) return { gate: refusal('runtime generated outputs',
             staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
-          runtime = { entries, inputs: [...(bundled?.inputs ?? []), ...projections.inputs, ...inline.inputs] };
+          const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
+          runtime = { entries, bundled, bundledInputs, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length) reportCommitPublicationSegment('runtime-generated', {
             candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs: inline.actionRoutingMs,
@@ -599,6 +600,7 @@ async function finalizeAdmittedCommit({
     const prepareHead = async head => {
       const started = performance.now();
       let runtime;
+      let bundled;
       if (previous?.runtime) {
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
         if (!runtimeGeneratedInputsChanged({
@@ -606,9 +608,13 @@ async function finalizeAdmittedCommit({
         })) {
           runtime = previous.runtime;
           reportCommitPublicationSegment('runtime-generated-reused', { candidate, head, checkedHead: previous.head });
+        } else if (previous.runtime.bundledInputs.length
+          && !recordedGeneratedInputsChanged(previous.runtime.bundledInputs, moved)) {
+          bundled = previous.runtime.bundled;
+          reportCommitPublicationSegment('bundled-runtime-reused', { candidate, head, checkedHead: previous.head });
         }
       }
-      const prepared = await prepare(head, [], undefined, runtime).then(value => ({ value }), error => ({ error }));
+      const prepared = await prepare(head, [], undefined, runtime, bundled).then(value => ({ value }), error => ({ error }));
       if (prepared.value?.commit) {
         previous = prepared.value;
         publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
