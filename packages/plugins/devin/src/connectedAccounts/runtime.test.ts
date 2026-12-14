@@ -34,7 +34,7 @@ function context(status = 200, payload: unknown = { token: 'eyJ.fake.session' },
 }
 const completion = { code: 'fake-code', callbackUrl: 'http://localhost:53100/callback', state: 'fake-state', pkceVerifier: 'fake-verifier' };
 describe('Devin connected account through registered plugin', () => {
-  it('reads the first quota from the selected native login and does not send its REST PAT', async () => {
+  it('reads the first quota from the selected native login', async () => {
     const owner = await runtime();
     const { ctx, credentials, requests } = context(200, {
       userStatus: {
@@ -52,11 +52,6 @@ describe('Devin connected account through registered plugin', () => {
     const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === 'devin-account');
     expect(declaration).toMatchObject({ capabilities: ['usage'], accountStatusConsent: { notice: expect.anything() } });
     expect(owner.quota).toBeTypeOf('function');
-    await credentials.set('credentialMode', 'personal-access-token');
-    await credentials.set('personalAccessToken', 'cog_unused');
-    await expect(owner.quota!(read)).rejects.toMatchObject({ quotaFetchErrorCode: 'missing_auth' });
-    expect(requests).toHaveLength(0);
-
     await credentials.set('credentialMode', 'session');
     await credentials.set('sessionToken', 'devin-session-token$fixture');
     await credentials.set('apiServerUrl', 'http://example.test');
@@ -75,8 +70,33 @@ describe('Devin connected account through registered plugin', () => {
       url: 'https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus', redirect: 'error',
     })]);
     expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toMatchObject({
-      metadata: { apiKey: 'devin-session-token$fixture' },
+      metadata: {
+        apiKey: 'devin-session-token$fixture',
+        ideVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+        extensionVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      },
     });
+  });
+
+  it('reads a quota with a personal access token and shows an omitted percent as used up', async () => {
+    const owner = await runtime();
+    // Devin leaves zero-valued fields out of its response.
+    const { ctx, credentials, requests } = context(200, {
+      userStatus: {
+        userId: 'native-user',
+        planStatus: { dailyQuotaResetAtUnix: '1795939200', weeklyQuotaResetAtUnix: '1796457600' },
+      },
+    });
+    const read = {
+      ...ctx, credentials, invokedAtMs: 42, account: { service: ctx.service, accountId: 'saved-account' },
+    } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
+    await credentials.set('credentialMode', 'personal-access-token');
+    await credentials.set('personalAccessToken', 'cog_fixture');
+    expect(await owner.quota!(read)).toMatchObject({
+      limits: [{ id: 'daily', remainingPct: 0 }, { id: 'weekly', remainingPct: 0 }],
+    });
+    expect(requests[0]?.url).toBe('https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus');
+    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toMatchObject({ metadata: { apiKey: 'cog_fixture' } });
   });
 
   it('returns the provider retry delay on a rate-limited quota read', async () => {

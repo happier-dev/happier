@@ -2,6 +2,8 @@ import { parseRetryAfterHeader, QuotaFetchError, type ConnectedAccountRuntime } 
 import { DEVIN_DEFAULT_API_SERVER, devinApiBase } from './nativeCredentials.js';
 
 const USER_STATUS_PATH = '/exa.seat_management_pb.SeatManagementService/GetUserStatus';
+// GetUserStatus answers 400 without numeric ideVersion and extensionVersion values.
+const DEVIN_CLIENT_VERSION = '3000.17.16';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -12,10 +14,12 @@ function readText(value: unknown): string | undefined {
   return typeof value === 'string' ? value.trim() || undefined : undefined;
 }
 
-function readLimit(id: 'daily' | 'weekly', remainingPct: unknown, reset: unknown) {
-  if (typeof remainingPct !== 'number' || !Number.isFinite(remainingPct) || remainingPct < 0 || remainingPct > 100) return [];
+function readLimit(id: 'daily' | 'weekly', percent: unknown, reset: unknown) {
   const resetSeconds = typeof reset === 'number' || typeof reset === 'string' ? Number(reset) : NaN;
   const resetsAtMs = Math.round(resetSeconds * 1000);
+  // Devin omits zero-valued fields, so a quota that has a reset time but no percent is used up.
+  const remainingPct = percent === undefined && resetsAtMs > 0 ? 0 : percent;
+  if (typeof remainingPct !== 'number' || !Number.isFinite(remainingPct) || remainingPct < 0 || remainingPct > 100) return [];
   return [{
     id,
     label: id === 'daily' ? 'Daily' : 'Weekly',
@@ -37,13 +41,14 @@ function decodeUserStatus(body: Uint8Array) {
     const planInfo = object(plan.planInfo);
     const hideDailyQuota = planInfo?.hideDailyQuota === true;
     const daily = hideDailyQuota ? [] : readLimit('daily', plan.dailyQuotaRemainingPercent, plan.dailyQuotaResetAtUnix);
-    const weekly = readLimit('weekly', plan.weeklyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix);
+    // Devin Max can report its one visible quota in the daily field.
+    const weekly = hideDailyQuota && plan.weeklyQuotaRemainingPercent === undefined && plan.dailyQuotaRemainingPercent !== undefined
+      ? readLimit('weekly', plan.dailyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix ?? plan.dailyQuotaResetAtUnix)
+      : readLimit('weekly', plan.weeklyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix);
     return {
       planLabel: readText(planInfo?.planName),
       providerOrganizationId: readText(user?.teamId),
-      limits: [...daily, ...(hideDailyQuota && weekly.length === 0
-        ? readLimit('weekly', plan.dailyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix ?? plan.dailyQuotaResetAtUnix)
-        : weekly)],
+      limits: [...daily, ...weekly],
     };
   } catch {
     return null;
@@ -54,17 +59,20 @@ export const readDevinAccountQuota: NonNullable<ConnectedAccountRuntime['quota']
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
   const mode = await context.credentials.get('credentialMode', { signal });
-  if (mode !== 'session' && mode !== 'enterprise') {
-    throw new QuotaFetchError('Devin usage requires a CLI login.', { quotaFetchErrorCode: 'missing_auth' });
+  const tokenKey = mode === 'session' ? 'sessionToken'
+    : mode === 'enterprise' ? 'seatToken'
+      : mode === 'personal-access-token' ? 'personalAccessToken' : null;
+  if (!tokenKey) {
+    throw new QuotaFetchError('Devin usage requires a Devin account credential.', { quotaFetchErrorCode: 'missing_auth' });
   }
   const [token, configuredServer] = await Promise.all([
-    context.credentials.get(mode === 'session' ? 'sessionToken' : 'seatToken', { signal }),
+    context.credentials.get(tokenKey, { signal }),
     context.credentials.get('apiServerUrl', { signal }),
   ]);
   if (!token) {
-    throw new QuotaFetchError('The selected Devin CLI credential is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
+    throw new QuotaFetchError('The selected Devin credential is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
   }
-  const server = devinApiBase(configuredServer ?? (mode === 'session' ? DEVIN_DEFAULT_API_SERVER : null));
+  const server = devinApiBase(configuredServer ?? (mode === 'enterprise' ? null : DEVIN_DEFAULT_API_SERVER));
   if (!server) {
     throw new QuotaFetchError('Devin requires a valid HTTPS API endpoint.', { quotaFetchErrorCode: 'malformed' });
   }
@@ -76,7 +84,15 @@ export const readDevinAccountQuota: NonNullable<ConnectedAccountRuntime['quota']
       redirect: 'error',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1' },
       body: new TextEncoder().encode(JSON.stringify({
-        metadata: { apiKey: token, ideName: 'devin-cli', ideType: 'chisel', extensionName: 'chisel', locale: 'en-US' },
+        metadata: {
+          apiKey: token,
+          ideName: 'devin-cli',
+          ideType: 'chisel',
+          ideVersion: DEVIN_CLIENT_VERSION,
+          extensionName: 'chisel',
+          extensionVersion: DEVIN_CLIENT_VERSION,
+          locale: 'en-US',
+        },
       })),
     }, { signal });
   } catch {
