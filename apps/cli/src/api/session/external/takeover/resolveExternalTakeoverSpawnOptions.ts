@@ -217,16 +217,18 @@ export async function resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry(
   }
 }
 
-export async function resolveExternalTakeoverSpawnOptions(params: Readonly<{
-  credentials?: StoredCredentials;
+type ExternalTakeoverLaunchPlanInput = Readonly<{
   linked: LoadedLinkedExternalSession;
   sessionId: string;
   targetDirectory: string;
   transcriptStorage?: 'direct' | 'persisted';
   terminal?: SpawnSessionOptions['terminal'];
   signal?: AbortSignal;
-}>): Promise<ExternalTakeoverSpawnResolution> {
-  const signal = params.signal ?? new AbortController().signal;
+}>;
+
+export async function resolveExternalTakeoverLaunchPlan(
+  params: ExternalTakeoverLaunchPlanInput,
+): Promise<ExternalTakeoverSpawnResolution> {
   let runtimeRegistryLease;
   try {
     runtimeRegistryLease =
@@ -235,21 +237,25 @@ export async function resolveExternalTakeoverSpawnOptions(params: Readonly<{
     return { ok: false, code: 'agent_unavailable' };
   }
 
-  let resolved: ExternalTakeoverSpawnResolution;
   try {
-    resolved =
-      await resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry({
-        registry: runtimeRegistryLease.registry,
-        linked: params.linked,
-        sessionId: params.sessionId,
-        targetDirectory: params.targetDirectory,
-        transcriptStorage: params.transcriptStorage,
-        ...(params.terminal ? { terminal: params.terminal } : {}),
-        signal,
-      });
+    return await resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry({
+      ...params,
+      registry: runtimeRegistryLease.registry,
+      signal: params.signal ?? new AbortController().signal,
+    });
   } finally {
     await runtimeRegistryLease.release();
   }
+}
+
+export async function resolveExternalTakeoverSpawnOptions({
+  credentials: suppliedCredentials,
+  ...params
+}: ExternalTakeoverLaunchPlanInput & Readonly<{
+  credentials?: StoredCredentials;
+}>): Promise<ExternalTakeoverSpawnResolution> {
+  const signal = params.signal ?? new AbortController().signal;
+  const resolved = await resolveExternalTakeoverLaunchPlan({ ...params, signal });
   if (!resolved.ok) return resolved;
 
   const snapshot = mergeConnectedServiceRuntimeSnapshots(
@@ -273,7 +279,7 @@ export async function resolveExternalTakeoverSpawnOptions(params: Readonly<{
   }
   if (!resolved.value.applyConnectedAccountDefaults) return resolved;
 
-  const credentials = params.credentials ?? await readStoredCredentials();
+  const credentials = suppliedCredentials ?? await readStoredCredentials();
   if (!credentials) return resolved;
   const resolveTeamCredentialResourceCatalog =
     createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(credentials);

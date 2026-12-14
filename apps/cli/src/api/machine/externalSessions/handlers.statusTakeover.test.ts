@@ -52,6 +52,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     activeServerDir: '/tmp/happier-test-active-server',
     activeServerId: 'external-session-status-test',
+    apiServerUrl: 'https://test-home.invalid',
     happyHomeDir: '/tmp/happier-test-home',
     logsDir: privateLogsDir,
     publicReleaseRing: 'stable',
@@ -62,6 +63,7 @@ vi.mock('@/configuration', () => ({
 vi.mock('@/persistence', () => ({
   readCredentials: readCredentialsMock,
   readStoredCredentials: readCredentialsMock,
+  readSettingsWithServerProfileObservations: async () => ({ servers: {} }),
 }));
 
 vi.mock('@/session/transport/http/sessionsHttp', async () => {
@@ -137,7 +139,15 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     );
     runtimeFixture = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
-      runtimeOptions: { contributes },
+      runtimeOptions: {
+        contributes,
+        accountSettingsRecordAdapter: {
+          bindOperation: async () => ({
+            readRecord: async () => ({ status: 'absent' }),
+            writeRecord: async () => { throw new Error('RPC reads must not write Account settings'); },
+          }),
+        },
+      },
     });
 
   });
@@ -352,10 +362,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     expect(response.canTakeOverPersist).toBe(false);
   });
 
-  it('rejects OpenCode baseUrl overrides outside the configured server url', async () => {
-    vi.stubEnv('NODE_ENV', 'development');
-    vi.stubEnv('HAPPIER_OPENCODE_SERVER_URL', 'http://127.0.0.1:4010');
-
+  it('rejects an OpenCode endpoint the Account did not configure', async () => {
     const { handlers, manager } = createRpcHandlerManager();
     registerMachineExternalSessionsRpcHandlers({
       rpcHandlerManager: manager as never,

@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,6 +10,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { codexExternalSessionTakeoverContribution } from '../../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/takeover';
 
 const mocks = vi.hoisted(() => ({
     acquireRuntimeRegistryLease: vi.fn(),
@@ -38,7 +42,8 @@ vi.mock('@/persistence', () => ({
 vi.mock('@/api/session/external/takeover/loadLinkedExternalSession', () => ({
     loadLinkedExternalSession: mocks.loadLinkedExternalSession,
 }));
-vi.mock('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions', () => ({
+vi.mock('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions')>(),
     isExternalTakeoverLaunchAvailable: mocks.isExternalTakeoverLaunchAvailable,
 }));
 vi.mock('@/api/session/external/takeover/resolveExternalLinkedTakeoverWriterSafety', () => ({
@@ -52,6 +57,7 @@ vi.mock('@/session/metadata/updateSessionMetadataWithRetry', () => ({
     updateSessionMetadataWithRetry: mocks.updateSessionMetadataWithRetry,
 }));
 
+import { resolveExternalTakeoverSpawnOptions } from '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions';
 import { executeExternalSessionStatusGetAction } from './statusAction';
 
 const qualifiedLinkIdentity = {
@@ -215,6 +221,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                 machineId: 'machine-1',
                 remoteSessionId: 'remote-1',
                 linkGeneration: '1000',
+                sessionPath: tmpdir(),
                 source: request.source,
                 canonicalResolvedSourceKey: 'opencodeServer:::',
                 metadata: {
@@ -305,6 +312,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                         agentId: 'opencode',
                         occurrenceId: 'plugin-occurrence-1',
                         isCurrent: () => true,
+                        retirementSignal: new AbortController().signal,
                         externalSessions: {
                             resolveSource: mocks.resolveSource,
                             resolveLinkedIdentity: mocks.resolveLinkedIdentity,
@@ -313,6 +321,9 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                         },
                         externalSessionObservation: {
                             describeResource: mocks.describeResource,
+                        },
+                        externalSessionTakeover: {
+                            resolveLaunch: async () => ({ ok: true, value: {} }),
                         },
                     },
                 ]]),
@@ -500,6 +511,85 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         });
     });
 
+    it.each([
+        { transport: undefined, running: false, direct: false, persisted: true },
+        { transport: 'daemonProxy', running: false, direct: true, persisted: true },
+        { transport: 'daemonProxy', running: true, direct: false, persisted: false },
+    ] as const)('projects the Codex plan for transport $transport and running=$running', async ({
+        transport, running, direct, persisted,
+    }) => {
+        const fixture = await mkdtemp(join(tmpdir(), 'codex-takeover-status-'));
+        try {
+            const source = { kind: 'codexHome', home: 'user', homePath: fixture } as const;
+            const codexRequest = { ...request, agentId: 'codex', source } as const;
+            const agent = { pluginId: 'happier.codex', localId: 'codex' } as const;
+            const linkData = {
+                source,
+                runtimeDescriptorV1: {
+                    v: 1,
+                    agentId: 'codex',
+                    agent: {
+                        backendMode: 'appServer', providerSessionId: codexRequest.remoteSessionId,
+                        ...(transport ? { appServerTransport: transport } : {}),
+                        home: source.home, homePath: source.homePath,
+                    },
+                },
+            };
+            const link = {
+                ...codexRequest, sessionPath: fixture, linkGeneration: '1000', linkData,
+                canonicalResolvedSourceKey: `codexHome:user:${fixture}`,
+                metadata: {
+                    externalSessionV1: {
+                        v: 1, agentId: codexRequest.agentId, machineId: codexRequest.machineId,
+                        remoteSessionId: codexRequest.remoteSessionId, source, linkedAtMs: 1_000, linkData,
+                        qualifiedIdentity: { v: 1, agent, source: { kind: source.kind, contractVersion: 1 } },
+                    },
+                },
+            };
+            mocks.loadLinkedExternalSession.mockResolvedValueOnce({ ok: true, session: link });
+            mocks.validateExternalMachineSource.mockResolvedValueOnce({ ok: true, source });
+            setVerifiedStoppedOwnerMarker();
+            const [marker] = await mocks.listSessionMarkers();
+            mocks.listSessionMarkers.mockResolvedValue([{
+                ...marker, flavor: 'codex',
+                metadata: { flavor: 'codex', codexSessionId: codexRequest.remoteSessionId },
+            }]);
+            if (running) mocks.verifyProcessLiveness.mockResolvedValue({
+                status: 'verified_running', pid: marker.pid, processStartTimeMs: marker.processStartTimeMs,
+            });
+            const { registry, release } = await mocks.acquireRuntimeRegistryLease();
+            const resolveLaunch = vi.fn(codexExternalSessionTakeoverContribution.resolveLaunch);
+            registry.contributes.agentDefinitionsById.set('codex', {
+                id: 'codex', pluginId: agent.pluginId, identity: agent,
+                hostAccess: { required: [{ capability: 'process', scope: { envKeys: ['CODEX_HOME', 'CODEX_SQLITE_HOME'] } }] },
+            });
+            registry.agentRuntimesByAgentId.set('codex', {
+                pluginId: agent.pluginId, agentId: 'codex', isCurrent: () => true,
+                retirementSignal: new AbortController().signal,
+                externalSessions: { resolveLinkedIdentity: async () => ({
+                    ok: true, value: { source, remoteSessionId: codexRequest.remoteSessionId, linkData },
+                }) },
+                externalSessionTakeover: { resolveLaunch },
+            });
+            mocks.acquireRuntimeRegistryLease.mockResolvedValue({ registry, release });
+
+            const { context } = actionContext(snapshot('unknown'));
+            await expect(executeExternalSessionStatusGetAction(codexRequest, context as never)).resolves.toMatchObject({
+                ok: true, runnerActive: running, canTakeOverDirect: direct, canTakeOverPersist: persisted,
+            });
+            if (running) expect(resolveLaunch).not.toHaveBeenCalled();
+            if (!transport) {
+                const loaded = await mocks.loadLinkedExternalSession.mock.results.at(-1)?.value;
+                await expect(resolveExternalTakeoverSpawnOptions({
+                    linked: loaded.session, sessionId: codexRequest.sessionId, targetDirectory: fixture, transcriptStorage: 'direct',
+                })).resolves.toEqual({ ok: false, code: 'unsupported' });
+                expect(mocks.readCredentials).toHaveBeenCalledTimes(1);
+            }
+        } finally {
+            await rm(fixture, { recursive: true, force: true });
+        }
+    });
+
     it('does not advertise external-linked takeover without writer safety while keeping persisted takeover independently truthful', async () => {
         setVerifiedStoppedOwnerMarker();
         mocks.resolveExternalLinkedTakeoverWriterSafety.mockResolvedValue(
@@ -682,6 +772,7 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
                 agentLocalId: 'opencode',
                 occurrenceId: 'plugin-occurrence-1',
                 resourceKey: 'endpoint-default',
+                retirementSignal: expect.any(AbortSignal),
             },
             link: {
                 sessionId: 'session-1',

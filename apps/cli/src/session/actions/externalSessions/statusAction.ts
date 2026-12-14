@@ -9,7 +9,10 @@ import {
     loadLinkedExternalSession,
     type LoadedLinkedExternalSession,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
-import { isExternalTakeoverLaunchAvailable } from '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions';
+import {
+    isExternalTakeoverLaunchAvailable,
+    resolveExternalTakeoverLaunchPlan,
+} from '@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions';
 import {
     resolveExternalLinkedTakeoverWriterSafety,
 } from '@/api/session/external/takeover/resolveExternalLinkedTakeoverWriterSafety';
@@ -140,14 +143,20 @@ export async function executeExternalSessionStatusGetAction(
     const trustedPid = runnerActive
         ? quiescence.ownerMarker?.pid ?? null
         : null;
-    let externalLinkedTakeoverWriterSafe = false;
-    if (linked && quiescence?.permitsAdmission === true) {
+    let canTakeOverDirect = false;
+    if (linked?.sessionPath && quiescence?.permitsAdmission === true) {
         try {
-            externalLinkedTakeoverWriterSafe =
-                await resolveExternalLinkedTakeoverWriterSafety(linked.agentId)
-                === 'native_prevention';
+            if (await resolveExternalLinkedTakeoverWriterSafety(linked.agentId) === 'native_prevention') {
+                const plan = await resolveExternalTakeoverLaunchPlan({
+                    linked,
+                    sessionId: parsed.data.sessionId,
+                    targetDirectory: linked.sessionPath,
+                    transcriptStorage: 'direct',
+                });
+                canTakeOverDirect = plan.ok;
+            }
         } catch {
-            externalLinkedTakeoverWriterSafe = false;
+            canTakeOverDirect = false;
         }
     }
     let persistedTakeoverActivationAdmitted = false;
@@ -167,9 +176,7 @@ export async function executeExternalSessionStatusGetAction(
         machineOnline: true,
         runnerActive,
         activity: activityValue,
-        canTakeOverDirect:
-            quiescence?.permitsAdmission === true
-            && externalLinkedTakeoverWriterSafe,
+        canTakeOverDirect,
         canTakeOverPersist: persistedTakeoverActivationAdmitted,
         canForceStop: false,
         trustedPid,
