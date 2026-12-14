@@ -23,6 +23,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { admitAccountPqEnrollmentInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
@@ -110,11 +111,13 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
   connect: (token: string) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
-  requireApproval: (actionId: string) => Promise<void>;
+  requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
   pluginRuns: () => number;
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
   openApp: (answers: Readonly<Record<string, object>>) => string[];
   executed: string[];
+  /** Calls Home's Action route with a bearer, as an API token caller does. */
+  callHome: (bearer: string, actionId: string, input: object) => Promise<string>;
 }>) => Promise<void>) {
   const serverIdentityId = 'srv_mcp_session';
   const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'mcp-session-', initAuth: true, initEncrypt: true,
@@ -282,13 +285,19 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       };
     };
     // The person saves a rule, encrypted, on Home; the daemon opens it with its own sign-in, as at startup.
-    const requireApproval = (actionId: string) => runWithServerHttpBaseUrl(address, async () => {
+    const requireApproval = (actionId: string, surfaces: readonly ('mcp' | 'api')[] = ['mcp']) => runWithServerHttpBaseUrl(address, async () => {
       expect(await updateAccountSettingsV2WithRetry({ credentials: installed, mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1',
-        value: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } }] } })).toMatchObject({ status: 'applied' });
+        value: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [...surfaces] } } } }] } })).toMatchObject({ status: 'applied' });
       await bootstrapAccountSettingsContext({ credentials: installed, mode: 'blocking', refresh: 'force' });
     });
     await requireApproval('artifact.create');
-    await run({ accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, executed,
+    const callHome = async (bearer: string, actionId: string, input: object) => {
+      const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+        headers: { authorization: `Bearer ${bearer}` },
+        payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId }, input } });
+      return response.body;
+    };
+    await run({ accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, executed, callHome,
       openApp: answers => {
         const reached: string[] = [];
         vi.spyOn(machineClient, 'hasConnectedClientRpcHandler').mockReturnValue(true);
@@ -447,6 +456,51 @@ it('refuses every plugin Action before it runs or asks, and still finds it', asy
     }
     // None of these calls replaced the daemon's opened Settings.
     expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1?.actions).toHaveProperty(['artifact.create']);
+  });
+});
+
+it('refuses an API token without encryption access the encrypted content its Machine can open', async () => {
+  await withRemoteAssistantHome(async ({ accountId, machineId, sessionId, artifactId, callHome, executed }) => {
+    // An ordinary token: no wrapping secret, so its requests are plain and carry no content access.
+    const tokenId = randomUUID();
+    const pat = await auth.createApiToken({ accountId, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Script') });
+    const reads: ReadonlyArray<readonly [string, object]> = [
+      ...sessionReaders.map(actionId => [actionId, { sessionId }] as const),
+      ['session.status.get', { sessionId }], ['artifact.get', { artifactId }],
+    ];
+    for (const [actionId, input] of reads) {
+      const body = await callHome(pat.token, actionId, input);
+      for (const canary of canaries) expect.soft(body, actionId).not.toContain(canary);
+      expect.soft(body, actionId).toContain('client_required');
+    }
+    const listed = await callHome(pat.token, 'session.list', {});
+    for (const canary of canaries) expect.soft(listed, 'session.list').not.toContain(canary);
+    // The calls reached this Machine, so the refusal is the daemon's, and metadata still works.
+    expect(executed).toContain('session.transcript.get');
+    expect.soft(await callHome(pat.token, 'machines.list', {})).toContain(machineId);
+  });
+});
+
+it('refuses a token without encryption access before its person is asked to approve a content read', async () => {
+  await withRemoteAssistantHome(async ({ accountId, sessionId, callHome, requireApproval }) => {
+    const tokenId = randomUUID();
+    const pat = await auth.createApiToken({ accountId, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Held script') });
+    await requireApproval('session.transcript.get', ['api']);
+    // Without the fix this read waited on an Ask, and approving it replayed the transcript to the token.
+    const before = await readApprovals(accountId);
+    let answered: string | undefined;
+    const answer = callHome(pat.token, 'session.transcript.get', { sessionId }).then(body => { answered = body; return body; });
+    let asked: string | undefined;
+    await vi.waitFor(async () => {
+      asked = (await readApprovals(accountId)).find(id => !before.includes(id));
+      expect(answered ?? asked, 'neither asked nor answered').toBeDefined();
+    }, { timeout: 20_000, interval: 25 });
+    expect(asked, 'the person was asked to approve a read this token cannot open').toBeUndefined();
+    const body = await answer;
+    for (const canary of canaries) expect.soft(body).not.toContain(canary);
+    expect(body).toContain('client_required');
   });
 });
 

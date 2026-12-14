@@ -5139,6 +5139,19 @@ The current SDK path retrieves only the authenticated token's wrapper, validates
 the pinned Home, Account, token and content public key, and encrypts the complete
 Action request and complete result/error/approval envelope without a plaintext
 fallback. It clears opened material when the client closes.
+A token call that does not prove this material gets none of the Machine's. On an
+encrypted Account, the daemon runs a token's call without the installed sign-in's
+Account keys unless the call's admission proved same-token content custody
+(`projectInstalledCredentialsForCall`). That fact is recorded once at admission, so
+work the call admitted keeps it after the call returns. Readers and writers then
+return `client_required`, and calls that open no encrypted content still answer.
+Home still accepts a plain v1 envelope from a token on an encrypted Account, so
+its metadata calls keep working. Session- and Workflow-origin token roots, and the
+steps of an accepted Workflow Run (`acceptedWorkflowRunAuthorization.ts`, registered
+by `buildWorkflowActionContext`), keep the installed keys. The accepted Run's stored
+root carries no requester custody by design, and a token that may start a Session or
+Workflow already runs code on that Machine, which holds the keys. That is the named
+residual: such a token reaches what that work reads, even without Encryption access.
 These are observed source mechanics and focused-test results, not proof of the
 still-unrun composed live journey.
 

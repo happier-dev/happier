@@ -94,12 +94,15 @@ Environment, and nothing else about it.
 
 If your Account uses end-to-end encryption, create the token with **Encryption
 access** and store the complete `hapc_v1` credential as `HAPPIER_TOKEN`. A token
-without encryption access is refused with `client_required` and a note naming
-the missing encryption access. If your Account has switched to the v2 Account
+without encryption access can't read or change your encrypted content: it is
+refused with `client_required` and a note naming the missing encryption access. If your Account has switched to the v2 Account
 encryption format, this limited-token setup cannot run an encrypted deploy.
 The Environment grant gives the token permission to deploy, while **Encryption
 access** on a limited token does not carry the v2 Account content root that
 the deploy needs.
+
+A token that can start Sessions or Workflows can reach what they read. Give it
+only the Actions it needs.
 
 Choose **Automatic** when authoring the token to save consent for those deploys.
 The corresponding grant field is `deployApproval: 'automatic'`. Saving that

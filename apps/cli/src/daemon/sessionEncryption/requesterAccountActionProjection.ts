@@ -9,7 +9,8 @@ import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServer
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { apiTokenEncryptionAccessRequired, readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthorization';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -86,6 +87,7 @@ export type RequesterAccountActionCustody = Readonly<{
 const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
 const requesterTokenStorage = Symbol('admittedRequesterTokenStorage');
 const requesterAccountMaterial = Symbol('requesterAccountMaterial');
+const requesterTokenContentAdmitted = Symbol('requesterTokenContentAdmitted');
 const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');
 type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
   [requesterTelemetryArtifact]?: (signal?: AbortSignal) => Promise<DeploymentArtifactDocumentV1 | null>;
@@ -150,6 +152,8 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: ReturnType<typeof createAccountArtifactStore>;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
+  /** Decided once at admission; work the call admitted keeps it after the call returns. */
+  [requesterTokenContentAdmitted]?: boolean;
 };
 
 /** Remote assistants through Home receive metadata custody, never E2EE content keys.
@@ -162,11 +166,23 @@ function readRemoteAssistantContentRefusal(root: ExternalActionExecutionAuthoriz
     : undefined;
 }
 
+/** An API token opens an encrypted Account's content only with its own key, which a sealed
+ * request proves when the call is admitted. Without that proof the call, and work it admitted,
+ * never gets the Machine's keys. */
+function readApiTokenContentRefusal(authorization: ExternalActionExecutionAuthorizationV1) {
+  const root = authorization.binding;
+  return 'credentialId' in root && root.accountEncryptionMode === 'e2ee'
+    && !root.sessionActionOrigin && !root.workflowActionOrigin && !isAcceptedWorkflowRunAuthorization(authorization)
+    && !(authorization.requesterAccountProjection as TokenProjection | undefined)?.[requesterTokenContentAdmitted]
+    ? apiTokenEncryptionAccessRequired() : undefined;
+}
+
 /** The installed sign-in as one admitted call may use it. A refused call keeps the
  * Account's identity without its keys, so readers written later refuse as well. */
 export function projectInstalledCredentialsForCall(credentials: StoredCredentials,
   authorization?: ExternalActionExecutionAuthorizationV1): StoredCredentials {
-  const encryptionUnavailable = authorization && readRemoteAssistantContentRefusal(authorization.binding);
+  const encryptionUnavailable = authorization
+    && (readRemoteAssistantContentRefusal(authorization.binding) ?? readApiTokenContentRefusal(authorization));
   if (!encryptionUnavailable) return credentials;
   const { accountE2eeCustody: _custody, ...signIn } = credentials;
   return { ...signIn, encryption: null, encryptionUnavailable };
@@ -326,6 +342,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     Object.defineProperty(projection, requesterTokenStorage, {
       get: () => live && (mode === 'plain' || encryption) ? storage : undefined, enumerable: false,
     });
+    Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     const retainedKey = key;
