@@ -108,6 +108,8 @@ export type ModalPaneBoundaryOptions = Readonly<{
      * established text-editing Escape behavior.
      */
     allowEditableEscape?: boolean;
+    /** The pane stands beside content that stays open, so closing it leaves nothing unsaved and asks nothing. */
+    closeKeepsContent?: boolean;
 }>;
 
 export type ModalPaneBoundary = Readonly<{
@@ -250,7 +252,8 @@ export function useModalPaneBoundary(options: ModalPaneBoundaryOptions): ModalPa
         onEscape: () => {
             // Settle the focused editor's existing dirty-close decision (including
             // its pending input flush) before the pane starts its close animation.
-            void runGuardedNavigation(() => optionsRef.current.onRequestClose());
+            if (optionsRef.current.closeKeepsContent === true) optionsRef.current.onRequestClose();
+            else void runGuardedNavigation(() => optionsRef.current.onRequestClose());
             return true;
         },
     });

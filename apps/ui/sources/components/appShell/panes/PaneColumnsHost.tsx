@@ -63,6 +63,8 @@ export type PaneColumnsHostProps = Readonly<{
     destinationOwnsDetails?: boolean;
     /** The open details float over a page that keeps its width, position and presses. */
     detailsOverPage?: boolean;
+    /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
+    detailsCompanion?: boolean;
     bottomOpen?: boolean;
     /** The open neighbours take the retained main column's place. */
     mainHidden?: boolean;
@@ -663,6 +665,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 // (the side list, a cold file link); a drawer alone over main shades it.
                 detailsScrim={!mirrored && resolvedLayout.right === 'docked' ? 'soft' : 'standard'}
                 detailsOverPage={props.detailsOverPage}
+                detailsCompanion={props.detailsCompanion}
                 // A phone's overlay pane takes the whole region, as a details-only destination does (`dockSizing`).
                 overlayFillsRegion={prefersFullScreenOverlay || destinationDetailOnly}
                 layout={resolvedLayout}

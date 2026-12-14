@@ -7,6 +7,7 @@ import { renderScreen } from '@/dev/testkit';
 import {
     dispatchEscapeToLayerStack,
 } from '@/keyboard/escape';
+import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -72,6 +73,32 @@ describe('MultiPaneHost (Escape closes docked panes)', () => {
             expect(onCloseDetails).toHaveBeenCalledTimes(1);
             expect(onCloseRight).toHaveBeenCalledTimes(0);
         } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
+    it.each([
+        ['closes a companion beside an unsaved document without asking about that document', true],
+        ['asks before closing a detail that holds unsaved changes', false],
+    ])('%s', async (_name, companion) => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        const onCloseDetails = vi.fn();
+        const requestDecision = vi.fn(async () => 'keepEditing' as const);
+        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision, tag: 'unsaved-document' });
+        try {
+            await renderScreen(<MultiPaneHost
+                main={<Main />} rightPane={null} detailsPane={<Details />} detailsCompanion={companion}
+                layout={{ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'docked' }}
+                rightDockWidthPx={360} detailsDockWidthPx={520}
+                onCloseRight={() => {}} onCloseDetails={onCloseDetails}
+                onCommitRightDockWidthPx={() => {}} onCommitDetailsDockWidthPx={() => {}}
+            />);
+            await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape' }); });
+            expect(requestDecision).toHaveBeenCalledTimes(companion ? 0 : 1);
+            expect(onCloseDetails).toHaveBeenCalledTimes(companion ? 1 : 0);
+        } finally {
+            clearActiveUnsavedChangesGuard();
             Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
         }
     });

@@ -108,6 +108,8 @@ export type MultiPaneHostProps = Readonly<{
     detailsScrim?: 'standard' | 'soft';
     /** The details overlay floats over a page that stays live: no scrim, and the page keeps focus and presses. */
     detailsOverPage?: boolean;
+    /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
+    detailsCompanion?: boolean;
     /**
      * An overlay pane fills its whole region (a phone): nothing of the page shows beside it, so it is the page, not a
      * sheet floating over one (an open pane retained across a resize to phone width reads as the pushed page).
@@ -192,6 +194,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             ? ESCAPE_LAYER_PRIORITIES.overlay
             : DOCKED_DETAILS_ESCAPE_PRIORITY,
         allowEditableEscape: detailsOverlayActive,
+        closeKeepsContent: props.detailsCompanion === true,
     });
     const rightModalBoundary = useModalPaneBoundary({
         active: rightModalActive,

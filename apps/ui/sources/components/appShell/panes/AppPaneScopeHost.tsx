@@ -794,6 +794,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             detailsOpen={effectiveDetailsOpen}
             destinationOwnsDetails={destinationOwnsDetails && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
             detailsOverPage={destinationDetails?.overPage}
+            detailsCompanion={destinationDetails?.companion}
             // A companion docks beside the page it was opened from; a side pane that no longer fits folds to the rail.
             detailsOpenedFrom={destinationDetails?.companion === true ? 'main' : detailsOpenedFrom}
             bottomOpen={bottomOpen}
