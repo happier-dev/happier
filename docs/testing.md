@@ -806,10 +806,12 @@ of a waiter once it has waited 22m24s. That bound is the nearest-rank p95
 of 63,482 successful targeted-validation wrapper durations measured on
 2026-11-13, including both preparation and admission. Overdue waiters
 are served in arrival order across classes. A temporary CPU or memory shortage
-keeps the overdue head in place until the requested resources fit. Active
-workspace publication can delay the head until its lock is released. Newer
-requests remain queued through that wait and the admission handshake.
-Requests larger than the host's capacity are refused.
+keeps the overdue head in place until the requested resources fit. While the
+head waits on a workspace lock, other eligible requests can use available
+capacity. The waiter keeps its original arrival time and returns to overdue
+service order when the workspace becomes available. Newer requests wait
+through the overdue head's admission handshake. Requests larger than the
+host's capacity are refused.
 
 Before the bound, the broker considers achievable capacity when choosing which
 waiter can reserve. Subsequent slot releases contribute to the head's pledge.
@@ -1044,8 +1046,8 @@ arrival order. Within the 22m24s bound, QA reload preparation
 prevents sustained ranked arrivals from starving rank-0 work
 (in one November 2026 measurement, package-dist and
 native-custody waited 2.5 h while focused runs and producers kept heading the queue).
-A publication-blocked waiter holds no capacity reservation. An overdue one
-still keeps its place ahead of newer requests.
+A publication-blocked waiter keeps its original arrival time. It holds no
+capacity reservation and other eligible requests can start while it waits.
 The sample's `head.headPriority` is the head's rank (0 = ordinary).
 Each admitted client retains a pathname socket listener
 for its payload's lifetime; closure of the broker's peer connection releases its reservation

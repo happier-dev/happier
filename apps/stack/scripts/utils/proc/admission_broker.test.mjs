@@ -208,25 +208,47 @@ test('an overdue web export holds newer jobs even when its host floor is not yet
   await exportSlot.release();
 });
 
-test('an overdue web export keeps its turn while an active workspace publication finishes', { ...linux, timeout: 6000 }, async t => {
-  const gib = 1024 * 1024;
-  const { root } = await fixture(t, { cpuCores: 12, readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib }) });
-  const locks = [{ path: join(root, 'export-producer.lock'), kind: 'workspace' }];
-  const producer = await tryWorkspaceBuildResources({ locks, env: {} });
-  assert.equal(producer.acquired, true);
-  try {
-    const exportClient = await acquire(root, 32 * gib, t, { className: 'source-web-export',
-      arrivedAt: Date.now() - headReservationDelayMs, locks });
-    assert.equal((await exportClient.next()).kind, 'reserved');
-    exportClient.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
-    const newer = await acquire(root, 10, t, { className: 'validation', noWait: true });
-    assert.equal((await newer.next()).reason, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
-    await producer.release();
-    const started = await exportClient.admit();
-    await started.release();
-  } finally {
-    await producer.release();
+test('workspace-blocked overdue commit checks let unrelated work start and keep their original turn',
+  { ...linux, timeout: 6000 }, async t => {
+  const holders = [];
+  t.after(() => Promise.all(holders.map(holder => holder.release())));
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0, admitDisk: () => ({ admitted: true }) });
+  const workspacePaths = Array.from({ length: 4 }, (_, index) => join(root, `commit-workspace-${index}.lock`));
+  const [path, ...alternativePaths] = workspacePaths;
+  const gate = { className: 'gate-entry-loads', resourceClass: 'gate-entry-loads',
+    locks: [{ path, alternativePaths, kind: 'workspace' }] };
+  for (const workspacePath of workspacePaths) {
+    const holder = await tryWorkspaceBuildResources({ locks: [{ path: workspacePath, kind: 'workspace' }], env: {} });
+    assert.equal(holder.acquired, true);
+    holders.push(holder);
   }
+
+  const oldest = await acquire(root, 30, t, { ...gate, arrivedAt: Date.now() - headReservationDelayMs - 1000 });
+  assert.equal((await oldest.next()).kind, 'reserved');
+  oldest.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+
+  const blocked = await requestAdmissionSample(root);
+  const small = await (await acquire(root, 10, t, { className: 'validation', noWait: true })).admit();
+  assert.equal(blocked.activeCount, 0);
+  assert.equal(blocked.head, null);
+  assert.equal(blocked.unreservedCpuCores, 12);
+  assert.equal(blocked.unreservedMemoryKiB, 100);
+
+  const younger = await acquire(root, 30, t, { ...gate, arrivedAt: Date.now() - headReservationDelayMs });
+  assert.equal((await younger.next()).kind, 'reserved');
+  younger.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+  await requestAdmissionSample(root);
+
+  await holders.pop().release();
+  const started = await oldest.admit(async () => {
+    const next = await requestAdmissionSample(root);
+    assert.equal(next.waitingCount, 1, 'the younger gate waits for the original overdue offer to confirm readiness');
+    assert.equal(next.activeCount, 2, 'the original gate has an offer beside the already admitted small test');
+  });
+  const next = await younger.admit();
+  await small.release();
+  await started.release();
+  await next.release();
 });
 
 test('status flags each admitted slot past four times its own recorded p99 and never releases it', linux, async t => {

@@ -725,9 +725,9 @@ export function createAdmissionBroker({ root,
       && (item.autoHostMemoryFloorKiB ?? 0) <= (sample.hostTotalMemoryKiB ?? Infinity);
   }
   function oldestOverdueWaiter(now) {
-    // Keep ownership through workspace locks and the client's ready handshake.
-    // Already admitted work can still finish and release its resources.
-    return waiting.find(item => overdue(item, now) && !item.settled && !item.socket.destroyed
+    // Keep ownership through the client's ready handshake. A workspace block
+    // pauses that ownership while preserving the original arrival time.
+    return waiting.find(item => overdue(item, now) && !item.blocked && !item.settled && !item.socket.destroyed
       && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores);
   }
   function status(observation = cpu) {
@@ -1334,9 +1334,11 @@ export function createAdmissionBroker({ root,
         refuse(item, 'HSTACK_CPU_CAPACITY');
         continue;
       }
+      // The capacity check can discover a workspace block during this pass.
+      // Recompute the service head and gate share before considering later work.
+      if (overdueWaiter?.blocked) return drain({ memoryObserved });
       if (overdueWaiter && compareArrival(item, overdueWaiter) > 0) {
-        if (item.noWait) refuse(item, backfillBlockedBy
-          ?? (overdueWaiter.blocked ? 'HSTACK_WORKSPACE_RESOURCE_BUSY' : 'HSTACK_CPU_BUSY'));
+        if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
         continue;
       }
       if (!hostMemoryFloorFits(item)) {
