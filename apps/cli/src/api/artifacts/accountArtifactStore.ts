@@ -1,6 +1,6 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { AccountEncryptionCurrentnessUnavailableError, parseAccountEncryptionCurrentnessResponse } from '@/api/client/accountEncryptionCurrentness';
+import { AccountEncryptionCurrentnessUnavailableError, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -509,18 +509,24 @@ export function createAccountArtifactStore(params: Readonly<{
   const readOwnerSealRecipient = async (signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
     const homeId = await resolveHomeId();
     if (!homeId || !contentAccountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-    const url = `${resolveServerHttpBaseUrl()}${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}`;
-    const response = await axios.get<unknown>(url, await authorizedArtifactRequestConfig(url, 'GET', signal, authorizationHeaders));
-    signal?.throwIfAborted();
+    const serverBaseUrl = resolveServerHttpBaseUrl().replace(/\/+$/, '');
+    const url = `${serverBaseUrl}${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}`;
+    const config = await authorizedArtifactRequestConfig(url, 'GET', signal, authorizationHeaders);
     let currentness;
     try {
-      currentness = parseAccountEncryptionCurrentnessResponse(response);
+      currentness = await fetchAccountSealEncryptionCurrentness({
+        authorizationHeaders: config.headers,
+        serverBaseUrl,
+        ...(signal ? { signal } : {}),
+      });
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.recipientEnvelopeReadiness?.status === 'unavailable') {
         throw new AccountRecipientKeyUnavailableError(error.recipientEnvelopeReadiness.reason);
       }
       throw error;
     }
+    signal?.throwIfAborted();
     const recipient = await requireOwnAccountSealRecipient({ credentials: contentCredentials,
       signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness), homeId, accountId: contentAccountId });
     signal?.throwIfAborted();

@@ -21,13 +21,40 @@ import {
 import { HappyError } from '@/utils/errors/errors';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
+    ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     AccountEncryptionModeResponseSchema,
     AccountEncryptionCurrentnessResponseSchema,
     AccountEncryptionCurrentnessErrorResponseSchema,
     type AccountEncryptionCurrentnessResponse,
     type AccountEncryptionModeResponse,
 } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    lendHttpConditionalTransportScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { AccountEncryptionCurrentnessReadinessError } from './accountEncryptionCurrentnessReadinessError';
+
+const ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE = 'account-encryption-currentness';
+
+function tryReadAccountIdFromToken(token: string): string | undefined {
+    try {
+        return parseToken(token);
+    } catch {
+        return undefined;
+    }
+}
+
+function cloneAccountEncryptionCurrentnessResponse(
+    value: AccountEncryptionCurrentnessResponse,
+): AccountEncryptionCurrentnessResponse {
+    return typeof structuredClone === 'function'
+        ? structuredClone(value)
+        : JSON.parse(JSON.stringify(value)) as AccountEncryptionCurrentnessResponse;
+}
 
 export { AccountEncryptionCurrentnessReadinessError };
 
@@ -367,10 +394,13 @@ async function readPendingAccountEncryptionCurrentness(
     );
     const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? readTransport?.serverId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
-        ? (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
-            new Response(response.body === null ? null : await response.arrayBuffer(), {
-                status: response.status, statusText: response.statusText, headers: response.headers,
-            }))
+        ? lendHttpConditionalTransportScope(
+            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, async response =>
+                new Response(response.status === 304 || response.body === null ? null : await response.arrayBuffer(), {
+                    status: response.status, statusText: response.statusText, headers: response.headers,
+                })),
+            readTransport,
+        )
         : request;
     return await accountEncryptionIdentityReads.run(
         sharesCanonicalHomeRead
@@ -462,14 +492,23 @@ async function readReportedAccountEncryptionCurrentness(
     usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const request = options.request ?? serverFetch;
-    const readCurrentness = async () => {
+    const scope = resolveHttpConditionalScope({
+        namespace: ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE,
+        credentials,
+        accountId: tryReadAccountIdFromToken(credentials.token),
+        request: options.request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+    const cached = readConditionalHttpCache<AccountEncryptionCurrentnessResponse>(cacheKey);
+    const readCurrentness = async (ifNoneMatch?: string) => {
         let response: Response;
         try {
-            response = await request('/v1/account/encryption/currentness', {
+            response = await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, {
                 method: 'GET',
                 headers: {
                     Authorization: `Bearer ${credentials.token}`,
                     'Content-Type': 'application/json',
+                    ...(ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : {}),
                 },
                 signal: options.signal,
             }, {
@@ -487,11 +526,30 @@ async function readReportedAccountEncryptionCurrentness(
                 errorClass: name === 'Error' || name === 'TypeError' || name === 'AbortError' ? name : 'unknown' });
             throw error;
         }
-        if (!response.ok) recordAccountEncryptionCurrentnessObservation({ event: 'http_response', status: response.status });
+        if (!response.ok && response.status !== 304) recordAccountEncryptionCurrentnessObservation({ event: 'http_response', status: response.status });
         return response;
     };
-    let response = await readCurrentness();
+    let response = await readCurrentness(cached?.etag);
+    if (response.status === 304) {
+        if (cached && readConditionalHttpCache<AccountEncryptionCurrentnessResponse>(cacheKey)?.etag === cached.etag) {
+            const refreshedEtag = response.headers?.get?.('etag')?.trim();
+            if (refreshedEtag && refreshedEtag !== cached.etag) {
+                writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
+            }
+            return cloneAccountEncryptionCurrentnessResponse(cached.value);
+        }
+        if (cached) {
+            deleteConditionalHttpCacheEntry(cacheKey);
+            response = await readCurrentness(undefined);
+        }
+    }
+    if (response.status === 304) {
+        recordAccountEncryptionCurrentnessObservation({ event: 'http_response', status: response.status });
+    }
     if (!response.ok) {
+        if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+            deleteConditionalHttpCacheEntry(cacheKey);
+        }
         if (response.status === 408 || response.status === 429 || response.status >= 500) {
             recordAccountEncryptionCurrentnessRefusal('http_response');
             throw new HappyError('Account encryption currentness is temporarily unavailable', true, {
@@ -549,7 +607,7 @@ async function readReportedAccountEncryptionCurrentness(
                                 && current.serverUrl === target.serverUrl
                                 && current.generation === target.generation
                             ) {
-                                response = await readCurrentness();
+                                response = await readCurrentness(undefined);
                             }
                         } catch {
                             throwIfAborted(options.signal);
@@ -564,6 +622,14 @@ async function readReportedAccountEncryptionCurrentness(
                         await response.json().catch(() => null),
                     );
                     if (repaired.success) {
+                        const repairedEtag = response.headers?.get?.('etag')?.trim();
+                        writeConditionalHttpCache(
+                            scope,
+                            cacheKey,
+                            repairedEtag
+                                ? { etag: repairedEtag, value: cloneAccountEncryptionCurrentnessResponse(repaired.data) }
+                                : null,
+                        );
                         return repaired.data;
                     }
                 }
@@ -594,6 +660,7 @@ async function readReportedAccountEncryptionCurrentness(
             await response.json().catch(() => null),
         );
     if (!parsed.success) {
+        deleteConditionalHttpCacheEntry(cacheKey);
         recordAccountEncryptionCurrentnessObservation({ event: 'http_response', status: response.status });
         recordAccountEncryptionCurrentnessRefusal('invalid_response');
         throw new HappyError(
@@ -606,6 +673,12 @@ async function readReportedAccountEncryptionCurrentness(
             },
         );
     }
+    const etag = response.headers?.get?.('etag')?.trim();
+    writeConditionalHttpCache(
+        scope,
+        cacheKey,
+        etag ? { etag, value: cloneAccountEncryptionCurrentnessResponse(parsed.data) } : null,
+    );
     return parsed.data;
 }
 
