@@ -356,4 +356,24 @@ describe('second-level reset window identity', () => {
     expect(curves.status).toBe('available');
     if (curves.status === 'available') expect(curves.curves).toHaveLength(1);
   });
+
+  it('uses the latest exact reset in a rounded window for ended capacity', () => {
+    const first = snapshot(1_600);
+    Object.assign(first.meters[0]!, { resetsAt: 2_000, used: 20, utilizationPct: 20 });
+    const updated = snapshot(1_800);
+    Object.assign(updated.meters[0]!, { resetsAt: 2_400, used: 25, utilizationPct: 25 });
+    expect(deriveProviderAccountUsageUnusedCapacity({ history: [first, updated], nowMs: 2_200 }).windows).toEqual([]);
+
+    const terminal = snapshot(2_400);
+    Object.assign(terminal.meters[0]!, { resetsAt: 2_400, used: 30, utilizationPct: 30 });
+    const history = [first, updated, terminal];
+    const summary = buildProviderAccountUsageDaySummaryV1({ recordId: first.recordId, dayStartAtMs: 0, snapshots: history });
+    const expected = [{ window: { resetAtMs: 2_400 }, value: {
+      status: 'available', method: 'terminal_observation', qualification: 'confirmed',
+      unusedAmount: 70, observedAtMs: 2_400,
+    } }];
+    for (const samples of [history, [...history].reverse(), summary.windows.map(window => window.lastSnapshot)]) {
+      expect(deriveProviderAccountUsageUnusedCapacity({ history: samples, nowMs: 2_500 }).windows).toMatchObject(expected);
+    }
+  });
 });

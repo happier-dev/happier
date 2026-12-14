@@ -413,32 +413,36 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
 
 /** Returned accepted history only; a pre-reset projection is never a measured loss. */
 export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ history?: readonly ProviderAccountUsageSnapshotV1[]; partial?: boolean; nowMs: number }>, operands = new ProviderAccountUsageDerivationOperands()): z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema> {
-  const groups = new Map<string, { window: ProviderAccountUsagePaceWindowV1; samples: ProviderAccountUsageSnapshotV1[] }>();
+  const groups = new Map<string, { meterId: string; samples: ProviderAccountUsageSnapshotV1[] }>();
+  const nowResetIdentityAtMs = providerAccountUsageResetIdentityAtMs(input.nowMs);
   for (const snapshot of input.history ?? []) for (const meter of snapshot.meters) {
     const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId, operands);
-    if (!window || window.resetAtMs > input.nowMs) continue;
+    if (!window || providerAccountUsageResetIdentityAtMs(window.resetAtMs) > nowResetIdentityAtMs) continue;
     const key = providerAccountUsagePaceWindowIdentityKey(window);
-    const group = groups.get(key) ?? { window, samples: [] };
+    const group = groups.get(key) ?? { meterId: meter.meterId, samples: [] };
     group.samples.push(snapshot); groups.set(key, group);
   }
-  return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page', windows: [...groups.values()].map(({ window, samples }) => {
+  return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page', windows: [...groups.values()].flatMap<z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema>['windows'][number]>(({ meterId, samples }) => {
     const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs);
     const latest = sorted[sorted.length - 1]!;
-    const insufficient = (reason: string) => ({ window, value: { status: 'insufficient_basis' as const, reason } });
-    const compare = compareWindowObservations(latest, window.meterId, operands);
+    // Group by the rounded identity, then use the latest observation's exact reset for closure and output.
+    const window = resolveProviderAccountUsagePaceWindow(latest, meterId, operands)!;
+    if (window.resetAtMs > input.nowMs) return [];
+    const insufficient = (reason: string) => [{ window, value: { status: 'insufficient_basis' as const, reason } }];
+    const compare = compareWindowObservations(latest, meterId, operands);
     for (const previous of sorted.slice(0, -1)) {
       const incompatible = compare(previous);
       if (incompatible) return insufficient(incompatible);
     }
-    const meter = latest.meters.find(value => value.meterId === window.meterId)!;
+    const meter = latest.meters.find(value => value.meterId === meterId)!;
     if (meter.limit == null || meter.limit <= 0 || meter.used == null || !meter.unit) return insufficient('unknown_denominator');
     const terminal = latest.observedAtMs === window.resetAtMs;
-    const pace = deriveWitnessedPace({ snapshot: latest, meterId: window.meterId, nowMs: latest.observedAtMs, history: sorted }, terminal, operands);
+    const pace = deriveWitnessedPace({ snapshot: latest, meterId, nowMs: latest.observedAtMs, history: sorted }, terminal, operands);
     if (pace.status === 'unavailable') return insufficient(pace.reason);
     const unusedFraction = Math.max(0, 1 - pace.projectedResetUtilizationFraction);
-    return { window, value: { status: 'available' as const, unusedAmount: unusedFraction * meter.limit, unusedFraction, unit: meter.unit,
+    return [{ window, value: { status: 'available', unusedAmount: unusedFraction * meter.limit, unusedFraction, unit: meter.unit,
       observedAtMs: latest.observedAtMs, sampleCount: pace.sampleCount, qualification: terminal ? pace.qualification : 'estimated' as const,
-      method: terminal ? 'terminal_observation' as const : 'linear_pace_at_last_observation' as const } };
+      method: terminal ? 'terminal_observation' : 'linear_pace_at_last_observation' } }];
   }) };
 }
 
