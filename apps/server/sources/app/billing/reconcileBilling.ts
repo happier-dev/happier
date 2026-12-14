@@ -560,11 +560,13 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const planColumns = nextPlanColumns(account, selectedPlan, now);
                 const clearRing = (supporter.revokedNow || id === movedFrom)
                     && !await tx.contributorRecord.findUnique({ where: { accountId: account.id }, select: { number: true } });
+                const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
+                    ? { supporterRing: true as const } : undefined;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
-                });
+                }, ringHint);
                 if (!plan.changed && (voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
-                    await markAccountChangedForPlanInTx(tx, account.id);
+                    await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }
                 changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }

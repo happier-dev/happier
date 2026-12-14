@@ -44,6 +44,15 @@ export function isActiveSupporterRecord<T extends { number: number | null; revok
     return record !== null && record.number !== null && record.revokedAt === null;
 }
 
+export async function hasAccountSupporterPerksInTx(
+    tx: Pick<Tx, "supporterRecord" | "contributorRecord">, accountId: string,
+): Promise<boolean> {
+    const where = { accountId };
+    const record = await tx.supporterRecord.findUnique({ where, select: { number: true, revokedAt: true } });
+    return isActiveSupporterRecord(record)
+        || await tx.contributorRecord.findUnique({ where, select: { number: true } }) !== null;
+}
+
 /** 128 random bits, 32 lowercase hex characters (`SupporterCodeV1Schema`). */
 export function generateSupporterCode(): string {
     return randomBytes(16).toString("hex");

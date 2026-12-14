@@ -226,6 +226,7 @@ export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   lastName: z._default(z.optional(z.nullable(z.string())), null),
   username: z._default(z.optional(z.nullable(z.string())), null),
   avatar: z._default(z.optional(z.nullable(ImageRefSchema)), null),
+  supporterRingVisible: z.optional(z.boolean()),
   linkedProviders: z._default(z.array(LinkedProviderSchema), []),
   linkedIdentityManagementV1: z.optional(z.array(LinkedIdentityManagementV1Schema)),
   connectedServices: z._default(z.array(ConnectedServiceCloudVendorKeySchema), []),

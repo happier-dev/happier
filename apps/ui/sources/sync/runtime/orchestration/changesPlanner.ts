@@ -612,6 +612,7 @@ export function planSyncActionsFromChanges(
     let invalidateAutomations = false;
     let invalidatePets = false;
     let invalidateAccountPlan = false;
+    let invalidateOwnProfile = false;
     let invalidateSavedSecretResources = false;
 
     let kvFull = false;
@@ -646,6 +647,7 @@ export function planSyncActionsFromChanges(
         }
         if (kind === 'account' && change.entityId === ACCOUNT_PLAN_CHANGE_ENTITY_ID) {
             invalidateAccountPlan = true;
+            if (isRecord(change.hint) && change.hint.supporterRing === true) invalidateOwnProfile = true;
             continue;
         }
         if (kind === 'account' && (change.entityId === USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1
@@ -1006,7 +1008,7 @@ export function planSyncActionsFromChanges(
             machinePools: invalidateMachinePools,
             artifacts: invalidateArtifacts,
             settings: invalidateSettings,
-            profile: connectedAccountProfileAffects || invalidateLinkedIdentities,
+            profile: invalidateOwnProfile || connectedAccountProfileAffects || invalidateLinkedIdentities,
             publicProfile: invalidatePublicProfile,
             friends: invalidateFriends,
             feed: invalidateFeed,

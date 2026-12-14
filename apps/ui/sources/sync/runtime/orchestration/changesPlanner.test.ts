@@ -1323,6 +1323,20 @@ describe('planSyncActionsFromChanges', () => {
         })).toMatchObject({ plannerOwner: 'session-drafts', materializationProof: 'session-draft' });
     });
 
+    it('routes the Account plan change only to the plan projection', () => {
+        const planChange = buildChange({ cursor: 1, kind: 'account', entityId: 'plan', hint: { plan: true } });
+        const change = planSyncActionsFromChanges([planChange]);
+
+        expect(change.invalidate).toMatchObject({ accountPlan: true, settings: false, profile: false });
+        expect(planSyncActionsFromChanges([buildChange({ cursor: 2, kind: 'account', entityId: 'self' })])
+            .invalidate.accountPlan).toBeUndefined();
+    });
+
+    it('refreshes the signed-in profile when a Plan change changes ring visibility', () => {
+        const change = buildChange({ cursor: 1, kind: 'account', entityId: 'plan', hint: { plan: true, supporterRing: true } });
+        expect(planSyncActionsFromChanges([change]).invalidate).toMatchObject({ accountPlan: true, profile: true, settings: false });
+    });
+
     it('plans session catch-up and invalidations', () => {
         const changes: ApiChangeEntry[] = [
             buildChange({ cursor: 1, kind: 'session', entityId: 's1' }),

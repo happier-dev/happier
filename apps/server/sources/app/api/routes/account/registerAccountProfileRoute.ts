@@ -28,6 +28,7 @@ import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedS
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvelopes";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
+import { hasAccountSupporterPerksInTx, isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 
 async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<AccountEnvelopeRepairCandidatesV1> {
     const membership = { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE };
@@ -72,9 +73,12 @@ type PostgresAccountProfileSnapshotRow = Readonly<{
     identities: readonly PostgresAccountIdentityJson[] | string | null;
     hasTokens: boolean;
     hasGroups: boolean;
+    supporterNumber: number | null;
+    supporterRevokedAt: Date | null;
+    contributorNumber: number | null;
 }>;
 
-async function readPostgresAccountProfileSnapshot(accountId: string) {
+async function readPostgresAccountProfileSnapshot(accountId: string, supporterEnabled: boolean) {
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres") return null;
     const rows = await inReadSnapshot(async tx => {
         if (typeof tx.$queryRaw !== "function") return null;
@@ -100,8 +104,12 @@ async function readPostgresAccountProfileSnapshot(accountId: string) {
                     WHERE ai."accountId" = a."id"
                 ), '[]'::jsonb) AS "identities",
                 EXISTS(SELECT 1 FROM "ServiceAccountToken" sat WHERE sat."accountId" = a."id") AS "hasTokens",
-                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id") AS "hasGroups"
+                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id") AS "hasGroups",
+                s."number" AS "supporterNumber", s."revokedAt" AS "supporterRevokedAt",
+                c."number" AS "contributorNumber"
             FROM "Account" a
+            LEFT JOIN "SupporterRecord" s ON s."accountId" = a."id" AND a."supporterRing" AND ${supporterEnabled}
+            LEFT JOIN "ContributorRecord" c ON c."accountId" = a."id" AND a."supporterRing" AND ${supporterEnabled}
             WHERE a."id" = ${accountId}
         `);
     }, { singleStatementRead: true });
@@ -127,6 +135,8 @@ async function readPostgresAccountProfileSnapshot(accountId: string) {
         },
         hasTokens: Boolean(row.hasTokens),
         hasGroups: Boolean(row.hasGroups),
+        supporterRingVisible: isActiveSupporterRecord({ number: row.supporterNumber, revokedAt: row.supporterRevokedAt })
+            || row.contributorNumber !== null,
     };
 }
 
@@ -239,12 +249,13 @@ export function registerAccountProfileRoute(app: Fastify): void {
             readRequestHomeGovernancePolicy(request),
         ]);
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
+        const supporterEnabled = isServerFeatureEnabledForRequest("supporter", requestHomeEnv);
         const includeOptionalSections = request.query.includeDeploymentArrival === '1'
             || request.query.includeRepairCandidates === '1';
         // On PostgreSQL, capture Account + AccountIdentity + connected-services presence
         // in one atomic MVCC statement (0 interactive TXs, 0 pool pinning). When no
         // connected services or linked identities exist, return immediately.
-        const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId) : null;
+        const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId, supporterEnabled) : null;
         if (pgSnapshot && !pgSnapshot.hasTokens && !pgSnapshot.hasGroups) {
             if (pgSnapshot.user.AccountIdentity.length === 0) {
                 return sendAccountProfileWithContentEntityTag(request, reply, {
@@ -253,6 +264,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
                     username: pgSnapshot.user.username,
                     avatar: projectPublicImageRef(pgSnapshot.user.avatar),
+                    ...(pgSnapshot.supporterRingVisible ? { supporterRingVisible: true } : {}),
                     linkedProviders: [],
                     linkedIdentityManagementV1: [],
                     connectedServices: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServices,
@@ -283,6 +295,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
                 username: pgSnapshot.user.username,
                 avatar: projectPublicImageRef(pgSnapshot.user.avatar),
+                ...(pgSnapshot.supporterRingVisible ? { supporterRingVisible: true } : {}),
                 linkedProviders,
                 linkedIdentityManagementV1,
                 connectedServices: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServices,
@@ -292,7 +305,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
             });
         }
-        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
+        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates, supporterRingVisible } = await inReadSnapshot(async tx => {
             // Load Account and AccountIdentity once in this snapshot so linked-provider
             // presentation and linked-identity management share the same rows.
             const user = await tx.account.findUniqueOrThrow({
@@ -306,6 +319,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     status: true,
                     publicKey: true,
                     encryptionMode: true,
+                    supporterRing: true,
                     AccountIdentity: {
                         orderBy: { provider: "asc" },
                         select: {
@@ -348,6 +362,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 linkedIdentityManagementV1: currentManagement,
                 deploymentArrival,
                 repairCandidates,
+                supporterRingVisible: supporterEnabled && user.supporterRing && await hasAccountSupporterPerksInTx(tx, userId),
             };
         });
         return sendAccountProfileWithContentEntityTag(request, reply, {
@@ -356,6 +371,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             ...projectAccountNameToLegacyFieldsV1(user.name),
             username: user.username,
             avatar: projectPublicImageRef(user.avatar),
+            ...(supporterRingVisible ? { supporterRingVisible: true } : {}),
             linkedProviders,
             linkedIdentityManagementV1,
             connectedServices: connectedServiceProjection.connectedServices,

@@ -66,6 +66,7 @@ export async function writeAccountPlanStateInTx(
     tx: Tx,
     accountId: string,
     next: Partial<AccountPlanColumns>,
+    hints?: PlanChangeHints,
 ): Promise<Readonly<{ changed: boolean }>> {
     const current = await tx.account.findUnique({
         where: { id: accountId },
@@ -90,7 +91,7 @@ export async function writeAccountPlanStateInTx(
     await tx.account.update({ where: { id: accountId }, data, select: { id: true } });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
     if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
-    await markAccountChangedForPlanInTx(tx, accountId);
+    await markAccountChangedForPlanInTx(tx, accountId, data.supporterRing === undefined ? hints : { supporterRing: true });
     return { changed: true };
 }
 
@@ -98,15 +99,17 @@ export async function writeAccountPlanStateInTx(
  * Records the plan `AccountChange` and pushes it after commit. Also used when the Account's
  * supporter record changes, since `GET /v1/account/plan` carries the supporter facts.
  */
-export async function markAccountChangedForPlanInTx(tx: Tx, accountId: string): Promise<void> {
-    await markAccountsChangedForPlanInTx(tx, [accountId]);
+type PlanChangeHints = Readonly<{ supporterRing?: true }>;
+
+export async function markAccountChangedForPlanInTx(tx: Tx, accountId: string, hints?: PlanChangeHints): Promise<void> {
+    await markAccountsChangedForPlanInTx(tx, [accountId], hints);
 }
 
-export async function markAccountsChangedForPlanInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
+export async function markAccountsChangedForPlanInTx(tx: Tx, accountIds: readonly string[], hints?: PlanChangeHints): Promise<void> {
     await markAccountsChanged(tx, {
         accountIds,
         kind: "account",
         entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID,
-        hint: { plan: true },
+        hint: { plan: true, ...hints },
     });
 }

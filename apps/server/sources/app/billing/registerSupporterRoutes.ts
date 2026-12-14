@@ -17,7 +17,7 @@ import { readProvenSupporterRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
-import { isActiveSupporterRecord, SUPPORTER_RECORD_SELECT, toSupporterFactsV1, writeAccountSupporterRecordInTx } from "./supporterRecords";
+import { hasAccountSupporterPerksInTx, SUPPORTER_RECORD_SELECT, toSupporterFactsV1, writeAccountSupporterRecordInTx } from "./supporterRecords";
 
 /**
  * Supporter identity routes (plan 03 M9, M10). Proof rule: a session for the Account's own record,
@@ -64,7 +64,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
                     code: body.code,
                     facts: body.facts ?? null,
                 });
-                if (write !== "conflict" && write.changed) await markAccountChangedForPlanInTx(tx, request.userId);
+                if (write !== "conflict" && write.changed) await markAccountChangedForPlanInTx(tx, request.userId, { supporterRing: true });
                 return write;
             });
             if (result === "conflict") return reply.code(409).send({ error: "supporter_record_conflict" });
@@ -91,17 +91,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         const { visible, includePublicProfile } = request.body as { visible: boolean; includePublicProfile?: boolean };
         const env = includePublicProfile ? await readRequestHomeEnv(request) : null;
         const result = await inTx(async (tx) => {
-            if (visible) {
-                const record = await tx.supporterRecord.findUnique({
-                    where: { accountId: request.userId }, select: { number: true, revokedAt: true },
-                });
-                if (!isActiveSupporterRecord(record)) {
-                    const contributor = await tx.contributorRecord.findUnique({
-                        where: { accountId: request.userId }, select: { number: true },
-                    });
-                    if (!contributor) return "not_a_supporter" as const;
-                }
-            }
+            if (visible && !await hasAccountSupporterPerksInTx(tx, request.userId)) return "not_a_supporter" as const;
             await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: visible });
             if (!env) return { visible };
             const profile = await readPublicProfileForAccount(request.userId, env, publicProfileServerDependencies, tx);

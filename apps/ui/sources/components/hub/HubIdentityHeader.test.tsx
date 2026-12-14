@@ -85,27 +85,39 @@ describe('HubIdentityHeader', () => {
         expect(screen.findByTestId('settings-overview-role')).toBeNull();
     });
 
+    it('does not open a Plan read for the signed-in avatar on a Supporter-only Home', async () => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ features: {
+            plans: { enabled: false, paid: { enabled: false } }, supporter: { enabled: true },
+        } });
+        primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready', features } });
+        harness.answer(home, '/v1/features', { body: features });
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+
+        const screen = await renderHeader();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-overview-role')).toBeTruthy());
+        expect(harness.requestsFor('/v1/account/plan')).toHaveLength(0);
+    });
+
     it('shows the supporter ring on the signed-in person and removes it when their preference changes', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-        const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { profileParse } = await import('@/sync/domains/profiles/profile');
         const features = createRootLayoutFeaturesResponse({ features: { supporter: { enabled: true } } });
         primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready', features } });
         harness.answer(home, '/v1/features', { body: features });
-        let supporterRing = true;
-        harness.answer(home, '/v1/account/plan', { select: () => ({ body: {
-            plan: null,
-            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
-            usage: { pinnedSessions: 0, artifactStorageBytes: null },
-            supporter: { active: true, since: 1, number: 7, recurringSince: null },
-            supporterRing,
-        } }) });
+        const applyProfile = (supporterRingVisible: boolean) => getStorage().getState().applyProfile(
+            profileParse({ id: 'account-ada', supporterRingVisible }),
+        );
+        applyProfile(true);
 
         const screen = await renderHeader();
         await waitForHomeGovernance(() => expect(screen.findByTestId('account-avatar-supporter-ring')).toBeTruthy());
-        supporterRing = false;
-        await act(async () => { await refreshAccountPlan(); });
+        await act(async () => { applyProfile(false); });
         expect(screen.findByTestId('account-avatar-supporter-ring')).toBeNull();
+        expect(harness.requestsFor('/v1/account/plan')).toHaveLength(0);
     });
 });
 

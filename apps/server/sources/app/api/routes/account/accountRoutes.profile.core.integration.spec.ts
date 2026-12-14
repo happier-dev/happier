@@ -53,6 +53,30 @@ describe("Account profile (integration)", () => {
         ]);
     });
 
+    it("projects the signed-in ring from consent and the current grant", async () => {
+        process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "1";
+        await withAuthenticatedTestApp(accountRoutes, async (app) => {
+            const account = await db.account.create({ data: { supporterRing: true } });
+            await db.supporterRecord.create({ data: {
+                accountId: account.id, code: "03dfc1c426ae4d3e988c63622099efd7", number: 7,
+            } });
+            try {
+                const request = () => app.inject({ method: "GET", url: "/v1/account/profile",
+                    headers: { "x-test-user-id": account.id } });
+                const optedIn = await request();
+                expect(optedIn.statusCode).toBe(200);
+                expect(AccountProfileResponseSchema.parse(optedIn.json()).supporterRingVisible).toBe(true);
+
+                await db.supporterRecord.update({ where: { accountId: account.id }, data: { revokedAt: new Date() } });
+                const refunded = await request();
+                expect(refunded.statusCode).toBe(200);
+                expect(AccountProfileResponseSchema.parse(refunded.json()).supporterRingVisible).not.toBe(true);
+            } finally {
+                await db.supporterRecord.delete({ where: { accountId: account.id } });
+            }
+        });
+    });
+
     it("GET /v1/account/profile returns linkedProviders derived from AccountIdentity", async () => {
         await withAuthenticatedTestApp(
             (app) => accountRoutes(app as any),
