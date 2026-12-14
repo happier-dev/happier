@@ -1218,3 +1218,37 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   const result = await renderRuntimeGeneratedOutputs({ repo, base: tree, tree, paths: [input], env: process.env });
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
+
+test('a bundled product render refusal reports the plugin failure record', async t => {
+  const input = 'packages/plugins/design/src/manifest.ts';
+  const output = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } =
+    await import('../../packages/cli-common/bundledPluginPublicationPolicy.mjs');
+  const failurePath = 'apps/cli/' + BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH;
+  const { repo, tree } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': 'export {};',
+    [input]: 'export {};',
+    [output]: '{}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import { dirname } from 'node:path';
+      const failurePath = ${JSON.stringify(failurePath)};
+      mkdirSync(dirname(failurePath), { recursive: true });
+      writeFileSync(failurePath, JSON.stringify([{
+        packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
+        diagnostic: { code: 'plugin_manifest_invalid', message: 'A capability is missing' },
+      }]));
+      console.error('ExperimentalWarning: stripTypeScriptTypes');
+      process.exitCode = 1;
+    `,
+  });
+  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+  await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env }),
+    /@happier-dev\/plugins-design \(plugin_manifest_invalid\): A capability is missing/u);
+});

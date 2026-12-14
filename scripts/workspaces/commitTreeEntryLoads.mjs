@@ -10,6 +10,7 @@ import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRunt
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { readBundledPluginPublicationFailures } from './bundledPluginPublicationFailure.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { COMMIT_SOURCE_PATH, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
@@ -1443,8 +1444,19 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
       env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' },
     });
-    if (result.status !== 'passed') throw new Error(`Bundled plugin projections failed (${result.signal ?? result.exitCode}): `
-      + (result.loadError?.message ?? 'No producer diagnostic'));
+    if (result.status !== 'passed') {
+      let diagnostic = result.loadError?.message ?? 'No producer diagnostic';
+      try {
+        const [failure] = readBundledPluginPublicationFailures(dir);
+        if (failure && /^@happier-dev\/plugins-[a-z0-9-]+$/u.test(failure.packageName)) {
+          const message = failure.diagnostic.message.split(/\r?\n/u).find(isPublicRuntimeImportDiagnostic);
+          diagnostic = `${failure.packageName} (${failure.diagnostic.code})` + (message ? `: ${message}` : '');
+        }
+      } catch {
+        diagnostic += '\nCould not read the bundled publication failure report';
+      }
+      throw new Error(`Bundled plugin projections failed (${result.signal ?? result.exitCode}): ${diagnostic}`);
+    }
     const after = sourceSnapshot(dir);
     const productPaths = new Set([...before.keys(), ...after.keys()].filter(isPluginProductOutput));
     const files = [...productPaths].flatMap(path => {
