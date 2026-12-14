@@ -50,6 +50,7 @@ export async function startUiWeb(params: {
     if (!resolveUiWebExportFallbackToMetro(params.env)) {
       throw error;
     }
+    console.warn('[ui-web] Expo export failed; falling back to Metro.', error);
     return await startUiWebMetro(params);
   }
 }

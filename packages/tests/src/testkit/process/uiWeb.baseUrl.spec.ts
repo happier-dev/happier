@@ -17,10 +17,7 @@ let lastSpawnArgs: string[] | null = null;
 let lastSpawnEnv: NodeJS.ProcessEnv | null = null;
 let spawnCallCount = 0;
 let runLoggedCalls: Array<{ args: string[]; cwd: string; env?: NodeJS.ProcessEnv }> = [];
-type RunLoggedBehavior =
-  | { type: 'throw'; message: string }
-  | { type: 'stallAtStartup' };
-let runLoggedFailureQueue: RunLoggedBehavior[] = [];
+let exportError: Error | null = null;
 let spawnStdoutText: string | null = null;
 let spawnStderrText: string | null = null;
 
@@ -31,7 +28,6 @@ vi.mock('./spawnProcess', () => {
       cwd: string;
       env?: unknown;
       stdoutPath: string;
-      abortSignal?: AbortSignal;
     }) => {
       const args = Array.isArray(params.args) ? (params.args as string[]) : [];
       runLoggedCalls.push({
@@ -40,26 +36,13 @@ vi.mock('./spawnProcess', () => {
         env: params.env && typeof params.env === 'object' ? (params.env as NodeJS.ProcessEnv) : undefined,
       });
 
-      const isExportRun = isUiWebExportRunLoggedCall({ args, cwd: params.cwd });
-      const queuedBehavior = isExportRun ? runLoggedFailureQueue.shift() : undefined;
-      if (queuedBehavior?.type === 'throw') {
-        throw new Error(queuedBehavior.message);
+      const inventoryPathResult = args.at(-1);
+      if (args.includes('--input-type=module') && inventoryPathResult?.endsWith('.inventory-path')) {
+        await writeFile(inventoryPathResult, resolve(testRepository.rootDir, 'export-inventory.js'), 'utf8');
       }
-      if (queuedBehavior?.type === 'stallAtStartup') {
-        writeFileSync(
-          params.stdoutPath,
-          ['Expo Autolinking module resolution enabled', 'Starting Metro Bundler'].join('\n'),
-          'utf8',
-        );
-        await new Promise<never>((_, reject) => {
-          if (params.abortSignal?.aborted) {
-            reject(params.abortSignal.reason instanceof Error ? params.abortSignal.reason : new Error(String(params.abortSignal.reason ?? 'aborted')));
-            return;
-          }
-          params.abortSignal?.addEventListener('abort', () => {
-            reject(params.abortSignal?.reason instanceof Error ? params.abortSignal.reason : new Error(String(params.abortSignal?.reason ?? 'aborted')));
-          }, { once: true });
-        });
+
+      if (exportError && isUiWebExportRunLoggedCall({ args, cwd: params.cwd })) {
+        throw exportError;
       }
 
       const outputDirFlagIndex = args.findIndex((value) => value === '--output-dir');
@@ -207,7 +190,7 @@ describe('startUiWeb baseUrl resolution', () => {
     lastSpawnEnv = null;
     spawnCallCount = 0;
     runLoggedCalls = [];
-    runLoggedFailureQueue = [];
+    exportError = null;
     spawnStdoutText = null;
     spawnStderrText = null;
   });
@@ -1636,9 +1619,13 @@ describe('startUiWeb baseUrl resolution', () => {
     }
   }, 10_000);
 
-  it('falls back to Metro when exported web startup fails and fallback is enabled', async () => {
+  it.each([
+    { ci: 'true', result: 'export failure' },
+    { ci: 'false', result: 'Metro' },
+  ])('reports $result when the default web export fails (CI=$ci)', async ({ ci }) => {
     vi.resetModules();
-    runLoggedFailureQueue = [{ type: 'stallAtStartup' }];
+    const message = 'Expo web export failed';
+    exportError = new Error(message);
     const { startUiWeb } = await import('./uiWeb');
 
     const testDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-'));
@@ -1671,14 +1658,12 @@ describe('startUiWeb baseUrl resolution', () => {
     (globalThis as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
 
     try {
-      const started = await Promise.race([
+      const start = Promise.race([
         startUiWeb({
           testDir,
           env: {
-            HAPPIER_E2E_UI_WEB_MODE: 'export',
-            HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '1',
-            HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `uiweb-fallback-${Date.now()}`,
-            HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS: '25',
+            CI: ci,
+            HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: buildUniqueUiWebExportNamespace('fallback'),
             HAPPIER_E2E_UI_WEB_METRO_STATUS_TIMEOUT_MS: '150',
             HAPPIER_E2E_UI_WEB_METRO_STATUS_ATTEMPT_TIMEOUT_MS: '25',
             HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: '500',
@@ -1689,6 +1674,17 @@ describe('startUiWeb baseUrl resolution', () => {
         }),
       ]);
 
+      if (ci === 'true') {
+        await expect(start.then(async (started) => {
+          await started.stop();
+          return started.mode;
+        })).rejects.toThrow(message);
+        expect(spawnCallCount).toBe(0);
+        expect(readUiWebExportRunLoggedCalls()).toHaveLength(1);
+        return;
+      }
+
+      const started = await start;
       expect(readUiWebExportRunLoggedCalls()).toHaveLength(1);
       expect(spawnCallCount).toBe(1);
       expect(lastSpawnArgs).toEqual(expect.arrayContaining(['start', '--web']));

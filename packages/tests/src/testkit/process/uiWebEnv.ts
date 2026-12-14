@@ -20,6 +20,9 @@ export function resolveUiWebEntryProbeTimeoutMs(env: NodeJS.ProcessEnv): number 
 }
 
 export function resolveUiWebExportFallbackToMetro(env: NodeJS.ProcessEnv): boolean {
+  const ci = env.CI?.trim().toLowerCase();
+  if (ci === 'true' || ci === '1') return false;
+
   const raw = String(env.HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO ?? '1').trim().toLowerCase();
   return !(raw === '0' || raw === 'false' || raw === 'no' || raw === 'off');
 }
