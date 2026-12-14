@@ -1,5 +1,7 @@
 import { ProviderEndpointTemplateV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { providerCatalogProbeRequiresExternalEndpointV1, resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { PluginContributionIdentityV1, ProviderModelDescriptorV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
 
 import type { ResolvedProviderConnectionRecord } from './types';
 
@@ -39,6 +41,28 @@ export function projectProviderModelLoadCapability(record: ResolvedProviderConne
     preflightPolicy: target.descriptor.preflightPolicy };
 }
 
+/** An overlapping model takes its facts from the first eligible declared family. */
+export function indexManagedProviderFamilyModelFacts(
+  implementationIdentity: PluginContributionIdentityV1,
+  managedRuntime: ResolvedProviderManagedRuntimeDeclarationV1,
+  boundPurposes?: ReadonlySet<string>,
+) {
+  const models = new Map<string, { purposeKey: string; descriptor: ProviderModelDescriptorV1 }[]>();
+  for (const family of managedRuntime.connectedAccounts) {
+    const purposeKey = qualifiedPurposeKey({ consumer: implementationIdentity, purpose: family.purpose });
+    if (boundPurposes && !boundPurposes.has(purposeKey)) continue;
+    for (const descriptor of family.staticModels ?? []) {
+      const entry = { purposeKey, descriptor };
+      const declarations = models.get(descriptor.id);
+      if (declarations) declarations.push(entry);
+      else models.set(descriptor.id, [entry]);
+    }
+  }
+  const read = (modelId: string, purposes: ReadonlySet<string>) =>
+    models.get(modelId)?.find(entry => purposes.has(entry.purposeKey))?.descriptor;
+  return { read, modelIds: models.keys() };
+}
+
 /** Bound family declarations supply cold model facts until the Gateway observes membership. */
 export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionRecord): ResolvedProviderSourceFacts['catalog'] {
   const catalog = record.source.kind === 'contribution' ? record.source.definition.catalog : record.source.template.catalog;
@@ -53,10 +77,13 @@ export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionR
     });
     return { ...catalog, probes };
   }
-  const purposes = new Set(record.deployment.purposeBindingIntents.bindings.map(binding => binding.purpose.purpose));
-  const familyModels = record.deployment.managedRuntime.connectedAccounts
-    .filter(family => purposes.has(family.purpose))
-    .flatMap(family => family.staticModels ?? []);
+  const purposes = new Set(record.deployment.purposeBindingIntents.bindings.map(binding => qualifiedPurposeKey(binding.purpose)));
+  const facts = indexManagedProviderFamilyModelFacts(record.deployment.implementationIdentity, record.deployment.managedRuntime, purposes);
+  const familyModels: ProviderModelDescriptorV1[] = [];
+  for (const modelId of facts.modelIds) {
+    const descriptor = facts.read(modelId, purposes);
+    if (descriptor) familyModels.push(descriptor);
+  }
   if (familyModels.length === 0) return catalog;
   const staticModels = [...new Map([
     ...familyModels, ...('staticModels' in catalog ? catalog.staticModels : []),

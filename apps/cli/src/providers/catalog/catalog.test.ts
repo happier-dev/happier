@@ -10,6 +10,7 @@ import {
   ProviderRuntimeStateFileV1Schema,
   ProviderSettingsV1Schema,
   serializeModelVisibilityRefV1,
+  resolveProviderManagedRuntimeFromContributionV1,
   type ProviderCatalogRuntimeStateKeyV1,
   type ProviderCatalogRuntimeStateRecordV1,
   type ProviderEndpointRuntimeStateV1,
@@ -17,9 +18,11 @@ import {
   type ProviderRuntimeStateFileV1,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
+import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '@happier-dev/plugins-cliproxyapi';
 
 import type { ResolvedProviderConnectionRecord } from '../registry/types';
 import { parseProviderCatalogResponse } from '../probe/parsers';
+import { projectManagedProviderModelFacts } from '../probe/managedModelFacts';
 import { DaemonProviderModelProjectionRowV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderCatalogCompatibilityPresentation } from './types';
@@ -331,6 +334,53 @@ describe('provider catalog host assembly', () => {
     for (const id of ['gpt-name-is-not-evidence', 'foreign-model']) {
       expect(Reflect.get(picker.groups[0]!.rows.find(candidate => candidate.ref.modelId === id)!, 'gatewaySlots')).toBeUndefined();
     }
+  });
+
+  it.each([
+    { purposes: ['anthropic-upstream', 'antigravity-upstream'] },
+    { purposes: ['antigravity-upstream', 'anthropic-upstream'] },
+    { purposes: ['anthropic-upstream'] },
+  ])('keeps the offered Claude effort tiers cold and refreshed for bindings $purposes', ({ purposes }) => {
+    const definition = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    if (!definition.managedRuntime) throw new Error('Expected CLIProxyAPI managed runtime');
+    const implementationIdentity = { pluginId: 'happier.provider.cliproxyapi', localId: definition.id };
+    const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
+      implementationIdentity, definition: { ...definition, managedRuntime: definition.managedRuntime },
+    });
+    const initial = managedResolvedConnection();
+    if (initial.source.kind !== 'contribution' || initial.deployment.kind !== 'managedLocal') throw new Error('Expected managed fixture');
+    const bindings = purposes.map(purpose => {
+      const family = managedRuntime.connectedAccounts.find(candidate => candidate.purpose === purpose);
+      if (!family) throw new Error(`Expected declared purpose ${purpose}`);
+      return { purpose: { consumer: implementationIdentity, purpose }, target: { kind: 'account' as const,
+        account: { service: family.service, accountId: purpose } } };
+    });
+    const connection: ResolvedProviderConnectionRecord = { ...initial,
+      source: { ...initial.source, pluginId: implementationIdentity.pluginId, definition },
+      deployment: { ...initial.deployment, implementationIdentity, managedRuntime,
+        purposeBindingIntents: { v: 1, bindings } } };
+    const id = 'claude-sonnet-4-6';
+    const parsed = parseProviderCatalogResponse('openai-models', {
+      data: [{ id, happier_connected_account_purposes: bindings.map(binding => binding.purpose) }],
+    });
+    const observed = projectManagedProviderModelFacts({
+      implementationIdentity, managedRuntime, purposeBindings: { v: 1, bindings },
+      endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses',
+      publicHeaders: {}, sourceRegistryVersion: 'test',
+    }, parsed.models);
+    const effort = (catalogs: ProviderCatalogRuntimeStateRecordV1[]) => {
+      const catalog = assembleProviderConnectionCatalog({
+        agentTargetKey: 'agent_a', connection, providerSettings: settings(),
+        runtimeState: runtimeState({ catalogs }), catalogRuntimeKey: currentCatalogKey,
+        compatibilityByModelId: compatibilityMap([id]),
+      });
+      return catalog.rows.find(row => row.descriptor.id === id)?.descriptor.modelOptions
+        ?.find(option => option.id === 'reasoning_effort');
+    };
+    const cold = effort([]);
+    const refreshed = effort([catalogRecord({ models: observed })]);
+    expect(cold).toMatchObject({ type: 'select', options: expect.arrayContaining([expect.objectContaining({ value: 'max' })]) });
+    expect(refreshed).toEqual(cold);
   });
   it('rejects duplicate load evidence while projecting the exact active catalog generation', () => {
     const record = catalogRecord({ models: [{ id: 'probe-current' }] });
