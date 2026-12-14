@@ -50,7 +50,14 @@ import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/wor
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
-import { SideChatDockedContext, SideChatLauncherReserveContext, SideChatLauncherSlotContext } from './sideChatLauncherReserve';
+import {
+    SideChatDockedContext,
+    SideChatInFlowLauncherContext,
+    SideChatLauncherReserveContext,
+    SideChatLauncherSlotContext,
+    type SideChatInFlowLauncher,
+    useSideChatTitleRowClaims,
+} from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
@@ -475,6 +482,27 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(launcher, readPressFocusReturnTarget(event)),
         [toggleSwitcher],
     );
+    const launcherExpanded = activeSwitcher !== null;
+    // A phone page that draws its own title row claims the launcher for that row (R4-11); a desktop window's stands
+    // in its title strip.
+    const titleRow = useSideChatTitleRowClaims(Boolean(presentation && lifetime && !desktop));
+    const titleRowClaimant = titleRow.claimant;
+    const inTitleRow = titleRowClaimant !== null;
+    const launcherButton = React.useMemo(() => presentation && lifetime ? <SideChatLauncherButton
+        launcherRef={launcher}
+        scope={lifetime.scope}
+        isScopeCurrent={lifetime.isCurrent}
+        onPress={pressLauncher}
+        controlRef={registerLauncherControl}
+        expanded={launcherExpanded}
+        inTitleStrip={desktop && launcherSlot !== null}
+        inTitleRow={inTitleRow}
+    /> : null, [desktop, inTitleRow, launcherExpanded, launcherSlot, lifetime, presentation, pressLauncher, registerLauncherControl]);
+    const inFlowLauncher = React.useMemo<SideChatInFlowLauncher | null>(() => desktop ? null : {
+        claim: titleRow.claim,
+        claimant: titleRowClaimant,
+        launcher: titleRowClaimant === null ? null : launcherButton,
+    }, [desktop, launcherButton, titleRow.claim, titleRowClaimant]);
     const draftWithdrawn = draftCovered || phoneSwitcherOpen;
     const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
         <SideChatDraft scope={lifetime.scope} params={activeDraft.seed?.params} route={activeDraft.route}
@@ -492,20 +520,14 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     <SideChatDockedContext.Provider value={sideChatDocked}>
                         <SideChatLauncherSlotContext.Provider value={attachLauncherSlot}>
                             <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !desktop)}>
-                                {children}
+                                <SideChatInFlowLauncherContext.Provider value={inFlowLauncher}>
+                                    {children}
+                                </SideChatInFlowLauncherContext.Provider>
                             </SideChatLauncherReserveBoundary>
                         </SideChatLauncherSlotContext.Provider>
                     </SideChatDockedContext.Provider>
-                    {presentation && lifetime ? <AppShellTailSlot host={desktop ? launcherSlot : null}>
-                        <SideChatLauncherButton
-                            launcherRef={launcher}
-                            scope={lifetime.scope}
-                            isScopeCurrent={lifetime.isCurrent}
-                            onPress={pressLauncher}
-                            controlRef={registerLauncherControl}
-                            expanded={activeSwitcher !== null}
-                            inTitleStrip={desktop && launcherSlot !== null}
-                        />
+                    {launcherButton !== null && titleRowClaimant === null ? <AppShellTailSlot host={desktop ? launcherSlot : null}>
+                        {launcherButton}
                     </AppShellTailSlot> : null}
                 </View>
                 {desktop ? <View ref={attachDockHost} style={styles.dockHost} /> : null}
@@ -607,14 +629,17 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     expanded: boolean;
     /** In the desktop title strip's own flow, before Voice; otherwise it floats in the page column's top corner. */
     inTitleStrip: boolean;
+    /** In a phone page's own title row, its last trailing control (`SideChatTitleRowLauncherSlot`), in that row's flow. */
+    inTitleRow?: boolean;
 }>): React.ReactElement {
     const insets = useChromeSafeAreaInsets();
     const { theme } = useUnistyles();
-    const { inTitleStrip } = props;
+    const { inTitleStrip, inTitleRow = false } = props;
     const launcherStyle = React.useMemo(
         () => inTitleStrip ? styles.launcherInTitleStrip
+            : inTitleRow ? undefined
             : [styles.launcher, { top: insets.top + TITLE_ROW_LAUNCHER_TOP_PX, right: insets.right + theme.space.s8 }],
-        [inTitleStrip, insets.right, insets.top, theme.space.s8],
+        [inTitleRow, inTitleStrip, insets.right, insets.top, theme.space.s8],
     );
     // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
     const runtime = useEntityDragDropRuntime();

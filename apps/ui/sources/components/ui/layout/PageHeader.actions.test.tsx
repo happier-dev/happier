@@ -127,3 +127,40 @@ it('ends a self-titled page header\'s controls before the Side Chat launcher\'s 
   // A navigation bar above the page owns the corner and reserves it itself.
   expect(await reserveAfterSearch(30, true)).toBe(0);
 });
+
+// R4-11 (UISYS-R4-SHARED-PARTS-1213, FIRST-OPEN ORCH 12-13 15:23Z option 2): on a phone page with no bar the launcher
+// floated over the page as it scrolled (the Machine page's "104 GiB"). Its own title row now holds it at its trailing
+// controls, so it scrolls away with the title; under a bar it stays the bar's.
+it('stands the Side Chat launcher in a self-titled page header\'s trailing controls, and leaves it to a bar', async () => {
+  const { SideChatInFlowLauncherContext, SideChatLauncherReserveContext, useSideChatTitleRowClaims } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+  const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+  const { View } = await import('react-native');
+  // SideChatHost's own claim record, providing the in-flow launcher as the host does (SideChatHost itself is not mounted).
+  const LauncherHost = (props: Readonly<{ children: React.ReactNode }>) => {
+    const { claim, claimant } = useSideChatTitleRowClaims(true);
+    const value = React.useMemo(() => ({ claim, claimant, launcher: claimant === null ? null : <View testID="launcher" /> }), [claim, claimant]);
+    return <SideChatInFlowLauncherContext.Provider value={value}>{props.children}</SideChatInFlowLauncherContext.Provider>;
+  };
+  const launcherIn = async (chromeShowsTitle: boolean, withActions: boolean) => {
+    screen = await renderScreen(
+      <SideChatLauncherReserveContext.Provider value={30}>
+        <LauncherHost>
+          <NavigationTitleChromeProvider showsTitle={chromeShowsTitle}>
+            <PageHeader testID="header" title="NLDW3" actionsPlacement="page" actionsLayout="inline"
+              {...(withActions ? { actions: <RoundButton testID="start" title="Start session" /> } : {})} />
+          </NavigationTitleChromeProvider>
+        </LauncherHost>
+      </SideChatLauncherReserveContext.Provider>,
+    );
+    const drawn = screen.findByTestId('launcher') !== null;
+    await screen.unmount();
+    screen = null;
+    return drawn;
+  };
+
+  expect(await launcherIn(false, true)).toBe(true);
+  // A title row with no controls of its own still holds it.
+  expect(await launcherIn(false, false)).toBe(true);
+  // A navigation bar above the page keeps it.
+  expect(await launcherIn(true, true)).toBe(false);
+});

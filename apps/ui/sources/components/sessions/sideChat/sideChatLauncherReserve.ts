@@ -1,5 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+
+import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
 
 /**
  * The room the Side Chat launcher takes at the page column's top trailing corner, its own square and the gap before
@@ -32,4 +35,50 @@ const SLOT_STYLE = { flexDirection: 'row', alignItems: 'center' } as const;
 export function SideChatTitleStripLauncherSlot(): React.ReactNode {
     const attach = React.useContext(SideChatLauncherSlotContext);
     return attach ? React.createElement(View, { ref: attach, testID: 'side-chat-launcher-slot', style: SLOT_STYLE }) : null;
+}
+
+/**
+ * On a phone, where a page draws its own title row (no bar above it), the launcher stands in that row's trailing
+ * controls and scrolls away with the title rather than floating over the page (R4-11). `SideChatHost` provides it; a
+ * title row claims it while its screen is focused, and the latest claim holds it. With no claim it floats as before.
+ */
+export type SideChatInFlowLauncher = Readonly<{
+    /** Claims the launcher for this title row; returns the release. */
+    claim: (claimant: object) => () => void;
+    /** The title row holding it now, or null while it floats. */
+    claimant: object | null;
+    launcher: React.ReactNode;
+}>;
+
+export const SideChatInFlowLauncherContext = React.createContext<SideChatInFlowLauncher | null>(null);
+
+/**
+ * `SideChatHost`'s record of the title rows that claimed its launcher: the latest claim holds it while `enabled` (a
+ * phone with a Side Chat); otherwise no row does and the launcher stays where the host puts it.
+ */
+export function useSideChatTitleRowClaims(enabled: boolean): Readonly<{ claim: (claimant: object) => () => void; claimant: object | null }> {
+    const [claims, setClaims] = React.useState<readonly object[]>([]);
+    const claim = React.useCallback((claimant: object) => {
+        setClaims(current => [...current, claimant]);
+        return () => setClaims(current => current.filter(entry => entry !== claimant));
+    }, []);
+    return { claim, claimant: enabled ? claims[claims.length - 1] ?? null : null };
+}
+
+/**
+ * A self-titled page header's last trailing control: the launcher itself, a gap after the controls before it, while
+ * this row holds it; otherwise the room the floating launcher takes (`spacerWidthPx`).
+ */
+export function SideChatTitleRowLauncherSlot(props: Readonly<{ testID?: string; spacerWidthPx: number }>): React.ReactNode {
+    const inFlow = React.useContext(SideChatInFlowLauncherContext);
+    const focused = useDestinationFocus();
+    const { theme } = useUnistyles();
+    const [claimant] = React.useState(() => ({}));
+    const claim = inFlow?.claim;
+    React.useLayoutEffect(() => (claim && focused ? claim(claimant) : undefined), [claim, claimant, focused]);
+    const holds = inFlow !== null && inFlow.claimant === claimant;
+    return React.createElement(View, {
+        testID: props.testID,
+        style: holds ? { flexDirection: 'row', alignItems: 'center', marginLeft: theme.space.s2 } : { width: props.spacerWidthPx },
+    }, holds ? inFlow.launcher : null);
 }
