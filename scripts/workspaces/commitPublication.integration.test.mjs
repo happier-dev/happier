@@ -558,6 +558,49 @@ test('website Action catalog follows source publication without a publication wo
   assert.equal(posts.length, 2, 'a new failure after recovery should post again');
 });
 
+for (const indirect of [false, true]) {
+  test('a bundled plugin locale edit (' + (indirect ? 'manifest import' : 'Resource') + ') publishes both product outputs in the same commit', async t => {
+    allowFixtureCapture(t);
+    const input = indirect ? 'packages/plugins/design/src/copy.ts' : 'packages/plugins/design/src/i18n/en.json';
+    const moduleSource = value => indirect ? 'export default ' + value + ';' : value;
+    const map = 'apps/ui/sources/text/bundledPluginTranslations/en.generated.ts';
+    const keys = 'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts';
+    const { repo, git, base, commit } = fixture(t, {
+      [input]: moduleSource('{"design.before":"Old"}'),
+      [map]: 'export const BUNDLED_PLUGIN_TRANSLATIONS = { "design.before": "Old" };',
+      [keys]: 'export const BUNDLED_PLUGIN_TRANSLATION_KEYS = ["design.before"];',
+      'apps/cli/package.json': '{"name":"@fixture/cli"}',
+      'apps/ui/package.json': '{"name":"@fixture/ui"}',
+      'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+      'packages/plugins/design/src/manifest.ts': indirect
+        ? 'export { default as PLUGIN_MANIFEST } from "./copy.js";'
+        : 'export const PLUGIN_MANIFEST = {};',
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+      'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+        import { readFileSync, writeFileSync } from 'node:fs';
+        import { pathToFileURL } from 'node:url';
+        const input = ${JSON.stringify(input)};
+        const messages = input.endsWith('.ts')
+          ? (await import(pathToFileURL(input).href)).default
+          : JSON.parse(readFileSync(input, 'utf8'));
+        writeFileSync(${JSON.stringify(map)}, 'export const BUNDLED_PLUGIN_TRANSLATIONS = ' + JSON.stringify(messages) + ';');
+        writeFileSync(${JSON.stringify(keys)}, 'export const BUNDLED_PLUGIN_TRANSLATION_KEYS = ' + JSON.stringify(Object.keys(messages)) + ';');
+      `,
+    });
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    const candidate = commit(input, moduleSource('{"design.after":"New"}'));
+    const result = await finalizeFrozenCommit({ repo, candidate, ref });
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.deepEqual(git('diff', '--name-only', base, result.commit).split('\n'), [keys, map, input].sort());
+    assert.match(git('show', result.commit + ':' + map), /"design.after":"New"/u);
+    assert.match(git('show', result.commit + ':' + keys), /\["design.after"\]/u);
+  });
+}
+
 test('commit publication refuses a bundled manifest with stale section lengths in the candidate tree', t => {
   const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
   const manifest = 'apps/cli/assets/bundled-plugin-manifests/scm-github.json';

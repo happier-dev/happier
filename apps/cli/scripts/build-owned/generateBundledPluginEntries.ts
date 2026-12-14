@@ -4469,9 +4469,16 @@ function renderBundledPluginTranslationOutputs(
 ): readonly CoherentProjectionOutput[] {
   const translations = collectBundledPluginUiTranslations(pluginPackages, rootDir);
   const { uiTranslationKeysOutPath } = resolveGeneratorHostProjectionOutPaths(rootDir);
+  const localeDir = resolveBundledPluginTranslationLocaleDirectory(rootDir);
+  const locales = new Set(Object.keys(translations));
+  // Existing locale modules are imported by UI even when their last contribution is removed.
+  for (const name of existsSync(localeDir) ? readdirSync(localeDir) : []) {
+    const locale = /^([a-zA-Z0-9-]+)\.generated\.ts$/u.exec(name)?.[1];
+    if (locale) locales.add(locale);
+  }
   return [
-    ...Object.keys(translations).sort().map(locale => ({
-      outPath: join(resolveBundledPluginTranslationLocaleDirectory(rootDir), `${locale}.generated.ts`),
+    ...[...locales].sort().map(locale => ({
+      outPath: join(localeDir, locale + '.generated.ts'),
       out: renderBundledPluginTranslationsTs(translations, locale),
     })),
     { outPath: uiTranslationKeysOutPath, out: renderBundledPluginTranslationKeysTs(translations) },
@@ -4929,7 +4936,31 @@ export type BundledPluginPublicationResult = Readonly<{
   failures: readonly BundledPluginPublicationFailure[];
 }>;
 
+async function writeCommitTranslationOutputs(rootDir: string): Promise<void> {
+  const dependencies = await loadBundledPluginManifestDependencies(rootDir);
+  await loadPluginAuthorRuntimeForScope('manifest');
+  const bundledPluginPackageNames = readBundledPluginPackageNames(rootDir, { requireManifestSource: true });
+  const { sourcePluginPackages, failures } = await collectBundledPluginSourcePackages({
+    repoRoot: rootDir,
+    bundledPluginPackageNames,
+    mode: 'check',
+    dependencies,
+    synchronizeSerializedManifest: false,
+    daemonProjectionsOnly: true,
+    reuseAuthorRuntimeGraph: true,
+  });
+  assertNoBundledPluginPublicationFailures(failures, 'check');
+  for (const { outPath, out } of renderBundledPluginTranslationOutputs(sourcePluginPackages, rootDir)) {
+    writeFileAtomic(outPath, out);
+  }
+}
+
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<BundledPluginPublicationResult | void> {
+  // The commit gate invokes this mode only in its disposable exact-tree capture.
+  if (argv.length === 1 && argv[0] === '--write-commit-translations') {
+    await writeCommitTranslationOutputs(process.cwd());
+    return;
+  }
   const parsed = parseGeneratorCliArgs(argv);
   const bundledPluginPackageNames = readBundledPluginPackageNames(parsed.rootDir,
     { requireManifestSource: !parsed.daemonOutputRoot && parsed.mode !== 'write'
