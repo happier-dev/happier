@@ -3,13 +3,19 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   renderSurface as renderSeoSurface,
   SEO_HISTORY_RESOURCE,
   SeoSiteSurface,
 } from './SeoSurface.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
+import { saveSiteInput, sites } from '../sites.js';
+import { plugin } from '../manifest.js';
+import { activateAccount } from '../accountRuntime.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
 import { CWV, LAB_RUN } from './growthV2Fixtures.testSupport.js';
 
@@ -51,7 +57,15 @@ function handlers(offline: boolean, sessions: unknown[]) {
       if (localId === SEO_ACTION_IDS.audit) return json(AUDIT);
       throw new PluginError({ code: 'unexpected_action' });
     },
-    readResource: async () => {
+    readResource: async ({ resource }: { resource: unknown }) => {
+      if (typeof resource === 'object' && resource !== null && 'hostRead' in resource &&
+        resource.hostRead === 'deployments.environments.list') {
+        expect(resource).toEqual({ hostRead: 'deployments.environments.list', input: { serverId: 'server-main' } });
+        const bytes = new TextEncoder().encode(JSON.stringify({ items: [
+          { environment: { id: 'env-production' }, title: 'Production', projectSourceName: 'Fathom' },
+        ] }));
+        return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+      }
       if (offline) throw offlineError();
       return history;
     },
@@ -185,12 +199,15 @@ describe('the site surface', () => {
 
   it('saves edits and removes the current site from the mounted page', async () => {
     const boundary = handlers(false, []);
-    let items = SITES.slice(0, 1);
+    const storedSite = { ...SITES[0]!, latestLearningArtifactId: 'published-learning',
+      keywordAttachments: [{ listId: 'keywords', targets: [{ termId: 'growth', targetUrl: SITES[0]!.baseUrl }] }] };
+    let items = [storedSite];
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items });
       if (localId === SEO_ACTION_IDS.siteSave) {
-        const site = { ...SITES[0]!, ...(call.input as Partial<(typeof SITES)[number]>) };
+        const settings = saveSiteInput.parse(call.input);
+        const site = { ...storedSite, ...settings, id: storedSite.id };
         items = [site];
         return json({ site });
       }
@@ -203,19 +220,26 @@ describe('the site surface', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Edit site');
+    expect(await mounted.getByRole('button', { name: 'Deployment Environment: Fathom · Production' })).toBeDefined();
     await act(async () => mounted!.kit.press(await mounted!.kit.getByRole('switch', { name: 'Sync Search Console daily' })));
     expect(mounted.text()).toContain('you permit this Home to read and use while your devices are offline');
     expect(mounted.text()).toContain('Revoke that permission in Saved Secrets to stop Cloud use.');
+    expect.soft(mounted.text()).toContain('Enter the project directory to sync Search Console daily.');
+    expect.soft(await mounted.queryByRole('button', { name: 'Save changes', state: { disabled: true } })).toBeDefined();
     await act(async () => {
-      const field = document.querySelector<HTMLInputElement>('input[aria-label="Site name"]');
-      expect(field).not.toBeNull();
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited site');
-      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      for (const [label, value] of [['Site name', 'Edited site'], ['Project directory', '/work/site']]) {
+        const field = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+        expect(field).not.toBeNull();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      }
     });
     await mounted.pressByName('Save changes');
     await settle(mounted, 'Edited site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
       input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site', syncGscDaily: true }) }));
+    expect(items).toEqual([expect.objectContaining({ keywordAttachments: storedSite.keywordAttachments,
+      latestLearningArtifactId: storedSite.latestLearningArtifactId })]);
     await selectSiteAction(mounted, 'Remove site');
     await settle(mounted, 'See how search finds your site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteRemove }),
@@ -559,6 +583,10 @@ describe('the site surface', () => {
     const options = vi.fn().mockReturnValueOnce([]).mockReturnValueOnce([machine]);
     const openMachineSetup = vi.fn();
     mounted = await mountSeoSurface(renderSeoSurface, {
+      readResource: () => {
+        const bytes = new TextEncoder().encode(JSON.stringify({ items: [] }));
+        return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+      },
       async executeAction({ action, input }) {
         if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [] };
         if (action === 'action.options.resolve') return { actionId: null, fieldPath: null,
@@ -583,6 +611,133 @@ describe('the site surface', () => {
     await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: machine.label })));
     expect(options).toHaveBeenCalledTimes(2);
     expect(await mounted.getByRole('button', { name: `History Machine: ${machine.label}` })).toBeDefined();
+  });
+  it('enrolls the chosen Environment for deploy crawling when a fresh Site is saved', async () => {
+    const serverId = 'home';
+    const machineId = 'growth-machine';
+    const environment = { id: 'preview', title: 'Preview', projectSourceName: 'Site project' };
+    const otherEnvironment = { id: 'production', title: 'Production', projectSourceName: 'Site project' };
+    const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+    const setupAction = { ...event, localId: 'deployment-succeeded/setup' };
+    const materializationRef = { machineId, materializationId: 'fixture', pluginId: event.pluginId };
+    const executionOrigin = { serverIdentityId: 'sid_fixture', sourceRef: { machineId, pluginId: event.pluginId,
+      sourceCustody: { kind: 'development', registeredRootId: 'fixture' } } };
+    const listEvents = vi.fn(async () => ({ machineId, events: [{ event: { identity: event },
+      setupAction: { identity: setupAction }, observationBinding: { executionOrigin, materializationRef } }] }));
+    const setup = vi.fn(async (_reference: unknown, input: unknown, _options: unknown) => ({
+      result: { v: 1, sourceContractVersion: 1, sourceInstanceId: 'environment:preview', displayLabel: 'Preview',
+        sourceConfig: { ...(input as object), observingSince: 1 } }, executionOrigin,
+    }));
+    const enroll = vi.fn(async (_input: unknown) => ({ set: { automationId: 'crawl-preview' }, triggerId: 'deploy-preview' }));
+    const store = vi.fn(async (value: ReturnType<typeof sites.schema.parse>) => ({ rowId: value.id, revision: 1, value }));
+    // Account persistence and the external workflow service are the two boundaries of the registered Action.
+    const services = { storage: { account: { collection: (definition: { id: string }) => {
+      expect(definition.id).toBe(sites.id);
+      return { put: store };
+    } } }, growthPlacement: { async read() { return null; } }, actions: {
+      executeWithExecutionOrigin: setup,
+      async execute(action: string, input: unknown) {
+        if (action === 'workflow.events.list') return listEvents();
+        if (action === 'workflow.trigger.add') return enroll(input);
+        throw new Error(`unexpected host Action: ${action}`);
+      },
+    } } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const actionLists = vi.fn(() => json({
+      ok: true, items: [environment, otherEnvironment].map(({ id }) => ({ id, projectSourceId: 'site-project' })),
+      nextCursor: null, projectSources: [{ id: 'site-project', name: 'Site project' }],
+    }));
+    const environmentReads = vi.fn(() => {
+      const bytes = new TextEncoder().encode(JSON.stringify({
+        items: [environment, otherEnvironment].map(({ id, ...titles }) => ({ environment: { id }, ...titles })),
+      }));
+      return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    });
+    const openSurface = vi.fn(async () => {});
+    try {
+      mounted = await mountSeoSurface(renderSeoSurface, {
+        openSurface,
+        async readResource({ resource }) {
+          expect(resource).toEqual({ hostRead: 'deployments.environments.list', input: { serverId } });
+          return environmentReads();
+        },
+        executeAction: async call => {
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.sitesList) {
+            return json({ items: [], nextCursor: null });
+          }
+          if (call.action === 'action.options.resolve') return {
+            actionId: null, fieldPath: null, optionsSourceId: 'host-input:machine',
+            options: [{ value: { serverId, machineId }, label: 'Growth Machine' }],
+          };
+          if (call.action === 'deployments.environments.list') {
+            expect(call.input).toMatchObject({ serverId });
+            return actionLists();
+          }
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.siteSave) {
+            return owner.invokeAction(call.action.localId, call.input as JsonValue, {
+              surface: 'ui', chosenMachine: { machineId, installationId: 'fixture' },
+            });
+          }
+          throw new Error(`unexpected ${JSON.stringify(call.action)}`);
+        },
+      }, {});
+      await settle(mounted, 'See how search finds your site');
+      expect(mounted.text()).toContain('See how search finds your site');
+      await mounted.pressByName('Add a site');
+      await act(async () => {
+        for (const [label, value] of [['Site name', 'New project'], ['Site URL', 'https://example.com/']]) {
+          const field = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+          expect(field).not.toBeNull();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        }
+      });
+      await settle(mounted, 'History Machine');
+      await mounted.pressByName('History Machine');
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'Growth Machine' })));
+      await vi.waitFor(() => expect(mounted!.text()).toContain('Deployment Environment'));
+      await mounted.pressByName('Deployment Environment: None');
+      await act(async () => {
+        const destinations = (await mounted!.kit.getAllByRole('menuitemradio')).filter(item => item.name !== 'None');
+        expect.soft(destinations.map(item => item.name)).toEqual(['Site project · Preview', 'Site project · Production']);
+        expect(destinations).toHaveLength(2);
+        await mounted!.kit.press(destinations[0]!);
+      });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('switch', { name: 'Crawl after each deploy' })));
+      expect.soft(mounted.text()).toContain('Enter the project directory to crawl after each deploy.');
+      expect.soft(await mounted.queryByRole('button', { name: 'Add site', state: { disabled: true } })).toBeDefined();
+      expect.soft(environmentReads).toHaveBeenCalledOnce();
+      expect.soft(actionLists).not.toHaveBeenCalled();
+      await act(async () => {
+        const field = document.querySelector<HTMLInputElement>('input[aria-label="Project directory"]');
+        expect(field).not.toBeNull();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '/work/site');
+        field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('switch', { name: 'Sync Search Console daily' })));
+      expect(mounted.text()).toContain('Choose a Search Console account and enter its property to sync daily.');
+      await mounted.getByRole('button', { name: 'Add site', state: { disabled: true } });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('switch', { name: 'Sync Search Console daily' })));
+      expect(store).not.toHaveBeenCalled();
+      expect(listEvents).not.toHaveBeenCalled();
+      expect(setup).not.toHaveBeenCalled();
+      expect(enroll).not.toHaveBeenCalled();
+      await mounted.pressByName('Add site');
+      await vi.waitFor(() => expect(openSurface).toHaveBeenCalledOnce());
+      expect(listEvents).toHaveBeenCalledOnce();
+      expect(setup).toHaveBeenCalledExactlyOnceWith(setupAction,
+        { v: 1, serverId, environmentId: environment.id }, expect.objectContaining({ expectedExecutionOrigin: executionOrigin }));
+      expect(enroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        project: { machineId, directory: '/work/site' },
+        inputs: expect.objectContaining({ siteId: store.mock.calls[0]?.[0].id, serverId, environmentId: environment.id }),
+        trigger: expect.objectContaining({ kind: 'pluginEvent', eventRef: event, sourceInstanceId: 'environment:preview' }),
+      }));
+      expect(store).toHaveBeenCalledWith(expect.objectContaining({ serverId, homeMachineId: machineId,
+        environmentId: environment.id, crawlAfterDeploy: true, workspaceTarget: { machineId, directory: '/work/site' },
+        workflowTriggers: { deploy: { automationId: 'crawl-preview', triggerId: 'deploy-preview', placementKind: 'machine' } },
+      }), expect.objectContaining({ expectedRevision: 'absent' }));
+      expect(store).toHaveBeenCalledOnce();
+    } finally { await owner.dispose(); }
   });
 });
 

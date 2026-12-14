@@ -1607,6 +1607,35 @@ describe('SEO daemon Actions', () => {
         expect(await action('sites/list')).toMatchObject({ items: [] });
     });
 
+    it('retries a new Site after partial enrolment with one Site and two triggers', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers, fail } = await hostFixture(baseUrl);
+        await action(SEO_ACTION_IDS.siteRemove, { siteId: site.id });
+        const input = {
+            displayName: 'New Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/workspace' },
+            crawlAfterDeploy: true, syncGscDaily: true,
+        };
+        fail.dailyTrigger = true;
+        await expect(action(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({
+            code: 'fixture_daily_enrolment_unavailable',
+        });
+        expect.soft(triggers.size).toBe(0);
+        expect.soft(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [] });
+
+        fail.dailyTrigger = false;
+        const saved = await action(SEO_ACTION_IDS.siteSave, input) as { site: { id: string } };
+        expect.soft(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ id: saved.site.id }] });
+        expect.soft(triggers.size).toBe(2);
+        expect.soft([...triggers.values()]).toEqual(expect.arrayContaining([
+            expect.objectContaining({ inputs: expect.objectContaining({ siteId: saved.site.id }),
+                trigger: expect.objectContaining({ kind: 'pluginEvent' }) }),
+            expect.objectContaining({ inputs: expect.objectContaining({ siteId: saved.site.id }),
+                trigger: expect.objectContaining({ kind: 'schedule' }) }),
+        ]));
+    });
+
     it('saves the Cloud crawl with the Environment that supplies successful deployment receipts', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true });

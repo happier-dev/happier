@@ -167,7 +167,16 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
             }
         }
     } catch (error) {
-        // Keep the IDs of child mutations that already settled, so another Save can reconcile them.
+        // A failed Add has no Site ID to retry. Undo its successful enrollments before returning.
+        if (!old) {
+            await Promise.allSettled(triggerKinds.map(async (kind) => {
+                const ref = refs[kind];
+                if (!ref) return;
+                await removeTrigger(ref, context);
+                delete refs[kind];
+            }));
+        }
+        // Preserve refs that still exist so an Edit can reconcile them.
         if (!isDeepStrictEqual(refs, old?.workflowTriggers ?? {})) {
             try { await save(pending ?? site); } catch { /* The original child failure is the Action outcome. */ }
         }

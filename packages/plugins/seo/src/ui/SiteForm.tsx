@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
-  useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
+  useExecutePluginAction, usePluginHostApi, usePluginResource } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -8,6 +8,13 @@ import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSe
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+
+const environmentDecoder = new TextDecoder();
+type EnvironmentRead = Readonly<{ items: ReadonlyArray<Readonly<{
+  environment: { id: string };
+  title: string;
+  projectSourceName?: string | null;
+}>> }>;
 
 /** Where the key file must be served so IndexNow can confirm the site, or null until the URL and key read. */
 function indexNowKeyLocation(siteUrl: string, key: string): string | null {
@@ -34,6 +41,8 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [syncGscDaily, setSyncGscDaily] = useState(site?.syncGscDaily ?? false);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
   const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
+  const [environmentId, setEnvironmentId] = useState(site?.environmentId ?? null);
+  const [crawlAfterDeploy, setCrawlAfterDeploy] = useState(site?.crawlAfterDeploy ?? false);
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
   const [machines, retryMachines] = useSeoRead(site ? null : async signal => {
     const { options } = await host.executeAction('action.options.resolve', { optionsSourceId: 'host-input:machine' }, { signal });
@@ -47,20 +56,33 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   }, [host]);
   const choices = machines.kind === 'ready' ? machines.value : [];
   const machine = site ?? choices.find(item => item.machineId === machineId);
+  const home = machine?.serverId;
+  const { resource: environments, refresh: retryEnvironments } = usePluginResource({
+    hostRead: 'deployments.environments.list', input: { serverId: home ?? '' },
+  }, { enabled: Boolean(home) });
+  const environmentBytes = environments.value?.bytes;
+  const environmentOptions = useMemo(() => {
+    if (!environmentBytes) return [];
+    const { items } = JSON.parse(environmentDecoder.decode(environmentBytes)) as EnvironmentRead;
+    return items.map(({ environment, title, projectSourceName }) => ({
+      id: environment.id,
+      label: [projectSourceName, title].filter(Boolean).join(' · ') || environment.id,
+    }));
+  }, [environmentBytes]);
   const key = indexNowKey.trim();
   const keyValid = !key || GROWTH_INDEXNOW_KEY_PATTERN.test(key);
   const keyLocation = key && keyValid ? indexNowKeyLocation(url, key) : null;
-  const canSave = Boolean(machine && name.trim() && url.trim() && keyValid);
 
   async function submit() {
     if (!machine || !canSave) return;
-    const old = site && (({ createdAt, updatedAt, workflowTriggers, ...settings }) => settings)(site);
+    const old = site && (({ createdAt, updatedAt, workflowTriggers, keywordAttachments, latestLearningArtifactId, ...settings }) => settings)(site);
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,
       ...(cloudGscSecret ? { cloudGscSecret } : {}),
       syncGscDaily,
       indexNowKey: key || null,
+      environmentId, crawlAfterDeploy: wantsDeployCrawl,
       workspaceTarget: directory.trim()
         ? { machineId, directory: directory.trim(), ...(site?.workspaceTarget?.directory === directory.trim()
             && site.workspaceTarget.workspaceRefId ? { workspaceRefId: site.workspaceTarget.workspaceRefId } : {}) }
@@ -105,12 +127,18 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const execution = save.execution;
   const pending = execution.status === 'pending';
   const refusal = failure ?? (execution.status === 'error' || execution.status === 'outcomeUnknown'
-    ? { code: execution.code, message: execution.message } : null);
+    ? { code: execution.code, message: execution.code === 'seo_deploy_watcher_unavailable'
+      ? 'This Machine cannot watch the selected Environment for deploys.' : execution.message } : null);
+  const wantsDeployCrawl = Boolean(environmentId && crawlAfterDeploy);
   const missing = !name.trim() ? 'Name the site to add it.'
     : !url.trim() ? 'Enter the site\u2019s address to add it.'
     : !machine ? 'Choose the Machine that keeps its history.'
     : !keyValid ? 'Fix the IndexNow key to save.'
+    : !directory.trim() && wantsDeployCrawl ? 'Enter the project directory to crawl after each deploy.'
+    : !directory.trim() && syncGscDaily ? 'Enter the project directory to sync Search Console daily.'
+    : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? 'Choose a Search Console account and enter its property to sync daily.'
     : null;
+  const canSave = missing === null;
   return (
     <FlowSheet
       open
@@ -144,6 +172,16 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
           </Field>
           : <Select label="History Machine" presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
               value={machineId} onChange={value => setMachineId(String(value))} />)}
+        {home && (environments.error ? <ErrorState title="Environments could not be read" details={environments.error.code} onRetry={() => void retryEnvironments()} />
+          : !environments.value ? <LoadingState title="Reading deployment Environments" rows={1} />
+          : environmentId || environmentOptions.length ? <Select label="Deployment Environment" presentation="field"
+            options={[{ value: '', label: 'None' },
+              ...(environmentId && !environmentOptions.some(item => item.id === environmentId)
+                ? [{ value: environmentId, label: 'Current Environment' }] : []),
+              ...environmentOptions.map(item => ({ value: item.id, label: item.label })),
+            ]}
+            value={environmentId ?? ''} onChange={value => setEnvironmentId(String(value) || null)} /> : null)}
+        {environmentId ? <Toggle label="Crawl after each deploy" value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} /> : null}
         <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"
           autoCapitalize="none" autoCorrect={false} />
         <Field label="Search Console property"
