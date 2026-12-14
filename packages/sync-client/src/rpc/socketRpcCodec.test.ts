@@ -1,6 +1,7 @@
+import { UNKNOWN_ACTION_FAILURE_CAUSE_V1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { expect, it } from 'vitest';
-import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { socketRpcCodec, type SocketRpcContent } from './socketRpcCodec.js';
 import { callSocketRpc } from './callSocketRpc.js';
 import { readRpcRequestDisposition } from './rpcDisposition.js';
@@ -88,8 +89,9 @@ it.each([
     await callSocketRpc({ socket, target: { kind: 'machine', id: 'guest' }, method: 'actionOperation.list.v2',
       params: {}, content: { mode: 'plain' }, timeoutMs: 30_000 });
   } catch (error) { failure = error; }
-  expect(failure).toMatchObject({ rpcErrorCode: errorCode });
-  expect(failure).not.toHaveProperty('details');
+  if (!isRpcError(failure)) throw new Error('Expected a typed socket RPC refusal', { cause: failure });
+  expect(failure.rpcErrorCode).toBe(errorCode);
+  expect(failure.details).toBeUndefined();
   expect(JSON.stringify(failure)).not.toContain('PRIVATE_DETAILS');
 });
 
@@ -103,15 +105,24 @@ it('retains Home availability details on an E2EE pre-open refusal', async () => 
     .rejects.toMatchObject({ rpcErrorCode: 'target_unavailable', details });
 });
 
-it('retains canonical error identity while dropping malformed diagnostic metadata', async () => {
+it('retains canonical error identity and normalizes a malformed cause without disclosing metadata', async () => {
   const data = { name: 'PluginError', code: 'author_failure', message: 'An authored failure', retryable: true,
     failureCause: { privateField: 'PRIVATE_DIAGNOSTIC' }, details: { privateField: 'PRIVATE_DETAILS' } };
   const failure = await socketRpcCodec.decodeResult({ mode: 'plain' }, { ok: true, result: data }, 'a'.repeat(32))
     .catch((error: unknown) => error);
   expect(isPluginError(failure)).toBe(true);
   expect(failure).toMatchObject({ code: data.code, message: data.message });
-  expect(failure).not.toHaveProperty('failureCause');
+  expect(failure).toHaveProperty('failureCause', UNKNOWN_ACTION_FAILURE_CAUSE_V1);
   expect(JSON.stringify(failure)).not.toContain('PRIVATE_DIAGNOSTIC');
   expect(JSON.stringify(failure)).not.toContain('PRIVATE_DETAILS');
   expect(isPluginError(data)).toBe(false);
+});
+
+it('preserves a valid typed cause on an authored refusal', async () => {
+  const failureCause = {
+    phase: 'providers.source_open', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503,
+  } satisfies ActionFailureCauseV1;
+  const data = { name: 'PluginError', code: 'author_failure', message: 'An authored failure', retryable: true, failureCause };
+  await expect(socketRpcCodec.decodeResult({ mode: 'plain' }, { ok: true, result: data }, 'a'.repeat(32)))
+    .rejects.toHaveProperty('failureCause', failureCause);
 });
