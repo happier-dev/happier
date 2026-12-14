@@ -9345,7 +9345,7 @@ export const ru: TranslationStructure = {
     sectionNewSessionHere: "Новая сессия здесь",
     removeSection: "Удалить раздел",
     sectionArchiveAll: "Архивировать всё в разделе",
-    folderArchiveConfirm: ({ count }: { count: number }) => `Архивировать сеансы в этой папке и её подпапках (${count})?`,
+    folderArchiveConfirm: ({ count }: { count: number }) => `Архивировать ${count} ${plural({ count, one: 'сеанс', few: 'сеанса', many: 'сеансов' })} в этой папке и её подпапках?`,
     sectionArchivePartialTitle: "Не все сессии архивированы",
     sectionArchivePartial: ({ archived, total }: { archived: number; total: number }) => `Архивировано ${archived} из ${total}. Остальные остаются в этом разделе. Проверьте их перед повторной попыткой.`,
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Архивировано ${archived} из ${total}. Откройте оставшиеся сессии и убедитесь, что они остановлены, прежде чем архивировать их.`,
