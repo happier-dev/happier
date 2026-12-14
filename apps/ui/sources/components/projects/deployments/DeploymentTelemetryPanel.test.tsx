@@ -2254,7 +2254,9 @@ describe('Environment Telemetry capability views', () => {
     try {
       await settle();
       expect(screen.findByTestId(`${productId}.pages.row.${firstPath}`)).not.toBeNull();
-      await act(async () => router.module.router.setParams({ productFilters: filter(secondPath) }));
+      await act(async () => {
+        router.module.router.setParams({ productFilters: filter(secondPath) });
+      });
       await settle();
       expect(calls.filter(call => call.actionId === TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1).at(-1)?.input).toMatchObject({
         filters: [{ kind: 'path', operator: 'is', value: secondPath }],
