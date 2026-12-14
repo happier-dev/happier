@@ -32,7 +32,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     doneText: {
         ...Typography.default('semiBold'),
-        color: theme.colors.state.active.textForeground,
+        color: theme.colors.text.link,
     },
 }));
 
