@@ -79,5 +79,6 @@ export const ISLANDS: IslandMap = {
     'github-star-pill': lazyIsland(() => import('../components/GitHubStarPill').then((m) => m.GitHubStarPill)),
     'supporter-wall': lazyIsland(() => import('../components/SupporterWall').then((m) => m.SupporterWall)),
     'contributor-wall': lazyIsland(() => import('../components/ContributorWall').then((m) => m.ContributorWall)),
+    'supporter-checkout': lazyIsland(() => import('../components/SupporterCheckout').then((m) => m.SupporterCheckout)),
     'supporter-code': lazyIsland(() => import('../components/SupporterCode').then((m) => m.SupporterCode)),
 };

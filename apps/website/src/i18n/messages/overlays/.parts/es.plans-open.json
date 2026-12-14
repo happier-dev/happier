@@ -130,5 +130,8 @@
   "plans.PURCHASES_PENDING": "Compras disponibles próximamente",
   "plans.SUPPORTER_PACK.perks.0": "Un número de colaborador permanente",
   "plans.SUPPORTER_PACK.perks.1": "Tu pase y tu insignia de Colaborador en la app",
-  "plans.SUPPORTER_PACK.perks.2": "Si quieres, tu nombre en el muro de colaboradores, en Créditos y en el README"
+  "plans.SUPPORTER_PACK.perks.2": "Si quieres, tu nombre en el muro de colaboradores, en Créditos y en el README",
+  "plans.SUPPORTER_CHECKOUT.once": "Aporta una sola vez",
+  "plans.SUPPORTER_CHECKOUT.monthly": "Aporta cada mes",
+  "plans.SUPPORTER_CHECKOUT.storageError": "Permite que este sitio guarde datos en el navegador y vuelve a intentarlo. El navegador guarda el código privado que necesitas para vincular la compra."
 }

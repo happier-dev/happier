@@ -130,5 +130,8 @@
   "plans.PURCHASES_PENDING": "Acquisti disponibili a breve",
   "plans.SUPPORTER_PACK.perks.0": "Un numero da sostenitore che resta tuo per sempre",
   "plans.SUPPORTER_PACK.perks.1": "Il tuo pass e il tuo badge da sostenitore nell’app",
-  "plans.SUPPORTER_PACK.perks.2": "Se vuoi, il tuo nome nella bacheca dei sostenitori, nei Riconoscimenti e nel README"
+  "plans.SUPPORTER_PACK.perks.2": "Se vuoi, il tuo nome nella bacheca dei sostenitori, nei Riconoscimenti e nel README",
+  "plans.SUPPORTER_CHECKOUT.once": "Contribuisci una volta",
+  "plans.SUPPORTER_CHECKOUT.monthly": "Contribuisci ogni mese",
+  "plans.SUPPORTER_CHECKOUT.storageError": "Consenti a questo sito di salvare dati nel browser, poi riprova. Il browser conserva il codice privato necessario per associare l’acquisto al tuo account."
 }

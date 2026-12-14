@@ -13,6 +13,8 @@ interface ImportMetaEnv {
     readonly VITE_POSTHOG_KEY?: string;
     readonly VITE_DOWNLOAD_STATS_URL?: string;
     readonly VITE_DISCORD_STATS_URL?: string;
+    readonly VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL?: string;
+    readonly VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL?: string;
 }
 
 interface ImportMeta {

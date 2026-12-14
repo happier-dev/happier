@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,4 +66,38 @@ test('promote-website builds without deploy secrets and publishes only the built
   assert.ok(upload, 'validate_candidate must upload the built site');
   assert.equal(upload.with?.['include-hidden-files'], true, 'dist/.well-known must survive the artifact hop');
   assert.equal(upload.with?.['if-no-files-found'], 'error', 'an empty dist must fail rather than deploy nothing');
+});
+
+// A sandbox checkout link on the live site would take test payments from real visitors.
+test('promote-website refuses a non-production Supporter checkout link for production', async () => {
+  const { parse } = await import('yaml');
+  const parsed = parse(await loadWorkflow('promote-website.yml'));
+  const build = parsed.jobs.validate_candidate.steps.find((step) => step?.name === 'Build website');
+  assert.equal(build.env.WEBSITE_TARGET, '${{ inputs.environment }}');
+
+  // Runs the step's own script with the build command stubbed.
+  const runStep = (target, once, monthly) =>
+    spawnSync('bash', ['-e', '-c', `yarn() { echo built; }\n${build.run}`], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        WEBSITE_TARGET: target,
+        VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL: once,
+        VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL: monthly,
+      },
+    });
+  const live = 'https://buy.polar.sh/fixture';
+  const sandbox = 'https://sandbox-api.polar.sh/v1/checkout-links/fixture/redirect';
+
+  for (const [target, once, monthly, builds] of [
+    ['production', live, live, true],
+    ['production', '', '', true],
+    ['production', sandbox, live, false],
+    ['production', live, sandbox, false],
+    ['preview', sandbox, sandbox, true],
+  ]) {
+    const result = runStep(target, once, monthly);
+    assert.equal(result.stdout.includes('built'), builds, `${target} ${once} ${monthly}`);
+    assert.equal(result.status === 0, builds);
+  }
 });
