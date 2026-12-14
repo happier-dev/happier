@@ -1,9 +1,9 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
@@ -14,19 +14,33 @@ import {
   sanitizeDockerEnv,
 } from '../../../packages/tests/scripts/extended-db-docker.plan.mjs';
 import { runCommandCapture, runNodeCapture } from './testkit/core/run_node_capture.mjs';
+import { readEnvObjectFromFile } from './utils/env/read.mjs';
 import { applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 const serverDir = join(import.meta.dirname, '../../server');
 
+const docker = args => runCommandCapture('docker', args, { env: sanitizeDockerEnv(process.env) });
+
+async function checkedDocker(args) {
+  const result = await docker(args);
+  assert.equal(result.code, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+async function waitForContainer(args) {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const ready = await docker(args);
+    if (ready.code === 0) return;
+    assert.ok(Date.now() < deadline, ready.stderr || ready.stdout);
+    await delay(250);
+  }
+}
+
 async function startDisposablePostgres(t) {
   const plan = buildDbContainerPlan({ db: 'postgres' });
-  const docker = args => runCommandCapture('docker', args, { env: sanitizeDockerEnv(process.env) });
-  const checkedDocker = async args => {
-    const result = await docker(args);
-    assert.equal(result.code, 0, result.stderr);
-    return result.stdout.trim();
-  };
   const container = await checkedDocker([
     'run', '-d', '--rm', '--name', plan.name, '-p', plan.ports.publishSpec,
     ...Object.entries(plan.env).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
@@ -35,18 +49,21 @@ async function startDisposablePostgres(t) {
   t.after(() => checkedDocker(['rm', '-f', '-v', container]));
   const exec = args => ['exec', container, ...args];
   const connection = ['-h', '127.0.0.1', '-U', plan.env.POSTGRES_USER, '-d', plan.env.POSTGRES_DB];
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const ready = await docker(exec(['pg_isready', ...connection]));
-    if (ready.code === 0) break;
-    assert.ok(Date.now() < deadline, ready.stderr || ready.stdout);
-    await delay(250);
-  }
+  await waitForContainer(exec(['pg_isready', ...connection]));
   const binding = parseDockerPortLine(await checkedDocker(['port', container, `${plan.ports.containerPort}/tcp`]));
   return {
     url: buildDatabaseUrlForContainer({ db: 'postgres', ...binding }),
     sql: query => checkedDocker(exec(['psql', ...connection, '-At', '-v', 'ON_ERROR_STOP=1', '-c', query])),
   };
+}
+
+async function startDisposableRedis(t) {
+  const container = await checkedDocker(['run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:7-alpine']);
+  t.after(() => checkedDocker(['rm', '-f', '-v', container]));
+  await waitForContainer(['exec', container, 'redis-cli', 'ping']);
+  const binding = parseDockerPortLine(await checkedDocker(['port', container, '6379/tcp']));
+  assert.equal(binding.host, '127.0.0.1', 'The fixture Redis must bind to loopback');
+  return `redis://127.0.0.1:${binding.port}`;
 }
 
 test('Light database copy to PostgreSQL derives generated values and commits all rows together', {
@@ -253,35 +270,74 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     assert.equal(await counts(), '1|1|1|1|1');
   });
 
-  await t.test('preserves fresh keyed, password and linked-provider sign-ins, device refresh and transcript access', async () => {
+  await t.test('reopens the migrated Account and transcript on a freshly started PostgreSQL server', async () => {
     await target.sql('TRUNCATE "Account" CASCADE');
-    const signIn = async (provider) => {
+    const stackDir = join(temp, 'stacks');
+    const toStack = basename(temp).toLowerCase();
+    const repoDir = join(serverDir, '../..');
+    const fixtureEnv = {
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: temp, repoDir }),
+      DATABASE_URL: '',
+      DIRECT_URL: '',
+      REDIS_URL: '',
+      HAPPIER_DB_CONTRACT_CONTAINER_ID: '',
+      HAPPIER_STACK_STORAGE_DIR: stackDir,
+      HAPPIER_STACK_ENV_FILE: join(stackDir, 'no-active-stack'),
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
+      GITHUB_CLIENT_ID: 'disposable-migration-client',
+      GITHUB_CLIENT_SECRET: 'disposable-migration-client-secret',
+      GITHUB_REDIRECT_URL: 'https://migration.example.test/v1/oauth/github/callback',
+      HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: 'github',
+      HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: '0',
+      HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+      HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test',
+      HAPPIER_SERVER_IDENTITY_ID: 'srv_migration_test',
+      AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+    };
+    const masterSecret = 'disposable-migration-sign-in-fixture';
+    const sourceStack = {
+      HAPPIER_STACK_REPO_DIR: repoDir,
+      HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
+      HAPPIER_DB_PROVIDER: 'pglite',
+      HAPPIER_SERVER_LIGHT_DATA_DIR: temp,
+      HAPPIER_SERVER_LIGHT_DB_DIR: pgliteDbDir,
+      HANDY_MASTER_SECRET: masterSecret,
+      HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: { id: 'auth-current', secret: 'auth-current-fixture-key' },
+        previous: [{ id: 'auth-prior', secret: 'auth-prior-fixture-key' }] }),
+      HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify({ active: { id: 'storage-current', secret: 'storage-current-fixture-key' },
+        previous: [{ id: 'storage-prior', secret: 'storage-prior-fixture-key' }] }),
+    };
+    const destinationStack = {
+      HAPPIER_STACK_REPO_DIR: repoDir,
+      HAPPIER_STACK_SERVER_COMPONENT: 'happier-server',
+      HAPPIER_STACK_MANAGED_INFRA: '0',
+      HAPPIER_DB_PROVIDER: 'postgres',
+      HAPPIER_FILES_BACKEND: 'local',
+      HAPPIER_SERVER_LIGHT_DATA_DIR: join(temp, 'target-data'),
+      DATABASE_URL: target.url,
+      DIRECT_URL: target.url,
+      HANDY_MASTER_SECRET: masterSecret,
+    };
+    const writeStack = async (name, env) => {
+      const directory = join(stackDir, name);
+      await mkdir(directory, { recursive: true });
+      const envPath = join(directory, 'env');
+      await writeFile(envPath, Object.entries(env).map(([key, value]) => `${key}=${value}\n`).join(''), { mode: 0o600 });
+      return envPath;
+    };
+    await writeStack('light', sourceStack);
+    const destinationEnvPath = await writeStack(toStack, destinationStack);
+    const signIn = async (provider, stackEnv, baseUrl) => {
       const { code, stdout, stderr } = await runNodeCapture([
         'scripts/runTsx.mjs', '--tsconfig', './tsconfig.exec.json',
         'sources/testkit/migrationAccountSignIn.ts', provider, join(temp, 'auth-fixture-custody'),
+        ...(baseUrl ? [baseUrl] : []),
       ], {
         cwd: serverDir,
-        env: {
-          ...process.env,
-          HAPPIER_DB_PROVIDER: provider,
-          HAPPIER_SERVER_LIGHT_DATA_DIR: temp,
-          HAPPIER_SERVER_LIGHT_DB_DIR: pgliteDbDir,
-          DATABASE_URL: provider === 'postgres' ? target.url : '',
-          HANDY_MASTER_SECRET: 'disposable-migration-sign-in-fixture',
-          HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
-          GITHUB_CLIENT_ID: 'disposable-migration-client',
-          GITHUB_CLIENT_SECRET: 'disposable-migration-client-secret',
-          GITHUB_REDIRECT_URL: 'https://migration.example.test/v1/oauth/github/callback',
-          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: '1',
-          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: 'github',
-          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: '0',
-          HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-          HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-          HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
-          HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test',
-          HAPPIER_SERVER_IDENTITY_ID: 'srv_migration_test',
-          AUTH_REQUIRED_LOGIN_PROVIDERS: '',
-        },
+        env: { ...fixtureEnv, ...stackEnv },
       });
       const failure = stderr.match(/^Migration sign-in fixture failed: \w+$/m)?.[0];
       assert.equal(code, 0, `${provider} sign-in fixture failed to run${failure ? ` (${failure})` : ''}`);
@@ -289,20 +345,58 @@ test('Light database copy to PostgreSQL derives generated values and commits all
       assert.ok(result, `${provider} sign-in fixture did not produce a result`);
       return JSON.parse(result.slice('migration-sign-in '.length));
     };
-    const source = await signIn('pglite');
+    const source = await signIn('pglite', sourceStack);
     const password = { statusCode: 200, accountId: 'native-password-account' };
     const external = { statusCode: 200, accountId: 'external-identity-account' };
-    const transcript = { statusCode: 200, messageId: 'migrated-password-message' };
+    const transcript = { statusCode: 200, messageId: 'migrated-password-message', text: 'Before migration' };
     assert.deepEqual(source.password, password);
     assert.deepEqual(source.external, external);
     assert.equal(source.keyed.statusCode, 200);
     assert.ok(source.keyed.accountId);
     assert.deepEqual(source.e2eePassword, source.keyed);
     assert.deepEqual(source.transcript, transcript);
-    assert.equal((await copy()).accounts, 4);
-    assert.deepEqual(await signIn('postgres'), {
-      password, keyed: source.keyed, e2eePassword: source.keyed, external, refresh: password, transcript,
-    });
+    const migrate = () => runNodeCapture([join(import.meta.dirname, 'migrate.mjs'), 'light-to-server',
+      '--from-stack=light', `--to-stack=${toStack}`, '--json'], { cwd: join(serverDir, '..', 'stack'), env: fixtureEnv });
+    await writeStack('light', { ...sourceStack, HAPPIER_SERVER_STORAGE_KEYRING: '{unreadable' });
+    const unreadable = await migrate();
+    assert.equal(unreadable.code, 1);
+    assert.match(unreadable.stderr, /HAPPIER_SERVER_STORAGE_KEYRING contains invalid JSON/);
+    const afterRefusal = await readEnvObjectFromFile(destinationEnvPath);
+    assert.equal(afterRefusal.HAPPIER_SERVER_AUTH_KEYRING, undefined);
+    assert.equal(afterRefusal.HAPPIER_SERVER_STORAGE_KEYRING, undefined);
+    assert.equal(await counts(), '0|0|0|0|0');
+
+    await writeStack('light', sourceStack);
+    await target.sql(`ALTER TABLE "SessionMessage" ADD CONSTRAINT "named_copy_rollback" CHECK ("id" <> 'migrated-encrypted-message')`);
+    try {
+      const rolledBack = await migrate();
+      assert.equal(rolledBack.code, 1);
+      assert.match(rolledBack.stderr, /named_copy_rollback/);
+      assert.equal(await counts(), '0|0|0|0|0');
+    } finally {
+      await target.sql('ALTER TABLE "SessionMessage" DROP CONSTRAINT "named_copy_rollback"');
+    }
+
+    const migrated = await migrate();
+    assert.equal(migrated.code, 0, migrated.stderr);
+    assert.equal(JSON.parse(migrated.stdout).migrated.accounts, 4);
+    const bootEnv = await readEnvObjectFromFile(destinationEnvPath);
+    assert.ok(bootEnv.DATABASE_URL === target.url, 'The named target must retain its disposable database');
+    const redisUrl = await startDisposableRedis(t);
+    bootEnv.REDIS_URL = redisUrl;
+    await import('../../../packages/cli-common/registerSourceRuntime.mjs');
+    const { startServerLight } = await import('../../../packages/tests/src/testkit/process/serverLight.ts');
+    const full = await startServerLight({ testDir: join(temp, 'boot'), dbProvider: 'postgres',
+      extraEnv: { ...fixtureEnv, ...bootEnv, HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1' } });
+    try {
+      assert.ok(full.databaseUrl === target.url, 'The full server must reopen the migrated fixture');
+      assert.deepEqual(await signIn('postgres', bootEnv, full.baseUrl), {
+        password, keyed: source.keyed, e2eePassword: source.keyed, external, refresh: password, transcript,
+        encryptedTranscript: { messageId: 'migrated-encrypted-message', text: 'Encrypted before migration' },
+      });
+    } finally {
+      await full.stop();
+    }
     assert.equal(await target.sql(`SELECT "accountId" FROM "AccountEmail" WHERE "normalizedEmail" = 'migration@example.test'`),
       'native-password-account');
     assert.equal(await target.sql(`SELECT "profile" IS NULL FROM "AccountIdentity" WHERE "providerUserId" = 'migration@example.test'`), 't');

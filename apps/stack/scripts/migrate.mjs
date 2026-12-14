@@ -13,7 +13,7 @@ import { readExistingLightMasterSecret, resolveServerFilesBackend } from './util
 import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { getEnvValue } from './utils/env/values.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
-import { resolveEffectiveDbProvider } from './utils/server/effective_db_provider.mjs';
+import { resolveEffectiveDbProvider, resolveEffectiveDbProviderTransition } from './utils/server/effective_db_provider.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from './utils/stack/dirs.mjs';
 import { acquirePgliteDirLock, recoverPgliteFormatPublication } from '@happier-dev/cli-common/firstPartyRuntime/server';
 
@@ -23,7 +23,7 @@ function usage() {
     '  hstack migrate light-to-server --from-stack=<name> --to-stack=<name> [--include-files] [--force] [--json]',
     '',
     'Notes:',
-    '- This migrates chat data from happier-server-light (PG_Light via embedded PGlite) to happier-server (Docker Postgres).',
+    '- This migrates chat data from happier-server-light (embedded PGlite) to happier-server (PostgreSQL).',
     '- It preserves IDs, so existing session URLs keep working on the new server.',
     '- Migration refuses a source with Team-linked Sessions to preserve Team sharing policy.',
     '- If --include-files is set, it copies public files into the target stack’s local files directory.',
@@ -65,24 +65,25 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   if (getEnvValue(toEnv, 'DIRECT_URL') && !getEnvValue(toEnv, 'DATABASE_URL')) {
     throw new Error('[migrate] target DIRECT_URL requires DATABASE_URL in its stack env');
   }
+  const managed = getEnvValue(toEnv, 'HAPPIER_STACK_MANAGED_INFRA') !== '0';
+  const targetEnv = { ...toEnv };
+  if (!managed) {
+    const targetDatabase = resolveEffectiveDbProviderTransition({ nextServerComponentName: toFlavor, env: toEnv });
+    if (targetDatabase.removeDatabaseUrl) {
+      throw new Error('[migrate] postgres DATABASE_URL must use postgres:// or postgresql://');
+    }
+    if (!targetDatabase.databaseUrl) {
+      throw new Error('[migrate] unmanaged target requires DATABASE_URL in its stack env');
+    }
+    targetEnv.DATABASE_URL = targetDatabase.databaseUrl;
+  }
 
   const fromDataDir = getServerLightDataDirFromEnvOrDefault({ stackBaseDir: from.baseDir, env: fromEnv });
   const fromFilesDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_FILES_DIR') || join(fromDataDir, 'files');
   const fromDbDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_DB_DIR') || join(fromDataDir, 'pglite');
 
-  const toPortRaw = getEnvValue(toEnv, 'HAPPIER_STACK_SERVER_PORT');
-  let toPort = toPortRaw ? Number(toPortRaw) : NaN;
-  const toEphemeral = !toPortRaw;
-  if (!Number.isFinite(toPort) || toPort <= 0) {
-    // Ephemeral-port stacks don't pin ports in env. Pick a free port for this one-off migration run.
-    toPort = await pickNextFreeTcpPort(3005);
-    if (!json) {
-      // eslint-disable-next-line no-console
-      console.log(`[migrate] to-stack has no pinned port; using ephemeral port ${toPort} for this migration run`);
-    }
-  }
-
-  if (includeFiles && resolveServerFilesBackend({ env: toEnv, serverComponentName: toFlavor }) === 's3') {
+  const filesBackend = resolveServerFilesBackend({ env: toEnv, serverComponentName: toFlavor });
+  if (includeFiles && filesBackend === 's3') {
     throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
   }
   const sourceSecret = readExistingLightMasterSecret({ env: fromEnv, dataDir: fromDataDir, sourceLabel: '[migrate] source' });
@@ -91,32 +92,52 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   const lightDir = getComponentDir(rootDir, 'happier-server-light', fromEnv);
   const fullDir = getComponentDir(rootDir, 'happier-server', toEnv);
 
-  await ensureDepsInstalled(lightDir, 'happier-server-light');
-  await ensureDepsInstalled(fullDir, 'happier-server');
+  await ensureDepsInstalled(lightDir, 'happier-server-light', { quiet: json });
+  await ensureDepsInstalled(fullDir, 'happier-server', { quiet: json });
 
-  // Bring up infra and ensure env vars are present.
-  const infra = await ensureHappyServerManagedInfra({
-    stackName: toStack,
-    baseDir: to.baseDir,
-    serverPort: toPort,
-    envPath: to.envPath,
-    env: {
-      ...toEnv,
-      ...(toEphemeral ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}),
-    },
-    dbProvider: toProvider.provider,
-    prepareMasterSecret: false,
-  });
+  let unpinnedPostgresPort = null;
+  if (managed) {
+    const toPortRaw = getEnvValue(toEnv, 'HAPPIER_STACK_SERVER_PORT');
+    let toPort = toPortRaw ? Number(toPortRaw) : NaN;
+    if (!Number.isFinite(toPort) || toPort <= 0) {
+      toPort = await pickNextFreeTcpPort(3005);
+      if (!json) {
+        // eslint-disable-next-line no-console
+        console.log(`[migrate] to-stack has no pinned port; using ephemeral port ${toPort} for this migration run`);
+      }
+    }
+    const infra = await ensureHappyServerManagedInfra({
+      stackName: toStack,
+      baseDir: to.baseDir,
+      serverPort: toPort,
+      envPath: to.envPath,
+      env: { ...toEnv, ...(!toPortRaw ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}) },
+      dbProvider: toProvider.provider,
+      prepareMasterSecret: false,
+      quiet: json,
+    });
+    Object.assign(targetEnv, infra.env);
+    unpinnedPostgresPort = infra.unpinnedPostgresPort;
+  } else if (filesBackend === 'local') {
+    targetEnv.HAPPIER_SERVER_LIGHT_DATA_DIR = getServerLightDataDirFromEnvOrDefault({
+      stackBaseDir: to.baseDir,
+      env: {
+        ...toEnv,
+        HAPPIER_SERVER_LIGHT_DATA_DIR: toEnv.HAPPIER_SERVER_LIGHT_DATA_DIR || toEnv.HAPPY_SERVER_LIGHT_DATA_DIR,
+      },
+    });
+  }
   const sourceLayout = resolvePersonalHomeRuntimeLayout({
     env: { ...fromEnv, HAPPIER_SERVER_LIGHT_DATA_DIR: fromDataDir, DATABASE_URL: '' },
   });
   const targetLayout = resolvePersonalHomeRuntimeLayout({
-    env: { ...toEnv, ...infra.env, DATABASE_URL: '' },
+    env: { ...targetEnv, DATABASE_URL: '' },
   });
   await applyHappyServerMigrations({
     serverDir: fullDir,
-    env: { ...process.env, ...toEnv, ...infra.env, DIRECT_URL: toEnv.DIRECT_URL ?? '' },
+    env: { ...process.env, ...targetEnv, DIRECT_URL: toEnv.DIRECT_URL ?? '' },
     dbProvider: toProvider.provider,
+    quiet: json,
   });
 
   // The format publisher and source server both need exclusive ownership of this path.
@@ -154,8 +175,8 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     source: { provider: 'pglite', pgliteDbDir: snapshotDbDir },
     target: {
       provider: toProvider.provider,
-      databaseUrl: infra.env.DATABASE_URL,
-      unpinnedPostgresPort: infra.unpinnedPostgresPort,
+      databaseUrl: targetEnv.DATABASE_URL,
+      unpinnedPostgresPort,
     },
     force,
     recovery: {
@@ -169,7 +190,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
         key,
         sourceValue: getEnvValue(fromEnv, key),
         sourcePath: sourceLayout[file],
-        targetPath: infra.env.HAPPIER_FILES_BACKEND === 'local' ? targetLayout[file] : undefined,
+        targetPath: filesBackend === 'local' ? targetLayout[file] : undefined,
       })),
     },
     ...(json ? {} : { streamLabel: 'migrate' }),

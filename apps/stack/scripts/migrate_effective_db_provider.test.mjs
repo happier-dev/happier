@@ -148,12 +148,16 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
     }
   `);
   const docker = writeLoggedJsonBin({
-    root, name: 'docker', body: 'if (process.argv.at(-1) === "ping") console.log("PONG");',
+    root, name: 'docker', logEnvVar: 'HSTACK_TEST_DOCKER_LOG',
+    body: 'if (process.argv.at(-1) === "ping") console.log("PONG");',
   });
   const pnpm = writeLoggedJsonBin({
     root, name: 'pnpm',
     body: `
       if (process.argv.includes("--version")) console.log("12.28.0");
+      if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "postgres") {
+        console.log("Prisma schema loaded");
+      }
       if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "postgres"
           && process.env.DIRECT_URL === "postgresql://db.example.test/unrelated") process.exit(1);
       if (process.argv.includes("migrate:deploy") && process.env.HAPPIER_DB_PROVIDER === "pglite"
@@ -422,8 +426,10 @@ test('light-to-server refuses an unmanaged target whose startup will ignore the 
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
 });
 
-test('light-to-server preserves a verbatim key configured directly on an unmanaged target', { skip: process.platform === 'win32' }, async (t) => {
+test('light-to-server uses the explicit database and verbatim key of an unmanaged target without Docker', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0);
+  const dockerLog = join(fixture.targetDataDir, 'docker.log');
+  fixture.env.HSTACK_TEST_DOCKER_LOG = dockerLog;
   await appendFile(fixture.fromEnvPath, 'HANDY_MASTER_SECRET=" source-secret "\n');
   await appendFile(fixture.toEnvPath, 'HAPPIER_STACK_MANAGED_INFRA=0\nHANDY_MASTER_SECRET=" source-secret "\n');
 
@@ -432,6 +438,23 @@ test('light-to-server preserves a verbatim key configured directly on an unmanag
   assert.equal(result.code, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+  await assert.rejects(stat(dockerLog), { code: 'ENOENT' });
+});
+
+test('light-to-server requires an explicit database for an unmanaged target', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 0, { managedDatabase: true });
+  const dockerLog = join(fixture.targetDataDir, 'docker.log');
+  fixture.env.HSTACK_TEST_DOCKER_LOG = dockerLog;
+  await appendFile(fixture.toEnvPath, 'HAPPIER_STACK_MANAGED_INFRA=0\nHANDY_MASTER_SECRET=source-secret\n');
+  const before = await readFile(fixture.toEnvPath, 'utf8');
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(result.stderr, /unmanaged target.*DATABASE_URL/);
+  assert.equal(await readFile(fixture.toEnvPath, 'utf8'), before);
+  await assert.rejects(stat(dockerLog), { code: 'ENOENT' });
+  await assert.rejects(stat(fixture.copiedSessionPath), { code: 'ENOENT' });
 });
 
 for (const state of ['missing', 'empty']) {

@@ -1,9 +1,17 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
-import { acceptPasswordTextV1, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import {
+    acceptPasswordTextV1,
+    openEncryptedDataKeyEnvelopeV1,
+    openSessionDataKeyBundle,
+    sealEncryptedDataKeyEnvelopeV1,
+    sealSessionDataKeyBundleV0,
+    signAccountContentKeyBindingV1,
+    V2SessionByIdResponseSchema,
+} from '@happier-dev/protocol';
 import { createPasswordEnvelopeAadV1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1,
     PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PasswordWrappedRecoverySecretV1Schema } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
@@ -28,12 +36,29 @@ import { db, initDbPglite, initDbPostgres, shutdownDbClient, shutdownDbPglite } 
 async function main() {
     const provider = process.argv[2];
     const custodyPath = process.argv[3];
+    const targetBaseUrl = process.argv[4] ? new URL(process.argv[4]) : null;
     if (!custodyPath) throw new Error('Missing fixture custody path');
+    if (provider === 'postgres' && (targetBaseUrl?.protocol !== 'http:' || targetBaseUrl.hostname !== '127.0.0.1')) {
+        throw new Error('A freshly started loopback PostgreSQL fixture is required');
+    }
     if (provider === 'pglite') await initDbPglite();
     else if (provider === 'postgres') initDbPostgres();
     else throw new Error('Unsupported migration fixture provider');
 
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    const request = async ({ method, url, headers, payload }: Readonly<{
+        method: 'GET' | 'POST'; url: string; headers?: Record<string, string>; payload?: object;
+    }>) => {
+        if (!targetBaseUrl) return await app.inject({ method, url, headers, payload });
+        const response = await fetch(new URL(url, targetBaseUrl), {
+            method,
+            redirect: 'error',
+            headers: { ...headers, ...(payload ? { 'content-type': 'application/json' } : {}) },
+            body: payload ? JSON.stringify(payload) : undefined,
+        });
+        const body = await response.json();
+        return { statusCode: response.status, json: () => body };
+    };
     try {
         await initEncrypt();
         await initializeServerIdentityCache(process.env);
@@ -44,6 +69,8 @@ async function main() {
         const password = 'disposable fixture password';
         const sessionId = 'migrated-password-session';
         const messageId = 'migrated-password-message';
+        const encryptedSessionId = 'migrated-encrypted-session';
+        const encryptedMessageId = 'migrated-encrypted-message';
         const githubProfile = { id: 123, login: 'migration-fixture', avatar_url: '', name: 'Migration fixture' };
         if (provider === 'pglite') {
             const accepted = acceptPasswordTextV1(password);
@@ -72,7 +99,7 @@ async function main() {
         registerExternalAuthFinalizeKeylessRoute(app);
         registerSessionMessageRoutes(app);
 
-        const passwordSignIn = await app.inject({
+        const passwordSignIn = await request({
             method: 'POST', url: '/v1/auth/email/login', payload: { v: 1, email, password },
         });
         const seed = new Uint8Array(32).fill(7);
@@ -89,7 +116,7 @@ async function main() {
                 proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: signing.publicKey,
                 challenge: { ...challenge, ...accountBinding },
             });
-            return await app.inject({
+            return await request({
                 method: 'POST', url: '/v1/auth', payload: {
                     challengeId: challenge.challengeId, proofSuite: 'ed25519', publicKey: base64(signing.publicKey),
                     ...accountBinding,
@@ -101,7 +128,7 @@ async function main() {
                 },
             });
         };
-        const issuedChallenge = await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: {} });
+        const issuedChallenge = await request({ method: 'POST', url: '/v1/auth/challenge', payload: {} });
         if (issuedChallenge.statusCode !== 200) throw new Error(`Key challenge status ${issuedChallenge.statusCode}`);
         const keyedSignIn = await redeemKeyChallenge(KeyChallengeV2IssueResponseSchema.parse(issuedChallenge.json()));
         const summarize = async (result: typeof passwordSignIn) => ({
@@ -129,14 +156,23 @@ async function main() {
                 credential: { v: 1, kind: 'e2ee_password_envelope', envelope,
                     authVerifier: { v: 1, hash: await hashPasswordMaterial(authKey) } },
             } });
+            const sessionDataKey = new Uint8Array(randomBytes(32));
+            await db.session.create({ data: { id: encryptedSessionId, tag: encryptedSessionId, accountId: keyedSummary.accountId,
+                encryptionMode: 'e2ee', metadata: base64(await sealSessionDataKeyBundleV0({}, sessionDataKey)), seq: 1 } });
+            await db.sessionDataKeyEnvelope.create({ data: { sessionId: encryptedSessionId, recipientAccountId: keyedSummary.accountId,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: seed,
+                    dataKey: sessionDataKey, randomBytes }) } });
+            await db.sessionMessage.create({ data: { id: encryptedMessageId, sessionId: encryptedSessionId, seq: 1,
+                content: { t: 'encrypted', c: base64(await sealSessionDataKeyBundleV0({ text: 'Encrypted before migration' }, sessionDataKey)) } } });
         }
-        const unlock = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock',
+        const unlock = await request({ method: 'POST', url: '/v1/auth/email/unlock',
             payload: { v: 1, email: e2eeEmail, authKey: encodePasswordCredentialFieldV1(authKey) } });
         let e2eePasswordSignIn = unlock;
+        let unlockedSeed: Uint8Array | undefined;
         if (unlock.statusCode === 200) {
             const unlocked = unlock.json();
             const envelope = PasswordWrappedRecoverySecretV1Schema.parse(unlocked.envelope);
-            const unlockedSeed = openAes256GcmBytes({ key: wrapKey, aad: createPasswordEnvelopeAadV1(envelope),
+            unlockedSeed = openAes256GcmBytes({ key: wrapKey, aad: createPasswordEnvelopeAadV1(envelope),
                 nonce: decodePasswordCredentialFieldV1(envelope.cipher.nonce),
                 ciphertext: decodePasswordCredentialFieldV1(envelope.cipher.ciphertext) });
             e2eePasswordSignIn = await redeemKeyChallenge(KeyChallengeV2IssueResponseSchema.parse(unlocked.challenge),
@@ -144,12 +180,31 @@ async function main() {
         }
         const e2eePasswordSummary = await summarize(e2eePasswordSignIn);
         const retainedMessage = passwordSignIn.statusCode === 200
-            ? await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages`,
+            ? await request({ method: 'GET', url: `/v1/sessions/${sessionId}/messages`,
                 headers: { authorization: `Bearer ${passwordSignIn.json().token}` } })
             : null;
-        const messageSummary = retainedMessage?.statusCode === 200
-            ? { statusCode: 200, messageId: retainedMessage.json().messages[0]?.id }
-            : { statusCode: retainedMessage?.statusCode };
+        const plainMessage = retainedMessage?.statusCode === 200 ? retainedMessage.json().messages[0] : null;
+        const messageSummary = { statusCode: retainedMessage?.statusCode, messageId: plainMessage?.id,
+            text: plainMessage?.content?.t === 'plain' ? plainMessage.content.v?.content?.text : undefined };
+        let encryptedTranscript;
+        if (targetBaseUrl && unlockedSeed && e2eePasswordSignIn.statusCode === 200) {
+            const headers = { authorization: `Bearer ${e2eePasswordSignIn.json().token}` };
+            const detail = await request({ method: 'GET', url: `/v2/sessions/${encryptedSessionId}`, headers });
+            if (detail.statusCode !== 200) throw new Error('Could not read the migrated encrypted Session');
+            const { session } = V2SessionByIdResponseSchema.parse(detail.json());
+            const sessionDataKey = session.dataEncryptionKey && openEncryptedDataKeyEnvelopeV1({
+                envelope: Buffer.from(session.dataEncryptionKey, 'base64'), purpose: 'session', contentRoot: unlockedSeed,
+            });
+            if (!sessionDataKey) throw new Error('Could not open the migrated Session key envelope');
+            const messages = await request({ method: 'GET', url: `/v1/sessions/${encryptedSessionId}/messages`, headers });
+            const encryptedMessage = messages.statusCode === 200 ? messages.json().messages[0] : null;
+            if (encryptedMessage?.content?.t !== 'encrypted') throw new Error('Missing the migrated encrypted Session message');
+            const opened = await openSessionDataKeyBundle(Buffer.from(encryptedMessage.content.c, 'base64'), sessionDataKey);
+            if (opened.status !== 'authenticated' || !opened.value || typeof opened.value !== 'object' || !('text' in opened.value)) {
+                throw new Error('Could not decrypt the migrated Session message');
+            }
+            encryptedTranscript = { messageId: encryptedMessage.id, text: opened.value.text };
+        }
         // Stand in for a provider callback that already verified the external identity.
         // Finalization still proves the one-use continuation and looks up the real AccountIdentity.
         const pending = createOAuthPendingKey('externalIdentity');
@@ -165,22 +220,22 @@ async function main() {
             accessTokenEnc: base64(encryptString([...context, 'token'], 'disposable fixture token')),
             suggestedUsername: githubProfile.login, usernameRequired: false, usernameReason: null,
         }) } });
-        const externalSignIn = await app.inject({ method: 'POST', url: '/v1/auth/external/github/finalize-keyless',
+        const externalSignIn = await request({ method: 'POST', url: '/v1/auth/external/github/finalize-keyless',
             payload: { pending, proof: proofSecret } });
         const externalSummary = await summarize(externalSignIn);
         let refreshSummary;
         if (provider === 'pglite' && passwordSignIn.statusCode === 200) {
-            const refresh = await app.inject({ method: 'POST', url: '/v1/auth/refresh/bootstrap',
+            const refresh = await request({ method: 'POST', url: '/v1/auth/refresh/bootstrap',
                 headers: { authorization: `Bearer ${passwordSignIn.json().token}` } });
             if (refresh.statusCode !== 200) throw new Error('Could not retain the source sign-in');
             await writeFile(custodyPath, refresh.json().refreshCredential, { mode: 0o600 });
         } else if (provider === 'postgres') {
-            const result = await app.inject({ method: 'POST', url: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+            const result = await request({ method: 'POST', url: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
                 payload: { refreshCredential: await readFile(custodyPath, 'utf8') } });
             refreshSummary = await summarize(result);
         }
         process.stdout.write(`migration-sign-in ${JSON.stringify({ password: passwordSummary, keyed: keyedSummary,
-            e2eePassword: e2eePasswordSummary, external: externalSummary, refresh: refreshSummary, transcript: messageSummary })}\n`);
+            e2eePassword: e2eePasswordSummary, external: externalSummary, refresh: refreshSummary, transcript: messageSummary, encryptedTranscript })}\n`);
     } finally {
         await app.close();
         if (provider === 'pglite') await shutdownDbPglite();
