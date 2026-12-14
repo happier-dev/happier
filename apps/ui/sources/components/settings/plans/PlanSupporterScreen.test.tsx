@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
@@ -127,7 +128,7 @@ describe('PlanSupporterScreen', () => {
         await screen.unmount();
     });
 
-    it('opens Account Storage from the neutral Plans header on a base-only Home', async () => {
+    it.each([false, true])('opens Account Storage directly from the neutral Plans header on a base-only Home (phone=%s)', async (phone) => {
         await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
         const { serverId } = getActiveServerSnapshot();
         publishPlansFeatures(serverId, false, false);
@@ -139,19 +140,22 @@ describe('PlanSupporterScreen', () => {
         const { WorkspaceRouteBody: PlansRoute } = await import('@/app/(app)/settings/plan');
         const push = vi.fn();
         const screen = await renderScreen(
-            <DestinationInstanceContext.Provider value={{
-                tabId: 'plans', ref: { kind: 'settings', params: { pageId: 'plan' } }, pathname: SETTINGS_ROUTES.plan,
-                focused: true, visible: true, isFocused: () => true,
-                navigation: { push, replace: () => {}, back: () => {} },
-            }}>
+            <DestinationInstanceHost
+                tabId="plans"
+                ref={{ kind: 'settings', params: { pageId: 'plan' } }}
+                pathname={SETTINGS_ROUTES.plan}
+                focused visible phone={phone}
+                navigation={{ push, replace: () => {}, back: () => {} }}
+            >
                 <PlansRoute />
-            </DestinationInstanceContext.Provider>,
+            </DestinationInstanceHost>,
         );
         try {
             await vi.waitFor(() => expect(planReads).toBe(1));
             expect(screen.getTextContent()).toContain(t('planSurface.titlePlans'));
             expect(screen.getTextContent()).not.toContain(t('planSurface.titleSupport'));
             expect(screen.findByTestId('plan-ladder')).toBeNull();
+            expect(screen.findByTestId('page-header-actions.trigger')).toBeNull();
             await screen.pressByTestIdAsync('plan-account-storage');
             expect(push.mock.calls.map(([href]) => href)).toEqual([SETTINGS_ROUTES.storage]);
         } finally {

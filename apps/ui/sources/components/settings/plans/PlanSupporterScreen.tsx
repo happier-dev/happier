@@ -351,15 +351,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             title={title}
             titleAccessory={data ? <PlanChip data={data} selfHosted={!isOfficialCloud} /> : undefined}
             description={presentation === 'supporter' ? t('planSurface.supportLede') : planSurfaceSubtitle(presentation)}
-            actions={presentation === 'limits' ? (
-                <RoundButton
-                    size="small"
-                    display="secondary"
-                    title={t('artifacts.browser.storageView.title')}
-                    onPress={() => router.push(SETTINGS_ROUTES.storage)}
-                    testID="plan-account-storage"
-                />
-            ) : undefined}
+            primaryAction={presentation === 'limits' ? {
+                title: t('artifacts.browser.storageView.title'),
+                presentation: 'secondary',
+                onPress: () => router.push(SETTINGS_ROUTES.storage),
+                testID: 'plan-account-storage',
+            } : undefined}
         />
     );
 
