@@ -90,6 +90,7 @@ describe('ServerRetentionSection', () => {
             { id: 'sessions', policy: { mode: 'delete_inactive', inactivityDays: 30 } },
             { id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } },
             { id: 'providerAccountUsageHistory', policy: { mode: 'delete_older_than', days: 90 } },
+            { id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } },
             { id: 'usageEvents', policy: { mode: 'keep_forever' } },
         ]));
         const screen = await renderSection();
@@ -101,6 +102,10 @@ describe('ServerRetentionSection', () => {
         });
         expect(screen.findByTestId('server-retention-row-sessionSidechainMessages')).not.toBeNull();
         expect(screen.findByTestId('server-retention-row-providerAccountUsageHistory')).not.toBeNull();
+        expect(screen.findByTestId('server-retention-row-toolOutputs')?.props).toMatchObject({
+            title: 'planSurface.ladderToolOutputs',
+            subtitle: 'server.retention.deleteOlderThanDays',
+        });
         expect(screen.findByTestId('server-retention-row-usageEvents')).toBeNull();
     });
 

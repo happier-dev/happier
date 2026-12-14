@@ -25,6 +25,26 @@ describe('GET /v2/retention-policy', () => {
         vi.unstubAllEnvs();
     });
 
+    it('discloses the Cloud Free tool-output period on the public policy', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE', undefined);
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS', undefined);
+        const route = createRouteTestBuilder({
+            method: 'GET',
+            path: '/v2/retention-policy',
+            registerRoutes(app) {
+                featuresRoutes(app as any);
+            },
+        });
+
+        const { response } = await route.invoke();
+
+        expect(ServerRetentionPolicyV2Schema.parse(response).domains).toContainEqual({
+            id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 },
+        });
+    });
+
     it('advertises indefinite Usage detail until the operator enables a finite policy', async () => {
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', '1');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__USAGE_EVENTS__MODE', undefined);

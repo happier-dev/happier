@@ -37,6 +37,7 @@ export const ServerRetentionCapabilitiesSchema = lazyZodSchema(() => z.object({
   enabled: z.boolean(),
   sessions: SessionRetentionPolicySchema,
   sessionMessages: z.optional(AgeBasedRetentionPolicySchema),
+  toolOutputs: z.optional(AgeBasedRetentionPolicySchema),
   accountChanges: AgeBasedRetentionPolicySchema,
   usageEvents: z.optional(AgeBasedRetentionPolicySchema),
   voiceSessionLeases: AgeBasedRetentionPolicySchema,

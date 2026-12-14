@@ -154,9 +154,7 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCata
     return {
         sessionRetentionDays: domains.sessions.mode === "keep_forever" ? null : domains.sessions.inactivityDays,
         subagentRetentionDays: domains.sessionSidechainMessages.mode === "delete_older_than" ? domains.sessionSidechainMessages.days : null,
-        toolOutputRetentionDays: cloudCatalog
-            ? HAPPIER_CLOUD_FREE_LIMITS_V1.toolOutputRetentionDays
-            : domains.toolOutputs.mode === "delete_older_than" ? domains.toolOutputs.days : null,
+        toolOutputRetentionDays: domains.toolOutputs.mode === "delete_older_than" ? domains.toolOutputs.days : null,
         pinnedSessions: capPinLimit(readPlansFeatureEnv(env).sessionPinsMax
             ?? (cloudCatalog ? HAPPIER_CLOUD_FREE_LIMITS_V1.pinnedSessions : null)),
         artifactStorageBytes: readServerConfig(env, FEATURE_CONFIG.artifactAccountLimitBytes)

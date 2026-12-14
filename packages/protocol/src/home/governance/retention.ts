@@ -41,6 +41,7 @@ export const HOME_RETENTION_DOMAINS = Object.freeze([
     { key: 'sessions', titleKey: 'server.retention.sessions', title: "Sessions" },
     { key: 'reviews', titleKey: 'server.retention.reviews', title: "Reviews" },
     { key: 'sessionSidechainMessages', titleKey: 'server.retention.sidechainMessages', title: "Subagent transcripts" },
+    { key: 'toolOutputs', titleKey: 'planSurface.ladderToolOutputs', title: "Tool outputs" },
     { key: 'usageEvents', titleKey: 'server.retention.usageEvents', title: "Usage events" },
     { key: 'providerAccountUsageHistory', titleKey: 'server.retention.providerAccountUsageHistory', title: "Provider usage history" },
     { key: 'automationRuns', titleKey: 'server.retention.automationRuns', title: "Automation runs", runsWhenDeletionOff: true },

@@ -100,6 +100,7 @@ function readSessionPolicy(params: {
 
 function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
     const cloudFree = isCloudPlansCatalog(env) ? HAPPIER_CLOUD_FREE_LIMITS_V1 : null;
+    const cloudToolOutputDays = cloudFree?.toolOutputRetentionDays;
     const entries = readRetentionDomainDefinitions().map((definition) => {
         const config = definition.policyConfig;
         const sidechainDays = definition.id === 'sessionSidechainMessages' ? cloudFree?.subagentRetentionDays : null;
@@ -108,6 +109,10 @@ function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
                 cloudDays: cloudFree?.sessionRetentionDays ?? undefined })
             : readAgePolicy({ env, modeKey: config.modeKey, daysKey: config.durationKey,
                 defaultPolicy: sidechainDays == null ? config.defaultPolicy : { mode: 'delete_older_than', days: sidechainDays } });
+        if (definition.id === 'toolOutputs' && cloudToolOutputDays != null) {
+            // The Cloud catalog owns the base tier's expiry, which the sweep and disclosures share.
+            return [definition.id, Object.freeze({ mode: 'delete_older_than', days: cloudToolOutputDays })] as const;
+        }
         return [definition.id, policy] as const;
     });
     return Object.freeze(Object.fromEntries(entries)) as RetentionDomainPolicies;

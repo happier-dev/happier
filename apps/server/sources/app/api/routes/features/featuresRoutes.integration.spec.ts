@@ -1412,6 +1412,8 @@ describe("featuresRoutes", () => {
                 HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: "30",
                 HAPPIER_SERVER_RETENTION__ACCOUNT_CHANGES__MODE: "delete_older_than",
                 HAPPIER_SERVER_RETENTION__ACCOUNT_CHANGES__DAYS: "30",
+                HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
+                HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "45",
             });
 
             const { payload } = await getFeaturesPayload();
@@ -1427,6 +1429,10 @@ describe("featuresRoutes", () => {
                 accountChanges: {
                     mode: "delete_older_than",
                     days: 30,
+                },
+                toolOutputs: {
+                    mode: "delete_older_than",
+                    days: 45,
                 },
                 voiceSessionLeases: {
                     mode: "keep_forever",

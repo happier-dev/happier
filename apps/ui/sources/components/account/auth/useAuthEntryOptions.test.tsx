@@ -169,12 +169,15 @@ describe('useAuthEntryOptions', () => {
         const unreadable = hook.getCurrent().retentionDisclosure;
         expect(unreadable).toMatchObject({ kind: 'unreadable' });
         retention = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
-            domains: [{ id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } }] }));
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] }));
         if (unreadable?.kind !== 'unreadable') throw new Error('Expected actionable unreadable disclosure');
         await act(async () => unreadable.retry());
         await settle();
         expect(calls('/v2/retention-policy')).toHaveLength(2);
-        expect(hook.getCurrent().retentionDisclosure).toMatchObject({ kind: 'summary', summary: expect.any(String) });
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary',
+            summary: expect.stringContaining('tool outputs after 30 days'),
+        });
     });
 
     it('does not offer a retention retry when the selected Home uses its enrollment transport', async () => {

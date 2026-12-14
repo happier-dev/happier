@@ -29,6 +29,7 @@ export function retentionPolicyToCapabilities(policy: RetentionPolicy): ServerRe
         ...(policy.startsAt === undefined ? {} : { startsAt: policy.startsAt }),
         ...(policy.noticeDays === undefined ? {} : { noticeDays: policy.noticeDays }),
         sessions,
+        toolOutputs: toAgePolicyCapability(domains.toolOutputs),
         accountChanges: toAgePolicyCapability(domains.accountChanges),
         voiceSessionLeases: toAgePolicyCapability(domains.voiceSessionLeases),
         userFeedItems: toAgePolicyCapability(domains.userFeedItems),
