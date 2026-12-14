@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { SUPPORTER_CODE_STORAGE_KEY } from '../data/supporterCheckout';
+import { readSupporterCodeForCheckout, SUPPORTER_CODE_PATTERN, SUPPORTER_CODE_STORAGE_KEY } from '../data/supporterCheckout';
 
 import { useSiteData } from '../i18n/siteData';
 
@@ -14,29 +14,19 @@ import { useSiteData } from '../i18n/siteData';
  * an https URL or query; this custom-scheme link is the one sanctioned
  * exception (plan 03 F6), because it never reaches a server log.
  */
-export { SUPPORTER_CODE_STORAGE_KEY };
+export { SUPPORTER_CODE_PATTERN, SUPPORTER_CODE_STORAGE_KEY };
 
 export function supporterAppLink(code: string): string {
     return `happier://settings/plan?supporterCode=${encodeURIComponent(code)}`;
 }
 
-/**
- * `SupporterCodeV1Schema` (packages/protocol/src/plans/supporterV1.ts): 128
- * random bits as 32 lowercase hex characters. Mirrored rather than imported
- * because the 0.2 site carries no workspace package (importing would add a
- * protocol build to the website promote and zod to this page);
- * SupporterCode.test.tsx checks it against the protocol schema so drift fails
- * the suite instead of the app silently rejecting the code.
- */
-export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
 const POLAR_CHECKOUT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function readCode(): string | null {
     const checkoutIds = new URLSearchParams(window.location.search).getAll('checkout_id');
     if (checkoutIds.length !== 1 || !POLAR_CHECKOUT_ID_PATTERN.test(checkoutIds[0] ?? '')) return null;
     try {
-        const raw = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
-        return raw && SUPPORTER_CODE_PATTERN.test(raw) ? raw : null;
+        return readSupporterCodeForCheckout(checkoutIds[0]!);
     } catch {
         // Private windows and blocked storage throw; the page still thanks them.
         return null;

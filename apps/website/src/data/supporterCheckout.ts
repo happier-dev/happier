@@ -1,4 +1,23 @@
+// The code of the checkout this tab started last. Polar assigns the checkout ID only on return,
+// so the first return claims the pending code under its checkout ID; a later checkout's code
+// then can't replace it on reload. Kept per tab (sessionStorage).
 export const SUPPORTER_CODE_STORAGE_KEY = 'happier.supporterCode';
+const CLAIMED_SUPPORTER_CODE_KEY_PREFIX = `${SUPPORTER_CODE_STORAGE_KEY}:`;
+
+// SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). SupporterCode.test.tsx checks the two agree.
+export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
+
+/** The code for a Polar checkout ID that has already been validated; throws when storage is blocked. */
+export function readSupporterCodeForCheckout(checkoutId: string): string | null {
+    const claimedKey = `${CLAIMED_SUPPORTER_CODE_KEY_PREFIX}${checkoutId.toLowerCase()}`;
+    const claimed = window.sessionStorage.getItem(claimedKey);
+    if (claimed !== null) return SUPPORTER_CODE_PATTERN.test(claimed) ? claimed : null;
+    const pending = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
+    if (!pending || !SUPPORTER_CODE_PATTERN.test(pending)) return null;
+    window.sessionStorage.setItem(claimedKey, pending);
+    window.sessionStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
+    return pending;
+}
 
 // A Checkout Link is public. Polar credentials and per-visitor codes are never part of site configuration.
 function parsePolarCheckoutLink(value: string | undefined): URL | null {
