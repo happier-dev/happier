@@ -13,7 +13,7 @@ import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMac
 import { ApiTokenSessionPresetAcquisitionV1Schema } from '../auth/apiTokenGrant.js';
 import { ManagedMachinePresetPrepareInputV1Schema, ManagedMachinePresetRevisionInputV1Schema } from '../machines/managed/managedMachinePresetRevisionV1.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
-import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema, ExternalActionTargetRefusalPhaseSchema } from './externalActionHttpError.js';
+import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema, ExternalActionTargetRefusalCodeSchema, ExternalActionTargetRefusalPhaseSchema } from './externalActionHttpError.js';
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
@@ -2582,7 +2582,7 @@ const ExternalActionDaemonDispatchInvalidRequestSchema = lazyZodSchema(() => z.u
   ExternalActionDaemonDispatchInvalidRequestBaseSchema,
   z.strictObject({
     ...ExternalActionDaemonDispatchInvalidRequestBaseSchema.shape,
-    errorCode: z.literal('target_not_local'),
+    errorCode: ExternalActionTargetRefusalCodeSchema,
     phase: z.optional(ExternalActionTargetRefusalPhaseSchema),
   }),
 ]));

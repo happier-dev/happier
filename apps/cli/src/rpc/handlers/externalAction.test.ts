@@ -477,7 +477,9 @@ describe('registerExternalActionRpcHandler', () => {
       const result = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(dispatch, {
         authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
       });
-      expect(result).toEqual({ kind: 'invalid_request', errorCode: 'target_not_local', requestId: envelope.requestId,
+      expect(parseExternalActionDaemonDispatchResult(result)).toEqual({ kind: 'invalid_request',
+        errorCode: branch === 'requester_context' ? 'requester_account_context_unavailable' : 'target_not_local',
+        requestId: envelope.requestId,
         phase: `target_${branch}` });
       expect(JSON.stringify(result)).not.toContain('private-target-canary');
     });
@@ -709,7 +711,7 @@ describe('registerExternalActionRpcHandler', () => {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
     expectPreparedRelayResponse(result, { v: 1, actionId: 'session.spawn_new', requestId: 'bob-start',
-      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase: 'target_requester_context' } } });
+      execution: { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', details: { phase: 'target_requester_context' } } });
     const wrongInstallation = { ...dispatch, executionAuthorization: { ...dispatch.executionAuthorization,
       binding: { ...dispatch.executionAuthorization.binding, installationId: 'replacement' } } };
     const replaced = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(wrongInstallation, {
@@ -777,8 +779,9 @@ describe('registerExternalActionRpcHandler', () => {
     currentHomeAuthorization = true;
     if (fullTeamInstallation) currentInstallation = 'replacement-installation';
     else currentScope = { ...scope, installationId: 'retired-installation' };
+    const refusalCode = fullTeamInstallation ? 'target_not_local' : 'requester_account_context_unavailable';
     expectPreparedRelayResponse(await send(), { v: 1, actionId: 'session.spawn_new', requestId: 'foreign-birth',
-      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local',
+      execution: { ok: false, errorCode: refusalCode, error: refusalCode,
         details: { phase: fullTeamInstallation ? 'target_installation' : 'target_requester_context' } } });
     expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
   });

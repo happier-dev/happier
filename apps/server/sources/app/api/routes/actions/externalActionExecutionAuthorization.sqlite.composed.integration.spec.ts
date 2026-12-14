@@ -17054,13 +17054,17 @@ describe("external Action execution authorization", () => {
             machineId: fixture.machine.id, accountId: fixture.account.id,
             accessLevel: "view", createdByAccountId: custodian.id,
         } });
-        const homeId = await getOrCreateServerIdentityId();
+        const presence = createSessionPublisherPresence();
         const createStoppedSession = async (accountId: string) => {
             const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(),
                 encryptionMode: 'plain', metadata: JSON.stringify({ machineId: fixture.machine.id }), active: false } });
             await db.accessKey.create({ data: { accountId, sessionId: session.id, machineId: fixture.machine.id, data: 'opaque-session-key' } });
-            await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId, accountId,
-                sessionId: session.id, machineId: fixture.machine.id, installationId: fixture.machine.installationId } } });
+            const publisher = { data: {} };
+            expect(await presence.registerPublisher({
+                socket: publisher, binding: { accountId: accountId, machineId: fixture.machine.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 },
+            })).toMatchObject({ status: 'registered' });
+            expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
             return session.id;
         };
         const own = await createStoppedSession(fixture.account.id);
@@ -17078,7 +17082,8 @@ describe("external Action execution authorization", () => {
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()).binding).toMatchObject({
                 accountId: fixture.account.id, custodianAccountId: custodian.id, actionId, target: { kind: 'session', sessionId: own } });
             const refused = await mintControl(owners);
-            expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
         } finally { await app.close(); }
     });
 
@@ -18870,21 +18875,49 @@ describe("external Action execution authorization", () => {
         } finally { await network.close(); await app.close(); }
     });
 
-    it('mints installed usage recovery for an owned stopped Session and refuses foreign Sessions and Cancel', async () => {
+    it.each([false, true])('mints installed usage recovery for an owned stopped Session and refuses foreign Sessions and Cancel (shared Machine: %s)', async sharedMachine => {
         const fixture = await createFixture({ qualifiedPat: false });
         const accountId = fixture.account.id;
         const machineId = fixture.machine.id;
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const custodianAccountId = sharedMachine ? outsider.id : accountId;
+        if (sharedMachine) {
+            await db.machine.update({ where: { id: machineId }, data: {
+                accountId: custodianAccountId,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                    requesterExecutionIsolation: { protocolVersions: [1] } },
+            } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: custodianAccountId, machineId,
+                principal: { kind: 'account', accountId }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            expect(await resolveMachineAccess({ actorAccountId: accountId, machineId })).toMatchObject({
+                owned: false, role: 'use', accessState: 'ready',
+            });
+        }
         const [caller, stopped, foreign] = await Promise.all([
             { accountId, active: true }, { accountId, active: false }, { accountId: outsider.id, active: false },
         ].map(session => db.session.create({
             data: { ...session, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' },
         })));
-        await db.accessKey.create({ data: { accountId, machineId, sessionId: caller.id, data: 'publisher-key' } });
+        for (const session of [caller, stopped]) {
+            await db.accessKey.create({ data: { accountId, machineId, sessionId: session.id, data: 'session-machine-key' } });
+        }
+        const presence = createSessionPublisherPresence();
+        const callerPublisher = { data: {} };
+        const stoppedPublisher = { data: {} };
+        for (const [session, socket] of [[caller, callerPublisher], [stopped, stoppedPublisher]] as const) {
+            expect(await presence.registerPublisher({ socket, binding: { accountId, machineId, sessionId: session.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 },
+            })).toMatchObject({ status: 'registered' });
+        }
+        expect(await presence.closePublisher({ socket: stoppedPublisher })).toMatchObject({ status: 'closed' });
+        const callerRoom = getAccountSessionSocketRoom(accountId, caller.id);
+        const io = createSocketRoomDiscoveryHarness(async room => room === callerRoom ? [callerPublisher] : []);
         const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
             kind: 'account', authority: 'present_user' });
         const homeId = await getOrCreateServerIdentityId();
-        // Substitute only the on-disk identity and publisher discovery. Home verifies the actual proof.
+        // Home verifies the proof from the installation identity read at the daemon boundary.
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: fixture.machine.installationId!, createdAt: 1,
             publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
@@ -18894,7 +18927,7 @@ describe("external Action execution authorization", () => {
         const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(checkNow);
         const mints: { status: number; frame: unknown; response: unknown }[] = [];
         const { app } = await createApp(fixture.team.id, false,
-            async input => input.accountId === accountId && input.sessionId === caller.id ? machineId : null,
+            input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }),
             undefined, false, routes => {
                 routes.addHook('onSend', async (request, reply, payload) => {
                     if (request.method === 'POST' && request.url === mintPath) {
@@ -18934,10 +18967,11 @@ describe("external Action execution authorization", () => {
                     installationProof: expect.any(Object),
                 });
             }
-            expect.soft(ownedMint!.status, 'Home admits the stopped Session').toBe(200);
+            expect.soft(ownedMint!.status, JSON.stringify(ownedMint!.response)).toBe(200);
             const ownedRoot = ExternalActionExecutionAuthorizationV1Schema.safeParse(ownedMint!.response);
-            expect.soft(ownedRoot.success ? ownedRoot.data.binding.target : null)
-                .toEqual({ kind: 'session', sessionId: stopped.id });
+            expect.soft(ownedRoot.success ? ownedRoot.data.binding : null).toMatchObject({
+                accountId, custodianAccountId, target: { kind: 'session', sessionId: stopped.id },
+            });
 
             expect.soft(foreignMint!.status, 'Home refuses the other Account').toBe(403);
             expect(foreignMint!.response).not.toHaveProperty('token');

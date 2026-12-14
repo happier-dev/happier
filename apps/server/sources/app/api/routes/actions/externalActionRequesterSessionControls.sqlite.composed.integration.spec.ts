@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -7,20 +9,28 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { auth } from '@/app/auth/auth';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { startWorkflowApprovedOperationServer } from '@/testkit/workflowApprovedOperationServer.testkit';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
-import type { StoredCredentials } from '../../../../../../cli/src/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '../../../../../../cli/src/persistence';
 import { registerMachineSessionGoalRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.sessionGoals';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import type { RpcHandler } from '../../../../../../cli/src/api/rpc/types';
 import { registerExternalActionRpcHandler } from '../../../../../../cli/src/rpc/handlers/externalAction';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
-import { createDaemonSessionMutationCustody } from '../../../../../../cli/src/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { createProviderAccountUsageStore } from '../../../../../../cli/src/daemon/connectedServices/accountUsage/store';
+import { ConnectedServiceRuntimeRegistry } from '../../../../../../cli/src/daemon/connectedServices/runtimeRegistry/registry';
+import { createRequesterSessionRuntimeContext } from '../../../../../../cli/src/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
+import { createRequesterSessionAccountContextCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionControlRuntimeFixture } from '../../../../../../cli/src/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
-import type { RequesterSessionRuntimeContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import { admitRequesterSessionBootstrap, type RequesterSessionRuntimeContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import { updateMachineRegistration } from '../../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -41,7 +51,7 @@ it('runs signed stopped-Session controls as the Session owner through the instal
         } });
     try {
         const machine = server.machines[0]!;
-        await withConfiguredDaemonTestHome({ prefix: 'stopped-requester-controls-', machineId: machine.id }, async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'stopped-requester-controls-', machineId: machine.id }, async ({ homeDir }) => {
             const guest = await server.createForeignAccount();
             const stranger = await server.createForeignAccount();
             const ownCredentials = { token: server.token, encryption: null } as const;
@@ -65,23 +75,33 @@ it('runs signed stopped-Session controls as the Session owner through the instal
             const session = await db.session.create({ data: { accountId: guest.accountId, tag: randomUUID(), active: false,
                 encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: stored.sharedMetadata.ciphertext,
                 ownerMetadata: JSON.stringify(stored.ownerMetadata) } });
-            await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
-                homeId: server.homeId, accountId: guest.accountId, sessionId: session.id,
-                machineId: machine.id, installationId: machine.installationId } } });
             await db.accessKey.create({ data: { accountId: guest.accountId, sessionId: session.id, machineId: machine.id, data: 'opaque-session-key' } });
-            const store = createDaemonSessionMutationCustody({ credentials: guestCredentials });
-            // The Session has already stopped. Lend its retained runtime Account as the lifecycle owner would.
-            const sessionAccount = {
-                bootstrap: { credentials: guestCredentials, serverHttpBaseUrl: server.baseUrl, allowNativeAccountCredentials: false,
-                    isCurrent: async () => true },
-                daemonSessionMutationCustody: store,
-                readAccountSettingsSnapshot: () => ({ settings: {} }),
-            } as unknown as RequesterSessionRuntimeContext;
+            const presence = createSessionPublisherPresence();
+            const publisher = {};
+            expect(await presence.registerPublisher({ socket: publisher,
+                binding: { accountId: guest.accountId, machineId: machine.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 },
+            })).toMatchObject({ status: 'registered' });
+            expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+
+            let sessionAccount: RequesterSessionRuntimeContext | null = null;
+            let admitted: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>> = null;
+            let host: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | undefined;
+            const trackedSessions = new Map();
+            const registry = new ConnectedServiceRuntimeRegistry();
+            const materializationDir = join(homeDir, 'materialized');
+            const resolveRequester = async (sessionId: string) =>
+                sessionAccount?.bootstrap.getBoundSessionId() === sessionId ? sessionAccount : null;
+            const custody = createRequesterSessionAccountContextCustody({
+                trackedSessions, resolveRequesterSessionRuntimeContext: resolveRequester,
+                externalActionAccountId: server.accountId, serverId: server.homeId, machineId: machine.id,
+                isRetired: () => false,
+            });
             const registrar = { registerHandler: (method: string, handler: RpcHandler) => { handlers.set(method, handler); } };
             registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: registrar,
                 deps: { currentMachineId: machine.id, readStoredCredentials: async () => ownCredentials,
                     isUsageLimitRecoveryEnabled: () => true,
-                    withSessionAccountContext: (sessionId, operation) => operation(sessionId === session.id ? sessionAccount : null) } });
+                    withSessionAccountContext: custody.withSessionAccountContext } });
             const createExecutor = (credentials: StoredCredentials) => createCliActionExecutorFromCredentials({
                 credentials, serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
                 machineId: machine.id, externalActionMachineInstallationId: machine.installationId,
@@ -138,18 +158,75 @@ it('runs signed stopped-Session controls as the Session owner through the instal
                 });
                 server.setCostPhase('denied');
                 for (const { actionId, body } of requests) {
-                    const denied = await call(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), stranger.token, body);
-                    expect(await denied.json()).toMatchObject({ code: 'target_unavailable' });
+                    const absentId = randomUUID();
+                    const absentBody = { ...body, envelope: { ...body.envelope, requestId: randomUUID(),
+                        target: { kind: 'session' as const, sessionId: absentId }, input: { ...body.envelope.input, sessionId: absentId } } };
+                    for (const refused of [body, absentBody]) {
+                        const denied = await call(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), stranger.token, refused);
+                        expect(denied.status).toBe(409);
+                        expect(await denied.json()).toMatchObject({ code: 'target_unavailable' });
+                    }
                 }
                 expect(server.readRequestCosts().filter(row => row.phase === 'denied' && row.route.includes('/sessions'))).toEqual([]);
+
+                const cancel = requests[1]!;
+                const guestPat = await auth.createApiToken({
+                    accountId: guest.accountId, tokenId: randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(guest.accountId, 'Own stopped Session control'),
+                    grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [cancel.actionId] },
+                        targets: { sessions: [session.id], machines: [] } },
+                });
+                const patRefused = await call('/v1/actions/' + cancel.actionId, guestPat.token, cancel.body.envelope);
+                const patRefusal = await patRefused.json();
+                expect(patRefusal, JSON.stringify(patRefusal)).toMatchObject({
+                    execution: { ok: false, errorCode: 'requester_account_context_unavailable' },
+                });
 
                 server.setCostPhase('admitted');
                 for (const { actionId, body } of requests) {
                     const issued = await call(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), guest.token, body);
                     const mint = await issued.json();
                     expect(issued.status, JSON.stringify(mint)).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(mint);
+                    if (!sessionAccount) {
+                        // Retain the guest's real bootstrap under Home's verified admission.
+                        const verifyCurrent = () => verify({ authorization, effectActionId: actionId, target: body.envelope.target });
+                        admitted = await admitRequesterSessionBootstrap({
+                            bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(guestCredentials) },
+                            boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
+                            existingSessionId: session.id,
+                            context: { signal: new AbortController().signal, callerInputAuthorization: authorization,
+                                machineAdmission: { actorAccountId: authorization.binding.accountId,
+                                    custodianAccountId: authorization.binding.custodianAccountId, machineId: machine.id,
+                                    installationId: machine.installationId, role: 'use', encryptionMode: 'plain' },
+                                verifyMachineAdmissionCurrent: verifyCurrent },
+                        });
+                        if (!admitted) throw new Error('Requester Session bootstrap was refused');
+                        host = await createRequesterSessionControlRuntimeFixture({
+                            happyHomeDir: homeDir, activeServerDir: homeDir, serverId: server.homeId,
+                            serverHttpBaseUrl: server.baseUrl, machineId: machine.id, custodianAccountId: server.accountId,
+                            credentials: ownCredentials, connectedServicesMaterializationBaseDir: materializationDir,
+                            registry, trackedSessions, getRequester: () => sessionAccount,
+                            beforeStartup: async () => {
+                                await updateMachineRegistration(() => ({ machineId: machine.id }), server.homeId);
+                            },
+                            resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                        });
+                        sessionAccount = await createRequesterSessionRuntimeContext({
+                            bootstrap: admitted.admitted, providerAccountUsageStore: createProviderAccountUsageStore(),
+                            activeServerDir: homeDir, connectedServicesMaterializationBaseDir: materializationDir,
+                            resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                            coordinatorInput: { machineId: machine.id, machineIdProvider: () => machine.id,
+                                runtimeId: 'stopped-requester-controls', happyHomeDir: homeDir,
+                                logger: { debug() {}, info() {}, warn() {} },
+                                processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+                                trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+                                connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
+                        });
+                        if (!sessionAccount) throw new Error('Requester Session runtime was refused');
+                    }
                     const executionAuthorization = sealExternalActionRequesterAccountContextV1({
-                        authorization: ExternalActionExecutionAuthorizationV1Schema.parse(mint),
+                        authorization,
                         credentials: guestCredentials, purpose: { kind: 'external_action' },
                         installationPublicKey: machine.keys.publicKey,
                         randomBytes: n => Uint8Array.from(crypto.getRandomValues(new Uint8Array(n))),
@@ -167,7 +244,14 @@ it('runs signed stopped-Session controls as the Session owner through the instal
                 await expect.poll(async () => readSessionUsageLimitRecoveryFromMetadata(await getMetadata())?.status).toBe('cancelled');
                 await expect.poll(async () => readSessionWorkStateV1FromMetadata(await getMetadata())?.items)
                     .toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'goal', title: controls[0][1].objective })]));
-            } finally { await store.close(); }
+            } finally {
+                try {
+                    if (sessionAccount) await sessionAccount.dispose();
+                    else await admitted?.cleanupOnFailure();
+                } finally {
+                    await host?.dispose();
+                }
+            }
         });
     } finally { await server.close(); vi.unstubAllEnvs(); }
 }, 120_000);

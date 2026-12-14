@@ -26,6 +26,10 @@ const ExternalActionHttpErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ] as const));
 export type ExternalActionHttpErrorCodeV1 = z.infer<typeof ExternalActionHttpErrorCodeV1Schema>;
 
+const EXTERNAL_ACTION_TARGET_REFUSAL_CODES = ['target_not_local', 'requester_account_context_unavailable'] as const;
+export const ExternalActionTargetRefusalCodeSchema = lazyZodSchema(() => z.enum(EXTERNAL_ACTION_TARGET_REFUSAL_CODES));
+export type ExternalActionTargetRefusalCode = z.infer<typeof ExternalActionTargetRefusalCodeSchema>;
+
 const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'action_forbidden',
   'credential_scope_denied',
@@ -33,7 +37,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'source_changed',
   'present_user_required',
   'target_required',
-  'target_not_local',
+  ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
   'target_unavailable',
   'requester_account_material_unavailable',
   'workflow_requester_confirmation_required',
@@ -92,7 +96,7 @@ const ExternalActionInvalidRequestHttpErrorSchema = lazyZodSchema(() => z.strict
 }));
 const ExternalActionTargetRefusalHttpErrorSchema = lazyZodSchema(() => z.strictObject({
   ...ExternalActionInvalidRequestHttpErrorSchema.shape,
-  code: z.literal('target_not_local'),
+  code: ExternalActionTargetRefusalCodeSchema,
   phase: z.optional(ExternalActionTargetRefusalPhaseSchema),
 }));
 const ExternalActionMachineReachDeniedHttpErrorSchema = lazyZodSchema(() => z.strictObject({
@@ -232,7 +236,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
   if (
     code === 'encrypted_action_unsupported'
     || code === 'source_changed'
-    || code === 'target_not_local'
+    || ExternalActionTargetRefusalCodeSchema.safeParse(code).success
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'
     || code === 'workflow_requester_confirmation_required'
@@ -267,8 +271,8 @@ export function projectExternalActionHttpError(
   statusCode: 400 | 401 | 403 | 409 | 413 | 500 | 503;
   payload: ExternalActionHttpError;
 }> {
-  if (phase !== undefined && code !== 'target_not_local') {
-    throw new TypeError('Target refusal phase requires target locality refusal');
+  if (phase !== undefined && !ExternalActionTargetRefusalCodeSchema.safeParse(code).success) {
+    throw new TypeError('Target refusal phase requires a target admission refusal');
   }
   if (managedAdmission !== undefined && code !== 'target_unavailable') {
     throw new TypeError('Managed admission receipt requires target unavailability');

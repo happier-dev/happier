@@ -18,8 +18,9 @@ import { openExternalActionRequestV2, openExternalActionResponseV2, prepareExter
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { prepareE2eeAccountApiTokenLabel, plainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { prepareCurrentE2eeAccountApiTokenLabel, plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -29,6 +30,7 @@ import { verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionE
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
@@ -115,13 +117,10 @@ it('continues a protected transcript page on the exact cold linked Session and s
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     const io = new Server();
     try {
-        const ownerKey = nacl.box.keyPair();
-        const account = await db.account.create({ data: {
-            encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKey.publicKey),
-        } });
+        const { accountId, retiredContent: ownerKey, rotatedRoot } = await createRotatedE2eeAccount();
         const machineKey = nacl.randomBytes(32);
         const machine = await db.machine.create({ data: {
-            id: crypto.randomUUID(), accountId: account.id, metadata: 'opaque', active: true,
+            id: crypto.randomUUID(), accountId: accountId, metadata: 'opaque', active: true,
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
                 dataKey: machineKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes }),
             installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
@@ -131,22 +130,24 @@ it('continues a protected transcript page on the exact cold linked Session and s
         const createSession = (accountId: string, currentStorageState: string) => db.session.create({ data: {
             accountId, currentStorageState, tag: crypto.randomUUID(), metadata: 'opaque', encryptionMode: 'e2ee',
         } });
-        const linkedSession = await createSession(account.id, 'machine_only');
-        const hostedSession = await createSession(account.id, 'hosted');
+        const linkedSession = await createSession(accountId, 'machine_only');
+        const hostedSession = await createSession(accountId, 'hosted');
         const stranger = await db.account.create({ data: {} });
         const foreignSession = await createSession(stranger.id, 'machine_only');
 
         const issue = async (ids: string[]) => {
             const tokenId = crypto.randomUUID();
-            return auth.createApiToken({ accountId: account.id, tokenId,
-                label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Linked transcript'),
+            return auth.createApiToken({ accountId: accountId, tokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Linked transcript'),
                 grant: { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids },
                     targets: { machines: [machine.id], sessions: [] } } });
         };
         const credential = await issue([pageActionId, actionId]);
         const pageOnly = await issue([pageActionId]);
         const homeId = await getOrCreateServerIdentityId();
-        const material = { type: 'dataKey' as const, machineKey };
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } });
+        const material = { type: 'dataKey' as const, machineKey, contentRoot: rotatedRoot };
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
         const original = { id: 'initial-turn', raw: { text: 'initial' } };
         const appended = { id: 'appended-turn', raw: { text: 'appended' } };
         const delivered: string[] = [];
@@ -157,9 +158,9 @@ it('continues a protected transcript page on the exact cold linked Session and s
                     || !('envelope' in callParams)) throw new Error('Expected the Home-issued Action authorization');
                 const { binding: admitted } = ExternalActionExecutionAuthorizationV1Schema.parse(callParams.executionAuthorization);
                 const request = ExternalActionRequestEnvelopeV2Schema.parse(callParams.envelope);
-                expect(admitted).toMatchObject({ accountId: account.id, machineId: machine.id, installationId: machine.installationId });
-                expect(await verifyCurrentExternalActionPrincipal(admitted)).toMatchObject({ accountId: account.id });
-                const binding = { serverIdentityId: homeId, accountId: account.id, credentialId: credential.tokenId,
+                expect(admitted).toMatchObject({ accountId: accountId, machineId: machine.id, installationId: machine.installationId });
+                expect(await verifyCurrentExternalActionPrincipal(admitted)).toMatchObject({ accountId: accountId });
+                const binding = { serverIdentityId: homeId, accountId: accountId, credentialId: credential.tokenId,
                     actionId: admitted.actionId, requestId: admitted.requestId, target: admitted.target };
                 const opened = openExternalActionRequestV2({ material, envelope: request, binding,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -180,12 +181,12 @@ it('continues a protected transcript page on the exact cold linked Session and s
         }) });
         const read = async (id: typeof pageActionId | typeof actionId, target: ExternalActionEncryptionBindingV2['target'],
             token = credential, receiverId = machine.id) => {
-            const binding = { serverIdentityId: homeId, accountId: account.id, credentialId: token.tokenId,
+            const binding = { serverIdentityId: homeId, accountId: accountId, credentialId: token.tokenId,
                 actionId: id, requestId: crypto.randomUUID(), target };
             const input = { machineId: machine.id, agentId: 'codex', remoteSessionId: 'native-record',
                 source: { kind: 'codexHome', home: 'user' },
                 ...(id === pageActionId ? { direction: 'older' } : { cursor: 'last-seen' }) };
-            const request = sealExternalActionRequestV2({ binding, input, material, writePolicy: 'invocation',
+            const request = sealExternalActionRequestV2({ binding, input, material, writePolicy,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
             const response = await app.inject({ method: 'POST', url: `/v1/actions/${id}`,
                 headers: { authorization: `Bearer ${token.token}` },
@@ -343,14 +344,20 @@ it.each([
                     machineId: machine.id, principal: { kind: 'account', accountId }, level: 'view' }))).toMatchObject({ kind: 'saved' });
             }
         }
-        const homeId = await getOrCreateServerIdentityId();
+        const presence = createSessionPublisherPresence();
         const createStoppedSession = async (placed: boolean) => {
             const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(),
                 encryptionMode: 'plain', metadata: '{}', active: false } });
             // Both hold the Machine's access key. Only a started Session has a committed placement.
             await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'opaque-session-key' } });
-            if (placed) await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
-                homeId, accountId: owner.id, sessionId: session.id, machineId: machine.id, installationId: machine.installationId } } });
+            if (placed) {
+                const publisher = { data: {} };
+                expect(await presence.registerPublisher({
+                    socket: publisher, binding: { accountId: owner.id, machineId: machine.id, sessionId: session.id },
+                    completeActivitySnapshot: { state: 'active', activeCount: 1 },
+                })).toMatchObject({ status: 'registered' });
+                expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+            }
             return session;
         };
         const stopped = await createStoppedSession(true);

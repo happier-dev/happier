@@ -15,7 +15,7 @@ import type {
 } from '@/daemon/externalActions/executeExternalAction';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import type { ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isOriginalSessionInputAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -79,7 +79,7 @@ type ExternalActionDaemonRelayResponse = Extract<
 
 type ExternalActionDaemonRelayAdmissionResult = ExternalActionDaemonRelayResponse | Readonly<{
   kind: 'invalid_request';
-  errorCode: 'target_not_local';
+  errorCode: ExternalActionTargetRefusalCode;
   requestId: string;
   phase: ExternalActionTargetRefusalPhase;
 }>;
@@ -98,19 +98,20 @@ function response(
   );
 }
 
-function targetNotLocal(request: ExternalActionDaemonDispatchRequest, phase: ExternalActionTargetRefusalPhase): ExternalActionDaemonRelayAdmissionResult {
+function refuseTarget(request: ExternalActionDaemonDispatchRequest, phase: ExternalActionTargetRefusalPhase): ExternalActionDaemonRelayAdmissionResult {
+  const errorCode = phase === 'target_requester_context' ? 'requester_account_context_unavailable' : 'target_not_local';
   if (request.envelope.v === 2) {
     return {
       kind: 'invalid_request',
-      errorCode: 'target_not_local',
+      errorCode,
       requestId: request.envelope.requestId,
       phase,
     };
   }
   return response(request, {
     ok: false,
-    errorCode: 'target_not_local',
-    error: 'target_not_local',
+    errorCode,
+    error: errorCode,
     details: { phase },
   });
 }
@@ -138,7 +139,7 @@ export function registerExternalActionRpcHandler(
       request.placement.machineId !== options.machineId
       || request.placement.target.machineId !== options.machineId
     ) {
-      return targetNotLocal(request, 'target_placement');
+      return refuseTarget(request, 'target_placement');
     }
     if (!request.executionAuthorization || !options.externalActionMachineRequestPrivateKey) {
       return forbidden();
@@ -174,7 +175,7 @@ export function registerExternalActionRpcHandler(
         && (!options.prepareRequesterAccountContext || !request.executionAuthorization.requesterAccountContext
           && !isOriginalSessionInputAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
     if (refusedTargetPhase) {
-      return targetNotLocal(request, refusedTargetPhase);
+      return refuseTarget(request, refusedTargetPhase);
     }
 
     const result = await executeExternalAction({

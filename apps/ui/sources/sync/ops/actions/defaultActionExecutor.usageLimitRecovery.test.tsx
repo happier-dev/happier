@@ -141,6 +141,7 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
         });
         // A declared control runs as the person at the Session's Machine, which carries its own review back to them.
         const signed = hasDeclaredActionDaemonIngress(getActionSpec(actionId), 'ui');
+        let daemonAgentInvocation: { surface: string; authority: string } | undefined;
         if (signed) {
             home.answer(serverId, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: createPlainSessionByIdResponseFixture(session) });
             const refusal = { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
@@ -149,6 +150,10 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
             await answerExternalActionAccountForHome(home, serverId, { actionId, sessionId: session.id, machineId: machine.id, tokenEpoch: 0,
                 requesterInvocation: 'required', failure: value => value === refusal ? refusal : null,
                 execute(input, { invocation }) {
+                    if (invocation.surface === 'agent') {
+                        daemonAgentInvocation = { surface: invocation.surface, authority: invocation.authority };
+                        return { ok: true, sessionId: session.id, status: 'waiting' };
+                    }
                     if (!invocation.presentUserConfirmation) return refusal;
                     effects.push({ method, payload: input });
                     return { ok: true, sessionId: session.id, status: 'waiting' };
@@ -188,11 +193,16 @@ it.each(controls.flatMap(control => (['approve', 'reject'] as const).map(decisio
             } else {
                 expect(outcome).toMatchObject({ ok: true, result: { ok: true, sessionId: session.id, status: 'waiting' } });
                 expect(effects).toEqual([{ method, payload: expect.objectContaining({ sessionId: session.id, ...args }) }]);
-                // The Machine's daemon owns an Agent's approval of the same control.
-                if (signed) return;
                 const agentResult = await createDefaultActionExecutor().execute(actionId, { sessionId: session.id, ...args }, {
                     surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId, defaultSessionId: session.id,
                 });
+                if (signed) {
+                    // This is the decrypted input to the daemon's approval owner.
+                    expect(daemonAgentInvocation).toEqual({ surface: 'agent', authority: 'account_automation' });
+                    expect(agentResult.ok).toBe(true);
+                    expect(effects).toHaveLength(1);
+                    return;
+                }
                 if (actionId === 'session.usageLimit.checkNow' || actionId === 'session.usageLimit.consumeResetCredit') {
                     // Both Actions require Agent approval before the Session RPC is sent.
                     if (!agentResult.ok) throw new Error(`Recovery approval failed: ${agentResult.errorCode}`);

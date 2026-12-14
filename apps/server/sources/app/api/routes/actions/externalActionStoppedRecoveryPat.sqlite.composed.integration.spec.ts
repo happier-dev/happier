@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -15,7 +16,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { startWorkflowApprovedOperationServer } from '@/testkit/workflowApprovedOperationServer.testkit';
 
-it('dispatches scoped PAT cancellation to the stopped Session’s committed daemon and refuses another Account', async () => {
+it('dispatches scoped PAT cancellation only to the stopped Session’s new daemon after a move and refuses another Account', async () => {
     vi.stubEnv('HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED', '1');
     const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel;
     const received: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']> = [];
@@ -34,7 +35,7 @@ it('dispatches scoped PAT cancellation to the stopped Session’s committed daem
         },
     });
     try {
-        const machine = server.machines[0]!;
+        const [oldMachine, machine] = [server.machines[0]!, server.machines[1]!];
         const stranger = await server.createForeignAccount();
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: server.accountId,
             machineId: machine.id, principal: { kind: 'account', accountId: stranger.accountId }, level: 'view' })))
@@ -58,14 +59,19 @@ it('dispatches scoped PAT cancellation to the stopped Session’s committed daem
         expect(await unplaced.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
         expect(received).toEqual([]);
 
-        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
-            homeId: server.homeId, accountId: server.accountId, sessionId: session.id,
-            machineId: machine.id, installationId: machine.installationId,
-        } } });
-        await db.accessKey.create({ data: { accountId: server.accountId, sessionId: session.id,
-            machineId: machine.id, data: 'opaque-session-key' } });
-        await db.machine.update({ where: { id: machine.id }, data: { lastActiveAt: new Date(),
-            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const presence = createSessionPublisherPresence();
+        for (const placement of [oldMachine, machine]) {
+            await db.accessKey.create({ data: { accountId: server.accountId, sessionId: session.id,
+                machineId: placement.id, data: 'opaque-session-key' } });
+            await db.machine.update({ where: { id: placement.id }, data: { lastActiveAt: new Date(),
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const publisher = { data: {} };
+            expect(await presence.registerPublisher({
+                socket: publisher, binding: { accountId: server.accountId, machineId: placement.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 },
+            })).toMatchObject({ status: 'registered' });
+            expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+        }
 
         const denied = await run(strangerPat.token);
         expect(denied.status).toBe(200);
