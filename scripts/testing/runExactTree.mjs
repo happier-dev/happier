@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -82,8 +83,9 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt], s
     });
   } finally {
     // Drop this phase's bytes before the next phase can wait for admission.
-    // The existing command scratch owner also covers a killed payload.
-    await rm(source, { recursive: true, force: true });
+    // The existing command scratch owner also covers a killed payload. Payloads may
+    // leave read-only directories (a daemon's skills cache), which the owner unseals.
+    removeOwnedDirectorySync(source);
   }
 }
 

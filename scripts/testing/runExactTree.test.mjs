@@ -184,6 +184,30 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
 });
 
+workerTest('removes a RED tree with read-only directories and still runs GREEN', async t => {
+  const { start } = await workerFixture(t);
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const fs = require('node:fs');
+    const red = fs.readFileSync('value').toString() === 'red\\n';
+    if (red) {
+      // A daemon journey leaves a read-only skills cache in its phase tree.
+      fs.mkdirSync('home/skills/cache/hash', { recursive: true });
+      fs.writeFileSync('home/skills/cache/hash/SKILL.md', 'skill', { mode: 0o444 });
+      fs.chmodSync('home/skills/cache/hash', 0o555);
+      fs.chmodSync('home/skills/cache', 0o555);
+    }
+    console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
+    console.log(red ? 'RED_RAN' : 'GREEN_RAN');
+    process.exitCode = red ? 1 : 0;
+  `], undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.match(output, /^RED_RAN$[\s\S]*^GREEN_RAN$/mu);
+  const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
+  assert.ok(scratch, output);
+  assert.equal(existsSync(scratch), false);
+});
+
 workerTest('generates Server provider outputs from each mounted judgment tree', async t => {
   const { start } = await workerFixture(t, {
     component: 'apps/server',
