@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_MENU_ROW_METRICS, HAPPIER_MENU_ROW_TEXT } from '@happier-dev/plugin-ui/presentation';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -132,6 +132,37 @@ async function openMenu(
 }
 
 describe('DropdownMenu with a very long list', () => {
+  it('renders the top rows when a scrolled menu moves to a new phone-sheet scroller', async () => {
+    const { useScrollRectIntoViewRegistry } = await import('@/components/ui/scroll/useScrollRectIntoView');
+    const { SelectableMenuResults } = await import('./SelectableMenuResults');
+    const scroll = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: null }));
+    // The physical ScrollView is the platform boundary. Moving a mounted menu from
+    // its desktop popover into the phone sheet replaces it before a layout/scroll event.
+    scroll.getCurrent().scrollRef.current = { scrollTo() {} } as unknown as import('react-native').ScrollView;
+    const screen = await renderScreen(<SelectableMenuResults
+      categories={[{ id: 'files', title: '', items: files(1_000) }]}
+      selectedIndex={0} onSelectionChange={() => {}} onPressItem={() => {}}
+      rowVariant="slim" viewport={scroll.getCurrent().viewport} initialViewportHeight={VIEWPORT}
+    />);
+    await act(async () => {
+      scroll.getCurrent().onScroll({ nativeEvent: {
+        contentOffset: { y: 500 * SUBTITLED_ROW },
+        layoutMeasurement: { height: VIEWPORT }, contentSize: { height: 1_000 * SUBTITLED_ROW },
+      } });
+    });
+    expect(mountedRowIds(screen)).toContain('file-500');
+    expect(mountedRowIds(screen)).not.toContain('file-1');
+    await act(async () => {
+      scroll.getCurrent().scrollRef.current = null;
+      scroll.getCurrent().scrollRef.current = { scrollTo() {} } as unknown as import('react-native').ScrollView;
+    });
+    expect(mountedRowIds(screen)).toContain('file-1');
+    expect(mountedRowIds(screen)).toContain('file-5');
+    expect(mountedRowIds(screen)).not.toContain('file-500');
+    expect(mountedRowIds(screen).length).toBeLessThanOrEqual(Math.ceil((VIEWPORT * 3) / ROW) + 4);
+    await scroll.unmount();
+  });
+
   it('mounts rows for its viewport, not for every choice', async () => {
     const { screen } = await openMenu({ count: LARGE });
     const mounted = mountedRowIds(screen);

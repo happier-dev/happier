@@ -128,6 +128,10 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         viewportHeight: 0,
         contentHeight: 0,
     });
+    const [viewportListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
+    const notifyViewport = React.useCallback(() => {
+        for (const listener of viewportListenersRef.current) listener();
+    }, []);
     // The metrics belong to one scroller: a scroller mounted afresh (a menu opened again) starts at its top,
     // whatever the previous one was scrolled to, until it reports otherwise. The same scroller attached again (a
     // callback ref detaching and re-attaching) has not moved, so it keeps its metrics.
@@ -142,11 +146,13 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 lastAttached = next;
                 metricsRef.current = { offsetY: 0, viewportHeight: 0, contentHeight: 0 };
                 settledActiveKeyRef.current = null;
+                // A responsive rehost can retain the rows while replacing their scroller.
+                // Publish its new origin before the platform sends another layout or scroll.
+                notifyViewport();
             },
         };
-    }, []);
+    }, [notifyViewport]);
     const settledActiveKeyRef = React.useRef<string | null>(null);
-    const [viewportListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
     const viewport = React.useMemo((): ScrollViewportSource => ({
         get: () => metricsRef.current,
         subscribe: (listener) => {
@@ -154,9 +160,6 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
             return () => { viewportListenersRef.current.delete(listener); };
         },
     }), []);
-    const notifyViewport = React.useCallback(() => {
-        for (const listener of viewportListenersRef.current) listener();
-    }, []);
     const [revision, setRevision] = React.useState(0);
 
     const bumpRevision = React.useCallback(() => {
