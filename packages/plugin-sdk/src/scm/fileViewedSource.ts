@@ -10,6 +10,11 @@ export type ScmFileViewedSnapshot = Readonly<{
     headOid: string | null;
     errorCode: string | null;
 }>;
+type ScmFileViewedProgress = Readonly<{
+    viewed: number;
+    total: number | null;
+    coverage: 'complete' | 'partial' | 'unknown';
+}>;
 /** The host's transient PR map. Rows observe their path, never a whole-map snapshot. */
 export type ScmFileViewedSource = Readonly<{
     getFile(path: string): ScmFileViewedFile;
@@ -18,6 +23,8 @@ export type ScmFileViewedSource = Readonly<{
     subscribeStatus(listener: () => void): () => void;
     subscribeChanges(listener: (path: string) => void): () => void;
     getViewedPaths(): ReadonlySet<string>;
+    /** Coverage of the provider read relative to the presented comparison's known file total. */
+    getProgress?(total: number | null): ScmFileViewedProgress;
     /** Snapshot token for the opt-in Viewed filter. Acknowledgements that leave membership intact keep this token. */
     getViewedPathsRevision?(): number;
     /** Current-head files whose forge Viewed mark was dismissed by changed content. */

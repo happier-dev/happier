@@ -215,7 +215,8 @@ describe('GitHub Viewed Actions through production registration and admission', 
       const end = Math.min(totalFiles, offset + 100);
       return { status: 200, body: { data: { repository: { pullRequest: { headRefOid: headOid,
         files: { nodes: Array.from({ length: end - offset }, (_, index) => ({ path: `file-${offset + index}.ts`,
-          viewerViewedState: states[(offset + index) % 3] })), pageInfo: { hasNextPage: end < totalFiles, endCursor: end < totalFiles ? String(end) : null } },
+          viewerViewedState: offset + index === 100 ? 'VIEWED' : states[(offset + index) % 3] })),
+          pageInfo: { hasNextPage: end < totalFiles, endCursor: end < totalFiles ? String(end) : null } },
       } } } } };
     } });
     const firstPage = await readGithubFileViewed({ ...input(), limit: 100 }, stub.context);
@@ -228,6 +229,7 @@ describe('GitHub Viewed Actions through production registration and admission', 
     expect(twoPages).toMatchObject({ kind: 'ready', headOid });
     if (twoPages.kind !== 'ready') throw new Error('Expected bounded two-page result');
     expect(twoPages.files).toHaveLength(200);
+    expect(twoPages.files[100]).toEqual({ path: 'file-100.ts', state: 'viewed' });
     expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/graphql'))).toHaveLength(3);
   });
 

@@ -7,6 +7,23 @@ const actions = {
 };
 
 describe('opened source file Viewed state', () => {
+    it('reports partial progress until the read includes the viewed file on the next page', async () => {
+        let demand = 100;
+        const files = Array.from({ length: 101 }, (_, index) => ({
+            path: `file-${index + 1}.ts`, state: index === 100 ? 'viewed' : 'unviewed',
+        }));
+        const source = createScmFileViewedOperations({ actions, execute: async () => ({
+            kind: 'ready', headOid: 'head', files: files.slice(0, demand),
+        }) });
+        await source.refresh();
+        expect(source.getProgress?.(101)).toEqual({ viewed: 0, total: 101, coverage: 'partial' });
+        expect(source.getProgress?.(null)).toEqual({ viewed: 0, total: null, coverage: 'unknown' });
+        demand = 101;
+        await source.refresh();
+        expect(source.getProgress?.(101)).toEqual({ viewed: 1, total: 101, coverage: 'complete' });
+        source.retire();
+    });
+
     it('publishes whole-map Viewed and Dismissed, preserves unchanged identities, and writes only the selected path', async () => {
         const writes: unknown[] = [];
         let readCount = 0;

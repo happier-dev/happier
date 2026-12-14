@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { formatReviewCommentPublicationMarkerV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { ReviewCommentClaimPublicationDispatchResponseV1, ReviewCommentPublicationPlanV1, ReviewCommentPublicationResultV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
@@ -917,14 +918,22 @@ describe('Bitbucket canonical review publication', () => {
       headRevision: null,
     };
     const commentsUrl = `${PULL_REQUEST_URL}/comments`;
-    const { http } = createHttpStub((url, requestInfo) => {
+    const marker = formatReviewCommentPublicationMarkerV1('entry', 'A'.repeat(43));
+    let replyPosted = false;
+    const { http, requests } = createHttpStub((url, requestInfo) => {
       if (url.endsWith('/2.0/user')) return { body: { uuid: VIEWER_UUID } };
       if (url === PULL_REQUEST_URL) return { body: pullRequest() };
       if (url === `${commentsUrl}/55`) return { body: { id: 55, content: { raw: 'parent' } } };
-      if (url.startsWith(`${commentsUrl}?`) && requestInfo?.method === 'GET') return { body: { values: [] } };
+      if (url.startsWith(`${commentsUrl}?`) && requestInfo?.method === 'GET') {
+        return { body: { values: [
+          { id: 700, parent: { id: 56 }, content: { raw: marker } },
+          ...(replyPosted ? [{ id: 702, parent: { id: 55 }, content: { raw: marker } }] : []),
+        ] } };
+      }
       if (url === commentsUrl && requestInfo?.method === 'POST') {
         expect(requestInfo.body).toMatchObject({ parent: { id: '55' } });
-        return { status: 201, body: { id: 702 } };
+        replyPosted = true;
+        return { status: 201, body: {} };
       }
       return undefined;
     });
@@ -938,6 +947,7 @@ describe('Bitbucket canonical review publication', () => {
       kind: 'settled',
       publication: { entries: [{ outcome: { kind: 'published', externalRef: '702' } }] },
     });
+    expect(requests.filter((candidate) => candidate.method === 'POST')).toHaveLength(1);
   });
 
   it('walks PR comments once across 10 inline comments + approve verdict and eliminates the duplicate final PR observe', async () => {

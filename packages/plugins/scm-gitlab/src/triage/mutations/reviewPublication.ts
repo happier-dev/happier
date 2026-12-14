@@ -5,7 +5,7 @@ import {
   createReviewCommentPublicationSettlementRequestV1,
   parseReviewCommentPublicationPlanV1,
   formatReviewCommentPublicationMarkerV1,
-  matchReviewCommentPublicationMarkerV1,
+  indexReviewCommentPublicationMarkersV1,
   preflightReviewCommentPublicationRoutingV1,
   reviewCommentPublicationTargetMatchesV1,
   validateReviewCommentPublicationClaimAgainstPlanV1,
@@ -94,64 +94,19 @@ function publicationTargetMatchesRequest(
 
 type RawCollectionRow = Readonly<{ id: string; body: string }>;
 type RawCollectionRead =
-  | Readonly<{ ok: true; rows: readonly RawCollectionRow[]; allIds: readonly string[] }>
+  | Readonly<{ ok: true; rows: readonly RawCollectionRow[]; discussionFound: boolean }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
-const CANONICAL_PUBLICATION_MARKER_PREFIX = '<!-- happier-review-comment:';
-const CANONICAL_PUBLICATION_MARKER_REGEX = /<!-- happier-review-comment:[^\r\n>]+ -->/g;
+type MarkerMatcher = ReturnType<typeof indexReviewCommentPublicationMarkersV1>;
+const rawCollectionMarkerIndexCache = new WeakMap<readonly RawCollectionRow[], MarkerMatcher>();
 
-type MarkerMatchResult = ReturnType<typeof matchReviewCommentPublicationMarkerV1>;
-
-const rawCollectionMarkerIndexCache = new WeakMap<
-  readonly RawCollectionRow[],
-  ReadonlyMap<string, MarkerMatchResult>
->();
-
-function indexRawCollectionMarkers(rows: readonly RawCollectionRow[]): ReadonlyMap<string, MarkerMatchResult> {
+/** One Protocol index per settled provider collection. */
+export function createRawCollectionMarkerMatcher(rows: readonly RawCollectionRow[]): MarkerMatcher {
   const cached = rawCollectionMarkerIndexCache.get(rows);
   if (cached !== undefined) return cached;
-  const index = new Map<string, MarkerMatchResult>();
-  for (const row of rows) {
-    const body = row.body;
-    if (!body.includes(CANONICAL_PUBLICATION_MARKER_PREFIX)) continue;
-    CANONICAL_PUBLICATION_MARKER_REGEX.lastIndex = 0;
-    let seenInRow: Set<string> | null = null;
-    let match: RegExpExecArray | null;
-    while ((match = CANONICAL_PUBLICATION_MARKER_REGEX.exec(body)) !== null) {
-      const marker = match[0];
-      if (seenInRow !== null && seenInRow.has(marker)) continue;
-      if (seenInRow === null) seenInRow = new Set([marker]);
-      else seenInRow.add(marker);
-      const existing = index.get(marker);
-      if (existing === undefined) {
-        index.set(marker, { kind: 'unique', externalRef: row.id });
-      } else if (existing.kind === 'unique') {
-        index.set(marker, { kind: 'duplicate' });
-      }
-    }
-  }
-  rawCollectionMarkerIndexCache.set(rows, index);
-  return index;
-}
-
-/** O(M) single-pass marker matcher over one settled raw collection read, cached per collection array. */
-export function createRawCollectionMarkerMatcher(
-  rows: readonly RawCollectionRow[],
-): (exactMarker: string) => MarkerMatchResult {
-  const index = indexRawCollectionMarkers(rows);
-  return (exactMarker: string) => {
-    if (
-      exactMarker.startsWith(CANONICAL_PUBLICATION_MARKER_PREFIX)
-      && exactMarker.endsWith(' -->')
-      && !/[\r\n>]/.test(exactMarker.slice(CANONICAL_PUBLICATION_MARKER_PREFIX.length, -4))
-    ) {
-      return index.get(exactMarker) ?? { kind: 'absent' };
-    }
-    return matchReviewCommentPublicationMarkerV1(
-      rows.map((row) => ({ externalRef: row.id, body: row.body })),
-      exactMarker,
-    );
-  };
+  const match = indexReviewCommentPublicationMarkersV1(rows, row => row.id);
+  rawCollectionMarkerIndexCache.set(rows, match);
+  return match;
 }
 
 function matchRawCollectionMarker(rows: readonly RawCollectionRow[], exactMarker: string) {
@@ -161,9 +116,10 @@ function matchRawCollectionMarker(rows: readonly RawCollectionRow[], exactMarker
 async function readRawCollection(
   firstUrl: string,
   preflight: CollectionPreflight,
+  discussionId?: string,
 ): Promise<RawCollectionRead> {
   const rows: RawCollectionRow[] = [];
-  const allIds: string[] = [];
+  let discussionFound = false;
   const seen = new Set<string>();
   let url: string | null = firstUrl;
   while (url !== null) {
@@ -200,8 +156,9 @@ async function readRawCollection(
           failure: { class: 'unsupportedContract', code: 'gitlab-publication-row-undecodable' },
         };
       }
-      allIds.push(id);
-      if (Array.isArray(row?.notes)) {
+      if (Array.isArray(row.notes)) {
+        const addressed = discussionId === id;
+        if (addressed) discussionFound = true;
         for (const nestedCandidate of row.notes) {
           const nested = record(nestedCandidate);
           const nestedId = externalId(nested?.id);
@@ -212,15 +169,14 @@ async function readRawCollection(
               failure: { class: 'unsupportedContract', code: 'gitlab-publication-row-undecodable' },
             };
           }
-          allIds.push(nestedId);
-          rows.push({ id: nestedId, body: nestedBody });
+          if (discussionId === undefined || addressed) rows.push({ id: nestedId, body: nestedBody });
         }
       } else if (body === null) {
         return {
           ok: false,
           failure: { class: 'unsupportedContract', code: 'gitlab-publication-row-undecodable' },
         };
-      } else {
+      } else if (discussionId === undefined) {
         rows.push({ id, body });
       }
     }
@@ -236,7 +192,7 @@ async function readRawCollection(
     }
     url = next.kind === 'next' ? next.url : null;
   }
-  return { ok: true, rows, allIds };
+  return { ok: true, rows, discussionFound };
 }
 
 function draftsListUrl(preflight: CollectionPreflight): string {
@@ -719,7 +675,7 @@ export async function publishGitlabMergeRequestReview(
   const publishedBefore: RawCollectionRead = claim.disposition === 'dispatch' && claim.priorResult === null
     && claim.instructions.entries.every((instruction) => instruction === 'dispatch')
     && (claim.instructions.verdict === null || claim.instructions.verdict === 'dispatch')
-    ? { ok: true, rows: [], allIds: [] }
+    ? { ok: true, rows: [], discussionFound: false }
     : await readRawCollection(
     routing.inlineEntryIndexes.length > 0 ? discussionsUrl(current) : notesUrl(current),
     current,
@@ -1042,17 +998,17 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
   preflight: Extract<GitlabMutationPreflight<TRow>, Readonly<{ ok: true }>>;
   readUrl: string;
   responseKind: 'discussion' | 'note';
-  requireCollection?: (collection: Extract<RawCollectionRead, { ok: true }>) => boolean;
+  discussionId?: string;
   buildWrite: (markedBody: string, correlationId: string) => Readonly<{
     url: string;
     body: unknown;
   }> | null | Promise<Readonly<{ url: string; body: unknown }> | null>;
 }>): Promise<GitlabReviewPublicationResultV1> {
-  const before = await readRawCollection(options.readUrl, options.preflight);
+  const before = await readRawCollection(options.readUrl, options.preflight, options.discussionId);
   if (!before.ok) {
     return rejected('admission_failed', { observed: options.preflight.row, failure: before.failure });
   }
-  if (options.requireCollection !== undefined && !options.requireCollection(before)) {
+  if (options.discussionId !== undefined && !before.discussionFound) {
     return rejected('invalid_input', {
       observed: options.preflight.row,
       failure: { class: 'unsupportedContract', code: 'gitlab-publication-subtarget-not-found' },
@@ -1122,7 +1078,7 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
       singleEntryPublication(options.plan, claim, { kind: 'published', externalRef: id }),
     );
   }
-  const after = await readRawCollection(options.readUrl, options.preflight);
+  const after = await readRawCollection(options.readUrl, options.preflight, options.discussionId);
   const found = after.ok ? matchRawCollectionMarker(after.rows, marker) : null;
   const failure = sent.kind === 'failed'
     ? projectGitlabSourceFailure(sent.failure)
@@ -1229,7 +1185,7 @@ export async function publishGitlabMergeRequestThreadReply(
     preflight: current,
     readUrl: discussionsUrl(current),
     responseKind: 'note',
-    requireCollection: (collection) => collection.allIds.includes(request.discussionId),
+    discussionId: request.discussionId,
     buildWrite: (markedBody) => ({
       url: `${buildGitlabItemUrl(current.route)}/discussions/${encodeURIComponent(request.discussionId)}/notes`,
       body: { body: markedBody },

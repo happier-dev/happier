@@ -1,7 +1,9 @@
 import type { ScmComparison, ScmFileViewedReadResultV1 } from '@happier-dev/protocol/scm/comparison';
-import { UNKNOWN_SCM_FILE_VIEWED, IDLE_SCM_FILE_VIEWED, type ScmFileViewedFile, type ScmFileViewedSnapshot } from '@happier-dev/plugin-sdk/scm';
+import { UNKNOWN_SCM_FILE_VIEWED, IDLE_SCM_FILE_VIEWED, type ScmFileViewedFile, type ScmFileViewedSnapshot, type ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 export { UNKNOWN_SCM_FILE_VIEWED, IDLE_SCM_FILE_VIEWED } from '@happier-dev/plugin-sdk/scm';
 export type { ScmFileViewedFile, ScmFileViewedSnapshot, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
+
+export type ScmFileViewedProgress = ReturnType<NonNullable<ScmFileViewedSource['getProgress']>>;
 
 /** Source file facts describe the live head; a pending read reserves its slot until it can decide. */
 export function isScmFileViewedCurrentHead(comparison: Pick<ScmComparison, 'freshness' | 'endpoints'>, snapshot: ScmFileViewedSnapshot): boolean {
@@ -16,11 +18,13 @@ export function createScmFileViewedState() {
     const changeListeners = new Set<(path: string) => void>();
     const statusListeners = new Set<() => void>();
     let snapshot = IDLE_SCM_FILE_VIEWED;
+    let readFileCount: number | null = null;
     let viewedPathsRevision = 0;
     let changedSinceViewedCount = 0;
     const getFile = (path: string) => files.get(path) ?? UNKNOWN_SCM_FILE_VIEWED;
-    const setStatus = (status: ScmFileViewedSnapshot['status'], headOid = snapshot.headOid, errorCode: string | null = null) => {
-        if (snapshot.status === status && snapshot.headOid === headOid && snapshot.errorCode === errorCode) return;
+    const setStatus = (status: ScmFileViewedSnapshot['status'], headOid = snapshot.headOid, errorCode: string | null = null, fileCount: number | null = null) => {
+        if (snapshot.status === status && snapshot.headOid === headOid && snapshot.errorCode === errorCode && readFileCount === fileCount) return;
+        readFileCount = fileCount;
         snapshot = { status, headOid, errorCode };
         for (const listener of statusListeners) listener();
     };
@@ -42,6 +46,11 @@ export function createScmFileViewedState() {
         getFile,
         getSnapshot: () => snapshot,
         getViewedPaths: (): ReadonlySet<string> => viewedPaths,
+        getProgress: (total: number | null): ScmFileViewedProgress => {
+            if (readFileCount === null) return { viewed: 0, total, coverage: 'unknown' };
+            if (total === null || readFileCount > total) return { viewed: viewedPaths.size, total, coverage: 'unknown' };
+            return { viewed: viewedPaths.size, total, coverage: readFileCount === total ? 'complete' : 'partial' };
+        },
         getViewedPathsRevision: () => viewedPathsRevision,
         getChangedSinceViewedCount: () => snapshot.status === 'ready' ? changedSinceViewedCount : 0,
         subscribeFile: (path: string, listener: () => void) => {
@@ -61,13 +70,14 @@ export function createScmFileViewedState() {
                 applyFile(file.path, { state: file.state, pending: false, errorCode: null });
             }
             for (const path of files.keys()) if (!present.has(path)) applyFile(path, UNKNOWN_SCM_FILE_VIEWED);
-            setStatus('ready', result.headOid);
+            setStatus('ready', result.headOid, null, present.size);
         },
         applyFile,
         retire: () => {
             if (viewedPaths.size > 0) viewedPathsRevision += 1;
             files.clear(); viewedPaths.clear(); fileListeners.clear(); changeListeners.clear(); statusListeners.clear();
             changedSinceViewedCount = 0;
+            readFileCount = null;
             snapshot = IDLE_SCM_FILE_VIEWED;
         },
     };

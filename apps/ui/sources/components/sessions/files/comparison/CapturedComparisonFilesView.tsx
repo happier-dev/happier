@@ -17,11 +17,12 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useScmReviewedMarks, type ScmReviewedMarks } from './useScmReviewedMarks';
-import { projectScmViewedFiles } from '@happier-dev/protocol/scm/reviewedMarks';
+import { projectCapturedScmViewed } from './useCapturedScmComparison';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewListHunkReview } from '@/components/workspaces/scm/review/hunkReview/useReviewListHunkReview';
 import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
 import { useCapturedComparisonEvidence } from './useCapturedComparisonEvidence';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
@@ -55,7 +56,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
     serverId?: string | null;
     host?: ScmDiffSummaryHost;
     comparisonSessionId?: string;
-    page?: Readonly<{ totalFiles: number; nextCursor: number | null }> | null;
+    page?: CapturedScmRead['page'];
     onLoadMore?: () => Promise<void>;
     loadingMore?: boolean;
     error?: string | null;
@@ -145,7 +146,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
             : props.workspaceScope ? <CapturedReviewControls key={JSON.stringify([evidenceKey, comparison.endpoints.after])} scope={props.workspaceScope} comparison={comparison}
             active={props.active !== false}
             sessionId={props.sessionId} host={props.host} comparisonSessionId={props.comparisonSessionId}
-            marks={props.marks} discard={props.discardEnabled === true}
+            marks={props.marks} page={props.page} discard={props.discardEnabled === true}
             refresh={props.onRefresh ?? doNotOpenWorkingFile}>{renderReview}</CapturedReviewControls> : renderReview()}
     </View>;
 }
@@ -154,6 +155,7 @@ function CapturedReviewControls(props: Readonly<{
     scope: WorkspaceScopeBase; comparison: ScmComparison; sessionId?: string; marks?: ScmReviewedMarks;
     host?: ScmDiffSummaryHost; comparisonSessionId?: string;
     active?: boolean;
+    page?: CapturedScmRead['page'];
     discard: boolean; refresh: () => void;
     children: (review: NonNullable<ReviewProps['hunkReview']>, viewed?: ViewedControls) => React.ReactNode;
 }>) {
@@ -171,8 +173,11 @@ function CapturedReviewControls(props: Readonly<{
     const getRecord = React.useCallback(() => source ? source.getSnapshot() : local ? marks?.record ?? null : null,
         [source, local, marks]);
     const record = React.useSyncExternalStore(source?.subscribe ?? doNotSubscribe, getRecord, getRecord);
-    const localViewed = React.useMemo(() => local ? projectScmViewedFiles(props.comparison, record) : undefined,
-        [local, props.comparison, record]);
+    const pending = marks?.pending ?? false;
+    const unavailableReason = marks ? marks.unavailableReason : 'reviewed_marks_unavailable';
+    const localViewed = React.useMemo(() => local ? projectCapturedScmViewed(props.comparison, props.page, {
+        record, pending, unavailableReason,
+    }) : undefined, [local, props.comparison, props.page, record, pending, unavailableReason]);
     const [hideViewed, setHideViewed] = React.useState(false);
     const viewedActions = props.comparison.source.kind === 'pullRequest' ? props.comparison.source.locator.fileViewedActions : undefined;
     const available = props.active !== false && (local || (props.comparison.freshness !== 'stale' && viewedActions !== undefined));

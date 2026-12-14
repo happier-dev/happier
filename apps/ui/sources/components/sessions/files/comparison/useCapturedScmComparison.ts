@@ -2,6 +2,8 @@ import * as React from 'react';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import { isMetadataOccurrence } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { projectScmViewedFiles } from '@happier-dev/protocol/scm/reviewedMarks';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
@@ -11,10 +13,40 @@ import { captureScmComparisonForSession, readCapturedScmFileForSession, getScmDi
     subscribeScmDiffSummaryHostState, retainCapturedScmRead } from '@/sync/ops/scmDiffSummary/generate';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
+import type { ScmFileViewedProgress } from '@/sync/domains/scm/fileViewed';
+import type { ScmReviewedMarks } from './useScmReviewedMarks';
 import { scmComparisonKey } from './filesComparison';
 import { useCapturedFileByPath } from './useCapturedFileByPath';
 import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { t } from '@/text';
+
+function readCapturedScmViewedProgress(
+    comparison: ScmComparison,
+    page: CapturedScmRead['page'] | undefined,
+    viewed: number,
+    marks: Pick<ScmReviewedMarks, 'pending' | 'unavailableReason' | 'record'>,
+): ScmFileViewedProgress {
+    const { state, files } = comparison.inventory;
+    if (state !== 'complete') return { viewed, total: null, coverage: state === 'incomplete' ? 'partial' : 'unknown' };
+    // Saved evidence may retain the first index page without its cursor or total.
+    if (!page || files.length > page.totalFiles) return { viewed, total: null, coverage: 'unknown' };
+    const total = page.totalFiles;
+    if (marks.pending || marks.unavailableReason !== null) return { viewed, total, coverage: 'unknown' };
+    // Opaque content keys may match any unresolved text hunk, even after the last index page.
+    const partial = page.nextCursor !== null || files.length < total
+        || (Boolean(marks.record?.reviewedChangeKeys.length) && files.some(file =>
+            file.evidence.unifiedDiff === undefined && file.occurrences.some(occurrence => !isMetadataOccurrence(occurrence))));
+    return { viewed, total, coverage: partial ? 'partial' : 'complete' };
+}
+
+export function projectCapturedScmViewed(
+    comparison: ScmComparison,
+    page: CapturedScmRead['page'] | undefined,
+    marks: Pick<ScmReviewedMarks, 'pending' | 'unavailableReason' | 'record'>,
+) {
+    const projection = projectScmViewedFiles(comparison, marks.record);
+    return { ...projection, progress: readCapturedScmViewedProgress(comparison, page, projection.viewedPaths.size, marks) };
+}
 
 function readCapturedComparisonError(error: unknown): NonNullable<CapturedScmRead['error']> {
     const failure = readUiScmActionFailure(error) ?? undefined;

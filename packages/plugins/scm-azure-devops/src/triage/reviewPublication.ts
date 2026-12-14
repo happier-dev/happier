@@ -4,7 +4,7 @@ import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sour
 import {
   createReviewCommentPublicationSettlementRequestV1,
   formatReviewCommentPublicationMarkerV1,
-  matchReviewCommentPublicationMarkerV1,
+  indexReviewCommentPublicationMarkersV1,
   parseReviewCommentPublicationPlanV1,
   preflightReviewCommentPublicationRoutingV1,
   reviewCommentPublicationEntryIsDiffLessV1,
@@ -60,17 +60,9 @@ const SETTLEMENT_UNCONFIRMED_FAILURE = createAzureSourceFailure({
   detail: 'This review reached Azure DevOps, but Happier could not record its publication.',
 });
 
-const CANONICAL_MARKER_GLOBAL_REGEX = /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/gu;
-const CANONICAL_MARKER_EXACT_REGEX = /^<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->$/u;
-const CANONICAL_MARKER_PREFIX = '<!-- happier-review-';
-
-type MarkerSlot = NativeComment | 'duplicate';
-type NativeComment = Readonly<{ threadId: number; externalRef: string; content: string }>;
 type ThreadInventory = Readonly<{
-  comments: readonly NativeComment[];
-  parentCommentIdsByThread: ReadonlyMap<number, ReadonlySet<number>>;
-  markers: ReadonlyMap<string, MarkerSlot>;
-  markersByThread: ReadonlyMap<number, ReadonlyMap<string, MarkerSlot>>;
+  replyParentIds: ReadonlySet<number>;
+  matchMarker: ReturnType<typeof indexReviewCommentPublicationMarkersV1>;
 }>;
 type PublicationMode =
   | Readonly<{ kind: 'submit' }>
@@ -105,6 +97,7 @@ function malformed(detail: string): AzureDevOpsFailure {
 
 async function readThreadInventory(
   mutation: AzureMutationContext,
+  replyThreadId?: number,
 ): Promise<Readonly<{ ok: true; value: ThreadInventory }> | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>> {
   const response = await mutation.client.request({
     route: { resource: 'threads', ...mutation.address },
@@ -115,15 +108,8 @@ async function readThreadInventory(
   if (rows === null) {
     return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an unusable thread collection.')) };
   }
-  const comments: NativeComment[] = [];
-  const parents = new Map<number, ReadonlySet<number>>();
-  const markers = new Map<string, MarkerSlot>();
-  const markersByThread = new Map<number, Map<string, MarkerSlot>>();
-  const recordMarker = (index: Map<string, MarkerSlot>, marker: string, comment: NativeComment): void => {
-    const existing = index.get(marker);
-    if (existing === undefined) index.set(marker, comment);
-    else if (existing !== 'duplicate') index.set(marker, 'duplicate');
-  };
+  const comments: Array<Readonly<{ externalRef: string; body: string }>> = [];
+  const replyParentIds = new Set<number>();
   for (const rawThread of rows) {
     const thread = record(rawThread);
     if (thread?.isDeleted === true) continue;
@@ -131,8 +117,6 @@ async function readThreadInventory(
     if (threadId === null || !Array.isArray(thread?.comments)) {
       return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an incomplete thread while reconciling publication markers.')) };
     }
-    const ids = new Set<number>();
-    let threadMarkers: Map<string, MarkerSlot> | undefined;
     for (const rawComment of thread.comments) {
       const comment = record(rawComment);
       if (comment?.isDeleted === true) continue;
@@ -141,68 +125,19 @@ async function readThreadInventory(
       if (id === null || content === null) {
         return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an incomplete comment while reconciling publication markers.')) };
       }
-      ids.add(id);
-      const nativeComment = Object.freeze({ threadId, externalRef: `${threadId}:${id}`, content });
-      comments.push(nativeComment);
-      if (content.includes(CANONICAL_MARKER_PREFIX)) {
-        const matchedInComment = new Set<string>();
-        CANONICAL_MARKER_GLOBAL_REGEX.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = CANONICAL_MARKER_GLOBAL_REGEX.exec(content)) !== null) {
-          const token = match[0];
-          if (matchedInComment.has(token)) continue;
-          matchedInComment.add(token);
-          recordMarker(markers, token, nativeComment);
-          if (threadMarkers === undefined) {
-            threadMarkers = markersByThread.get(threadId);
-            if (threadMarkers === undefined) {
-              threadMarkers = new Map<string, MarkerSlot>();
-              markersByThread.set(threadId, threadMarkers);
-            }
-          }
-          recordMarker(threadMarkers, token, nativeComment);
-        }
+      if (threadId === replyThreadId) replyParentIds.add(id);
+      if (replyThreadId === undefined || threadId === replyThreadId) {
+        comments.push({ externalRef: `${threadId}:${id}`, body: content });
       }
     }
-    parents.set(threadId, ids);
   }
   return {
     ok: true,
     value: Object.freeze({
-      comments: Object.freeze(comments),
-      parentCommentIdsByThread: parents,
-      markers,
-      markersByThread,
+      replyParentIds,
+      matchMarker: indexReviewCommentPublicationMarkersV1(comments, comment => comment.externalRef),
     }),
   };
-}
-
-function lookupMarker(
-  inventory: ThreadInventory,
-  exactMarker: string,
-  threadId?: number,
-): Readonly<{ kind: 'absent' }> | Readonly<{ kind: 'duplicate' }> | Readonly<{ kind: 'unique'; comment: NativeComment }> {
-  if (CANONICAL_MARKER_EXACT_REGEX.test(exactMarker)) {
-    const slot = threadId === undefined
-      ? inventory.markers.get(exactMarker)
-      : inventory.markersByThread.get(threadId)?.get(exactMarker);
-    if (slot === undefined) return { kind: 'absent' };
-    if (slot === 'duplicate') return { kind: 'duplicate' };
-    return { kind: 'unique', comment: slot };
-  }
-  const candidates = inventory.comments.filter((comment) => threadId === undefined || comment.threadId === threadId);
-  const match = matchReviewCommentPublicationMarkerV1(
-    candidates.map((comment) => ({ externalRef: comment.externalRef, body: comment.content })),
-    exactMarker,
-  );
-  return match.kind !== 'unique'
-    ? match
-    : { kind: 'unique', comment: candidates.find((comment) => comment.externalRef === match.externalRef)! };
-}
-
-function findMarker(inventory: ThreadInventory, exactMarker: string, threadId?: number): NativeComment | undefined {
-  const found = lookupMarker(inventory, exactMarker, threadId);
-  return found.kind === 'unique' ? found.comment : undefined;
 }
 
 function expectedSubtarget(mode: PublicationMode): ReviewCommentPublicationPlanV1['target']['subtarget'] {
@@ -444,17 +379,14 @@ function reconcileEntry(
   entry: ReviewCommentPublicationEntryV1,
   correlationId: string,
   inventory: ThreadInventory | null,
-  threadId?: number,
 ): ReviewCommentPublicationEntryResultV1 {
-  const found = inventory === null
-    ? undefined
-    : findMarker(inventory, formatReviewCommentPublicationMarkerV1('entry', correlationId), threadId);
+  const found = inventory?.matchMarker(formatReviewCommentPublicationMarkerV1('entry', correlationId));
   return Object.freeze({
     happierCommentId: entry.happierCommentId,
     publicationCorrelationId: correlationId,
-    outcome: found === undefined
-      ? Object.freeze({ kind: 'uncertain' as const })
-      : Object.freeze({ kind: 'published' as const, externalRef: found.externalRef }),
+    outcome: found?.kind === 'unique'
+      ? Object.freeze({ kind: 'published' as const, externalRef: found.externalRef })
+      : Object.freeze({ kind: 'uncertain' as const }),
   });
 }
 
@@ -554,18 +486,18 @@ async function executePublication(input: Readonly<{
   }
 
   type InventoryRead = Awaited<ReturnType<typeof readThreadInventory>>;
+  const replyThreadId = input.mode.kind === 'reply' ? input.mode.threadId : undefined;
   let replyInitialInventory: InventoryRead | undefined;
   if (input.mode.kind === 'reply') {
     ranMultiPageReads = true;
-    const preflightInventory = await readThreadInventory(input.mutation);
+    const preflightInventory = await readThreadInventory(input.mutation, replyThreadId);
     if (!preflightInventory.ok) {
       return Object.freeze({
         kind: 'rejected', reason: 'admission-failed', observation: current.observation,
         failure: preflightInventory.failure,
       });
     }
-    const parents = preflightInventory.value.parentCommentIdsByThread.get(input.mode.threadId);
-    if (parents === undefined || !parents.has(input.mode.parentCommentId)) {
+    if (!preflightInventory.value.replyParentIds.has(input.mode.parentCommentId)) {
       return Object.freeze({ kind: 'rejected', reason: 'thread-not-found', observation: current.observation });
     }
     replyInitialInventory = preflightInventory;
@@ -595,7 +527,7 @@ async function executePublication(input: Readonly<{
     ? Promise.resolve(replyInitialInventory)
     : undefined;
   const getInitialInventory = (): Promise<InventoryRead> => {
-    cachedInventoryPromise ??= readThreadInventory(input.mutation);
+    cachedInventoryPromise ??= readThreadInventory(input.mutation, replyThreadId);
     return cachedInventoryPromise;
   };
 
@@ -647,10 +579,7 @@ async function executePublication(input: Readonly<{
       const prior = claim.priorResult?.entries[index];
       return (instruction === 'confirmed' || instruction === 'held') && prior !== undefined
         ? prior
-        : reconcileEntry(
-          entry, claim.entries[index]!.publicationCorrelationId, complete,
-          input.mode.kind === 'reply' ? input.mode.threadId : undefined,
-        );
+        : reconcileEntry(entry, claim.entries[index]!.publicationCorrelationId, complete);
     });
     let verdict: ReviewCommentPublicationResultV1['verdict'];
     if (input.plan.verdict === null || claim.verdict === null) {
@@ -659,16 +588,14 @@ async function executePublication(input: Readonly<{
       && claim.priorResult !== null && !('kind' in claim.priorResult.verdict)) {
       verdict = claim.priorResult.verdict;
     } else {
-      const found = complete === null
-        ? undefined
-        : findMarker(complete, formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId));
+      const found = complete?.matchMarker(formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId));
       verdict = Object.freeze({
         publicationCorrelationId: claim.verdict.publicationCorrelationId,
-        outcome: found === undefined || input.plan.verdict.kind !== 'comment'
+        outcome: found?.kind !== 'unique' || input.plan.verdict.kind !== 'comment'
           ? { kind: 'uncertain' as const }
           : { kind: 'published' as const, externalRef: found.externalRef },
       });
-      if (found !== undefined && input.plan.verdict.kind !== 'comment') {
+      if (found?.kind === 'unique' && input.plan.verdict.kind !== 'comment') {
         verdict = Object.freeze({
           publicationCorrelationId: claim.verdict.publicationCorrelationId,
           outcome: { kind: 'uncertain' as const, externalRef: found.externalRef },
@@ -734,11 +661,7 @@ async function executePublication(input: Readonly<{
       firstFailure ??= before.failure;
       continue;
     }
-    const markerState = lookupMarker(
-      before.value,
-      exactMarker,
-      input.mode.kind === 'reply' ? input.mode.threadId : undefined,
-    );
+    const markerState = before.value.matchMarker(exactMarker);
     if (markerState.kind === 'duplicate') {
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
@@ -752,7 +675,7 @@ async function executePublication(input: Readonly<{
       entryResults[index] = Object.freeze({
         happierCommentId: entry.happierCommentId,
         publicationCorrelationId: correlation.publicationCorrelationId,
-        outcome: { kind: 'published' as const, externalRef: markerState.comment.externalRef },
+        outcome: { kind: 'published' as const, externalRef: markerState.externalRef },
       });
       continue;
     }
@@ -771,13 +694,13 @@ async function executePublication(input: Readonly<{
     if (written.kind === 'accepted' && written.externalRef !== undefined) {
       outcome = { kind: 'published' as const, externalRef: written.externalRef };
     } else {
-      const after = await readThreadInventory(input.mutation);
+      const after = await readThreadInventory(input.mutation, replyThreadId);
       if (!after.ok) firstFailure ??= after.failure;
       const confirmation = after.ok
-        ? lookupMarker(after.value, exactMarker, input.mode.kind === 'reply' ? input.mode.threadId : undefined)
+        ? after.value.matchMarker(exactMarker)
         : null;
       outcome = confirmation?.kind === 'unique'
-        ? { kind: 'published' as const, externalRef: confirmation.comment.externalRef }
+        ? { kind: 'published' as const, externalRef: confirmation.externalRef }
         : confirmation?.kind === 'duplicate'
           ? { kind: 'uncertain' as const }
           : written.kind === 'failed'
@@ -822,8 +745,8 @@ async function executePublication(input: Readonly<{
     // approve/requestChanges the markerless vote follows only after the summary is confirmed.
     const exactMarker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId);
     const before = await getInitialInventory();
-    const markerState = before.ok ? lookupMarker(before.value, exactMarker) : null;
-    const existing = markerState?.kind === 'unique' ? markerState.comment : undefined;
+    const markerState = before.ok ? before.value.matchMarker(exactMarker) : null;
+    const existing = markerState?.kind === 'unique' ? markerState : undefined;
     let summaryOutcome: Exclude<ReviewCommentPublicationResultV1['verdict'], { kind: 'notRequested' }>['outcome'];
     if (!before.ok || markerState?.kind === 'duplicate') {
       summaryOutcome = { kind: 'uncertain' };
@@ -848,11 +771,11 @@ async function executePublication(input: Readonly<{
       if (written.kind === 'accepted' && written.externalRef !== undefined) {
         summaryOutcome = { kind: 'published', externalRef: written.externalRef };
       } else {
-        const after = await readThreadInventory(input.mutation);
+        const after = await readThreadInventory(input.mutation, replyThreadId);
         if (!after.ok) firstFailure ??= after.failure;
-        const confirmation = after.ok ? lookupMarker(after.value, exactMarker) : null;
+        const confirmation = after.ok ? after.value.matchMarker(exactMarker) : null;
         summaryOutcome = confirmation?.kind === 'unique'
-          ? { kind: 'published', externalRef: confirmation.comment.externalRef }
+          ? { kind: 'published', externalRef: confirmation.externalRef }
           : confirmation?.kind === 'duplicate'
             ? { kind: 'uncertain' }
             : written.kind === 'failed'

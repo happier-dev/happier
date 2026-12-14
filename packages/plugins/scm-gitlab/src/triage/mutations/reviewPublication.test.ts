@@ -1324,19 +1324,23 @@ describe('GitLab single-comment publication Actions', () => {
 
   it('binds one reply to its exact review-thread subtarget', async () => {
     let reads = 0;
+    const markedReply = `Reply\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->`;
     const transport = createStubGitlabTransport({
       respond: (request) => {
         if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
         if (request.method === 'GET' && request.url === DISCUSSIONS_LIST_URL) {
           reads += 1;
           return { status: 200, body: [{
+            id: 'other-discussion',
+            notes: [{ id: 101, body: markedReply }],
+          }, {
             id: 'discussion-1',
             notes: reads === 1
               ? [{ id: 9, body: 'Existing' }]
-              : [{ id: 9, body: 'Existing' }, { id: 102, body: `Reply\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->` }],
+              : [{ id: 9, body: 'Existing' }, { id: 102, body: markedReply }],
           }] };
         }
-        if (request.method === 'POST' && request.url === `${DISCUSSIONS_URL}/discussion-1/notes`) return { status: 201, body: { id: 102 } };
+        if (request.method === 'POST' && request.url === `${DISCUSSIONS_URL}/discussion-1/notes`) return { status: 201, body: {} };
         return undefined;
       },
     });
@@ -1356,7 +1360,8 @@ describe('GitLab single-comment publication Actions', () => {
       publicationPlan,
     }, transport.context);
     expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '102' } }] } });
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
+    expect(transport.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
 
   it('publishes and parses an issue comment through the issue observation boundary', async () => {

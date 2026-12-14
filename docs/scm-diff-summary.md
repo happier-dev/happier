@@ -22,8 +22,9 @@ A PR comparison locator may publish `fileViewedActions: { read, set }`, each an
 existing `ActionInvokeInput` reference. Omission means the source offers no
 Viewed control. Protocol SCM owns the closed `ScmFileViewedReadResultV1Schema`
 and `ScmFileViewedSetResultV1Schema`; SDK `/scm` projects those same schemas.
-The read returns one complete `files: [{ path, state }]` map and `headOid`, or a
-typed unavailable result carrying the source's existing failure classification.
+The read returns `files: [{ path, state }]` and `headOid`, or a typed unavailable
+result carrying the source's existing failure classification. The provider can
+return only the rows requested by the current view.
 Locator references, result envelopes, rows and failure objects are recursively
 closed under the existing draft V1 contract. Matching unreleased 0.3 host/SDK
 source is required; this adds no epoch, persisted format or rollback adapter.
@@ -31,7 +32,7 @@ The set extends its reference input with `path` and `viewed: boolean`, and retur
 the acknowledged path/state without rereading the write.
 
 GitHub's source reads only the opened PR, on open, return or explicit Refresh.
-It walks `files(first: 100)` cursors without a Happier file cap or polling,
+It walks `files(first: 100)` cursors for the current file demand without polling,
 through the existing configured-source admission, credential and quota owners.
 GitHub `VIEWED`, `UNVIEWED` and `DISMISSED` become `viewed`, `unviewed` and
 `dismissed`; dismissed means the file changed since it was viewed. Current-head
@@ -47,7 +48,15 @@ Core and same-realm plugin UI consume the same transient host source through
 and backed by the existing presentation-host hook bridge. The source exposes
 path subscriptions and stable per-file snapshots; it is not copied into plugin
 state or Account KV. `useScmFileViewedFile(source, path)` is shared by core and
-plugin rows. Hosted web frames do not carry this same-realm hook.
+plugin rows. The host source's `getProgress(total)` reports `{ viewed, total,
+coverage }` from the last read and the current marks. A known comparison total
+alone does not establish complete Viewed coverage. Captured local comparisons
+project the same progress shape from the known index page and local content-keyed
+marks. A successful empty marks read gives an exact zero when the index is
+complete. An open cursor leaves coverage partial. When content-keyed marks
+exist, deferred hunk evidence can also leave coverage partial after the last
+page. The UI shows the exact fraction once the relevant evidence is available.
+Hosted web frames do not carry the same-realm hook.
 
 ### Host Git execution and credentials (unreleased 0.3)
 

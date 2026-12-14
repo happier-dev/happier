@@ -5,7 +5,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { claimReviewCommentPublication } from "@/testkit/reviewCommentPublicationTestkit";
 import { createReviewCommentOperations } from "./operations";
 import { createSqlReviewCommentStore } from "./store";
-import { publishGithubPullRequestReview } from '../../../../../../packages/plugins/scm-github/src/triage/mutations/pullRequest';
+import { readGithubFeedbackConnection } from '../../../../../../packages/plugins/scm-github/src/triage/feedback';
+import { publishGithubPullRequestComment, publishGithubPullRequestReview } from '../../../../../../packages/plugins/scm-github/src/triage/mutations/pullRequest';
 import { createStubGithubTransport, createTestGithubApiClient, readRecordedJsonBody } from '../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_PULL_REQUEST_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 
@@ -16,7 +17,7 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("reuses the first round's GitHub thread when the same finding appears at a later head", async () => {
+    it("reconciles a recurring finding and sends an explicit reply to the thread read after the first round", async () => {
         const account = await db.account.create({ data: {
             id: "account-publication-successive-rounds", publicKey: "pk-publication-successive-rounds", encryptionMode: "plain",
         } });
@@ -54,7 +55,8 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
             };
         };
         const reviews: Array<{ id: number; body: string }> = [];
-        const comments: Array<{ id: number; body: string; path: string }> = [];
+        const comments: Array<{ id: number; body: string; path: string; threadId: string }> = [];
+        const replies: Array<{ id: string; body: string; threadId: string }> = [];
         const transport = createStubGithubTransport({ respond: request => {
             const path = new URL(request.url).pathname;
             if (request.method === "GET" && path === pull) return { status: 200, body: {
@@ -67,30 +69,70 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
             if (request.method === "POST" && path === `${pull}/reviews`) {
                 const payload = readRecordedJsonBody(request) as { body: string; comments: Array<{ body: string; path: string }> };
                 reviews.push({ id: 200 + reviews.length, body: payload.body });
-                for (const comment of payload.comments) comments.push({ id: 400 + comments.length, ...comment });
+                for (const comment of payload.comments) {
+                    const id = 400 + comments.length;
+                    comments.push({ id, ...comment, threadId: `PRRT_${id + 129}` });
+                }
                 return { status: 201, body: reviews.at(-1) };
+            }
+            if (request.method === "POST" && path === "/graphql") {
+                const { query, variables } = readRecordedJsonBody(request) as {
+                    query: string; variables: { threadId: string; body: string };
+                };
+                const pageInfo = { hasPreviousPage: false, startCursor: null };
+                const repository = { databaseId: 4210, name: route.name, owner: { login: route.owner } };
+                if (query.includes("GithubFeedbackThreads")) {
+                    return { status: 200, body: { data: { repository: { ...repository, pullRequest: {
+                        reviewThreads: { pageInfo, nodes: comments.map(comment => {
+                            const root = { id: `PRRC_${comment.id}`, body: comment.body };
+                            return { id: comment.threadId, path: comment.path, line: 1, isResolved: false,
+                                firstComment: { totalCount: 1, nodes: [root] }, comments: { pageInfo, nodes: [root] } };
+                        }) },
+                    } } } } };
+                }
+                const root = comments.find(comment => comment.threadId === variables.threadId);
+                if (query.includes("mutation GithubReplyToReviewThread") && root) {
+                    const reply = { id: `PRRC_reply_${replies.length}`, body: variables.body, threadId: root.threadId };
+                    replies.push(reply);
+                    return { status: 200, body: { data: { addPullRequestReviewThreadReply: { comment: reply } } } };
+                }
+                if (query.includes("node(id: $threadId)")) {
+                    const threadReplies = replies.filter(reply => reply.threadId === root?.threadId);
+                    return { status: 200, body: { data: { node: root === undefined ? null : {
+                        __typename: "PullRequestReviewThread", id: root.threadId, isResolved: false,
+                        pullRequest: { number: 1284, repository }, comments: { pageInfo, nodes: threadReplies },
+                    } } } };
+                }
             }
             return undefined;
         } });
         const client = await createTestGithubApiClient(transport);
+        const dependencies = { client, now: () => 1234, signal: transport.context.signal };
+        const dispatch = (publicationPlan: ReviewCommentPublicationPlanV1) => ({
+            localRef, route, publicationPlan,
+            claimPublicationDispatch: () => claimReviewCommentPublication(operations, { ...principal, input: publicationPlan }),
+            settlePublicationDispatch: async (...[claim, result]: Parameters<NonNullable<Parameters<typeof publishGithubPullRequestReview>[0]["settlePublicationDispatch"]>>) => {
+                await claimReviewCommentPublication(operations, { ...principal,
+                    input: { ...publicationPlan, settlement: { dispatchToken: claim.dispatchToken, result } } });
+            },
+        });
         const publish = (entries: ReviewCommentPublicationPlanV1["entries"], body: string) => {
             const publicationPlan: ReviewCommentPublicationPlanV1 = {
                 target: { providerId: "github", configuredAccountId: "account-under-test", subtarget: null,
                     entryRef: { sourceId: "happier.scm.forge.github/github-forge", ...localRef } },
                 baseRevision, headRevision, entries, verdict: { kind: "comment", body },
             };
-            return publishGithubPullRequestReview({ localRef, route, publicationPlan,
-                claimPublicationDispatch: () => claimReviewCommentPublication(operations, { ...principal, input: publicationPlan }),
-                settlePublicationDispatch: async (claim, result) => {
-                    await claimReviewCommentPublication(operations, { ...principal,
-                        input: { ...publicationPlan, settlement: { dispatchToken: claim.dispatchToken, result } } });
-                },
-            }, { client, now: () => 1234, signal: transport.context.signal });
+            return publishGithubPullRequestReview(dispatch(publicationPlan), dependencies);
         };
         const original = await createFinding("a", 1);
         expect(await publish([original], "Initial review")).toMatchObject({ kind: "settled",
             publication: { entries: [{ outcome: { kind: "published", externalRef: "400" } }] },
         });
+        const firstRound = await readGithubFeedbackConnection({ route, repositoryId: "4210", number: localRef.entryId,
+            kindId: localRef.kindId, connection: "threads", cursor: null }, dependencies);
+        expect(firstRound).toMatchObject({ kind: "threads", rows: [{ path: "a.ts", isResolved: false }] });
+        if (firstRound.kind !== "threads" || firstRound.rows[0] === undefined) throw new Error("Missing round-one forge thread");
+        const roundOneThreadId = firstRound.rows[0].id;
         headRevision = "c".repeat(40);
         const repeated = await createFinding("a", 2);
         expect(repeated.happierCommentId).toBe(original.happierCommentId);
@@ -101,6 +143,25 @@ describe("GitHub publication recovery through the real provider adapter and SQL 
                 { happierCommentId: fresh.happierCommentId, outcome: { kind: "published", externalRef: "401" } },
             ] },
         });
+        expect(replies).toHaveLength(0);
+        const replyPlan: ReviewCommentPublicationPlanV1 = {
+            target: { providerId: "github", configuredAccountId: "account-under-test",
+                subtarget: { kindId: "review-thread", targetId: roundOneThreadId },
+                entryRef: { sourceId: "happier.scm.forge.github/github-forge", ...localRef } },
+            baseRevision: null, headRevision: null, entries: [repeated], verdict: null,
+        };
+        const reply = () => publishGithubPullRequestComment({ ...dispatch(replyPlan), mode: "reply", threadId: roundOneThreadId }, dependencies);
+        const settledReply = { kind: "settled", publication: { entries: [
+            { happierCommentId: repeated.happierCommentId, outcome: { kind: "published", externalRef: "PRRC_reply_0" } },
+        ] } };
+        expect(await reply()).toMatchObject(settledReply);
+        expect(await reply()).toMatchObject(settledReply);
+        expect(replies).toEqual([{ threadId: roundOneThreadId, id: "PRRC_reply_0", body: expect.stringContaining(repeated.body) }]);
+        const graphQl = transport.requests.filter(request => new URL(request.url).pathname === "/graphql")
+            .map(request => readRecordedJsonBody(request) as { query: string; variables: { threadId?: string } });
+        expect(graphQl.filter(request => request.query.startsWith("mutation"))).toEqual([
+            { query: expect.stringContaining("GithubReplyToReviewThread"), variables: expect.objectContaining({ threadId: roundOneThreadId }) },
+        ]);
         expect(comments.map(comment => comment.path)).toEqual(["a.ts", "b.ts"]);
         expect(reviews).toHaveLength(2);
     });

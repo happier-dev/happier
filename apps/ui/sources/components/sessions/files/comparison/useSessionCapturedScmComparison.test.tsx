@@ -95,7 +95,7 @@ afterEach(async () => { standardCleanup(); for (const scope of scopes.splice(0))
     await homes.reset();
     getStorage().setState(initialStorage, true); boundary.calls = []; boundary.response = null; boundary.pinnedFileResponse = null; boundary.savedResponse = null; boundary.savedResponses = null; boundary.savedInventory = null; });
 
-async function mount(comparison: SessionScmReviewComparison, active = true, pagingSupported = true) {
+async function mount(comparison: SessionScmReviewComparison, active = true, pagingSupported = true, indexPageSize = 1) {
     const sessionId = `capture-${comparison.kind}`;
     const serverId = await homes.addHome({ name: sessionId, serverUrl: `https://${sessionId}.example.test`, accountId: 'captured-account' });
     scopes.push({ serverId, accountId: 'captured-account' });
@@ -105,7 +105,7 @@ async function mount(comparison: SessionScmReviewComparison, active = true, pagi
         metadata: { path: '/repo/exact', host: 'tester.local', machineId: machine.id, flavor: 'codex' } });
     getStorage().setState({ sessions: { [sessionId]: session }, machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
     return renderHook<ReturnType<typeof useSessionCapturedScmComparison>, ScmComparison | null>(
-        (knownComparison) => useSessionCapturedScmComparison({ sessionId, serverId, comparison, knownComparison, active, indexPageSize: 1 }), { initialProps: null });
+        (knownComparison) => useSessionCapturedScmComparison({ sessionId, serverId, comparison, knownComparison, active, indexPageSize }), { initialProps: null });
 }
 
 // Review is only offered for a comparison that changed something.
@@ -192,6 +192,64 @@ describe('Files reads the canonical captured comparison through authenticated RP
         await act(async () => terminal.getCurrent().loadMore());
         expect(captures()).toHaveLength(3);
         await terminal.unmount();
+    });
+
+    it('reports complete zero Viewed coverage after an empty marks read', async () => {
+        const { projectCapturedScmViewed } = await import('./useCapturedScmComparison');
+        const comparison = ScmComparisonSchema.parse({ id: '7'.repeat(64), source: { kind: 'session', sessionId: 'capture-session' },
+            repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [changedFile] } });
+        const page = { totalFiles: 1, nextCursor: null };
+        const marks = { record: null, pending: false, unavailableReason: null };
+        expect(projectCapturedScmViewed(comparison, page, marks).progress).toEqual({ viewed: 0, total: 1, coverage: 'complete' });
+        expect(projectCapturedScmViewed(comparison, page, { ...marks, pending: true }).progress)
+            .toEqual({ viewed: 0, total: 1, coverage: 'unknown' });
+        expect(projectCapturedScmViewed(comparison, page, { ...marks, unavailableReason: 'reviewed_marks_unavailable' }).progress)
+            .toEqual({ viewed: 0, total: 1, coverage: 'unknown' });
+    });
+
+    it('reports partial Viewed coverage until the capture reader loads the page with a viewed file', async () => {
+        const { applyScmReviewedMarkIntent } = await import('@happier-dev/protocol/scm/reviewedMarks');
+        const { projectCapturedScmViewed } = await import('./useCapturedScmComparison');
+        const { useCapturedComparisonEvidence } = await import('./useCapturedComparisonEvidence');
+        const makeFile = (path: string, hunk: string) => ({ ...changedFile, path,
+            evidence: { ...changedFile.evidence, unifiedDiff: changedFile.evidence.unifiedDiff.replaceAll(changedFile.path, path) },
+            occurrences: [{ id: hunk, alias: hunk, path, position: 0,
+                before: { startLine: 1, lineCount: 1 }, after: { startLine: 1, lineCount: 1 } }] });
+        const laterFile = makeFile(changedFile.path, 'later-page:hunk');
+        const allFiles = [...Array.from({ length: 100 }, (_, index) => makeFile(`src/file-${index}.ts`, `file-${index}:hunk`)), laterFile];
+        const comparison = ScmComparisonSchema.parse({ id: '8'.repeat(64), source: { kind: 'session', sessionId: 'capture-session' },
+            repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: allFiles } });
+        const marks = applyScmReviewedMarkIntent(comparison, null, ['later-page:hunk'], true);
+        const indexFiles = allFiles.map(file => ({ ...file, evidence: { state: 'deferred', reason: 'Captured file evidence is fetched when opened.' } }));
+        boundary.response = (payload: { projection: { cursor?: number; limit: number } }) => {
+            const start = payload.projection.cursor ?? 0;
+            const end = Math.min(allFiles.length, start + payload.projection.limit);
+            return { success: true, comparison: { ...comparison, inventory: { ...comparison.inventory, files: indexFiles.slice(start, end) } },
+                page: { totalFiles: allFiles.length, nextCursor: end < allFiles.length ? end : null },
+                metadata: { sourceKey: comparison.id, source: comparison.source } };
+        };
+        const capture = await mount({ kind: 'session' }, true, true, 100);
+        const readProgress = (read: ScmComparison | null = capture.getCurrent().comparison) => {
+            const { page } = capture.getCurrent();
+            if (read === null) throw new Error('Expected the mounted capture reader to return evidence');
+            return projectCapturedScmViewed(read, page, { record: marks, pending: false, unavailableReason: null }).progress;
+        };
+        await vi.waitFor(() => expect(capture.getCurrent().page?.nextCursor).toBe(100));
+        expect(readProgress()).toEqual({ viewed: 0, total: 101, coverage: 'partial' });
+        await act(async () => capture.getCurrent().loadMore());
+        expect(capture.getCurrent().page?.nextCursor).toBeNull();
+        expect(readProgress()).toEqual({ viewed: 0, total: 101, coverage: 'partial' });
+        const sessionId = 'capture-session';
+        const serverId = getStorage().getState().sessions[sessionId]!.serverId!;
+        boundary.pinnedFileResponse = { success: true, capturedFile: laterFile, diff: laterFile.evidence.unifiedDiff };
+        const evidence = await renderHook(() => useCapturedComparisonEvidence(capture.getCurrent().comparison, { host: { sessionId }, serverId }));
+        await act(async () => { await evidence.getCurrent().read(laterFile.path); });
+        expect(readProgress(evidence.getCurrent().comparison)).toEqual({ viewed: 1, total: 101, coverage: 'partial' });
+        expect(readProgress(comparison)).toEqual({ viewed: 1, total: 101, coverage: 'complete' });
+        expect(boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toHaveLength(2);
+        expect(boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_FILE)).toHaveLength(1);
+        await evidence.unmount();
+        await capture.unmount();
     });
     it.each(['unavailable', 'incomplete', 'complete'] as const)('shows an empty %s capture without claiming unavailable evidence has no changes', async state => {
         const prior = await mount({ kind: 'session' }, false);

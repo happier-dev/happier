@@ -8,7 +8,7 @@ import type {
 } from '@happier-dev/plugin-sdk/reviews';
 import {
   formatReviewCommentPublicationMarkerV1,
-  matchReviewCommentPublicationMarkerV1,
+  indexReviewCommentPublicationMarkersV1,
   preflightReviewCommentPublicationRoutingV1,
   validateReviewCommentPublicationResultAgainstPlanV1,
 } from '@happier-dev/plugin-sdk/reviews';
@@ -80,11 +80,13 @@ function externalId(raw: unknown): string | null {
     : typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : null;
 }
 
-function rawComment(raw: unknown): Readonly<{ externalRef: string; body: string }> | null {
+function rawComment(raw: unknown, scopedReply: boolean): Readonly<{ externalRef: string; body: string; parentId: string | null }> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Readonly<Record<string, unknown>>;
   const ref = externalId(record);
   if (ref === null) return null;
+  const parentId = externalId(record.parent);
+  if (scopedReply && record.parent != null && parentId === null && record.deleted !== true) return null;
   // A deleted tombstone is still enumerated by the provider and cannot carry a
   // marker, so it reads as an empty body — the same fact the Comments
   // projection publishes for the same row. Any OTHER unreadable body fails the
@@ -95,21 +97,23 @@ function rawComment(raw: unknown): Readonly<{ externalRef: string; body: string 
     ? (content as Readonly<Record<string, unknown>>).raw
     : undefined;
   return typeof body === 'string'
-    ? { externalRef: ref, body }
-    : record.deleted === true ? { externalRef: ref, body: '' } : null;
+    ? { externalRef: ref, body, parentId }
+    : record.deleted === true ? { externalRef: ref, body: '', parentId } : null;
 }
 
 type CommentCollectionRead =
-  | Readonly<{ ok: true; items: readonly Readonly<{ externalRef: string; body: string }>[] }>
+  | Readonly<{ ok: true; matchMarker: ReturnType<typeof indexReviewCommentPublicationMarkersV1> }>
   | Readonly<{ ok: false; failure: BitbucketTriageFailure }>;
+const duplicateMarkerFailure = { class: 'unsupportedContract', code: 'review-comment-marker-duplicate' } as const;
 
 async function readCommentCollection(
   dependencies: PublicationDependencies,
+  parentCommentId?: string,
 ): Promise<CommentCollectionRead> {
   const walked = await walkBitbucketCollection({
     client: dependencies.client,
     url: commentsUrl(dependencies.route),
-    decode: rawComment,
+    decode: raw => rawComment(raw, parentCommentId !== undefined),
     signal: dependencies.signal,
   });
   if (!walked.ok) return walked;
@@ -122,40 +126,8 @@ async function readCommentCollection(
       },
     };
   }
-  return { ok: true, items: walked.items };
-}
-
-function matchMarkersInCollection(
-  read: CommentCollectionRead,
-  markers: readonly string[],
-):
-  | Readonly<{ ok: true; refs: ReadonlyMap<string, string> }>
-  | Readonly<{ ok: false; failure: BitbucketTriageFailure }> {
-  if (!read.ok) return read;
-  const refs = new Map<string, string>();
-  for (const marker of markers) {
-    const match = matchReviewCommentPublicationMarkerV1(read.items, marker);
-    if (match.kind === 'duplicate') {
-      return {
-        ok: false,
-        failure: { class: 'unsupportedContract', code: 'review-comment-marker-duplicate' },
-      };
-    }
-    if (match.kind === 'unique') refs.set(marker, match.externalRef);
-  }
-  return { ok: true, refs };
-}
-
-async function readMarkers(
-  dependencies: PublicationDependencies,
-  markers: readonly string[],
-  prefetched?: CommentCollectionRead,
-): Promise<
-  | Readonly<{ ok: true; refs: ReadonlyMap<string, string> }>
-  | Readonly<{ ok: false; failure: BitbucketTriageFailure }>
-> {
-  const collection = prefetched ?? await readCommentCollection(dependencies);
-  return matchMarkersInCollection(collection, markers);
+  const comments = parentCommentId === undefined ? walked.items : walked.items.filter(row => row.parentId === parentCommentId);
+  return { ok: true, matchMarker: indexReviewCommentPublicationMarkersV1(comments, row => row.externalRef) };
 }
 
 function inlineForEntry(
@@ -263,13 +235,17 @@ async function reconcileOne(
   dependencies: PublicationDependencies,
   marker: string,
   prefetched?: CommentCollectionRead,
+  parentCommentId?: string,
 ): Promise<Readonly<{ kind: 'found'; externalRef: string }> | Readonly<{ kind: 'missing' }> | Readonly<{
   kind: 'failed'; failure: BitbucketTriageFailure;
 }>> {
-  const read = await readMarkers(dependencies, [marker], prefetched);
+  const read = prefetched ?? await readCommentCollection(dependencies, parentCommentId);
   if (!read.ok) return { kind: 'failed', failure: read.failure };
-  const ref = read.refs.get(marker);
-  return ref === undefined ? { kind: 'missing' } : { kind: 'found', externalRef: ref };
+  const match = read.matchMarker(marker);
+  if (match.kind === 'duplicate') {
+    return { kind: 'failed', failure: duplicateMarkerFailure };
+  }
+  return match.kind === 'unique' ? { kind: 'found', externalRef: match.externalRef } : { kind: 'missing' };
 }
 
 async function reconcileSummary(
@@ -279,9 +255,14 @@ async function reconcileSummary(
 ): Promise<Readonly<{ kind: 'found'; externalRef: string }> | Readonly<{ kind: 'missing' }> | Readonly<{
   kind: 'failed'; failure: BitbucketTriageFailure;
 }>> {
-  const read = await readMarkers(dependencies, markers, prefetched);
+  const read = prefetched ?? await readCommentCollection(dependencies);
   if (!read.ok) return { kind: 'failed', failure: read.failure };
-  const refs = markers.map((marker) => read.refs.get(marker));
+  const refs: (string | undefined)[] = [];
+  for (const marker of markers) {
+    const match = read.matchMarker(marker);
+    if (match.kind === 'duplicate') return { kind: 'failed', failure: duplicateMarkerFailure };
+    refs.push(match.kind === 'unique' ? match.externalRef : undefined);
+  }
   if (refs.every((ref) => ref === undefined)) return { kind: 'missing' };
   const first = refs[0];
   if (first !== undefined && refs.every((ref) => ref === first)) {
@@ -374,10 +355,11 @@ export async function publishBitbucketReviewComment(
   let failure: TriageSourceFailureV1 | undefined;
   const instruction = claim.instructions.entries[0];
   const prior = claim.priorResult?.entries[0]?.outcome;
+  const parentCommentId = input.mode.kind === 'reply' ? input.mode.parentCommentId : undefined;
   if ((instruction === 'confirmed' || instruction === 'held') && prior !== undefined) {
     outcome = prior;
   } else {
-    const before = await reconcileOne(dependencies, marker);
+    const before = await reconcileOne(dependencies, marker, undefined, parentCommentId);
     if (before.kind === 'found') {
       outcome = { kind: 'published', externalRef: before.externalRef };
     } else if (before.kind === 'failed' || instruction === 'reconcile') {
@@ -390,12 +372,12 @@ export async function publishBitbucketReviewComment(
         dependencies,
         `${entry.body}\n\n${marker}`,
         inline,
-        input.mode.kind === 'reply' ? input.mode.parentCommentId : undefined,
+        parentCommentId,
       );
       if (written.ok) {
         outcome = { kind: 'published', externalRef: written.externalRef };
       } else if (isBitbucketPossiblyAppliedFailure(written.failure)) {
-        const after = await reconcileOne(dependencies, marker);
+        const after = await reconcileOne(dependencies, marker, undefined, parentCommentId);
         outcome = after.kind === 'found'
           ? { kind: 'published', externalRef: after.externalRef }
           : { kind: 'uncertain' };
