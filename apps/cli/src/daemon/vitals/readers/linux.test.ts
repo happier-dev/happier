@@ -275,7 +275,7 @@ describe('Linux machine vitals reader', () => {
     });
 
     it.each([
-        ['full stalls', 'some avg60=0\nfull avg60=0.01\n', 'pswpin 0\npswpout 0\noom_kill 0\n', 40000, 'critical'],
+        ['full stalls under scarcity', 'some avg60=0\nfull avg60=0.01\n', 'pswpin 0\npswpout 0\noom_kill 0\n', 10000, 'critical'],
         ['some stalls and swapping', 'some avg60=0.01\nfull avg60=0\n', 'pswpin 1\npswpout 0\noom_kill 0\n', 40000, 'elevated'],
         ['OOM', 'some avg60=0\nfull avg60=0\n', 'pswpin 0\npswpout 0\noom_kill 1\n', 40000, 'critical'],
         ['min watermarks', 'some avg60=0\nfull avg60=0\n', 'pswpin 0\npswpout 0\noom_kill 0\n', 40, 'critical'],
@@ -290,6 +290,24 @@ describe('Linux machine vitals reader', () => {
         const result = await reader.read(input(2000));
         expect(result.state).toBe('reporting');
         if (result.state === 'reporting') expect(result.sample.memory).toMatchObject({ pressure: { level: expected, source: 'psi' } });
+    });
+
+    it('keeps the leeroy-win PSI reading calm with most memory available and no swapping', async () => {
+        const f = await fixture();
+        await f.put('/proc/meminfo', 'MemTotal: 26675976 kB\nMemAvailable: 19430516 kB\nSwapTotal: 10000 kB\nSwapFree: 10000 kB\n');
+        await f.put('/proc/pressure/memory', 'some avg10=0.00 avg60=0.54 avg300=0.70\nfull avg10=0.00 avg60=0.54 avg300=0.70\n');
+        await f.put('/proc/vmstat', 'pswpin 0\npswpout 0\noom_kill 0\n');
+        const reader = createLinuxMachineVitalsReader({ root: f.root });
+        await reader.read(input(0));
+        expect(await reader.read(input(2000))).toMatchObject({
+            state: 'reporting',
+            sample: { memory: {
+                totalBytes: 26675976 * 1024,
+                availableBytes: 19430516 * 1024,
+                pressure: { level: 'calm', source: 'psi' },
+                swap: { swapping: false },
+            } },
+        });
     });
 
     it('uses the tightest ancestor cgroup memory/high and fractional CPU quota with working-set memory', async () => {
@@ -329,12 +347,12 @@ describe('Linux machine vitals reader', () => {
         await f.put('/proc/self/cgroup', '5:memory:/child\n');
         await f.put('/proc/self/mountinfo', '1 0 0:1 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n');
         await f.put('/sys/fs/cgroup/memory/child/memory.limit_in_bytes', '40000000');
-        await f.put('/sys/fs/cgroup/memory/child/memory.usage_in_bytes', '30000000');
+        await f.put('/sys/fs/cgroup/memory/child/memory.usage_in_bytes', '48000000');
         await f.put('/sys/fs/cgroup/memory/child/memory.stat', 'total_inactive_file 10000000\n');
         await f.put('/proc/pressure/memory', 'some avg60=0\nfull avg60=0.01\n');
         const result = await createLinuxMachineVitalsReader({ root: f.root }).read(input(0));
         expect(result.state).toBe('reporting');
-        if (result.state === 'reporting') expect(result.sample.memory).toMatchObject({ totalBytes: 40000000, usedBytes: 20000000, pressure: { level: 'critical', source: 'psi' } });
+        if (result.state === 'reporting') expect(result.sample.memory).toMatchObject({ totalBytes: 40000000, usedBytes: 38000000, availableBytes: 2000000, pressure: { level: 'critical', source: 'psi' } });
         await rm(join(f.root, '/proc/pressure/memory'));
         const reader = createLinuxMachineVitalsReader({ root: f.root });
         await reader.read(input(0));

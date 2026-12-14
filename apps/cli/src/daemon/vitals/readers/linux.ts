@@ -4,6 +4,7 @@ import { dirname, join, posix } from 'node:path';
 import { endianness } from 'node:os';
 
 import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
+import { isMachineMemoryScarceV1 } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
 import type { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { readLinuxBatteryFacts } from '@happier-dev/cli-common/process';
 
@@ -448,7 +449,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             const scopedPsi = isContainer && group?.version === 2 ? group.pressure : psi;
             let level: 'calm' | 'elevated' | 'critical' = 'calm';
             const eventIncreased = (kind: 'oom' | 'high') => Object.entries(eventDelta?.deltas ?? {}).some(([key, value]) => value > 0 && (key === kind || key.startsWith(`${kind === 'oom' ? 'oom_kill' : kind}:`)));
-            if (psiAvg60(scopedPsi, 'full') > 0 || eventIncreased('oom') || (!isContainer && pageSize > 0 && availableBytes <= watermarks.min)) level = 'critical';
+            if ((psiAvg60(scopedPsi, 'full') > 0 && isMachineMemoryScarceV1({ totalBytes, availableBytes })) || eventIncreased('oom') || (!isContainer && pageSize > 0 && availableBytes <= watermarks.min)) level = 'critical';
             else if ((psiAvg60(scopedPsi, 'some') > 0 && swapping) || eventIncreased('high') || (!isContainer && pageSize > 0 && availableBytes <= watermarks.high)) level = 'elevated';
             const memory: MachineVitalsSampleV1['memory'] = { reported: true, totalBytes, availableBytes, usedBytes,
                 pressure: { level, source: scopedPsi ? 'psi' : 'events' }, ...(isContainer ? { limitSource: 'cgroup' as const } : {}),

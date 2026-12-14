@@ -4,7 +4,7 @@ import type { MachineGuardEpisodeV1 } from '@happier-dev/protocol/machines/guard
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import type { SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isSustainedV1 } from '@happier-dev/protocol/machines/vitals/isSustainedV1';
-import { effectiveMachineMemoryPressureV1 } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
+import { effectiveMachineMemoryPressureV1, isMachineMemoryScarceV1, MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
 import type { MachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { LiveWorkReadScopeV1 } from '../lifecycle/managedActivity';
@@ -19,10 +19,8 @@ import { guardTargetRef, isSharedGuardRoot, planGuard, planIdleSessions, project
  * total, the default low-memory action line of earlyoom (`-m 10`), the userspace memory guard the Guard
  * already reports beside itself (`otherMemoryGuards`). Both the kernel signal and this line must hold.
  */
-export const GUARD_SCARCE_AVAILABLE_PERCENT = 10;
-export function isGuardMemoryScarce(memory: Readonly<{ totalBytes: number; availableBytes: number }>): boolean {
-  return memory.totalBytes > 0 && memory.availableBytes * 100 <= memory.totalBytes * GUARD_SCARCE_AVAILABLE_PERCENT;
-}
+export const GUARD_SCARCE_AVAILABLE_PERCENT = MACHINE_MEMORY_SCARCE_AVAILABLE_PERCENT;
+export const isGuardMemoryScarce = isMachineMemoryScarceV1;
 
 export type GuardPolicyWorkPlan = Readonly<{ nextAt?: number; run?: () => Promise<void> }>;
 /** Root composition adapts the incumbent left-behind, terminal and ceiling owners. */
