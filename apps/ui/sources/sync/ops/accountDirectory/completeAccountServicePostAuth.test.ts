@@ -4,7 +4,10 @@ vi.mock('socket.io-client', async importOriginal =>
 import * as SecureStore from 'expo-secure-store';
 import tweetnacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { TokenStorage, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
@@ -595,7 +598,7 @@ describe('exact Account post-auth continuation', () => {
             .toEqual({ kind: 'explicit_target_not_linked', homeServerIdentityId: 'srv_a' });
     });
 
-    it.each([false, true])('validates supplied Home material before exact Account-bound authentication (obsolete=%s)', async (obsolete) => {
+    it.each(['unrotated', 'obsolete', 'rotated'] as const)('validates %s Home material before exact Account-bound authentication', async (variant) => {
         const homeServerIdentityId = 'srv_material_home';
         const endpoint = 'https://material-home.test';
         const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: endpoint, revision: 1,
@@ -613,8 +616,16 @@ describe('exact Account post-auth continuation', () => {
             accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
         } });
+        const secret = new Uint8Array(32).fill(variant === 'unrotated' ? 7 : 8);
+        const locator = variant === 'rotated' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey : undefined;
+        const recipient = locator ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret))) : null;
+        recipient?.secretKey.fill(0);
+        const homeCurrentness = { ...currentness('e2ee'), ...(locator && recipient ? {
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
+        } : {}) };
         request.mockImplementation(async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption/currentness') return new Response(JSON.stringify(currentness('e2ee')));
+            if (path === '/v1/account/encryption/currentness') return Response.json(homeCurrentness);
             if (path === '/v1/features') return new Response(JSON.stringify(features), { headers: { 'Content-Type': 'application/json' } });
             if (path === '/v1/auth/challenge') {
                 expect(JSON.parse(String(init?.body))).toEqual({ expectedAccountId: 'account-bound' });
@@ -622,12 +633,19 @@ describe('exact Account post-auth continuation', () => {
                     issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
                     audience: { origin: endpoint, serverIdentityId: homeServerIdentityId } }));
             }
-            if (path === '/v1/auth') return new Response(JSON.stringify({ token }));
+            if (path === '/v1/auth') {
+                if (locator) expect(JSON.parse(String(init?.body))).toMatchObject({
+                    proofSuite: 'ml-dsa-65', expectedAccountId: 'account-bound', requireExistingAccount: true,
+                });
+                return Response.json({ token });
+            }
             throw new Error(`Unexpected material request: ${path}`);
         });
-        const secret = new Uint8Array(32).fill(obsolete ? 8 : 7);
-        const result = await supplyAccountServiceHomeMaterial(input, previous, secret);
-        if (obsolete) {
+        const parsed = parseRecoveryKey(formatRecoveryKey(secret, locator));
+        if (!parsed.ok) throw new Error('Expected the recovery form input to parse');
+        const result = await supplyAccountServiceHomeMaterial(input, previous, parsed.locator
+            ? { secret: parsed.bytes, locator: parsed.locator } : parsed.bytes);
+        if (variant === 'obsolete') {
             expect(result).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
             expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token });
             expect(request.mock.calls.map(([path]) => path)).not.toContain('/v1/auth');
@@ -635,10 +653,12 @@ describe('exact Account post-auth continuation', () => {
         }
         expect(request.mock.calls.map(([path]) => path)).toContain('/v1/auth');
         expect(result).toEqual({ kind: 'home_enrolled', homeServerIdentityId });
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token, secret: encodeBase64(secret, 'base64url') });
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({
+            token, secret: encodeBase64(secret, 'base64url'), ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}),
+        });
     });
 
-    it('accepts paired material only for the retained exact Home and Account', async () => {
+    it.each([false, true])('accepts paired material only for the retained exact Home and Account (rotated=%s)', async (rotated) => {
         const homeServerIdentityId = 'srv_paired_material';
         const endpoint = 'https://paired-material.test';
         await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId, canonicalServerUrl: endpoint, revision: 1,
@@ -646,22 +666,31 @@ describe('exact Account post-auth continuation', () => {
         const tokenFor = (sub: string) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })), 'base64')}.signature`;
         const token = tokenFor('retained-account');
         await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId }, { token });
+        const recoverySecret = new Uint8Array(32).fill(8);
+        const locator = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
+        const material = { secret: encodeBase64(recoverySecret, 'base64url'),
+            ...(rotated ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
+        const observed = currentness('e2ee', rotated ? 7 : 8);
+        const rotatedCurrentness = rotated ? {
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+                (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)))).publicKey),
+        } : {};
         request.mockImplementation(async (path: string) => {
             expect(path).toBe('/v1/account/encryption/currentness');
-            return new Response(JSON.stringify(currentness('e2ee', 8)));
+            return Response.json({ ...observed, ...rotatedCurrentness });
         });
         const intent = { kind: 'enroll' as const, homeServerIdentityId };
         const input = { service, session: session(), credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, intent };
         const previous = { kind: 'home_material_required' as const, homeServerIdentityId, homeAccountId: 'retained-account', intent, reason: 'missing_material' as const };
-        const secret = encodeBase64(new Uint8Array(32).fill(8), 'base64url');
         expect(await supplyAccountServiceHomeMaterial(input, previous, { homeServerIdentityId,
-            credentials: { token: tokenFor('other-account'), secret } })).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
+            credentials: { token: tokenFor('other-account'), ...material } })).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token });
         expect(await supplyAccountServiceHomeMaterial(input, previous, { homeServerIdentityId: 'srv_other',
-            credentials: { token, secret } })).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
+            credentials: { token, ...material } })).toMatchObject({ kind: 'home_material_required', reason: 'invalid_material' });
         expect(await supplyAccountServiceHomeMaterial(input, previous, { homeServerIdentityId,
-            credentials: { token, secret } })).toEqual({ kind: 'home_enrolled', homeServerIdentityId });
-        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token, secret });
+            credentials: { token, ...material } })).toEqual({ kind: 'home_enrolled', homeServerIdentityId });
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token, ...material });
     });
 
     it('keeps plaintext token-only and retries mode outages without authenticating the service again', async () => {

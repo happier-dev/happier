@@ -1,6 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@/encryption/base64';
 import { renderScreen as renderFixtureScreen } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -784,6 +791,71 @@ describe('exact invoking-surface continuation', () => {
         expect(screen.findByTestId('restore-manual-secondary')).toBeTruthy();
         await screen.pressByTestIdAsync('restore-manual-secondary');
         await vi.waitFor(() => expect(screen!.findByTestId('restore-manual-secondary')).toBeNull());
+    });
+
+    it('restores a rotated Home Account from its recovery key in the continuation', async () => {
+        const { home, service, token, homeRecoverySecret } = fixture;
+        const { homeServerIdentityId, canonicalServerUrl: endpoint } = home;
+        await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation' });
+        const target = { serverId: homeServerIdentityId };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, { token })).toBe(true);
+
+        const locator = tweetnacl.sign.keyPair.fromSeed(homeRecoverySecret).publicKey;
+        const secret = new Uint8Array(32).fill(8);
+        const root = deriveAccountContentRootV2(secret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+        root.fill(0);
+        recipient.secretKey.fill(0);
+        fixture.state.mode = 'e2ee';
+        const homeFeatures = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: homeServerIdentityId }, auth: { keyChallenge: { v2: true } },
+            accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
+        } });
+        boundary.request.mockImplementation(async (requestEndpoint, path, init) => {
+            if (requestEndpoint === endpoint) {
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    return Response.json({ ...homeFeatures, homeConnectionDescriptor: home.connectionDescriptor });
+                }
+                if (path === '/v1/account/encryption/currentness') {
+                    const classical = await fixture.request(requestEndpoint, path, init);
+                    return Response.json({ ...await classical.json(),
+                        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+                        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) });
+                }
+                if (path === '/v1/auth/challenge') {
+                    expect(JSON.parse(String(init?.body))).toEqual({ expectedAccountId: 'account-home' });
+                    return Response.json({ challengeId: 'continuation-home-challenge', nonce: 'nonce',
+                        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                        audience: { origin: endpoint, serverIdentityId: homeServerIdentityId } });
+                }
+                if (path === '/v1/auth') {
+                    expect(JSON.parse(String(init?.body))).toMatchObject({
+                        publicKey: encodeBase64(locator, 'base64'), proofSuite: 'ml-dsa-65',
+                        expectedAccountId: 'account-home', requireExistingAccount: true,
+                    });
+                    return Response.json({ token });
+                }
+            }
+            return await fixture.request(requestEndpoint, path, init);
+        });
+        const intent = { kind: 'enroll' as const, homeServerIdentityId };
+        const input = { service, credentialTokenDigest: accountCredentialTokenDigest, intent,
+            session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId },
+                { capability: service.capability }) };
+        const onResult = vi.fn();
+        screen = await renderScreen(<AccountServiceContinuation input={input}
+            result={{ kind: 'home_material_required', homeServerIdentityId, homeAccountId: 'account-home', intent, reason: 'missing_material' }}
+            onResult={onResult} onBack={() => {}} />);
+        await act(async () => screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(formatRecoveryKey(secret, locator)));
+        await act(async () => { void screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
+
+        await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+        expect(onResult).toHaveBeenCalledWith({ kind: 'home_enrolled', homeServerIdentityId });
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({
+            token, secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url'),
+        });
     });
 
     it('admits only one Home choice while the shared coordinator is refreshing', async () => {

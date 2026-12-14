@@ -305,8 +305,8 @@ export function AccountServiceContinuation(props: Readonly<{
             <SecretKeyEntryForm description={t('welcome.accountKeyDescription', { service: homeName })}
                 submitTitle={t('welcome.accountKeySubmit')} onBack={() => { void back(); }}
                 secondaryAction={{ label: scanOrPaste.label, onPress: () => { void scanOrPaste.onPress(); } }}
-                onSubmit={async ({ secret }) => {
-                    const result = await supplyAccountServiceHomeMaterial(props.input, material, secret);
+                onSubmit={async ({ secret, locator }) => {
+                    const result = await supplyAccountServiceHomeMaterial(props.input, material, { secret, ...(locator ? { locator } : {}) });
                     await props.onResult(result);
                     return { kind: result.kind === 'home_material_required' ? 'invalid_key' : result.kind === 'failure' ? 'failed' : 'completed' };
                 }} />

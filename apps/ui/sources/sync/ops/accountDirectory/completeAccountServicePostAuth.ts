@@ -11,7 +11,7 @@ import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/ac
 import { createAccountDirectoryServiceKey, type AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { TokenStorage, isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
+import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -177,7 +177,16 @@ async function finishEntry(input: AccountPostAuthInput, homeServerIdentityId: st
         : { kind: 'home_enrolled', homeServerIdentityId };
 }
 
-async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityId: string, selection: Selection, shouldCancel: () => boolean, suppliedSecret?: Uint8Array, pairedCredentials?: AuthCredentials, expectedHomeAccountId?: string): Promise<AccountPostAuthResult> {
+async function validateHomeAccountMaterial(credentials: AuthCredentials, currentness: Awaited<ReturnType<typeof fetchAccountEncryptionCurrentness>>): Promise<void> {
+    const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
+    if (material.type === 'tokenOnly') return;
+    material.contentRoot.fill(0);
+    if (material.type === 'dataKey') material.key.fill(0);
+}
+
+type HomeRecoveryMaterial = Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
+
+async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityId: string, selection: Selection, shouldCancel: () => boolean, suppliedRecovery?: HomeRecoveryMaterial, pairedCredentials?: AuthCredentials, expectedHomeAccountId?: string): Promise<AccountPostAuthResult> {
     // Set once the committed Home credential is read; every later material or
     // entry failure carries it so its retry stays bound to the same Account.
     let homeAccountId: string | undefined;
@@ -234,12 +243,14 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
             if (shouldCancel() || currentAfterMode?.token !== retainedToken) return stopped(input);
             if (mode.mode === 'e2ee') {
                 if (pairedCredentials) credentials = pairedCredentials;
-                const secret = suppliedSecret?.slice() ?? (isTokenOnlyAuthCredentials(credentials) && input.service.serverIdentityId === homeServerIdentityId ? input.session.takeKeyAuthSecret() : null);
+                const secret = suppliedRecovery?.secret.slice() ?? (isTokenOnlyAuthCredentials(credentials) && input.service.serverIdentityId === homeServerIdentityId ? input.session.takeKeyAuthSecret() : null);
                 if (secret) {
+                    const locator = suppliedRecovery?.locator?.slice();
                     try {
-                        const materialCredentials = { token: credentials.token, secret: encodeBase64(secret, 'base64url') };
+                        const materialCredentials = { token: credentials.token, secret: encodeBase64(secret, 'base64url'),
+                            ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
                         try {
-                            await resolveProvisioningMaterial(materialCredentials, mode);
+                            await validateHomeAccountMaterial(materialCredentials, mode);
                         } catch {
                             return materialRequired('invalid_material');
                         }
@@ -250,7 +261,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                             ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                             ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                             expectedAccountId: parseToken(credentials.token),
-                            secret, requireKeyChallengeV2: true, signal: input.signal,
+                            secret, ...(locator ? { locator } : {}), requireKeyChallengeV2: true, signal: input.signal,
                         });
                         if (shouldCancel()) return stopped(input);
                         if (parseToken(recovered.token) !== parseToken(credentials.token)) {
@@ -272,14 +283,13 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                     } finally {
                         secret.fill(0);
                     }
-                }
-                if (isTokenOnlyAuthCredentials(credentials)) {
-                    return materialRequired('missing_material');
-                }
-                try {
-                    await resolveProvisioningMaterial(credentials, mode);
-                } catch {
-                    return materialRequired('invalid_material');
+                } else {
+                    if (isTokenOnlyAuthCredentials(credentials)) return materialRequired('missing_material');
+                    try {
+                        await validateHomeAccountMaterial(credentials, mode);
+                    } catch {
+                        return materialRequired('invalid_material');
+                    }
                 }
                 if (pairedCredentials) {
                     const current = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId });
@@ -402,20 +412,24 @@ function retainedSelection(input: AccountPostAuthInput, homeServerIdentityId: st
     return selected.kind === 'selected' && selected.home.homeServerIdentityId === homeServerIdentityId ? selected.basis : 'explicit';
 }
 
-export type AccountServiceHomeMaterial = Uint8Array | Readonly<{ homeServerIdentityId: string; credentials: AuthCredentials }>;
+export type AccountServiceHomeMaterial = Uint8Array | HomeRecoveryMaterial | Readonly<{ homeServerIdentityId: string; credentials: AuthCredentials }>;
 
 export async function supplyAccountServiceHomeMaterial(
     input: AccountPostAuthInput,
     previous: Extract<AccountPostAuthResult, { kind: 'home_material_required' }>,
-    secret: AccountServiceHomeMaterial,
+    material: AccountServiceHomeMaterial,
 ): Promise<AccountPostAuthResult> {
     if (!authorityMatches(input)) return failure('material', { source: 'local', code: 'session_mismatch' }, 'stop', true, previous.homeServerIdentityId);
     if (JSON.stringify(input.intent) !== JSON.stringify(previous.intent)) return { kind: 'stopped', reason: 'superseded' };
-    if (secret instanceof Uint8Array ? secret.length !== 32 : secret.homeServerIdentityId !== previous.homeServerIdentityId) return { ...previous, reason: 'invalid_material' };
+    const recovery = material instanceof Uint8Array ? { secret: material } : 'secret' in material ? material : undefined;
+    const pairing = 'credentials' in material ? material : undefined;
+    if ((recovery && recovery.secret.length !== 32) || (pairing && pairing.homeServerIdentityId !== previous.homeServerIdentityId)) {
+        return { ...previous, reason: 'invalid_material' };
+    }
     const isCurrent = input.session.captureLifecycle();
     return await completeMaterial(input, previous.homeServerIdentityId, retainedSelection(input, previous.homeServerIdentityId),
         () => input.signal?.aborted === true || !isCurrent(),
-        secret instanceof Uint8Array ? secret : undefined, secret instanceof Uint8Array ? undefined : secret.credentials,
+        recovery, pairing?.credentials,
         previous.homeAccountId);
 }
 

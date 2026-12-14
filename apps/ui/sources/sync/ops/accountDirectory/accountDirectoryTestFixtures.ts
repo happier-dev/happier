@@ -95,7 +95,9 @@ export function createDirectoryHttpFixture(options: Readonly<{
         } as AccountDirectoryMeResponseV1,
         calls: [] as Array<{ endpoint: string; path: string; init?: RequestInit }>,
     };
-    const directoryMode = () => directoryContentPublicKey ? 'e2ee' : state.mode;
+    const directoryMode = () => directoryContentPublicKey
+        ? 'e2ee'
+        : options.sameServiceHome ? state.mode : state.me.encryptionMode;
     const directoryHomeWire = (entry: AccountDirectoryHomeEntryV1): WireAccountDirectoryHomeEntryV1 => {
         if (!directoryContentPublicKey) return toAccountDirectoryHomeWire(entry);
         const dataKey = tweetnacl.randomBytes(32);
