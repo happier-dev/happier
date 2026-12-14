@@ -52,6 +52,8 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
     reasonsInRow?: boolean;
     /** `item` (default): configuration page row. `flow`: HappierField with 14/20 medium label for flow sheets. */
     presentation?: 'item' | 'flow';
+    /** Flow field only: the choice is shown at full ink and cannot be changed right now (`HappierField readOnly`, R4-2). */
+    readOnly?: boolean;
 }>;
 
 /**
@@ -71,7 +73,7 @@ export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
  * the one segmented control, whose default tab semantics belong to view switches.
  */
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
-    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, presentation = 'item', ...itemProps } = props;
+    const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, reasonsInRow = true, presentation = 'item', readOnly, ...itemProps } = props;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     // The shared row rule (plugin-ui): which segments are unavailable and what the row says about them.
@@ -117,6 +119,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
                 label={title ?? ''}
                 hint={typeof subtitle === 'string' ? subtitle : undefined}
                 disabled={disabled}
+                readOnly={readOnly}
                 theme={pluginTheme}
             >
                 {bar}

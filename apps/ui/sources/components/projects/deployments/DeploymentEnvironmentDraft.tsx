@@ -2248,7 +2248,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const whoMayDeployControl = (
       <DeploymentDeployerFields mode={deployerMode} principals={deployerPrincipals}
         scope={props.lifetime?.scope ?? null} lifetime={props.lifetime} source={source}
-        owner={projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.owner : undefined} editable disabled={saving}
+        owner={projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.owner : undefined} editable
+        // The deploy press stays in flight while its ask is open; under the ask Setup reads as read-only, not dimmed (R4-2).
+        disabled={saving && !setupReadOnly} readOnly={setupReadOnly}
         label={stepped ? t('projects.deployments.whoMayDeploy') : undefined}
         presentation={stepped ? 'flow' : 'item'}
         onModeChange={setDeployerMode} onChangePrincipals={setDeployerPrincipals} />

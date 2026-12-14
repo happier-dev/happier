@@ -41,6 +41,8 @@ type PeopleFields = Readonly<{
 export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   mode: DeployerMode;
   disabled: boolean;
+  /** Flow only: the choice is shown and cannot be changed right now (a saved draft's Setup under its ask, R4-2). */
+  readOnly?: boolean;
   onModeChange: (mode: DeployerMode) => void;
   label?: string;
   presentation?: 'item' | 'flow';
@@ -50,9 +52,9 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
     {props.editable ? <DeployersChoice mode={props.mode}
       label={props.label} presentation={props.presentation}
       chosenAvailable={candidates.teams.length > 0 || (props.source?.audience.length ?? 0) > 0 || props.mode === 'chosen'} disabled={props.disabled}
-      onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
+      readOnly={props.readOnly} onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
       detail={deployersLabel(props.mode)} mode="info" />}
-    {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled} /> : null}
+    {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled && props.readOnly !== true} /> : null}
   </>;
 }
 
@@ -95,7 +97,8 @@ function EnvironmentPeople(props: PeopleFields & Pick<React.ComponentProps<typeo
  * Chosen people are offered for a shared Source, and stay visible while they are the current setting.
  */
 function DeployersChoice(
-  props: Readonly<{ mode: DeployerMode; label?: string; presentation?: 'item' | 'flow'; chosenAvailable: boolean; disabled: boolean; onChoose: (mode: DeployerMode) => void }>,
+  props: Readonly<{ mode: DeployerMode; label?: string; presentation?: 'item' | 'flow'; chosenAvailable: boolean; disabled: boolean; readOnly?: boolean;
+    onChoose: (mode: DeployerMode) => void }>,
 ) {
   const options = React.useMemo((): SegmentedChoiceOption<DeployerMode>[] => [
     { id: 'managers', label: deployersLabel('managers') },
@@ -111,6 +114,7 @@ function DeployersChoice(
       options={options}
       value={props.mode}
       disabled={props.disabled}
+      readOnly={props.readOnly}
       onChange={(next) => {
         if (next !== props.mode) props.onChoose(next);
       }}

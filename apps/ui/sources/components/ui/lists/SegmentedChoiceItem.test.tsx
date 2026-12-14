@@ -231,6 +231,53 @@ describe('SegmentedChoiceItem', () => {
         expect(await placement('menu')).toBe('inline');
         expect(await placement('item')).toBe('stacked');
     });
+    // R4-2: under the deploy ask a saved draft's Setup is read-only. A flow choice there shows its value at full ink,
+    // announces read-only rather than disabled, and takes no press, as a bar or folded into its select.
+    it('reads as a value, not a disabled control, in a read-only flow field: no dim, no press, no select', async () => {
+        const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
+        const { act } = await import('react-test-renderer');
+        const { StyleSheet } = await import('react-native');
+        const onChange = vi.fn();
+        const strategies = [
+            { id: 'order', label: 'In order' },
+            { id: 'balance', label: 'Balance' },
+            { id: 'least', label: 'Least used' },
+            { id: 'most', label: 'Most left' },
+        ] as const;
+        const screen = await renderScreen(<SegmentedChoiceItem<(typeof strategies)[number]['id']>
+            title="Strategy" options={strategies} value="balance" onChange={onChange} testIDPrefix="strategy"
+            presentation="flow" testID="strategy-field" readOnly
+        />);
+        const fieldOpacity = () => StyleSheet.flatten(screen.findByTestId('strategy-field')!.props.style)?.opacity;
+        expect(fieldOpacity()).toBe(1);
+        const group = screen.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'radiogroup')[0]!;
+        expect(group.props['aria-readonly']).toBe(true);
+        for (const option of strategies) {
+            const segment = screen.findByTestId(`strategy:${option.id}`)!;
+            expect(segment.props.accessibilityState?.disabled).toBe(false);
+            expect(segment.props.tabIndex ?? -1).toBe(-1);
+        }
+        screen.findByTestId('strategy:least')!.props.onPress?.();
+        expect(onChange).not.toHaveBeenCalled();
+
+        // Folded into its select on a narrow phone row, the trigger still shows the value and does not open.
+        const layout = (width: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height: 32 } } });
+        const layOutRow = () => act(async () => {
+            for (const node of screen.root.findAll(candidate => typeof candidate.type === 'string' && typeof candidate.props.onLayout === 'function')) {
+                const captions = node.findAll(child => String(child.type) === 'Text');
+                node.props.onLayout(layout(captions.length === 1 ? 110 : 300));
+            }
+        });
+        await layOutRow();
+        await layOutRow();
+        const trigger = screen.findByTestId('strategy:select')!;
+        expect(trigger.props.accessibilityLabel).toBe('Strategy, Balance');
+        expect(trigger.props['aria-readonly']).toBe(true);
+        expect(trigger.props.accessibilityState?.disabled).toBe(false);
+        expect(trigger.props.onPress).toBeUndefined();
+        expect(fieldOpacity()).toBe(1);
+    });
+
     it('turns into a field select of the same options when its stacked row is too narrow for every option', async () => {
         const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
         const { act } = await import('react-test-renderer');

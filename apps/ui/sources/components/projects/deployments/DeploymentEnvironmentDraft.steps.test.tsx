@@ -1165,6 +1165,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       // "Looked after by" is part of Setup too: it reads back while the ask is open, read-only rather than disabled (R4-2).
       expect(lookedAfterBy()?.props.disabled).not.toBe(true);
       expect(lookedAfterBy()!.findAll(node => node.props.readOnly === true).length).toBeGreaterThan(0);
+      // So is "Who may deploy", though the press that saved it is still in flight: shown, not dimmed, and it takes no press.
+      const deployers = screen.findByTestId('project-deployments.environment.permissions.deployers:members')!;
+      expect(deployers.props.accessibilityState?.disabled).toBe(false);
+      expect(deployers.props.onPress).toBeUndefined();
       // Beside Back (which only declines), the ask offers to discard the Environment the press saved.
       expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard', { name: 'Production' }),
         testID: 'project-deployments.draft.deployAsk.discard' });

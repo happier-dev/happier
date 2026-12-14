@@ -1,4 +1,4 @@
-import { resolveThemeSurfaceState, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, resolveThemeSurfaceState, useHappierFieldReadOnly, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -713,6 +713,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
         };
     }, [compact, iconGlyphPx]);
     const disabled = props.disabled === true;
+    // A bar drawn in a read-only field (R4-2) shows its choice at full ink, announces read-only, and takes no press,
+    // key or focus. Disabled keeps its own meaning and wins.
+    const readOnly = useHappierFieldReadOnly() && !disabled;
     // Every segmented bar slides one shared thumb to the choice (ui-craft: the indicator follows the
     // choice rather than cross-fading between separate highlights); pills have no track to slide in.
     const slidingThumb = !pills;
@@ -852,15 +855,15 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const activeEnabledIndex = visibleTabs.findIndex((tab) => tab.disabled !== true && isHappierTabSelected(props.activeTabId, tab.id));
     const focusableIndex = activeEnabledIndex >= 0 ? activeEnabledIndex : visibleTabs.findIndex((tab) => tab.disabled !== true);
     const activateTabAt = React.useCallback((index: number, focus: boolean) => {
-        if (props.disabled === true) return;
+        if (props.disabled === true || readOnly) return;
         const tab = visibleTabs[index];
         if (!tab || tab.disabled === true) return;
         props.onSelectTab(tab.id);
         if (focus) tabRefs.current.get(tab.id)?.focus?.();
-    }, [props, visibleTabs]);
+    }, [props, readOnly, visibleTabs]);
     const handleTabKeyDown = React.useCallback((tabIndex: number, event: any) => {
         if (Platform.OS !== 'web') return;
-        if (props.disabled === true) return;
+        if (props.disabled === true || readOnly) return;
         const key = event?.nativeEvent?.key ?? event?.key;
         const nextIndex = resolveHappierTabKeySelection({
             tabs: visibleTabs,
@@ -871,7 +874,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
         if (nextIndex === null || visibleTabs.length === 0) return;
         event?.preventDefault?.();
         activateTabAt(nextIndex, nextIndex !== tabIndex);
-    }, [activateTabAt, props.disabled, visibleTabs]);
+    }, [activateTabAt, props.disabled, readOnly, visibleTabs]);
 
     return (
         <View
@@ -945,6 +948,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                 <TabsFrame {...(scrolls ? { selected: activeRect } : null)}>
                 <SegmentedTabRow
                     role={valueChoice ? 'radiogroup' : 'tablist'}
+                    readOnly={readOnly}
                     accessibilityLabel={props.accessibilityLabel}
                     style={[
                         styles.tabRow,
@@ -994,11 +998,11 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             testID={tab.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${tab.id}` : undefined)}
                             preserveFocusOnPress={props.preserveFocusOnPress}
                             disabled={tabDisabled}
-                            onPress={() => {
+                            onPress={readOnly ? undefined : () => {
                                 if (tabDisabled) return;
                                 props.onSelectTab(tab.id);
                             }}
-                            {...(props.onTabContextMenu && !tabDisabled ? {
+                            {...(props.onTabContextMenu && !tabDisabled && !readOnly ? {
                                 onLongPress: () => props.onTabContextMenu?.(tab.id, tabRefs.current.get(tab.id) ?? null),
                                 // React Native Web forwards the DOM event; the browser's own menu yields to the owner's.
                                 onContextMenu: (event: Readonly<{ preventDefault?: () => void }>) => {
@@ -1019,6 +1023,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 contentSized ? styles.tabFrameContent : null,
                                 labelSized ? styles.tabFrameLabel : null,
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+                                readOnly && Platform.OS === 'web' ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null,
                             ]}
                             {...(iconOnly || glyphOnly ? ({ title: tab.label } as object) : !fit.counts && tab.count ? ({ title: baseName } as object) : {})}
                             accessibilityRole={valueChoice ? 'radio' : 'tab'}
@@ -1028,7 +1033,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 : { selected: active, disabled: tabDisabled }}
                             {...(valueChoice ? { 'aria-checked': active } : { 'aria-selected': active })}
                             aria-disabled={tabDisabled || undefined}
-                            tabIndex={Platform.OS === 'web' ? (disabled || tabIndex !== focusableIndex ? -1 : 0) : undefined}
+                            tabIndex={Platform.OS === 'web' ? (disabled || readOnly || tabIndex !== focusableIndex ? -1 : 0) : undefined}
                         >
                             <View
                                 {...{ dataSet: themeSurfaceDataSet('tab-bar', 'tab', surfaceState) }}
@@ -1158,11 +1163,13 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
 function SegmentedTabRow(props: Readonly<{
     role: 'tablist' | 'radiogroup';
     accessibilityLabel?: string;
+    readOnly: boolean;
     style: React.ComponentProps<typeof View>['style'];
     children: React.ReactNode;
 }>) {
     return (
-        <View style={props.style} accessibilityRole={props.role} accessibilityLabel={props.accessibilityLabel}>
+        <View style={props.style} accessibilityRole={props.role} accessibilityLabel={props.accessibilityLabel}
+            {...(props.readOnly ? ({ 'aria-readonly': true } as Record<string, unknown>) : {})}>
             {props.children}
         </View>
     );
@@ -1241,6 +1248,8 @@ export function SegmentedValueSelect<T extends string>(props: Readonly<{
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const [focusVisible, setFocusVisible] = React.useState(false);
+    // In a read-only field (R4-2) the box shows the choice without its caret (the field box's) and does not open.
+    const readOnly = useHappierFieldReadOnly() && !props.disabled;
     const field = React.useMemo(() => resolveFieldBoxColors(theme, 'idle'), [theme]);
     const items = React.useMemo(() => props.tabs.map((tab) => ({
         id: tab.id,
@@ -1268,14 +1277,16 @@ export function SegmentedValueSelect<T extends string>(props: Readonly<{
                 <Pressable
                     testID={props.testID}
                     disabled={props.disabled}
-                    onPress={toggle}
+                    onPress={readOnly ? undefined : toggle}
                     onFocus={(event) => setFocusVisible(isHappierFocusVisible(event?.target))}
                     onBlur={() => setFocusVisible(false)}
-                    style={[HAPPIER_FOCUS_RING_DELEGATED_STYLE, props.disabled ? stylesheet.innerDisabled : null]}
+                    style={[HAPPIER_FOCUS_RING_DELEGATED_STYLE, props.disabled ? stylesheet.innerDisabled : null,
+                        readOnly && Platform.OS === 'web' ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null]}
                     accessibilityRole="button"
                     accessibilityLabel={name || undefined}
                     accessibilityState={{ expanded: open, disabled: props.disabled }}
-                    {...(Platform.OS === 'web' ? ({ 'aria-haspopup': 'listbox', 'aria-expanded': open } as Record<string, unknown>) : {})}
+                    {...(readOnly ? ({ 'aria-readonly': true, focusable: false, tabIndex: -1 } as Record<string, unknown>)
+                        : Platform.OS === 'web' ? ({ 'aria-haspopup': 'listbox', 'aria-expanded': open } as Record<string, unknown>) : {})}
                 >
                     <View style={happierFocusRingStyle({ visible: focusVisible, color: theme.colors.border.focus })}>
                         {renderDropdownItemTriggerRightElement({

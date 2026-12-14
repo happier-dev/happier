@@ -79,8 +79,9 @@ describe('a read-only field', () => {
     expect(onPress).not.toHaveBeenCalled();
     expect(trigger.getAttribute('aria-readonly')).toBe('true');
     expect(trigger.getAttribute('aria-disabled')).toBeNull();
-    // Nothing to do there: it is not a tab stop.
+    // Nothing to do there: it is not a tab stop, and the pointer does not offer a press over it.
     expect(trigger.getAttribute('tabindex')).toBe('-1');
+    expect(getComputedStyle(trigger).cursor).not.toBe('pointer');
     // The label is the field's own, unchanged.
     expect(
       view.container.querySelector('[data-testid="field"]')!.textContent,

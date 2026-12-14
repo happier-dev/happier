@@ -8,6 +8,12 @@ import { createContext, useContext } from 'react';
  */
 export const HappierFieldReadOnlyContext = createContext(false);
 
+/**
+ * React Native Web gives every Pressable that is not `disabled` the pointer. A read-only control stays enabled so it is
+ * not announced disabled, so it takes the pointer back with this style over the press it refuses.
+ */
+export const HAPPIER_READ_ONLY_WEB_CURSOR_STYLE = Object.freeze({ cursor: 'auto' as const });
+
 export function useHappierFieldReadOnly(): boolean {
   return useContext(HappierFieldReadOnlyContext);
 }

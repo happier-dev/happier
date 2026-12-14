@@ -16,6 +16,7 @@ import { useOptionalHappierUiAccessibility } from '../../environment/context.js'
 import { happierHoverPaintTransitionStyle } from './pressFeedback.js';
 import { isHappierFocusVisible } from './focusVisible.js';
 import { useHappierFocusableRef } from './focusRef.js';
+import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE } from '../form/fieldReadOnly.js';
 import type {
   HappierFocusable,
   HappierGestureResponderEvent,
@@ -352,6 +353,7 @@ export function HappierPressable({
   const isDisabled = disabled === true || isBusy;
   // Read-only refuses everything a disabled control refuses, and also the tab stop and hover it keeps no reason for.
   const inert = isDisabled || readOnly === true;
+  const readOnlyCursor = Platform.OS === 'web' && readOnly === true && !isDisabled ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null;
   // Disabled but explaining itself: reachable (focus, hover, press) while every action stays refused.
   const explainsDisabled = disabled === true && !isBusy && onDisabledPress !== undefined;
   // Admission may open a dialog asynchronously. Keep its opener focused so the modal owner
@@ -629,8 +631,8 @@ export function HappierPressable({
       // press composes both through `happierInteractionTransitionStyle` and wins; the style is shared, not built.
       style={typeof pressableStyle === 'function' ? (state) => [
         happierHoverPaintTransitionStyle((state as WebPressState).hovered === true || hovered || state.pressed, reducedMotion),
-        pressableStyle(state), surfaceBinding.style,
-      ] as StyleProp<ViewStyle> : [pressableStyle, surfaceBinding.style] as StyleProp<ViewStyle>}
+        pressableStyle(state), surfaceBinding.style, readOnlyCursor,
+      ] as StyleProp<ViewStyle> : [pressableStyle, surfaceBinding.style, readOnlyCursor] as StyleProp<ViewStyle>}
     >
       {content}
     </ReactNativePressable>
