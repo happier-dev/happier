@@ -15,6 +15,8 @@ import {
   PluginUiArtifactDigestV1Schema,
   PluginUiExecuteActionRequestV1Schema,
   PluginUiJsonValueV1Schema,
+  PluginUiReadSessionRequestV1Schema,
+  PluginUiSessionStateV1Schema,
   PluginUiResourceSubscriptionTargetV1Schema,
   PluginUiResourceSubscriptionRequestV1Schema,
   PluginUiSelectActionInputRequestV1Schema,
@@ -94,6 +96,7 @@ type ChannelsHostMethod =
   | 'admitAction'
   | 'executeAction'
   | 'readResource'
+  | 'readSession'
   | 'selectActionInput'
   | 'watchContext'
   | 'watchResource';
@@ -912,6 +915,8 @@ function createChannelsHostApi(input: Readonly<{
   /** The host's present-user confirmation: `{ admitted: false }` is the person declining. */
   admitAction?: (actionId: string) => Promise<Readonly<{ admitted: boolean }>>;
   selectActionInput?: (request: SelectActionInputRequest) => Promise<SelectActionInputResult>;
+  /** The host's session read: a schema-shaped state, or `null` for a Session this Account cannot reach. */
+  readSession?: (request: Readonly<{ sessionId: string; includeActivity?: boolean }>) => Promise<unknown>;
   methods?: readonly ChannelsHostMethod[];
 }>) {
   const methods = input.methods ?? ['executeAction', 'readResource', 'watchContext', 'watchResource'];
@@ -954,6 +959,11 @@ function createChannelsHostApi(input: Readonly<{
     return failure === null
       ? PluginUiJsonValueV1Schema.parse(result)
       : createPluginSurfaceHostApiError(failure.code, failure.diagnostics, failure.message);
+  };
+  if (methods.includes('readSession')) handlers.readSession = async (request) => {
+    const payload = PluginUiReadSessionRequestV1Schema.parse(request.payload);
+    const state = await input.readSession?.(payload) ?? null;
+    return state === null ? null : PluginUiSessionStateV1Schema.parse(state);
   };
   if (methods.includes('selectActionInput')) handlers.selectActionInput = async (request) => {
     const payload = PluginUiSelectActionInputRequestV1Schema.parse(request.payload);
@@ -3905,6 +3915,52 @@ describe('Channels settings surface (real source, mounted)', () => {
       expect.objectContaining({ signal: expect.anything() }),
     );
     expect(sheetOpen()).toBe(false);
+  });
+
+  it('shows each linked Session by its own title in Settings, read without its activity', async () => {
+    const connections = [connectionFixture({ integrationPrincipalLabel: 'Acme workspace' })];
+    const bindings = [bindingFixture({ bindingId: 'binding-title', target: { sessionId: 'session-title', summary: 'session-support' } })];
+    const reads: Array<Readonly<{ sessionId: string; includeActivity?: boolean }>> = [];
+    const host = createChannelsHostApi({
+      methods: ['executeAction', 'readResource', 'readSession', 'watchContext', 'watchResource'],
+      readResource: async () => connectionResourceContent(connections),
+      readBindingsResource: async () => bindingResourceContent(bindings),
+      readSession: async (request) => {
+        reads.push(request);
+        return { sessionId: request.sessionId, title: 'Checkout page is slow on phones', lifecycle: 'active', runtime: 'working',
+          operational: 'working', pendingPermissions: [],
+          workStatus: { state: 'working', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } };
+      },
+    });
+    renderer = await renderChannelsSurface(host.hostApi);
+    await waitForChannelsSurface(host, () => {
+      expect(JSON.stringify(renderer!.toJSON())).toContain('Checkout page is slow on phones');
+    });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((request) => request.sessionId === 'session-title' && request.includeActivity === false)).toBe(true);
+  });
+
+  it('names the installed apps in the surface locale on the empty Channels page', async () => {
+    const host = createChannelsHostApi({ readResource: async () => connectionResourceContent([]) });
+    const brands = createChannelsBrandPresentationHost({
+      'example.channel.alpha': 'Alpha Provider', 'example.channel.beta': 'Beta Provider',
+    });
+    const title = async (locale: string) => {
+      renderer = await renderChannelsSurface(host.hostApi, createChannelsPageSurfaceContextFixture({
+        locale, targetedContributions: channelsProviderTargetedContributions(),
+      }), brands.presentationHost);
+      let value = '';
+      await waitForChannelsSurface(host, () => {
+        value = String(findByTestId(renderer!, 'channels-page-no-bots')[0]?.props.title ?? '');
+        expect(value).not.toBe('');
+      });
+      act(() => renderer?.unmount());
+      renderer = null;
+      return value;
+    };
+    expect(await title('en')).toContain('Alpha Provider or Beta Provider');
+    // The host process's own locale is English; the surface's French locale decides the list's conjunction.
+    expect(await title('fr')).toContain('Alpha Provider ou Beta Provider');
   });
 
   it('lists linked conversations by chat and connection, sending the rest to Channels', async () => {

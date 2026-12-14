@@ -91,6 +91,12 @@ export type BindingApproval = ConversationBindingManagementRow['approval'];
 
 export type ChannelsBinding = ConversationBindingManagementRow;
 
+/** A Settings section's reading of the linked conversations: never "none" before they are read. */
+export type BindingsSectionState =
+  | Readonly<{ kind: 'ready' }>
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{ kind: 'error'; description: string }>;
+
 export type ParsedConnections =
   | Readonly<{ kind: 'ready'; connections: readonly ChannelsConnection[] }>
   | Readonly<{

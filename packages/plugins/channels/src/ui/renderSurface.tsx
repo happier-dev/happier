@@ -210,6 +210,7 @@ import {
   useMountedConversationSessionState,
   type ChannelDeliveriesCollection,
   type ChannelStateCollection,
+  type BindingsSectionState,
   type ChannelsBinding,
   type ChannelsConnection,
   type ConnectionProviderReadiness,
@@ -252,6 +253,7 @@ import {
   type ChannelsConversationIndexRow,
 } from './conversationRows.js';
 import { selectChannelsConversationSessionState, selectChannelsRouterThreadSessionState, selectChannelsSessionTitle, type ChannelsRouterThreadSessionState } from './conversationSessionState.js';
+import { SettingsConversationsSection } from './settingsConversationsSection.js';
 import {
   bindingPermissionIntentLabel,
   bindingPermissionIntentOptions,
@@ -2907,6 +2909,7 @@ function ConversationDetail(props: Readonly<{
   justLinked?: boolean;
   t: Translate;
 }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
   const { binding, connection } = props.presentation;
   const t = props.t;
   const navigation = useChannelsPageNavigation();
@@ -2956,7 +2959,7 @@ function ConversationDetail(props: Readonly<{
   const audienceMeta = isRouter
     ? routerGroupIds.length === 0
       ? undefined
-      : t('plugins.channels.page.routerAudience', 'Senders in {groups}', { groups: formatConjunction(routerGroupIds) })
+      : t('plugins.channels.page.routerAudience', 'Senders in {groups}', { groups: formatNameList(routerGroupIds, { locale, type: 'conjunction' }) })
     : threadPeople.length === 1
     ? t('plugins.channels.page.threadFrom', 'From {sender}', { sender: threadPeople[0]! })
     : threadPeople.length > 1
@@ -3360,19 +3363,10 @@ function ConversationBotGroup(props: Readonly<{
  * conversation (lab E2). Each says what Channels is for and offers the one
  * next step.
  */
-/** "sales, questions and brief" in the reader's locale. */
-function formatConjunction(names: readonly string[]): string {
+/** "sales, questions and brief" or "Telegram, Discord or Email" in the surface's locale, not the host process's. */
+function formatNameList(names: readonly string[], options: Readonly<{ locale: string; type: 'conjunction' | 'disjunction' }>): string {
   try {
-    return new Intl.ListFormat(undefined, { type: 'conjunction', style: 'long' }).format(names);
-  } catch {
-    return names.join(', ');
-  }
-}
-
-/** "Telegram, Discord or Email" in the reader's locale. */
-function formatProviderNameList(names: readonly string[]): string {
-  try {
-    return new Intl.ListFormat(undefined, { type: 'disjunction', style: 'long' }).format(names);
+    return new Intl.ListFormat(options.locale, { type: options.type, style: 'long' }).format(names);
   } catch {
     return names.join(', ');
   }
@@ -3405,6 +3399,7 @@ function ConversationsEmptyPage(props: Readonly<{
   onLink: () => void;
   t: Translate;
 }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
   const { t } = props;
   const providerNames = useInstalledProviderNames();
   const bots = props.connections.filter((connection) => connection.deletionState === 'none');
@@ -3417,7 +3412,7 @@ function ConversationsEmptyPage(props: Readonly<{
         title={providerNames.length === 0
           ? t('plugins.channels.page.noBotsTitleGeneric', 'Talk to your sessions from the apps your team already uses')
           : t('plugins.channels.page.noBotsTitleProviders', 'Talk to your sessions from {providers}', {
-            providers: formatProviderNameList(providerNames),
+            providers: formatNameList(providerNames, { locale, type: 'disjunction' }),
           })}
         description={t(
           'plugins.channels.page.noBotsLinkDescription',
@@ -4422,6 +4417,7 @@ function ThreadRouterControls(props: Readonly<{
   onRecipeUnavailable: () => void;
   t: Translate;
 }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
   const { target, t } = props;
   const summarizeRecipe = useRouterRecipeSummary(t);
   const [newGroupName, setNewGroupName] = React.useState('');
@@ -4568,7 +4564,7 @@ function ThreadRouterControls(props: Readonly<{
               {...(usedByRoute ? {
                 description: usedByRoutes.length === 1
                   ? t('plugins.channels.surface.routerGroupUsedByRoute', 'Route {position} starts sessions for this group. Change that route to remove it.', { position: usedByRoutes[0]! })
-                  : t('plugins.channels.surface.routerGroupUsedByRoutes', 'Routes {positions} start sessions for this group. Change them to remove it.', { positions: formatConjunction(usedByRoutes.map(String)) }),
+                  : t('plugins.channels.surface.routerGroupUsedByRoutes', 'Routes {positions} start sessions for this group. Change them to remove it.', { positions: formatNameList(usedByRoutes.map(String), { locale, type: 'conjunction' }) }),
               } : lastGroup ? {
                 description: t('plugins.channels.surface.routerGroupLast', 'A router needs at least one sender group.'),
               } : {})}
@@ -7750,6 +7746,7 @@ function BindingEditJourney(props: Readonly<{
   initialStage?: 'target';
   t: Translate;
 }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
   const hostApi = usePluginHostApi();
   const readAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
   const updateAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate);
@@ -8472,7 +8469,7 @@ function BindingEditJourney(props: Readonly<{
             />
             <Item
               title={props.t('plugins.channels.surface.bindingEditAllowedSenders', 'Allowed senders')}
-              subtitle={formatConjunction(draft.allowedPrincipalIds)}
+              subtitle={formatNameList(draft.allowedPrincipalIds, { locale, type: 'conjunction' })}
             />
             {draft.target.kind === 'threadRouter' ? null : (
               <Item
@@ -8748,11 +8745,6 @@ function BindingEditJourney(props: Readonly<{
  * sections with independent availability. This is the binding section's own
  * state; a failure here must never take the connection section down with it.
  */
-type BindingsSectionState =
-  | Readonly<{ kind: 'ready' }>
-  | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'error'; description: string }>;
-
 const BINDINGS_SECTION_READY: BindingsSectionState = Object.freeze({ kind: 'ready' });
 
 type BindingsContentProps = Readonly<{
@@ -13604,9 +13596,7 @@ function ProviderSetupPicker(props: Readonly<{
     resolveProviderDisplayName(operation.contributor.pluginId)
       ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider')
   ));
-  const connectedProviderNames = typeof Intl.ListFormat === 'function'
-    ? new Intl.ListFormat(locale, { type: 'disjunction' }).format(connectedNames)
-    : connectedNames.join(', ');
+  const connectedProviderNames = formatNameList(connectedNames, { locale, type: 'disjunction' });
 
   // Zero admitted providers is a reachable Account state, not an error: a fresh
   // Account, a machine with no integration plugin enabled, or a host that
@@ -14457,107 +14447,6 @@ function useDaemonChannelsResources(t: Translate) {
   };
 }
 
-/** How many linked chats Settings lists before sending the rest to Channels. */
-const SETTINGS_CONVERSATION_ROWS = 5;
-
-/**
- * Settings → Conversations: the chats linked to sessions, each with the connection it comes through and the
- * session it talks to. Managing and linking them belongs to the Channels page, which the header opens.
- */
-function SettingsConversationsSection(props: Readonly<{
-  presentations: readonly BindingPresentation[];
-  connections: readonly ChannelsConnection[];
-  sectionState: BindingsSectionState;
-  onOpen: (subPath: string) => void;
-  /** The link journey, after the rows. */
-  children?: React.ReactNode;
-  t: Translate;
-}>): React.ReactElement {
-  const { t } = props;
-  const resolveProviderName = useConversationProviderDisplayNameResolver();
-  // A router's threads are part of its one linked conversation, not more of them.
-  const rows = React.useMemo(() => buildChannelsConversationIndex({
-    bindings: props.presentations.map((presentation) => presentation.binding)
-      .filter((binding) => binding.parentBindingId === undefined),
-    connections: props.connections,
-    providerName: (pluginId) => resolveProviderName(pluginId)
-      ?? t('plugins.channels.surface.providerFallback', 'Integration provider'),
-    t,
-  }).flatMap((group) => group.rows), [props.connections, props.presentations, resolveProviderName, t]);
-  const shown = rows.slice(0, SETTINGS_CONVERSATION_ROWS);
-  const sessionIds = React.useMemo(() => shown.flatMap((row) => (
-    row.binding.target.kind === 'session' && row.binding.target.sessionId !== undefined ? [row.binding.target.sessionId] : []
-  )), [shown]);
-  const sessions = useSessionStates(sessionIds, { select: selectChannelsSessionTitle, includeActivity: false }).sessions;
-  const ready = props.sectionState.kind === 'ready';
-  return (
-    <ItemGroup
-      testID="channels-settings-conversations"
-      surface={ready && shown.length > 0 ? 'sheet' : 'none'}
-      title={t('plugins.channels.settings.conversations', 'Conversations')}
-      description={t('plugins.channels.settings.conversationsDescription', 'Chats linked to your sessions')}
-      action={ready && rows.length > 0 ? (
-        <Button
-          testID="channels-settings-open-channels"
-          variant="secondary"
-          title={t('plugins.channels.settings.openChannels', 'Open Channels')}
-          onPress={() => props.onOpen('')}
-        />
-      ) : undefined}
-    >
-      {props.sectionState.kind === 'loading' ? (
-        // Never claim "none" before the linked conversations are read.
-        <EmptyState layout="line" title={t('plugins.channels.settings.conversationsLoading', 'Reading your linked conversations…')} />
-      ) : props.sectionState.kind === 'error' ? (
-        <EmptyState layout="line" title={props.sectionState.description} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          layout="line"
-          title={props.connections.length === 0
-            ? t('plugins.channels.settings.conversationsNoneYet', 'Once something is connected, link its chats and issues to a session in Channels.')
-            : t('plugins.channels.settings.conversationsNone', 'No chat is linked yet. Link one to a session in Channels.')}
-        />
-      ) : (
-        <>
-          {shown.map((row) => {
-            const target = row.binding.target;
-            const sessionTitle = target.kind === 'session' && target.sessionId !== undefined
-              ? sessions.get(target.sessionId)?.state ?? target.summary
-              : target.summary;
-            const account = row.connection === undefined ? undefined : connectionLabel(row.connection);
-            return (
-              <Item
-                key={row.binding.bindingId}
-                testID={`channels-settings-conversation-${row.binding.bindingId}`}
-                title={row.title}
-                titleNumberOfLines={1}
-                {...(sessionTitle === undefined || sessionTitle === '' ? {} : { detail: sessionTitle, detailNumberOfLines: 1 })}
-                accessibilityLabel={[row.title, account, sessionTitle].filter(Boolean).join(', ')}
-                onPress={() => props.onOpen(row.binding.bindingId)}
-              >
-                {row.connection === undefined || account === undefined ? null : (
-                  <Row gap="small" align="center">
-                    <BrandMark pluginId={row.connection.providerPluginId} size="small" externallyLabelled />
-                    <Text tone="secondary" value={account} numberOfLines={1} />
-                  </Row>
-                )}
-              </Item>
-            );
-          })}
-          {rows.length > shown.length ? (
-            <EmptyState
-              testID="channels-settings-conversations-more"
-              layout="line"
-              title={t('plugins.channels.settings.conversationsMore', '{count} more in Channels', { count: rows.length - shown.length })}
-            />
-          ) : null}
-        </>
-      )}
-      {props.children}
-    </ItemGroup>
-  );
-}
-
 /**
  * Settings → Conversation Channels → Connections: the Account's bots. It keeps
  * connecting and managing a bot, connection-level recovery, and linking a
@@ -15208,6 +15097,7 @@ function SessionConversationsEmpty(props: Readonly<{
   connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
   const { t } = props;
   const page = useOpenChannelsPage();
   const providerNames = useInstalledProviderNames();
@@ -15219,7 +15109,7 @@ function SessionConversationsEmpty(props: Readonly<{
       title={providerNames.length === 0
         ? t('plugins.channels.session.emptyInviteTitle', 'Talk to this session from your chats')
         : t('plugins.channels.session.emptyInviteTitleProviders', 'Talk to this session from {providers}', {
-          providers: formatProviderNameList(providerNames),
+          providers: formatNameList(providerNames, { locale, type: 'disjunction' }),
         })}
       description={t(
         'plugins.channels.session.emptyInviteLinkDescription',
