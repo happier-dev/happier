@@ -2546,6 +2546,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     ...(params.bindDynamicResourceActions?.({
                         pluginId: resource.pluginId, resourceId: resource.id, occurrenceId: resource.occurrenceId,
                         context: context.context, signal: callbackController.signal,
+                        ...(context.requesterContext?.approvalContext ? { approvalContext: context.requesterContext.approvalContext } : {}),
                         isOccurrenceCurrent: composeAccountStorageCurrentness(resource, () => isDynamicWatchCurrent(watch, callbackController)),
                         retireObservation() {
                             if (!isDynamicWatchCurrent(watch, callbackController)) return;

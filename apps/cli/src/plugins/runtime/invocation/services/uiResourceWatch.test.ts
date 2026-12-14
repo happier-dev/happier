@@ -4,11 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { readPluginActionReadObserver } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { ResolvedContributionRegistry, ResolvedResourceContribution } from '@/plugins/projection/registry/types';
+import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
+import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
+import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { ImmutablePluginGenerationRecord } from '@/plugins/store/registry/generationStore';
 import type { HostRuntimeLimitMeasurementSample } from '@/agent/runtime/state/runtimeLimitMeasurement';
 
+import { createTargetActionInvocationRegistry } from '../targetActionRegistry';
+import { createUnavailablePluginServicesFactory } from './factory';
+import { createDynamicResourceActionBinding } from './resourceActions';
 import {
     createStablePluginResourcesOwner,
     type ResolveSessionResourceAccess,
@@ -257,7 +269,7 @@ function digest(bytes: Uint8Array): `sha256:${string}` {
 function dynamicContribution(
     pluginId: string,
     localId: string,
-    scope: 'global' | 'session' = 'global',
+    scope: 'global' | 'session' | 'surface' = 'global',
 ): ResolvedResourceContribution {
     return {
         provenance: 'external',
@@ -404,6 +416,118 @@ function deferred<T>(): Readonly<{
 const CALLER = 'acme.alpha';
 
 describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
+    it.each(['ui', 'agent'] as const)('uses the admitted %s requester when reopening a mounted Resource', async (surface) => {
+        const requesterAccountId = 'viewer';
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-viewer', binding: {
+            accountId: requesterAccountId, custodianAccountId: 'installed-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+            serverIdentityId: 'home', machineId: 'worker', installationId: 'installation', accountEncryptionMode: 'plain',
+            actionId: 'action.invoke', requestId: 'view', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'worker' },
+        } });
+        const approvalContext: ActionExecutorContext = {
+            surface,
+            authority: surface === 'agent' ? 'account_automation' : 'present_user',
+            ...(surface === 'agent' ? { actionCaller: { kind: 'session', sessionId: 'viewer-session', starterDepth: 0, turnDepth: 0 } } : {}),
+            externalActionExecutionAuthorization: authorization,
+        };
+        // The authored fixture supplies a requester-owned source and its push/expiry events.
+        let value = 'first';
+        const selectSource = vi.fn((context: PluginInvocationContext) => {
+            if (context.requesterAccount?.accountId !== requesterAccountId || context.agentCaller !== (surface === 'agent')) {
+                throw new PluginError({ code: 'plugin_action_read_observation_unavailable' });
+            }
+            return value;
+        });
+        let sourceChanged: (() => void) | undefined;
+        let sourceRetired: (() => void) | undefined;
+        const action = { pluginId: CALLER, localId: 'read-source' };
+        const plugin = definePlugin({ id: CALLER, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
+            'read-source': {
+                title: 'Read source', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+                run(_input, context) { return selectSource(context); },
+                observeRead(_input, invalidate, context) {
+                    selectSource(context);
+                    sourceChanged = invalidate;
+                    sourceRetired = () => invalidate.retire();
+                    return { dispose() { sourceChanged = undefined; sourceRetired = undefined; } };
+                },
+            },
+        } });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate } });
+        const handler = kit.registration('actions', action.localId);
+        if (typeof handler !== 'function') throw new Error('Expected the authored View Action');
+        const occurrenceId = 'view-occurrence' as PluginRuntimeOccurrenceId;
+        const sourceCustody = createManagedPluginSourceCustody('view-generation');
+        const actions = createTargetActionInvocationRegistry({
+            readMachineLocalDatabaseAgentLevel: async () => undefined,
+            actions: [{ ...action, pluginVersion: '1.0.0', occurrenceId, sourceCustody,
+                definition: normalizePluginManifestV2(plugin.manifest).contributes.actions[0]!,
+                handler, observeRead: readPluginActionReadObserver(handler) }],
+            createServices: createUnavailablePluginServicesFactory(), resolveHostBinding: createTargetActionHostBindingResolver(),
+            readCurrentPluginOccurrenceId: () => occurrenceId,
+            resolveAuthorizationFacts: entry => ({ generation: { targetGeneration: entry.occurrenceId,
+                desiredGeneration: entry.occurrenceId, appliedGeneration: entry.occurrenceId },
+                resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+        });
+        const resourceId = 'view-document';
+        const resources = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution(CALLER, resourceId, 'surface')]), generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: new Map([[CALLER, occurrenceId]]),
+            bindDynamicResourceActions: binding => createDynamicResourceActionBinding({
+                binding,
+                readCaller: () => ({ kind: 'plugin', pluginId: CALLER, occurrenceId, sourceCustody,
+                    contribution: { id: resourceId, qualifiedId: `${CALLER}/resources/${resourceId}` } }),
+                async invoke({ action: reference, ...request }) {
+                    const result = await actions.invoke({ ...request, ...reference });
+                    if (result.status === 'deferred') throw new Error('A safe source read must settle immediately');
+                    return result;
+                },
+            }),
+            dynamicProducers: [{ pluginId: CALLER, localId: resourceId, runtime: {
+                async read(options) {
+                    const result = await options.readAction(action, {});
+                    if (!result.ok) throw new PluginError({ code: result.errorCode });
+                    return JSON.stringify(result.result);
+                },
+                observe(notify, options) { return options.observeAction(action, {}, () => notify()); },
+            } }],
+        });
+        const watches = createWatchOwner(resources);
+        const lifetime = new AbortController();
+        const request = { subscriptionId: 'view-watch', callerPluginId: CALLER, requesterAccountId };
+        const open = { ...request, resourceId, requesterContext: { approvalContext },
+            context: { kind: 'surface', mountInstanceKey: 'view-mount', launchInput: null } as const };
+        try {
+            await expect(watches.open({ ...open, requesterAccountId: 'another-person' }))
+                .rejects.toMatchObject({ code: 'plugin_resource_demand_unavailable' });
+            expect(selectSource).not.toHaveBeenCalled();
+            const read = await resources.bindForResource({ pluginId: CALLER, resourceId, requesterAccountId,
+                requesterContext: open.requesterContext, context: open.context, signal: lifetime.signal, isOccurrenceCurrent: () => true });
+            expect((await read.read(resourceId)).digest).toBe(digest(Buffer.from('"first"')));
+            lifetime.abort();
+
+            value = 'reopened';
+            expect(await watches.open({ ...open, context: { ...open.context, mountInstanceKey: 'reopened-mount' } }))
+                .toMatchObject({ digest: digest(Buffer.from('"reopened"')) });
+            value = 'changed';
+            sourceChanged?.();
+            expect(await watches.next({ ...request, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }))
+                .toMatchObject({ status: 'event', event: { kind: 'invalidated', digest: digest(Buffer.from('"changed"')) } });
+
+            sourceRetired?.();
+            await vi.waitFor(() => expect(sourceChanged).toBeUndefined());
+            expect(await watches.next({ ...request, waitMs: 1 })).toMatchObject({ status: 'event', event: {
+                kind: 'error', code: 'expired_resource', diagnostics: ['plugin_read_authority_retired'],
+            } });
+        } finally {
+            lifetime.abort();
+            watches.retire();
+            resources.retirePlugin(CALLER);
+            actions.dispose();
+            await kit.dispose();
+        }
+    });
+
     it('delivers authority expiry before a pending replacement read even when no poll was waiting', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
             loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a' });
