@@ -1,0 +1,386 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import nacl from 'tweetnacl';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import {
+  ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
+import {
+  doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1,
+} from '@happier-dev/protocol/actions/actionSpecs';
+import {
+  EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV2Schema,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  openExternalActionResponseV2, sealExternalActionRequestV2,
+} from '@happier-dev/protocol/actions/externalActionEncryption';
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import {
+  ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
+  ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+  AccountApiTokenSelfV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema,
+} from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+  PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import {
+  DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
+  DeploymentEnvironmentGetResultV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createClientCredential } from '../../../sdk/src/clientCredential';
+import { connect } from '../../../sdk/src/index';
+import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
+import { connectStdioMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
+import { fetchJson } from '../../src/testkit/http';
+import { repoRootDir } from '../../src/testkit/paths';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { startServerLight } from '../../src/testkit/process/serverLight';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+
+const neonReadAction = { pluginId: 'happier.deploy.neon', localId: 'projects-list-read' };
+const neonReadActionId = formatQualifiedPluginActionId(neonReadAction);
+
+function neonReadGrant(machineId: string) {
+  return {
+    ...API_TOKEN_FULL_GRANT_V1,
+    actions: { families: [], ids: [neonReadActionId] },
+    targets: { machines: [machineId], sessions: [] },
+    approve: false,
+  };
+}
+
+function requestJson(endpoint: string, bearer: string, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
+  return fetchJson<unknown>(new URL(path, endpoint).href, {
+    method, headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+async function readJson(...args: Parameters<typeof requestJson>) {
+  const response = await requestJson(...args);
+  if (response.status < 200 || response.status >= 300) throw new Error(`${args[2]} returned HTTP ${response.status}`);
+  return response.data;
+}
+
+type ProjectHome = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
+type ProjectOwner = Awaited<ReturnType<ProjectHome['createAccount']>>;
+
+async function withEncryptedMint(
+  home: ProjectHome,
+  owner: ProjectOwner,
+  use: (mint: {
+    tokenId: string;
+    label: Awaited<ReturnType<typeof prepareCliPrivateLabel>>;
+    access: Awaited<ReturnType<typeof wrapApiTokenEncryptionAccessV2>>;
+    formatCredential: (bearer: string) => string;
+  }) => Promise<void>,
+) {
+  const { actionServerApiUrl: endpoint, serverId } = home;
+  const accountId = readAccountIdFromToken(owner.auth.token);
+  if (!accountId) throw new Error('Missing fixture Account ID');
+  const enrollment = AccountPqEnrollmentMutationResponseV1Schema.parse(await readJson(
+    endpoint, owner.auth.token, '/v1/account/encryption', { operation: 'prepare_pq_enrollment' }, 'PATCH',
+  ));
+  if (enrollment.status !== 'enrolled') throw new Error(`Expected enrolled content keys, got ${enrollment.status}`);
+  const contentPublicKey = Buffer.from(nacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey).toString('base64');
+  const context = {
+    serverIdentityId: serverId, accountId, contentPublicKey, accountXWingPublicKey: enrollment.enrollment.binding.xWingDraft11Pk,
+  };
+  const tokenId = randomUUID();
+  const label = await prepareCliPrivateLabel({
+    endpoint, token: owner.auth.token, accountId, accountMode: 'e2ee',
+    readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+    recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Neon caller fixture',
+  });
+  const wrappingSecret = randomBytes(32);
+  const contentRoot = deriveAccountContentRootV2(owner.auth.accountSigningSeed);
+  try {
+    const access = await wrapApiTokenEncryptionAccessV2({
+      context: { ...context, tokenId }, wrappingSecret, contentRoot,
+      contentPrivateKey: owner.auth.accountMachineKey, randomBytes,
+    });
+    await use({ tokenId, label, access, formatCredential: bearer => formatAccountApiTokenCredentialV1({
+      ...context, bearer, wrappingSecret: wrappingSecret.toString('base64url'),
+    }) });
+  } finally {
+    wrappingSecret.fill(0);
+    contentRoot.fill(0);
+  }
+}
+
+const providerPreload = new URL('../../src/testkit/deploymentProvidersHttpPreload.mjs', import.meta.url).href;
+
+describe('encrypted Neon callers', () => {
+  let testDir: string;
+  let provider: Awaited<ReturnType<typeof startDeploymentProvidersHttp>>;
+  let home: ProjectHome;
+
+  beforeAll(async () => {
+    const { prepareSourceCliPluginUiArtifacts } = await import('../../../../apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+    expect(await prepareSourceCliPluginUiArtifacts({
+      repoRoot: repoRootDir(), workspaceNames: ['plugins-deployment-neon'],
+    })).toMatchObject({ pluginFailures: [] });
+    testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-'));
+    provider = await startDeploymentProvidersHttp({ seedManagedProjects: true });
+    home = await startProjectDaemonFixture({
+      testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+      serverEnv: { ...provider.env, NODE_ENV: process.env.NODE_ENV }, serverPreloadModules: [providerPreload],
+    });
+  }, 0);
+
+  afterAll(async () => {
+    try { await home?.stop(); } finally {
+      try { await provider?.stop(); } finally {
+        if (testDir) await rm(testDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('offers the same connected Neon Account to signed CLI and full-grant SDK, sealed HTTP, and External MCP', async () => {
+    const { actionServerApiUrl: endpoint, serverId, sourceOptions } = home;
+    const owner = await home.createAccount('owner');
+    const accountId = readAccountIdFromToken(owner.auth.token);
+    if (!accountId) throw new Error('Missing fixture Account ID');
+    const providerEnv = { ...provider.env, NODE_OPTIONS: `${sourceOptions} --import ${providerPreload}` };
+    const machine = await home.enrollDaemon(owner, { env: providerEnv });
+    const cli = await owner.actionsFromEnrolledCli(machine);
+    const machineId = machine.target.machineId;
+    const target = { kind: 'machine', machineId } as const;
+    const service = { pluginId: neonReadAction.pluginId, localId: 'neon' };
+    async function executeSigned(actionId: ActionId, input: unknown) {
+      const execution = await cli.execute(actionId, input, {
+        presentUserConfirmation: { actionId },
+      });
+      if (!execution.ok) throw new Error(`Signed Action ${actionId} failed (${execution.errorCode})`);
+      return execution.result;
+    }
+
+    const attempt = ConnectedAccountAttemptResponseSchema.parse(await executeSigned(
+      'connectedServices.authentication.beginConnect', { service, modeId: 'token' },
+    ));
+    if (attempt.status !== 'configurationRequired') throw new Error(`Connect start returned ${attempt.status}`);
+    const configuration = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace'].parse(
+      await executeSigned('connectedServices.configuration.replace', {
+        target: { kind: 'attempt', attemptId: attempt.attemptId }, expectedRevision: null,
+        values: { organizationId: provider.neon.organizationId }, secretValues: {},
+      }),
+    );
+    const begun = ConnectedAccountAttemptResponseSchema.parse(await executeSigned(
+      'connectedServices.authentication.continueConnect',
+      { attemptId: attempt.attemptId, expectedConfigurationRevision: configuration.revision },
+    ));
+    if (begun.status !== 'awaitingManual') throw new Error(`Connect continuation returned ${begun.status}`);
+    const connected = ConnectedAccountAttemptResponseSchema.parse(await executeSigned(
+      'connectedServices.authentication.submitManual',
+      { attemptId: begun.attemptId, fields: { token: 'neon-callers-fixture-only' } },
+    ));
+    if (connected.status !== 'connected') throw new Error(`Connect submission returned ${connected.status}`);
+
+    const projectSource = ProjectSourcesReadOutputV1Schema.parse(await executeSigned('projects.sources.create', {
+      serverId, name: 'Neon caller fixture', requestKey: randomUUID(), defaultRef: 'main',
+      repository: {
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'journey/database', cloneUrl: 'https://github.com/journey/database.git' },
+        protocol: 'https',
+      },
+    }));
+    if (!projectSource.ok) throw new Error(`Fixture Project Source failed (${projectSource.error})`);
+    const environmentAction = 'deployments.environments.create';
+    const creation = await cli.executeReviewed(environmentAction, DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+      serverId, projectSourceId: projectSource.source.id, name: 'Neon caller fixture',
+      requestKey: randomUUID(), definition: { from: 'repository', ref: 'main' }, retainPreviousDeployments: 1,
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
+    }), { externalActionTarget: target, presentUserConfirmation: { actionId: environmentAction } });
+    if (!creation.ok) throw new Error(`Fixture Environment Action failed (${creation.errorCode})`);
+    const environment = DeploymentEnvironmentCreateResultV1Schema.parse(creation.result);
+    if (!environment.ok) throw new Error(`Fixture Environment failed (${environment.error})`);
+    const address = { serverId, environmentId: environment.environmentId };
+    const detail = DeploymentEnvironmentGetResultV1Schema.parse(await executeSigned('deployments.environments.get', address));
+    if (!detail.ok) throw new Error(`Fixture Environment read failed (${detail.error})`);
+
+    const input = {
+      action: neonReadAction, input: {
+        v: 1, ...address, expectedRevision: detail.environment.revision,
+        providerAccountId: provider.neon.organizationId, credentialRef: connected.account,
+        providerEnvironment: { kind: 'native', selection: {} },
+        credentialPrincipal: {
+          kind: 'account', accountId, purpose: { consumer: neonReadAction, purpose: 'deploy-manage' },
+          target: { kind: 'account', account: connected.account },
+        },
+      },
+    };
+    const expected = { projects: [{ providerProjectId: provider.neon.projectId }] };
+    const signed = await runCliJson({
+      testDir, cliHomeDir: machine.homeDir, serverUrl: endpoint, webappUrl: home.server.baseUrl,
+      label: 'signed-neon-project-list', env: { ...process.env, ...providerEnv },
+      args: ['actions', 'invoke', neonReadActionId, '--machine-id', machineId, '--input-json', JSON.stringify(input.input), '--json'],
+      acceptedExitCodes: [1], launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    });
+    expect.soft(signed, 'Signed CLI').toMatchObject({ ok: true, kind: 'actions_invoke', data: expected });
+    expect.soft(provider.entries().map(({ method, path }) => ({ method, path })), 'Signed CLI provider request')
+      .toContainEqual({ method: 'GET', path: `/api/v2/projects?org_id=${provider.neon.organizationId}` });
+
+    await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
+      const issued = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
+      ));
+      expect(issued.apiToken).toMatchObject({ hasEncryptionAccess: true, grant: API_TOKEN_FULL_GRANT_V1 });
+      const token = formatCredential(issued.token);
+      const sdk = connect({ endpoint, token });
+      try {
+        await expect.soft(sdk.actions.execute(ACTION_INVOKE_ACTION_ID_V1, input, { target }),
+          'SDK full grant').resolves.toMatchObject(expected);
+        const credential = createClientCredential(token);
+        try {
+          const encryption = credential.encryption;
+          if (!encryption) throw new Error('Protected fixture token omitted encryption');
+          const { bearer } = credential;
+          const material = await encryption.getMaterial(
+            () => readJson(endpoint, bearer, ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, {}),
+          );
+          const currentness = AccountEncryptionCurrentnessResponseSchema.parse(
+            await readJson(endpoint, bearer, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
+          );
+          const actionId = ACTION_INVOKE_ACTION_ID_V1;
+          const binding = {
+            serverIdentityId: serverId, accountId, credentialId: tokenId, actionId, requestId: randomUUID(), target,
+          };
+          if (currentness.mode !== 'e2ee' || currentness.accountScopedWriteV2At == null) {
+            throw new Error('Expected the fixture Home to enable current Account content frames');
+          }
+          const writePolicy = admitAccountWritePolicy({
+            mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At,
+          });
+          const apiTokenContentAccess = doesExternalActionConsumeRequesterAccountContentV1({ actionId, input, target })
+            ? encryption.apiTokenContentAccess(writePolicy.writeRule === 'current') : null;
+          const envelope = sealExternalActionRequestV2({
+            binding, input, material, writePolicy, randomBytes,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
+          });
+          const response = ExternalActionResponseEnvelopeV2Schema.parse(
+            await readJson(endpoint, bearer, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId, envelope),
+          );
+          expect.soft(openExternalActionResponseV2({ binding, material, request: envelope, envelope: response }),
+            'Raw HTTP full grant').toMatchObject({ ok: true, result: expected });
+        } finally {
+          credential.dispose();
+        }
+        const missingMachineId = randomUUID();
+        await expect.soft(sdk.actions.execute(ACTION_INVOKE_ACTION_ID_V1, input, {
+          target: { kind: 'machine', machineId: missingMachineId },
+        })).rejects.toMatchObject({ code: 'target_not_local' });
+        await checkExternalMcp({
+          testDir, endpoint, sourceOptions, token, input: input.input, machineId, missingMachineId, expected,
+        });
+      } finally {
+        await sdk.close();
+      }
+    });
+  }, 0);
+
+  it('refuses restricted E2EE content access before issuing a Neon token', async () => {
+    const owner = await home.createAccount('restricted-owner');
+    const endpoint = home.actionServerApiUrl;
+    await withEncryptedMint(home, owner, async ({ tokenId, label, access }) => {
+      const denied = await requestJson(endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, {
+        tokenId, label, encryption: { access }, grant: neonReadGrant(randomUUID()),
+      });
+      expect(denied.status).toBe(403);
+      expect(denied.data).toMatchObject({ error: 'credential_scope_denied' });
+      const list = AccountApiTokensListActionOutputV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, {},
+      ));
+      expect(list.tokens.map(token => token.tokenId)).not.toContain(tokenId);
+    });
+  }, 0);
+});
+
+it('issues a Plain token with only the requested Neon Action and Machine', async () => {
+  const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-plain-'));
+  let home: Awaited<ReturnType<typeof startServerLight>> | undefined;
+  try {
+    home = await startServerLight({ testDir, dbProvider: 'sqlite', extraEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+    } });
+    const endpoint = home.baseUrl;
+    const signed = await createTestAccountRecoveryAuth(endpoint, await createTestAuth(endpoint, { allowPlain: true }));
+    const accountId = readAccountIdFromToken(signed.token);
+    if (!accountId) throw new Error('Missing fixture Account ID');
+    const tokenId = randomUUID();
+    const grant = neonReadGrant(randomUUID());
+    const label = await prepareCliPrivateLabel({
+      endpoint, token: signed.token, accountId, accountMode: 'plain',
+      recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+      binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Plain Neon caller fixture',
+    });
+    const issued = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+      endpoint, signed.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, grant },
+    ));
+    expect(issued.apiToken.hasEncryptionAccess).toBe(false);
+    const self = AccountApiTokenSelfV1Schema.parse(await readJson(endpoint, issued.token, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1));
+    expect(self).toMatchObject({ accountId, accountEncryptionMode: 'plain', credentialId: tokenId });
+    expect(self.grant).toEqual(grant);
+  } finally {
+    try { await home?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
+  }
+}, 0);
+
+async function checkExternalMcp(params: Readonly<{
+  testDir: string; endpoint: string; sourceOptions: string; token: string; input: unknown;
+  machineId: string; missingMachineId: string; expected: unknown;
+}>) {
+  // Use the CLI's actual stdio protocol dependency and launch the public command
+  // from a fresh Home directory with no signed-in terminal credential.
+  const env = {
+    CI: '1', NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH ?? '', NODE_OPTIONS: params.sourceOptions,
+    HAPPIER_HOME_DIR: join(params.testDir, 'external-mcp'), HAPPIER_SERVER_URL: params.endpoint,
+    HAPPIER_TOKEN: params.token, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+  };
+  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env }, { preferSourceEntrypoint: true });
+  try {
+    const { client } = await connectStdioMcp({
+      command: launch.command, args: [...launch.args, 'mcp', 'serve', '--server-url', params.endpoint], cwd: launch.cwd,
+      env: { ...launch.env, ...env },
+    });
+    try {
+      const execute = async (machineId: string) => parseMcpActionExecuteResult(
+        await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME, arguments: {
+          actionId: neonReadActionId, input: params.input, machineId,
+        } }),
+      );
+      expect.soft(await execute(params.machineId), 'External MCP selected Machine')
+        .toMatchObject({ ok: true, result: params.expected });
+      expect.soft(await execute(params.missingMachineId), 'External MCP typed placement refusal')
+        .toMatchObject({ ok: false, errorCode: 'target_not_local' });
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await launch.cleanup?.();
+  }
+}
