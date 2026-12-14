@@ -211,7 +211,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const source = useSessionTranscriptSource();
     const transcriptGroupingMode = useSetting('transcriptGroupingMode');
     const transcriptGroupToolCalls = useSetting('transcriptGroupToolCalls');
-    const transcriptShowToolCalls = useSetting('transcriptShowToolCalls');
+    const transcriptToolCalls = useSetting('transcriptToolCalls');
     const transcriptTurnToolCallsGroupStrategy = useSetting('transcriptTurnToolCallsGroupStrategy');
     const transcriptSessionCommon = useTranscriptSessionCommon();
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();

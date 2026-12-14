@@ -154,6 +154,7 @@ describe('ChainTranscriptList presentation parity', () => {
         settings.sessionThinkingInlinePresentation = 'summary';
         settings.transcriptThinkingPulseStaleMs = 30_000;
         delete settings.transcriptMessageTimestampDisplayMode;
+        delete settings.transcriptToolCalls;
         turnViewSpy.mockReset();
         turnViewWithCommonSpy.mockReset();
         toolCallsGroupRowSpy.mockReset();
@@ -163,6 +164,32 @@ describe('ChainTranscriptList presentation parity', () => {
         messageViewSpy.mockReset();
         messageViewWithCommonSpy.mockReset();
         messageSourceSpy.mockReset();
+    });
+
+    it('renders the Run chain transcript with tool calls shown', async () => {
+        settings.transcriptToolCalls = 'shown';
+        settings.transcriptGroupToolCalls = false;
+        const toolMessage: Message = {
+            kind: 'tool-call',
+            id: 'run-tool',
+            localId: null,
+            createdAt: 1,
+            tool: makeToolCall({ id: 'read-file', name: 'Read', input: { file: 'a.ts' }, createdAt: 1 }),
+            children: [],
+        };
+
+        await renderScreen(<ChainTestRoot
+            sessionId="s1"
+            datasetKey="run-chain"
+            messages={[toolMessage]}
+            metadata={null}
+            interaction={{ canSendMessages: false, canApprovePermissions: false }}
+        />);
+
+        expect(messageViewWithCommonSpy).toHaveBeenCalledWith(expect.objectContaining({
+            message: expect.objectContaining({ id: 'run-tool' }),
+            toolChromeCommon: expect.objectContaining({ showToolCalls: true }),
+        }));
     });
 
     it('keeps sidechain snapshots isolated and never elevates a read-only parent capability', async () => {
