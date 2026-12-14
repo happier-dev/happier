@@ -624,4 +624,114 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         finishAll.resolve(undefined);
         await runPromise;
     });
+
+    it('does not restore a turn whose interrupt was accepted while the restore callback ran', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-g-'));
+        const transcriptPath = join(dir, 'sess_fix_g.jsonl');
+        await mkdir(dir, { recursive: true });
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        let interruptHandler: (() => Promise<void>) | null = null;
+        const turnRunning = createDeferred<void>();
+        const continueAfterFailedInterrupt = createDeferred<void>();
+        const restoreStarted = createDeferred<void>();
+        const releaseRestore = createDeferred<void>();
+        const finishAll = createDeferred<void>();
+
+        let interruptCalls = 0;
+        const interrupt = vi.fn(async () => {
+            interruptCalls += 1;
+            if (interruptCalls === 1) throw new Error('interrupt transport failed');
+        });
+
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>((params) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_g' } as any;
+                turnRunning.resolve(undefined);
+                await continueAfterFailedInterrupt.promise;
+                // Claude keeps working after the rejected interrupt, which restores the turn.
+                yield {
+                    type: 'stream_event',
+                    session_id: 'sess_fix_g',
+                    parent_tool_use_id: null,
+                    event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+                } as any;
+                await finishAll.promise;
+                yield {
+                    type: 'result',
+                    subtype: 'error_during_execution',
+                    session_id: 'sess_fix_g',
+                    errors: ['Interrupted by user'],
+                    user_message_uuid: first.value?.uuid,
+                } as any;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt,
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }) as unknown as Query);
+
+        let sentInitial = false;
+        let holdRestore = false;
+        const thinkingEvents: boolean[] = [];
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            onThinkingChange: (thinking: boolean) => {
+                thinkingEvents.push(thinking);
+            },
+            onProviderPromptStarted: async () => {
+                if (!holdRestore) return;
+                restoreStarted.resolve(undefined);
+                await releaseRestore.promise;
+            },
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            nextMessage: async () => {
+                if (!sentInitial) {
+                    sentInitial = true;
+                    return { message: 'initial', mode: makeMode() };
+                }
+                await finishAll.promise;
+                return null;
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            setTurnInterrupt: (handler: (() => Promise<void>) | null) => {
+                interruptHandler = handler;
+            },
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        });
+
+        await turnRunning.promise;
+        const handler = await waitForInterruptHandler(() => interruptHandler);
+        await handler();
+        expect(thinkingEvents).toEqual([true, false]);
+
+        holdRestore = true;
+        continueAfterFailedInterrupt.resolve(undefined);
+        await restoreStarted.promise;
+
+        // A second Abort is accepted while the restore is still waiting on its callback.
+        await handler();
+        expect(interrupt).toHaveBeenCalledTimes(2);
+        releaseRestore.resolve(undefined);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(thinkingEvents).toEqual([true, false]);
+
+        finishAll.resolve(undefined);
+        await runPromise;
+    });
 });

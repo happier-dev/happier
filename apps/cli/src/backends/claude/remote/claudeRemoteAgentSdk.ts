@@ -1806,7 +1806,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 resetForegroundTurn();
             }
             foregroundTurnInterruptActive = true;
+            const restoredTurnSerial = foregroundTurnSerial;
             await opts.onProviderPromptStarted?.();
+            // An Abort accepted while the callback ran ends this turn; do not show it as running again.
+            if (restoredTurnSerial !== foregroundTurnSerial || didRequestProviderInterruptThisTurn) return;
             updateThinking(true);
             opts.onInFlightSteerAvailabilityChange?.(true);
         };
