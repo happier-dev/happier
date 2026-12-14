@@ -1,5 +1,5 @@
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
+import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { isDeepStrictEqual } from "node:util";
@@ -22,11 +22,11 @@ import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPre
 import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx, storageSql } from "./artifactStorageService";
 import { openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from "./artifactStoredContent";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
+import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromFacts,
     resolveResourceGrantAccessInTx, resolveResourceGrantAccessBatchInTx, resolveResourceGrantAudienceInTx,
     type ResourceGrantAccess, projectResourceRecipientEnvelope as projectRecipientEnvelope,
-    projectCurrentResourceRecipientEnvelope, projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
+    projectCurrentResourceRecipientEnvelope, projectResourceCensusAccount, projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
     mayManageResourceGrants, isResourceAccessLevelIncrease, validateResourceGrantPrincipalInTx, validateResourceGrantPrincipalsInTx,
     resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx,
     type ResourceStoredRecipientEnvelope, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
@@ -1162,9 +1162,7 @@ async function readArtifactAudienceRowsInTx(tx: Tx, artifactIds: readonly string
 }
 
 /** Each shared recipient's readiness row, read once per capture rather than once per Artifact. */
-async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly string[]): Promise<Array<Readonly<{
-    account: RecipientReadinessRow; currentRecipient?: CurrentAccountResourceRecipient;
-}>>> {
+async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly string[]) {
     const readAccounts = (ids: readonly string[]) => tx.account.findMany({ where: { id: { in: [...ids] } },
         select: RECIPIENT_READINESS_SELECT, orderBy: { id: 'asc' } });
     const accounts: Awaited<ReturnType<typeof readAccounts>> = [];
@@ -1172,8 +1170,8 @@ async function readArtifactCensusAccountsInTx(tx: Tx, accountIds: readonly strin
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)].sort(), bindingsPerValue: 1, fixedBindings: 2 })) {
         accounts.push(...await readAccounts(ids));
     }
-    const current = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
-    return accounts.map(account => ({ account, currentRecipient: current.get(account.id) }));
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
+    return accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id)));
 }
 
 async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefined, artifactIds: readonly string[],
@@ -1243,14 +1241,13 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
-type ArtifactCensusAccount = Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness; currentRecipient?: CurrentAccountResourceRecipient }>;
+type ArtifactCensusAccount = ReturnType<typeof projectResourceCensusAccount>;
 
 type OrderedArtifactCensusAccount = ArtifactCensusAccount & Readonly<{ captureIndex: number }>;
 
 function projectArtifactBatchAccounts(captured: ArtifactBatchCapture): Map<string, OrderedArtifactCensusAccount> {
     // Shared recipients are verified once for this snapshot, not once per document.
-    return new Map(captured.accounts.map(({ account, currentRecipient }, captureIndex) => [account.id, { account, currentRecipient, captureIndex,
-        readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
+    return new Map(captured.accounts.map((recipient, captureIndex) => [recipient.account.id, { ...recipient, captureIndex }]));
 }
 
 function projectArtifactBatchCensus(captured: ArtifactBatchCapture, row: ArtifactBatchCapture['rows'][number],
@@ -1333,7 +1330,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));
     // Shared recipients are verified once for this page, not once per Artifact.
     const accounts = new Map((await readArtifactCensusAccountsInTx(tx, [...audiences.values()].flat()))
-        .map(({ account, currentRecipient }) => [account.id, { account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }]));
+        .map(recipient => [recipient.account.id, recipient]));
     const items: ArtifactAccessRecipientCensusResponseV1[] = [];
     for (const row of rows) {
         const access = resolveArtifactAccessFromFacts(row, actorAccountId);
@@ -1712,12 +1709,9 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
         tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId,
             ...(inspectAudience ? {} : { recipientAccountId: input.actorAccountId }) } }),
     ]);
-    const censusAccounts = accounts.map(({ account, currentRecipient }) => ({
-        account, currentRecipient, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
-    }));
     let callerEnvelopes = null;
     if (access.encryptionMode === 'e2ee' && access.level !== 'owner') {
-        const caller = censusAccounts.find(({ account }) => account.id === input.actorAccountId);
+        const caller = accounts.find(({ account }) => account.id === input.actorAccountId);
         const envelope = envelopes.find(({ recipientAccountId }) => recipientAccountId === input.actorAccountId);
         if (caller && envelope) {
             const { account, readiness, currentRecipient } = caller;
@@ -1728,7 +1722,7 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
             };
         }
     }
-    return projectArtifactRecipientCensus(input.artifactId, access, row, censusAccounts, envelopes, callerEnvelopes);
+    return projectArtifactRecipientCensus(input.artifactId, access, row, accounts, envelopes, callerEnvelopes);
 }
 
 function projectArtifactRecipientCensus(artifactId: string, access: ArtifactAccess,

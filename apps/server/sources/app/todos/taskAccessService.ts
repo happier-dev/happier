@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
+import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission } from '@/app/encryption/accountContentKeyAdmission';
 import * as privacyKit from 'privacy-kit';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -17,7 +17,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceRecipientCensus,
+import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
     projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope, readResourceGrantPrincipalAudienceInTx,
     validateResourceGrantPrincipalInTx, validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes,
     resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceFromFacts,
@@ -79,19 +79,15 @@ type TaskKeyEnvelopeRow = Readonly<{
 function projectTaskRecipientAccountsFromLoaded(
     accounts: readonly RecipientReadinessRow[],
     readinessByAccountId: ReadonlyMap<string, ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>>,
-    currentRecipients: ReadonlyMap<string, CurrentAccountResourceRecipient>,
+    admissions: ReadonlyMap<string, AccountResourceRecipientAdmission>,
 ) {
-    return accounts.map(account => ({
-        account,
-        readiness: readinessByAccountId.get(account.id) ?? deriveAccountRecipientEnvelopeReadinessFromRow(account),
-        currentRecipient: currentRecipients.get(account.id),
-    }));
+    return accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id), readinessByAccountId.get(account.id)));
 }
 
 async function projectTaskRecipientAccountsInTx(tx: Tx, accounts: readonly RecipientReadinessRow[]) {
-    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
     const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
-    return projectTaskRecipientAccountsFromLoaded(accounts, readinessByAccountId, currentRecipients);
+    return projectTaskRecipientAccountsFromLoaded(accounts, readinessByAccountId, admissions);
 }
 
 /** An admitted caller may inspect the explicit grant roster without receiving any content keys. */
@@ -131,9 +127,9 @@ export async function listTaskGrantsInTx(tx: Tx, input: TaskActorInput): Promise
     const { projectedAccounts, envelopes } = await readTaskRecipientFactsInTx(tx, taskId, audience);
     const ownerKey = envelopes.find(envelope => envelope.recipientAccountId === context.access.ownerAccountId)?.encryptedDataKey ?? new Uint8Array();
     const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
-    const recipientsByAccountId = new Map(projectedAccounts.map(({ account, readiness, currentRecipient }) => [account.id,
-        projectResourceRecipientCensusRow({ access: context.access, ownerDataEncryptionKey: ownerKey, account, readiness, currentRecipient,
-            envelope: envelopesByAccountId.get(account.id) })]));
+    const recipientsByAccountId = new Map(projectedAccounts.map(recipient => [recipient.account.id,
+        projectResourceRecipientCensusRow({ ...recipient, access: context.access, ownerDataEncryptionKey: ownerKey,
+            envelope: envelopesByAccountId.get(recipient.account.id) })]));
     const grants = grantRows.map(({ grant, audience }) => ({ ...grant, ...(context.access.encryptionMode === null ? {} : {
         // FK-backed grant Accounts and their readiness rows share this read snapshot.
         readiness: summarizeResourceRecipientReadinessV1(context.access.encryptionMode, audience.map(accountId => recipientsByAccountId.get(accountId)!)),
@@ -160,8 +156,8 @@ function projectTaskRecipientCensusFromFacts(input: Readonly<{
         && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
         return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId,
             access: access.level, encryptionMode: access.encryptionMode, dataEncryptionKey: null, callerDataEncryptionKey: null,
-            recipients: projectedAccounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({
-                access, ownerDataEncryptionKey: ownerKey, account, readiness, currentRecipient,
+            recipients: projectedAccounts.map(recipient => projectResourceRecipientCensusRow({
+                ...recipient, access, ownerDataEncryptionKey: ownerKey,
             })) } };
     }
     if (access.encryptionMode === 'e2ee' && (!ownerEnvelope || !callerKey)) return { ok: false, error: 'task_content_unavailable' };
@@ -476,7 +472,7 @@ async function readTaskRecipientCensusesForRowsInTx(
         }));
     }
 
-    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
+    const recipientAdmissions = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
 
     const accountsById = new Map(accounts.map(account => [account.id, account]));
     const readinessByAccountId = new Map(accounts.map(account => [account.id, deriveAccountRecipientEnvelopeReadinessFromRow(account)]));
@@ -495,7 +491,7 @@ async function readTaskRecipientCensusesForRowsInTx(
         const projectedAccounts = projectTaskRecipientAccountsFromLoaded(
             taskAccounts,
             readinessByAccountId,
-            currentRecipients,
+            recipientAdmissions,
         );
         results.set(row.id, projectTaskRecipientCensusFromFacts({
             access,

@@ -351,7 +351,7 @@ export type CurrentAccountResourceRecipient = Readonly<ResourceCurrentAccountRec
 
 export type AccountResourceRecipientRefusal = Extract<AccountRecipientEnvelopeReadiness, { status: "unavailable" }>;
 
-type AccountResourceRecipientAdmission =
+export type AccountResourceRecipientAdmission =
     | Readonly<{ status: "available"; value: CurrentAccountResourceRecipient }>
     | AccountResourceRecipientRefusal;
 

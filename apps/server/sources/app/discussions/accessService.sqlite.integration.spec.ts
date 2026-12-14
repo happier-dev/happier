@@ -3,7 +3,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGran
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
-import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1, sealResourceRecipientKeyEnvelopesV1, summarizeResourceRecipientReadinessV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
 import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import * as privacyKit from "privacy-kit";
@@ -77,6 +77,54 @@ describe("Discussion grant service (SQLite)", () => {
             ok: true,
             value: { discussion: { keyReadiness: true, dataEncryptionKey: inviteeEnvelope.encryptedDataKey } },
         });
+    });
+
+    it('delivers the Discussion key to an enrolled Team member when another member has not enrolled', async () => {
+        const owner = await createRotatedE2eeAccount();
+        const member = await createRotatedE2eeAccount();
+        const pending = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const outsider = await createRotatedE2eeAccount();
+        const team = await db.team.create({ data: { name: 'Mixed enrollment' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.accountId, role: 'owner' },
+            { teamId: team.id, accountId: member.accountId, role: 'member' },
+            { teamId: team.id, accountId: pending.id, role: 'member' },
+        ] });
+        const recipient = await inTx(tx => readAccountSealRecipientInTx(tx, owner.accountId));
+        if (recipient.kind !== 'other') throw new Error('Missing owner recipient');
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: recipient.recipient,
+            purpose: 'discussion', dataKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
+        const created = await createDiscussion({ actorAccountId: owner.accountId, authentication, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
+            creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+            dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-message' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        expect(await setDiscussionGrant({ actorAccountId: owner.accountId, discussionId, authentication,
+            request: { principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
+        const census = await readDiscussionRecipientCensus({ actorAccountId: owner.accountId, discussionId, authentication });
+        if (!census.ok) throw new Error(census.error);
+        const { recipients } = DiscussionAccessRecipientCensusResponseV1Schema.parse(census.value);
+        const audience = recipients.filter(row => row.recipientAccountId !== owner.accountId);
+        const envelopes = await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients: audience,
+            purpose: 'discussion', homeId: await getOrCreateServerIdentityId(), randomBytes: tweetnacl.randomBytes });
+        expect(summarizeResourceRecipientReadinessV1('e2ee', audience)).toMatchObject({
+            pendingCount: 1, unavailableCounts: { encryption_setup_required: 1 },
+        });
+        expect(await commitDiscussionRecipientKeyEnvelopes({ actorAccountId: owner.accountId, discussionId, authentication,
+            request: { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes: envelopes } }))
+            .toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [member.accountId] } });
+        expect(await getDiscussion({ actorAccountId: member.accountId, discussionId, authentication }))
+            .toMatchObject({ ok: true, value: { discussion: { keyReadiness: true, dataEncryptionKey: envelopes[0]?.encryptedDataKey } } });
+        expect(await getDiscussion({ actorAccountId: pending.id, discussionId, authentication }))
+            .toMatchObject({ ok: true, value: { discussion: { keyReadiness: false } } });
+        expect(await readDiscussionRecipientCensus({ actorAccountId: outsider.accountId, discussionId, authentication }))
+            .toEqual({ ok: false, error: 'discussion_not_found' });
     });
 
     it('converts an independent Discussion with current owner and participant envelopes', async () => {

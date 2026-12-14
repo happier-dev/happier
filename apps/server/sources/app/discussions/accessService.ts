@@ -24,13 +24,13 @@ import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequ
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountResourceRecipientAdmissionsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readExplicitResourceRecipientAccountsInTx,
     readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
-import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceRecipientCensus,
+import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
     projectResourceRecipientEnvelope, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
     validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -622,11 +622,10 @@ export async function readDiscussionRecipientCensusInTx(tx: Tx, input: Discussio
     const row = await tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } });
     const accounts = await tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } });
     const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } });
-    const current = context.storageMode === "e2ee" ? await readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined;
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
     const census = projectResourceRecipientCensus({ access: context.access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: context.dataEncryptionKey ? privacyKit.decodeBase64(context.dataEncryptionKey) : null,
-        accounts: accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
-            currentRecipient: current?.get(account.id) })), envelopes });
+        accounts: accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id))), envelopes });
     return census.ok ? discussionSuccess({ discussionId: input.discussionId, ...census.value }) : discussionFailure('recipient_key_unavailable');
 }
 

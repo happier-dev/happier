@@ -5,7 +5,7 @@ import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKe
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
+import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
 import { isAccountClassicalSealRetired, deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness,
@@ -573,14 +573,34 @@ export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipie
     return projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
 }
 
-/** Shared content census; optional resource-specific key channels compose this projection. */
-export function projectResourceRecipientCensusRow(input: Readonly<{
-    access: ResourceGrantAccess;
-    ownerDataEncryptionKey: Uint8Array;
+type ResourceCensusAccount = Readonly<{
     account: RecipientReadinessRow;
     readiness: AccountRecipientEnvelopeReadiness;
-    envelope?: ResourceStoredRecipientEnvelope;
     currentRecipient?: CurrentAccountResourceRecipient;
+    sealRecipientRefusal?: AccountResourceRecipientRefusal;
+}>;
+
+/** Retain historical read readiness and the current sealing decision independently. */
+export function projectResourceCensusAccount(
+    account: RecipientReadinessRow,
+    admission: AccountResourceRecipientAdmission | undefined,
+    readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account),
+): ResourceCensusAccount {
+    if (!admission) return { account, readiness };
+    return admission.status === 'available'
+        ? { account, readiness, currentRecipient: admission.value }
+        : { account, readiness, sealRecipientRefusal: admission };
+}
+
+export function projectResourceCensusContentKey(input: ResourceCensusAccount) {
+    return input.sealRecipientRefusal ?? projectRecipientContentKey(input.account, input.readiness);
+}
+
+/** Shared content census; optional resource-specific key channels compose this projection. */
+export function projectResourceRecipientCensusRow(input: ResourceCensusAccount & Readonly<{
+    access: ResourceGrantAccess;
+    ownerDataEncryptionKey: Uint8Array;
+    envelope?: ResourceStoredRecipientEnvelope;
 }>): ResourceRecipientCensusRowV1 {
     const { access, account, readiness, envelope } = input;
     const e2ee = access.encryptionMode === 'e2ee';
@@ -590,7 +610,7 @@ export function projectResourceRecipientCensusRow(input: Readonly<{
     const ownerTag = account.id === access.ownerAccountId && e2ee ? readEncryptedDataKeyEnvelopeV1Tag(input.ownerDataEncryptionKey) : null;
     const prepared = e2ee && envelope ? projectCurrentResourceRecipientEnvelope(account, envelope, readiness, currentRecipient) : null;
     return {
-        recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
+        recipientAccountId: account.id, contentKey: projectResourceCensusContentKey(input),
         ...(currentRecipient ? { signedXWingRecipient: currentRecipient.signedXWingRecipient,
             recipientEd25519Pk: currentRecipient.recipientEd25519Pk } : {}),
         contentPublicKeyFingerprint: fingerprint,
@@ -608,8 +628,7 @@ export function projectResourceRecipientCensus(input: Readonly<{
     access: ResourceGrantAccess;
     ownerDataEncryptionKey: Uint8Array;
     callerDataEncryptionKey: Uint8Array | null;
-    accounts: readonly Readonly<{ account: RecipientReadinessRow; readiness: AccountRecipientEnvelopeReadiness;
-        currentRecipient?: CurrentAccountResourceRecipient }>[];
+    accounts: readonly ResourceCensusAccount[];
     envelopes: readonly (ResourceStoredRecipientEnvelope & Readonly<{ recipientAccountId: string }>)[];
 }>) {
     const { access } = input;
@@ -626,8 +645,8 @@ export function projectResourceRecipientCensus(input: Readonly<{
         ownerAccountId: access.ownerAccountId, access: access.level, encryptionMode: access.encryptionMode,
         dataEncryptionKey: plain ? null : privacyKit.encodeBase64(new Uint8Array(input.ownerDataEncryptionKey)),
         callerDataEncryptionKey: callerKey ? privacyKit.encodeBase64(new Uint8Array(callerKey)) : null,
-        recipients: input.accounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({
-            access, ownerDataEncryptionKey: input.ownerDataEncryptionKey, account, readiness, currentRecipient, envelope: byAccount.get(account.id),
+        recipients: input.accounts.map(recipient => projectResourceRecipientCensusRow({
+            ...recipient, access, ownerDataEncryptionKey: input.ownerDataEncryptionKey, envelope: byAccount.get(recipient.account.id),
         })),
     } } as const;
 }

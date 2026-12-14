@@ -1,4 +1,4 @@
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import * as privacyKit from 'privacy-kit';
 import { PluginCollectionProjectionV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -12,10 +12,9 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
     resolveResourceGrantAudienceFromFacts, resolveResourceGrantAccessFromFacts,
-    projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope,
+    projectResourceCensusAccount, projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
 import { collectionGrantStorageAdapter, collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
 import { CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
@@ -97,18 +96,16 @@ export async function readCollectionRecipientCensusInTx(tx: Tx, input: Collectio
             accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
         }
         const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } });
-        const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, audience);
-        const projectedAccounts = accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
-            currentRecipient: currentRecipients.get(account.id) }));
+        const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
+        const projectedAccounts = accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id)));
         const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
         const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
-        const caller = accounts.find(account => account.id === actorAccountId);
+        const caller = projectedAccounts.find(({ account }) => account.id === actorAccountId);
         const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-        const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller, callerEnvelope, undefined, currentRecipients.get(actorAccountId)) : null;
+        const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient) : null;
         if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
             return { ...address(input), access: access.level, encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null,
-                recipients: projectedAccounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({ access,
-                    ownerDataEncryptionKey: ownerKey, account, readiness, currentRecipient })) };
+                recipients: projectedAccounts.map(recipient => projectResourceRecipientCensusRow({ ...recipient, access, ownerDataEncryptionKey: ownerKey })) };
         }
         const result = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: ownerKey,
             callerDataEncryptionKey: callerKey, accounts: projectedAccounts, envelopes });
@@ -178,7 +175,7 @@ export async function readCollectionResourceRecipientCensusesBatchInTx(
         for (const account of await readAccounts(ids)) accountById.set(account.id, account);
     }
 
-    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, sortedAccountIds);
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, sortedAccountIds);
 
     const results = new Map<string, CollectionResourceRecipientCensus>();
     for (const rowDbId of uniqueRowDbIds) {
@@ -189,17 +186,13 @@ export async function readCollectionResourceRecipientCensusesBatchInTx(
             const account = accountById.get(id);
             return account ? [account] : [];
         });
-        const projectedAccounts = accounts.map((account) => ({
-            account,
-            readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
-            currentRecipient: currentRecipients.get(account.id),
-        }));
+        const projectedAccounts = accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id)));
         const owner = envelopes.find((envelope) => envelope.recipientAccountId === input.ownerAccountId);
         const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
-        const caller = accountById.get(input.ownerAccountId);
+        const caller = projectedAccounts.find(({ account }) => account.id === input.ownerAccountId);
         const callerEnvelope = owner;
         const callerKey = caller && callerEnvelope
-            ? projectResourceRecipientEnvelope(caller, callerEnvelope, undefined, currentRecipients.get(input.ownerAccountId))
+            ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient)
             : null;
         if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
             results.set(rowDbId, {
@@ -208,13 +201,7 @@ export async function readCollectionResourceRecipientCensusesBatchInTx(
                 encryptionMode: 'e2ee',
                 dataEncryptionKey: null,
                 callerDataEncryptionKey: null,
-                recipients: projectedAccounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({
-                    access,
-                    ownerDataEncryptionKey: ownerKey,
-                    account,
-                    readiness,
-                    currentRecipient,
-                })),
+                recipients: projectedAccounts.map(recipient => projectResourceRecipientCensusRow({ ...recipient, access, ownerDataEncryptionKey: ownerKey })),
             });
             continue;
         }

@@ -15,13 +15,14 @@ import { readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStor
 import { resolveTeamMembershipContextsInTx } from "@/app/teams/memberships/effectiveMembership";
 import { qualifyTeamProjectionReadAuthenticationsInTx, resolveTeamActorContextsInTx,
     type TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
+import { projectResourceCensusAccount, projectResourceCensusContentKey } from "@/app/teams/resourceGrantAccess";
 import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
-import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
-import { deriveAccountRecipientEnvelopeReadinessFromRow, readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx, type AccountResourceRecipientAdmission } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1, readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
-import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
+import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
@@ -528,7 +529,7 @@ function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | und
 /** Single and collection reads share the exact currentness, recipient and envelope decision. */
 function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>, access: WorkflowRunAccess,
     account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
-    envelopes: readonly RunKeyEnvelope[], currentRecipients?: ReadonlyMap<string, CurrentAccountResourceRecipient>): WorkflowRunRecipientCensusResponseV1 {
+    envelopes: readonly RunKeyEnvelope[], admissions?: ReadonlyMap<string, AccountResourceRecipientAdmission>): WorkflowRunRecipientCensusResponseV1 {
     const ownerAccountCurrentness = projectOwnerAccountCurrentness(account);
     const byAccount = new Map<string, RunKeyEnvelope>();
     for (const envelope of envelopes) byAccount.set(envelope.recipientAccountId, envelope);
@@ -537,10 +538,9 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
     let ownerKeyComputed = false;
     let callerDataEncryptionKey: string | null = null;
     const recipients = accounts.map(recipientAccount => {
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipientAccount);
-        const signed = currentRecipients?.get(recipientAccount.id);
+        const recipient = projectResourceCensusAccount(recipientAccount, admissions?.get(recipientAccount.id));
+        const { readiness, currentRecipient: signed } = recipient;
         const predecessorFingerprint = readiness.status === "available" ? readiness.binding.contentPublicKeyFingerprint : null;
-        const fingerprint = signed?.recipient.bindingFingerprint ?? predecessorFingerprint;
         const envelope = byAccount.get(recipientAccount.id);
         let encryptedDataKey: string | null = null;
         if (!plain && envelope) {
@@ -562,7 +562,8 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
         if (recipientAccount.id === input.actorAccountId) {
             callerDataEncryptionKey = encryptedDataKey;
         }
-        return { recipientAccountId: recipientAccount.id, contentKey: projectRecipientContentKey(recipientAccount, readiness), contentPublicKeyFingerprint: fingerprint,
+        return { recipientAccountId: recipientAccount.id, contentKey: projectResourceCensusContentKey(recipient),
+            contentPublicKeyFingerprint: signed?.recipient.bindingFingerprint ?? predecessorFingerprint,
             ...(signed ? { signedXWingRecipient: signed.signedXWingRecipient, recipientEd25519Pk: signed.recipientEd25519Pk } : {}),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: plain ? null : envelope?.recipientContentPublicKeyFingerprint ?? null };
@@ -625,7 +626,7 @@ async function projectKeysInTx(
             select: { recipientAccountId: true, recipientContentPublicKeyFingerprint: true, encryptedDataKey: true },
         });
     const currentRecipientIds = audience;
-    const currentRecipients = currentRecipientIds.length ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientIds) : undefined;
+    const currentRecipients = currentRecipientIds.length ? await readAccountResourceRecipientAdmissionsInTx(tx, currentRecipientIds) : undefined;
     return projectKeys(input, access, ownerAccount, accounts, envelopes, currentRecipients);
 }
 
@@ -802,7 +803,7 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         }
         const currentRecipientIds = recipientIds;
         const currentRecipients = currentRecipientIds.length
-            ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientIds) : undefined;
+            ? await readAccountResourceRecipientAdmissionsInTx(tx, currentRecipientIds) : undefined;
         return new Map(admitted.map(({ row, access, audience }) => [row.id, projectKeys(
             { actorAccountId, runId: row.id }, access, accountsById.get(access.ownerAccountId),
             [...audience].flatMap(id => {

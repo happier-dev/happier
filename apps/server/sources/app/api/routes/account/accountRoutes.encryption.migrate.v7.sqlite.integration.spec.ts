@@ -41,7 +41,7 @@ import {
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
-import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { issueKeyChallengeV2 } from '@/app/auth/keyChallengeV2';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -96,6 +96,10 @@ import { getDiscussion } from '@/app/discussions/queries';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } from '@/app/discussions/accessService';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 const SESSION_OWNER_MATERIAL = {
     type: "legacy",
@@ -493,7 +497,11 @@ describe("account encryption migration .7 SQLite matrix", () => {
     it('converts retained Discussions atomically in both directions and rejoins exact replay without changing grants or history', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' });
-        const [owner, recipient] = await Promise.all([createRecipient('plain', 9), createRecipient('e2ee', 8)]);
+        const [owner, recipient, pending, outsider] = await Promise.all([
+            createRecipient('plain', 9), createRecipient('e2ee', 8),
+            db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } }),
+            db.account.create({ data: { encryptionMode: 'plain', publicKey: randomUUID() } }),
+        ]);
         const title = { t: 'plain' as const, v: { v: 1, title: 'Retained Discussion' } };
         const attachmentId = randomUUID();
         const attachmentBytes = Uint8Array.of(0, 255, 19);
@@ -508,7 +516,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
             archivedAt: new Date(), lastMessageAt: new Date(), messageSeq: 1,
             messages: { create: { localId: randomUUID(), seq: 1, authorAccountId: owner.id, content,
                 requestEqualityEvidenceV1: { kind: 'plainDigest', digest: 'B'.repeat(43) } } },
-            grants: { create: { principalKind: 'account', accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } } },
+            grants: { create: [recipient.id, pending.id].map(accountId => ({
+                principalKind: 'account', accountId, accessLevel: 'view', createdByAccountId: owner.id,
+            })) } },
             include: { messages: true } });
         const reactionIdentity = { targetKind: 'discussion_message' as const, targetId: row.messages[0]!.id, actorId: recipient.id };
         const reaction = { kind: 'unicode' as const, emoji: '👍' };
@@ -527,10 +537,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
         });
         const app = createTestApp();
         const headers = { 'x-test-user-id': owner.id, ...currentCompatibilityHeaders() };
-        const [ownerEnvelope, recipientEnvelope] = await Promise.all([owner, recipient].map(account => sealAccountRecipientDataKey({
-            purpose: 'discussion', dataKey: contentKey, randomBytes: account.randomBytes,
-            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(account.enrollment.binding) },
-        })));
+        const ownerEnvelope = await sealAccountRecipientDataKey({
+            purpose: 'discussion', dataKey: contentKey, randomBytes: owner.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
         try {
             for (const toMode of ['e2ee', 'plain'] as const) {
                 const inventoryResponse = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/discussions/inventory', headers });
@@ -538,6 +548,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const inventory = DiscussionAccountEncryptionInventoryV1Schema.parse(inventoryResponse.json());
                 expect(inventory.items.map(item => item.discussionId)).toEqual([row.id]);
                 const source = inventory.items[0]!;
+                if (!('recipients' in source)) throw new Error('Expected the independent Discussion recipient census');
+                const readers = source.recipients.recipients.filter(row => row.recipientAccountId !== owner.id);
+                const recipientKeyEnvelopes = toMode === 'e2ee' ? await sealResourceRecipientKeyEnvelopesV1({
+                    purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
+                    recipients: readers, randomBytes: owner.randomBytes, replaceExisting: true,
+                }) : [];
+                if (toMode === 'e2ee') {
+                    expect(recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([recipient.id]);
+                    expect(readers.find(reader => reader.recipientAccountId === pending.id)?.contentKey).toEqual({
+                        status: 'unavailable', reason: 'encryption_setup_required',
+                    });
+                }
                 const expectedReaction = toMode === 'e2ee' ? plainReaction : encryptedReaction;
                 const replacementReaction = toMode === 'e2ee' ? encryptedReaction : plainReaction;
                 expect(source.messages[0]!.reactions).toEqual([expectedReaction]);
@@ -568,7 +590,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         messages: source.messages.map(message => ({ id: message.id, expectedContent: message.content,
                             content: toMode === 'plain' ? content : { t: 'encrypted' as const, c: 'sealed-message' }, attachments: [attachment],
                             reactions: [{ expected: expectedReaction, replacement: replacementReaction }] })),
-                        recipientKeyEnvelopes: toMode === 'plain' ? [] : [recipientEnvelope] }] } };
+                        recipientKeyEnvelopes }] } };
                 const proof = { targetAccountRecipient: owner.enrollment,
                     keyProof: { v: 1 as const, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding } };
                 const payload = toMode === 'e2ee' ? await signRecipientConversion({ ...request, ...proof }, owner) : request;
@@ -610,7 +632,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(committed).toMatchObject({ encryptionMode: toMode, messageSeq: row.messageSeq, archivedAt: row.archivedAt,
                     creationEqualityEvidenceV1: row.creationEqualityEvidenceV1, messages: [expect.objectContaining({ id: row.messages[0]!.id,
                         seq: 1, localId: row.messages[0]!.localId, requestEqualityEvidenceV1: row.messages[0]!.requestEqualityEvidenceV1 })],
-                    grants: [expect.objectContaining({ accountId: recipient.id, accessLevel: 'view' })] });
+                    grants: expect.arrayContaining([recipient.id, pending.id].map(accountId =>
+                        expect.objectContaining({ accountId, accessLevel: 'view' }))) });
+                expect(committed.grants).toHaveLength(2);
                 expect(committed.keyEnvelopes).toHaveLength(toMode === 'e2ee' ? 1 : 0);
                 const committedAttachment = await db.discussionAttachment.findUniqueOrThrow({ where: { blobId: attachmentId } });
                 expect(committedAttachment).toMatchObject({ messageId: row.messages[0]!.id, encryptionMode: toMode });
@@ -619,6 +643,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const accessed = await getDiscussion({ discussionId: row.id, actorAccountId: recipient.id,
                     authentication: createPresentUserSessionAccessAuthentication() });
                 expect(accessed).toMatchObject({ ok: true, value: { discussion: { encryptionMode: toMode, keyReadiness: true } } });
+                if (toMode === 'e2ee') {
+                    expect(accessed).toMatchObject({ ok: true, value: { discussion: {
+                        dataEncryptionKey: recipientKeyEnvelopes[0]?.encryptedDataKey,
+                    } } });
+                    expect(await getDiscussion({ discussionId: row.id, actorAccountId: pending.id,
+                        authentication: createPresentUserSessionAccessAuthentication() }))
+                        .toMatchObject({ ok: true, value: { discussion: { keyReadiness: false } } });
+                }
+                expect(await getDiscussion({ discussionId: row.id, actorAccountId: outsider.id,
+                    authentication: createPresentUserSessionAccessAuthentication() }))
+                    .toEqual({ ok: false, error: 'discussion_not_found' });
                 const changes = await db.accountChange.count();
                 const replay = await app.inject(options);
                 expect(replay.statusCode, replay.body).toBe(200);
@@ -635,6 +670,23 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     expect(inconsistentInventory.statusCode, inconsistentInventory.body).toBe(500);
                     expect(inconsistentInventory.body).not.toContain(reaction.emoji);
                     await db.messageReaction.updateMany({ where: reactionIdentity, data: { encryptedPayload: encryptedReaction.encryptedPayload } });
+                    const enrolled = await createRotatedE2eeAccount({ existingAccountId: pending.id });
+                    const authentication = createPresentUserSessionAccessAuthentication();
+                    const actor = { actorAccountId: owner.id, discussionId: row.id, authentication };
+                    const refreshed = await readDiscussionRecipientCensus(actor);
+                    if (!refreshed.ok || !refreshed.value.dataEncryptionKey) throw new Error('Expected the refreshed Discussion census');
+                    const envelopes = await sealResourceRecipientKeyEnvelopesV1({
+                        purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
+                        recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
+                        randomBytes: owner.randomBytes,
+                    });
+                    expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
+                        expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,
+                    } })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [pending.id] } });
+                    const reopened = await getDiscussion({ ...actor, actorAccountId: pending.id });
+                    if (!reopened.ok || !reopened.value.discussion.dataEncryptionKey) throw new Error('Expected the newly enrolled reader wrap');
+                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(reopened.value.discussion.dataEncryptionKey),
+                        recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
                 }
             }
         } finally {

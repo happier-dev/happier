@@ -1166,9 +1166,8 @@ describe("Artifact document grants (real SQLite)", () => {
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const recipients = Array.from({ length: 1000 }, (_, index) => `${index < 500 ? 'z' : 'a'}-${owner.id}-${index}`);
         const rotatingId = recipients[0]!;
-        const firstBinding = createSignedAccountContentBinding();
         await db.account.createMany({ data: recipients.slice(1).map(id => ({ id, encryptionMode: 'plain' as const })) });
-        await db.account.create({ data: { id: rotatingId, encryptionMode: 'e2ee', ...firstBinding } });
+        await db.account.create({ data: { id: rotatingId, encryptionMode: 'plain' } });
         const dataKey = tweetnacl.randomBytes(32);
         const envelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
@@ -1189,12 +1188,6 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.artifactGrant.createMany({ data: teams.map((team, index) => ({ principalKind: 'team',
             artifactId: artifactIds[index]!, teamId: team.id, accessLevel: 'view' as const, createdByAccountId: owner.id,
         })) });
-        const wrapped = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-            recipientPublicKey: firstBinding.contentPublicKey, randomBytes: tweetnacl.randomBytes }));
-        await db.artifactKeyEnvelope.create({ data: {
-            artifactId: artifactIds[1]!, recipientAccountId: rotatingId, encryptedDataKey: wrapped,
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(firstBinding.contentPublicKey),
-        } });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
             const headersOnly = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
@@ -1204,49 +1197,59 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(headerItems).toMatchObject(artifactIds.map(artifactId => ({ artifactId, ok: true,
                 artifact: { encryptionMode: 'e2ee', dataEncryptionKey: privacyKit.encodeBase64(envelope) } })));
 
-            // Observe full-map census visits without changing the captured rows or readiness derivation.
-            let unionAudienceVisits = 0;
-            const values = Map.prototype.values;
-            const observer = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
-                const iterator = values.call(this);
-                const next = iterator.next.bind(iterator);
-                iterator.next = () => {
-                    const result = next();
-                    const value: unknown = result.value;
-                    if (!result.done && typeof value === 'object' && value !== null && 'account' in value && 'readiness' in value) {
-                        unionAudienceVisits += 1;
-                    }
-                    return result;
-                };
-                return iterator;
-            });
             const read = async () => {
                 const response = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
                     headers, payload: { artifactIds: [...artifactIds, missingId] } });
                 expect(response.statusCode, response.body).toBe(200);
                 return ArtifactReadBatchResponseV1Schema.parse(response.json()).items;
             };
-            const items = await read().finally(() => observer.mockRestore());
-            for (const [index, item] of items.slice(0, -1).entries()) {
-                expect(item).toMatchObject({ artifactId: artifactIds[index], ok: true,
-                    artifact: { body: privacyKit.encodeBase64(body), encryptionMode: 'e2ee' },
-                    recipientCensus: { dataEncryptionKey: privacyKit.encodeBase64(envelope) } });
-                if (!item.ok || !item.recipientCensus) throw new Error('Expected an encrypted census');
-                expect(item.recipientCensus.recipients.map(row => row.recipientAccountId))
-                    .toEqual([owner.id, ...membersByArtifact[index]!].sort());
-            }
-            expect(items.at(-1)).toEqual({ artifactId: missingId, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
-            expect(unionAudienceVisits).toBe(0);
+            await createRotatedE2eeAccount({ existingAccountId: rotatingId, beforeRotation: async (accountId) => {
+                const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
+                if (!current) throw new Error('Expected the signed binding before rotation');
+                const wrapped = await sealAccountRecipientDataKey({
+                    recipient: { kind: 'other', recipient: current.recipient }, purpose: 'artifact', dataKey,
+                    randomBytes: tweetnacl.randomBytes,
+                });
+                await db.artifactKeyEnvelope.create({ data: {
+                    artifactId: artifactIds[1]!, recipientAccountId: accountId,
+                    encryptedDataKey: privacyKit.decodeBase64(wrapped.encryptedDataKey),
+                    recipientContentPublicKeyFingerprint: wrapped.recipientContentPublicKeyFingerprint,
+                } });
+                // Observe full-map census visits without changing the captured rows or readiness derivation.
+                let unionAudienceVisits = 0;
+                const values = Map.prototype.values;
+                const observer = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+                    const iterator = values.call(this);
+                    const next = iterator.next.bind(iterator);
+                    iterator.next = () => {
+                        const result = next();
+                        const value: unknown = result.value;
+                        if (!result.done && typeof value === 'object' && value !== null && 'account' in value && 'readiness' in value) {
+                            unionAudienceVisits += 1;
+                        }
+                        return result;
+                    };
+                    return iterator;
+                });
+                const items = await read().finally(() => observer.mockRestore());
+                for (const [index, item] of items.slice(0, -1).entries()) {
+                    expect(item).toMatchObject({ artifactId: artifactIds[index], ok: true,
+                        artifact: { body: privacyKit.encodeBase64(body), encryptionMode: 'e2ee' },
+                        recipientCensus: { dataEncryptionKey: privacyKit.encodeBase64(envelope) } });
+                    if (!item.ok || !item.recipientCensus) throw new Error('Expected an encrypted census');
+                    expect(item.recipientCensus.recipients.map(row => row.recipientAccountId))
+                        .toEqual([owner.id, ...membersByArtifact[index]!].sort());
+                }
+                expect(items.at(-1)).toEqual({ artifactId: missingId, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
+                expect(unionAudienceVisits).toBe(0);
 
-            const secondOriginal = items[1];
-            if (!secondOriginal?.ok || !secondOriginal.recipientCensus) throw new Error('Expected a shared encrypted census');
-            expect(secondOriginal.recipientCensus.recipients.find(row => row.recipientAccountId === rotatingId))
-                .toMatchObject({ contentKey: { status: 'available' }, encryptedDataKey: privacyKit.encodeBase64(wrapped) });
+                const secondOriginal = items[1];
+                if (!secondOriginal?.ok || !secondOriginal.recipientCensus) throw new Error('Expected a shared encrypted census');
+                expect(secondOriginal.recipientCensus.recipients.find(row => row.recipientAccountId === rotatingId))
+                    .toMatchObject({ contentKey: { status: 'available' }, encryptedDataKey: wrapped.encryptedDataKey });
 
-            const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId: teams[0]!.id, accountId: rotatingId } });
-            await db.teamMembership.delete({ where: { id: membership.id } });
-            await db.account.update({ where: { id: rotatingId }, data: {
-                ...createSignedAccountContentBinding(), encryptionMode: 'e2ee',
+                const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId: teams[0]!.id, accountId: rotatingId } });
+                await db.teamMembership.delete({ where: { id: membership.id } });
             } });
             const refreshed = await read();
             const [first, second] = refreshed;
