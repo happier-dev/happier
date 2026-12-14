@@ -72,6 +72,15 @@ describe('buildReviewHabitTriggerRequest', () => {
       'subject',
     );
   });
+  it('only admits changed turns from the selected launch profile', () => {
+    const request = buildReviewHabitTriggerRequest(
+      { kind: 'account', project: { machineId: 'machine-1', directory: '/code/app' }, launchProfileId: 'profile-2' },
+      [reviewer],
+    );
+    expect(WorkflowTriggerAddRequestV1Schema.parse(request)).toMatchObject({
+      trigger: { filter: { v: 1, all: [...changedFiles.all, { op: 'eq', field: '/launchProfileId', value: 'profile-2' }] } },
+    });
+  });
 });
 
 describe('findReviewHabitRow', () => {

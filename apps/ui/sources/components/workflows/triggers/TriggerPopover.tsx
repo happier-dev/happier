@@ -174,7 +174,7 @@ type TriggerPopoverBaseProps = Readonly<{
     /** Route-local retained observation for a non-executing draft test. Never re-admitted. */
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
     /** Host rows under When (the set's Runs on), and after Then (a workflow's Inputs and Roles). */
-    setRows?: React.ReactNode | ((when: TriggerWhenValue) => React.ReactNode);
+    setRows?: React.ReactNode | ((when: TriggerWhenValue, onChange: (next: TriggerWhenValue) => void) => React.ReactNode);
     afterRows?: React.ReactNode | ((when: TriggerWhenValue) => React.ReactNode);
     /** False while a host row the write needs (Runs on) is unresolved. */
     hostComplete?: boolean;
@@ -751,7 +751,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     onSelect={(pullRequest) => setWhen({ kind: when.kind, pullRequest })}
                                 />
                             ) : null}
-                            {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when) : props.setRows ?? null}
+                            {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             {needsTarget ? (
                                 <>
                                     <FieldSelect

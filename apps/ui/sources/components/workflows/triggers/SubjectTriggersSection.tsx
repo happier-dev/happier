@@ -9,11 +9,13 @@ import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/auto
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { findAccountReviewHabit, findReviewHabitRow } from '@/components/reviews/habit/reviewHabit';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
 import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
@@ -61,7 +63,7 @@ import {
   type SelectedAutomationsSectionRead,
 } from './useResourceAutomationsSection';
 import { createWorkflowTriggerStartWhen } from './workflowTriggerStarts';
-import type { TriggerEditorIntent } from './triggerEditorDestination';
+import { resolveTriggerEditorHref, type TriggerEditorIntent } from './triggerEditorDestination';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
@@ -261,6 +263,7 @@ export const SubjectTriggersSectionContent = React.memo(
       ? props.deploymentEnvironment !== undefined : starter !== 'deployOnPush' || props.pushSetup !== undefined;
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
+    const subjectKind = props.subject.kind;
     const openRun = React.useCallback((runId: string) => {
       if (serverId) router.push(createWorkflowRunRoute(runId, serverId) as never);
     }, [router, serverId]);
@@ -271,9 +274,18 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [router, serverId]);
     const openReadOnly = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
       const workflowId = row.attachment?.workflowDefinitionId;
-      if (workflowId) openWorkflow(workflowId);
+      const { triggerId } = row;
+      if (workflowId && subjectKind === 'session' && accountLifetime && row.yours && row.attachment?.relation === 'context'
+          && triggerId && findReviewHabitRow([row])) {
+        void listWorkflowTriggerSets({ automationId: row.automationId }, { accountLifetime }).then(sets => {
+          if (!accountLifetime.isCurrent()) return;
+          if (findAccountReviewHabit(sets, triggerId)) {
+            router.push(resolveTriggerEditorHref({ serverId: accountLifetime.scope.serverId, automationId: row.automationId, triggerId }) as never);
+          } else openWorkflow(workflowId);
+        }, () => { if (accountLifetime.isCurrent()) openWorkflow(workflowId); });
+      } else if (workflowId) openWorkflow(workflowId);
       else void editor.open(row, anchor);
-    }, [editor, openWorkflow]);
+    }, [editor, openWorkflow, subjectKind, router, accountLifetime]);
     const close = () => setOpening(null);
     const sentenceKey = React.useRef(0);
     const openSentence = React.useCallback((starter: SubjectSentenceStarter | null, anchor: React.RefObject<View | null>, options?: SessionWorkflowSentenceOptions) => {

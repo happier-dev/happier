@@ -1140,7 +1140,11 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             if (!inherited) return null;
             const policy = await resolveReviewCreationPolicyInTx(tx, { actorAccountId: input.actorAccountId,
                 projectSourceId: reviewMetadata.projectSourceId, authentication: params.authentication });
-            return policy ? { ...inherited, publicationGrants: [...inherited.publicationGrants, ...policy.publicationGrants] } : null;
+            if (!policy.ok) return null;
+            return { ...inherited, publicationGrants: [...inherited.publicationGrants,
+                ...policy.teams.map(({ teamId, accessLevel, requiredByTeamPolicy }) => ({
+                    principal: { kind: 'team' as const, teamId }, accessLevel, requiredByTeamPolicy,
+                }))] };
         } };
     }
     const publication = mutationGuard ? await admitArtifactMutationInTx(tx, {

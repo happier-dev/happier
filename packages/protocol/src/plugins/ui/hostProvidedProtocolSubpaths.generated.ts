@@ -2541,6 +2541,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/reviews/reviewApplyV1',
     '@happier-dev/protocol/reviews/reviewArtifactV1',
     '@happier-dev/protocol/reviews/reviewAttentionV1',
+    '@happier-dev/protocol/reviews/reviewCreationAudienceV1',
     '@happier-dev/protocol/reviews/reviewEngines',
     '@happier-dev/protocol/reviews/reviewFindingClassification',
     '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1',

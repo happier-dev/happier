@@ -391,11 +391,15 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             username: row.display.username, viewerAccountId: scope?.accountId,
             profile: row.principal.kind === 'account' && row.principal.accountId === scope?.accountId ? viewerProfile : null });
         const operation = state.operations[principal.key] ?? IDLE;
+        const options = isOwner ? ['view', 'edit', 'admin'] as const : ['view', 'edit'] as const;
         return {
             grant: row.principal,
             principal,
-            level: { kind: 'editable', value: row.accessLevel, options: isOwner ? ['view', 'edit', 'admin'] : ['view', 'edit'] },
-            removal: state.confirmingRemoval === principal.key
+            level: { kind: 'editable', value: row.accessLevel, options: row.requiredByTeamPolicy
+                ? options.filter(level => level !== 'view') : options },
+            removal: row.requiredByTeamPolicy
+                ? { kind: 'blocked', reason: { code: 'artifact_access_forbidden', message: t('session.access.teamPolicyRequired') } }
+                : state.confirmingRemoval === principal.key
                 ? { kind: 'confirming', consequences: removalConsequences(row.principal, principal.displayName, grants, dashboard) } : { kind: 'allowed' },
             operation,
         };
@@ -426,12 +430,13 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         setAccessLevel: (grant, accessLevel) => { void mutate({ actionId: 'artifact.access.grants.set', principal: grant, accessLevel }); },
         requestRemove: (grant) => {
             const key = sessionAccessSubjectKey(grant);
-            if (editable && grants.some(row => sessionAccessSubjectKey(row.principal) === key)) {
+            if (editable && rows.some(row => row.principal.key === key && row.removal.kind === 'allowed')) {
                 setState(previous => ({ ...previous, confirmingRemoval: key }));
             }
         },
         confirmRemove: (grant) => {
-            if (editable && state.confirmingRemoval === sessionAccessSubjectKey(grant)) {
+            const key = sessionAccessSubjectKey(grant);
+            if (editable && rows.some(row => row.principal.key === key && row.removal.kind === 'confirming')) {
                 void mutate({ actionId: 'artifact.access.grants.remove', principal: grant });
             }
         },
@@ -440,7 +445,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
                 ? { ...previous, confirmingRemoval: null } : previous);
         },
         explain: setNotice,
-    }), [directory.loadMore, directory.retry, editable, grants, mutate, state.confirmingRemoval]);
+    }), [directory.loadMore, directory.retry, editable, rows, mutate]);
 
     return {
         model: {

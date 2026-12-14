@@ -1,7 +1,7 @@
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ReviewCreationAudienceV1 } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import type { ArtifactMutationAdmission } from '@/app/artifacts/artifactAccessService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCreationPolicy } from '@/app/teams/creationPolicy';
 import { validateResourceGrantPrincipalsInTx } from '@/app/teams/resourceGrantAccess';
@@ -22,36 +22,29 @@ function teamIdsFromProjectSourceAccess(
         .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
 }
 
-async function resolveReviewProjectTeamIdsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; projectSourceId: string; authentication?: SessionAccessAuthentication;
-}>): Promise<readonly string[] | null> {
-    const access = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId,
-        projectSourceAuthentication(input.authentication));
-    if (!access.ok) return null;
-    return teamIdsFromProjectSourceAccess(access);
-}
-
 /** A new Review chooses its audience once; updates and exact-id retries do not call this owner. */
 export async function resolveReviewCreationPolicyInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; projectSourceId: string | null; authentication?: SessionAccessAuthentication;
-}>): Promise<ArtifactMutationAdmission | null> {
-    if (input.projectSourceId === null) return { publicationGrants: [] };
-    const teamIds = await resolveReviewProjectTeamIdsInTx(tx, { ...input, projectSourceId: input.projectSourceId });
-    if (!teamIds) return null;
-    const publicationGrants: Array<ArtifactMutationAdmission['publicationGrants'][number]> = [];
+}>) {
+    const teams: ReviewCreationAudienceV1['teams'] = [];
+    if (input.projectSourceId === null) return { ok: true as const, teams };
+    const access = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId,
+        projectSourceAuthentication(input.authentication));
+    if (!access.ok) return { ok: false as const, error: access.failure.error };
+    const teamIds = teamIdsFromProjectSourceAccess(access);
     for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const teams = await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, reviewCreationPolicy: true } });
-        for (const team of teams) {
+        const rows = await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true, reviewCreationPolicy: true } });
+        for (const team of rows) {
             const decision = projectTeamCreationPolicy(team.reviewCreationPolicy);
-            if (decision.defaultGrant) publicationGrants.push({ principal: { kind: 'team', teamId: team.id },
+            if (decision.defaultGrant) teams.push({ teamId: team.id, name: team.name,
                 accessLevel: decision.defaultGrant.accessLevel, requiredByTeamPolicy: decision.requiredByPolicy });
         }
     }
-    const error = publicationGrants.length > 0 ? await validateResourceGrantPrincipalsInTx(tx, {
+    const error = teams.length > 0 ? await validateResourceGrantPrincipalsInTx(tx, {
         actorAccountId: input.actorAccountId, ownerAccountId: input.actorAccountId,
-        principals: publicationGrants.map(grant => grant.principal), hasExistingGrant: false,
+        principals: teams.map(({ teamId }) => ({ kind: 'team', teamId })), hasExistingGrant: false,
     }) : null;
-    return error ? null : { publicationGrants };
+    return error ? { ok: false as const, error } : { ok: true as const, teams };
 }
 
 function principalKey(principal: PrincipalRefV1): string {

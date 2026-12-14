@@ -251,12 +251,14 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
 function answer(sets: readonly WorkflowTriggerSetV1[]) {
   failAutomationReads = false;
   rows = sets.map(set => AutomationDefinitionDetailSchema.parse({ id: set.automationId, name: 'Session habit',
-    description: null, enabled: set.enabled, workflowDefinitionId: null, scopeSessionId: set.scopeSessionId ?? 'session-1',
+    description: null, enabled: set.enabled, workflowDefinitionId: set.target?.kind === 'workflow' ? set.target.ref : null,
+    scopeSessionId: set.scopeSessionId ?? 'session-1',
     targetType: null, existingSessionId: null, templateVersion: set.revision, lastRunAt: null, createdAt: 1, updatedAt: 1,
     assignments: [{ machineId: 'machine-a', enabled: true, priority: 0, updatedAt: 1 }],
     executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: set.revision,
       workflow: { t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' },
-        executionTarget: { kind: 'session' }, inlineDefinition: set.target?.kind === 'inline' ? set.target.definition : definition }) }, triggerEvidence: null }), triggers: set.triggers.map(trigger => trigger.kind === 'sessionLifecycle'
+        executionTarget: { kind: 'session' },
+        ...(set.target?.kind === 'workflow' ? {} : { inlineDefinition: set.target?.kind === 'inline' ? set.target.definition : definition }) }) }, triggerEvidence: null }), triggers: set.triggers.map(trigger => trigger.kind === 'sessionLifecycle'
         ? createWorkflowAutomationTriggerDetailFixture(set.automationId, { triggerId: trigger.id, trigger: {
             kind: trigger.kind, enabled: trigger.enabled, ...(trigger.subject === undefined ? {} : { subject: trigger.subject }),
             events: trigger.events, policy: trigger.policy,
@@ -717,13 +719,17 @@ describe('the Session Info page Automations section', () => {
   it('shows an all-Session Account habit as an inherited row without Session mutation controls', async () => {
     const { subject: _subject, ...allSessions } = lifecycleTrigger('account-habit', true);
     answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([]), scopeSessionId: null,
-      triggers: [allSessions] })]);
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' }, triggers: [allSessions] })]);
     rows = rows.map(row => ({ ...row, scopeSessionId: null }));
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
     await settle();
     await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-read-only:set-1:account-habit')).not.toBeNull());
     expect(screen.findByTestId('subject-triggers:set-1:account-habit-switch')).toBeNull();
     expect(screen.findByTestId('subject-triggers:set-1:account-habit')).toBeNull();
+    const { router } = await import('expo-router');
+    screen.pressByTestId('subject-triggers-read-only:set-1:account-habit');
+    await vi.waitFor(() => expect(vi.mocked(router.push).mock.calls.at(-1)?.[0]).toEqual({ pathname: '/workflows',
+      params: { serverId: home.serverId, trigger: 'set-1', triggerId: 'account-habit' } }));
   });
 
   it('shows an attached Project habit as inherited without offering Session mutation controls', async () => {

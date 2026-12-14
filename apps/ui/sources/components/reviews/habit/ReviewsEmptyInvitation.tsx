@@ -3,9 +3,12 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { ReviewHabitLaunchProfileField } from './ReviewHabitLaunchProfileField';
 
 import {
   buildReviewHabitTriggerRequest,
@@ -36,16 +39,21 @@ export function ReviewsEmptyInvitation(
     () => findAccountReviewHabit(read.sets),
     [read.sets],
   );
-  const [settingUp, setSettingUp] = React.useState(false);
+  const [setupOwner, setSetupOwner] = React.useState<Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    step: 'profile' | 'reviewer';
+  }> | null>(null);
+  const setup = setupOwner && setupOwner.lifetime === lifetime ? setupOwner.step : null;
+  const [profileId, setProfileId] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const cancel = React.useCallback(() => setSettingUp(false), []);
+  const cancel = React.useCallback(() => setSetupOwner(null), []);
   const { retry } = read;
   const choose = React.useCallback(
     async (reviewer: ReviewReviewerSelectionV1) => {
-      setSettingUp(false);
+      setSetupOwner(null);
       const project = projectReviewHabitPlacement(reviewer);
       const request = project
-        ? buildReviewHabitTriggerRequest({ kind: 'account', project }, [
+        ? buildReviewHabitTriggerRequest({ kind: 'account', project, ...(profileId ? { launchProfileId: profileId } : {}) }, [
             reviewer,
           ])
         : null;
@@ -60,7 +68,7 @@ export function ReviewsEmptyInvitation(
         setSaving(false);
       }
     },
-    [lifetime, retry],
+    [lifetime, profileId, retry],
   );
   const offerHabit =
     lifetime !== null && read.status === 'ready' && habit === null;
@@ -87,13 +95,22 @@ export function ReviewsEmptyInvitation(
           ? {
               testID: 'reviews:empty:habit',
               label: t('reviewWalkthrough.detail.reviewAfterEachTurn'),
-              onPress: () => setSettingUp(true),
-              disabled: saving || settingUp,
+              onPress: () => {
+                if (!lifetime?.isCurrent()) return;
+                setProfileId(null);
+                setSetupOwner({ lifetime, step: 'profile' });
+              },
+              disabled: saving || setup !== null,
             }
           : undefined
       }
       actionFooter={
-        settingUp && lifetime ? (
+        setup === 'profile' && lifetime ? <>
+          <ReviewHabitLaunchProfileField accountLifetime={lifetime} profileId={profileId} onChange={setProfileId} />
+          <RoundButton testID="review-habit-profile-continue" title={t('common.continue')}
+            onPress={() => setSetupOwner({ lifetime, step: 'reviewer' })} />
+          <RoundButton title={t('common.cancel')} onPress={cancel} />
+        </> : setup === 'reviewer' && lifetime ? (
           <ReviewHabitReviewerSetup
             accountLifetime={lifetime}
             consumerSessionId={null}

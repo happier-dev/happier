@@ -2542,6 +2542,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/reviews/reviewApplyV1': () => require('@happier-dev/protocol/reviews/reviewApplyV1'),
     '@happier-dev/protocol/reviews/reviewArtifactV1': () => require('@happier-dev/protocol/reviews/reviewArtifactV1'),
     '@happier-dev/protocol/reviews/reviewAttentionV1': () => require('@happier-dev/protocol/reviews/reviewAttentionV1'),
+    '@happier-dev/protocol/reviews/reviewCreationAudienceV1': () => require('@happier-dev/protocol/reviews/reviewCreationAudienceV1'),
     '@happier-dev/protocol/reviews/reviewEngines': () => require('@happier-dev/protocol/reviews/reviewEngines'),
     '@happier-dev/protocol/reviews/reviewFindingClassification': () => require('@happier-dev/protocol/reviews/reviewFindingClassification'),
     '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1': () => require('@happier-dev/protocol/reviews/reviewFindingsApplyInputV1'),

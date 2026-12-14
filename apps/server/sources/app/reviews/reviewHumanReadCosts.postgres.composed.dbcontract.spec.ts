@@ -18,7 +18,7 @@ import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/pris
 import { recordDriverStatements } from '@/testkit/driverStatements';
 import { ReviewVerdictContentV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
-import { listReviewsInTx } from './reviewListService';
+import { listReviewsInTx, readAdmittedReviewCountsInTx } from './reviewListService';
 import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { registerReviewReadRoutes } from './readRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
@@ -346,7 +346,11 @@ it('filters public Review pages by the shared Updated bounds before every grant-
     const second = await read({ ...range, cursor: first.cursor });
     expect(second.items.map(row => row.reviewId)).toEqual(expected.slice(2).map(row => row.id));
     expect(second.cursor).toBeNull();
-    expect([...first.items, ...second.items].map(row => row.counts)).toEqual(Array.from({ length: 4 }, () => ({ total: 0, needsDecision: 0 })));
+    const counts = await inTx(tx => readAdmittedReviewCountsInTx(tx, expected.map(row => row.id)));
+    for (const row of [...first.items, ...second.items]) {
+        expect(row.counts).toEqual(counts.get(row.reviewId));
+        expect(row.counts.total).toBe(0);
+    }
     expect((await read({ ...base, updated: { op: 'before', atMs: 1000 } })).items.map(row => row.reviewId)).toEqual([wanted[0]!.id]);
     expect((await read({ ...base, reviewIds: wanted.map(row => row.id), updated: { op: 'after', atMs: 2000 } }))
         .items.map(row => row.reviewId)).toEqual([wanted[5]!.id]);

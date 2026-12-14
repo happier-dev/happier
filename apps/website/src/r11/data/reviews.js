@@ -1105,7 +1105,7 @@ export default {
           points: [
             'Trigger a fresh read-only reviewer automatically after every turn that edits files',
             'Catch regressions immediately while the coding session still has full context',
-            'Start on demand from any finished turn or toggle Review after each turn in one click',
+            'Start a review from a finished turn, or set up a habit for all launch profiles or one you choose',
           ],
           pic: { lab: 'reviews/session-finished', size: [2880, 1880], crop: AFTER_TURN, alt: 'A finished turn: 9 changed files haven’t been reviewed, with Review them and Review after each turn.' },
         },

@@ -21,6 +21,7 @@ export const REVIEW_HABIT_WORKFLOW_ID =
   'builtin:review-and-converge' satisfies BuiltinWorkflowIdV1;
 
 const TURN_COMPLETED = 'parentTurnCompleted' as const;
+const LAUNCH_PROFILE_FIELD = '/launchProfileId';
 
 /** "A turn ends with changes": the lifecycle producer's changed-files fact (P03 U7), never recomputed here. */
 const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
@@ -28,18 +29,33 @@ const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
   all: [{ op: 'eq' as const, field: '/changedFiles', value: true }],
 });
 
+export function readReviewHabitLaunchProfile(filter: AutomationEventFilterV1 | undefined): string | null {
+    const clause = filter?.all.find(entry => entry.field === LAUNCH_PROFILE_FIELD && entry.op === 'eq');
+    return clause?.op === 'eq' && typeof clause.value === 'string' ? clause.value : null;
+}
+
+export function setReviewHabitLaunchProfile(filter: AutomationEventFilterV1, profileId: string | null): AutomationEventFilterV1 {
+    const all = filter.all.filter(clause => clause.field !== LAUNCH_PROFILE_FIELD || clause.op !== 'eq');
+    if (profileId) all.push({ op: 'eq', field: LAUNCH_PROFILE_FIELD, value: profileId });
+    return { v: 1, all };
+}
+
 export type ReviewHabitScope =
   | Readonly<{ kind: 'session'; homeId: string; sessionId: string }>
-  /** Every session of the Account; it runs where its reviewer was set up. */
-  | Readonly<{ kind: 'account'; project: WorkflowProjectTargetV1 }>;
+  /** Runs where the reviewer was set up, optionally for Sessions using one launch profile. */
+  | Readonly<{ kind: 'account'; project: WorkflowProjectTargetV1; launchProfileId?: string }>;
 
 type ExecutableAddRequest = Exclude<WorkflowTriggerAddRequestV1, Readonly<{ observationOnly: unknown }>>;
 
 export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
     reviewers: readonly ReviewReviewerSelectionV1[]): ExecutableAddRequest | null {
     const session = scope.kind === 'session' ? scope : null;
+    const launchProfileId = scope.kind === 'account' ? scope.launchProfileId : undefined;
+    const filter = launchProfileId
+        ? setReviewHabitLaunchProfile(CHANGED_FILES, launchProfileId)
+        : CHANGED_FILES;
     const trigger = buildTriggerDefinition({
-        when: { kind: 'turnEnds', events: [TURN_COMPLETED], filter: CHANGED_FILES,
+        when: { kind: 'turnEnds', events: [TURN_COMPLETED], filter,
             ...(session ? { subject: { kind: 'session' as const, serverId: session.homeId, sessionId: session.sessionId } } : {}) },
         enabled: true,
         sessionId: session?.sessionId ?? null,
@@ -74,12 +90,12 @@ export function projectReviewHabitPlacement(reviewer: ReviewReviewerSelectionV1)
 }
 
 /** The Account's all-sessions habit among the sets linking the built-in review: no Session lifetime, no Session subject. */
-export function findAccountReviewHabit(sets: readonly WorkflowTriggerSetV1[]): Readonly<{
+export function findAccountReviewHabit(sets: readonly WorkflowTriggerSetV1[], triggerId?: string): Readonly<{
     automationId: string; triggerId: string; enabled: boolean;
 }> | null {
     for (const set of sets) {
         if (set.scopeSessionId || set.target?.kind !== 'workflow' || set.target.ref !== REVIEW_HABIT_WORKFLOW_ID) continue;
-        const trigger = set.triggers.find(candidate => candidate.kind === 'sessionLifecycle'
+        const trigger = set.triggers.find(candidate => (triggerId === undefined || candidate.id === triggerId) && candidate.kind === 'sessionLifecycle'
             && candidate.events.includes(TURN_COMPLETED) && !('subject' in candidate && candidate.subject));
         if (trigger) return { automationId: set.automationId, triggerId: trigger.id, enabled: set.enabled && trigger.enabled };
     }

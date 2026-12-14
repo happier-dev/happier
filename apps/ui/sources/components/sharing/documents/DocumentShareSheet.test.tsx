@@ -26,6 +26,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationUpdateV1Schema,
     StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -1786,6 +1787,23 @@ describe('DocumentShareSheet', () => {
         expect(host.requests.at(-1)).toEqual({ method: 'DELETE',
             body: { artifactId: 'wf-1', principal: { kind: 'team', teamId: 'studio' } } });
         expect(screen.findByTestId('document-share-grant-team:studio')).toBeNull();
+    });
+
+    it('protects the required Team access while leaving ordinary grants editable', async () => {
+        host.grants = [ana, { ...studio, accessLevel: 'edit', requiredByTeamPolicy: true }];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={REVIEW_ARTIFACT_KIND_V1} />);
+        await settle();
+
+        await screen.pressByTestIdAsync('document-share-grant-team:studio');
+        expect(screen.findByTestId('document-share-remove:team:studio')).toBeNull();
+        expect(screen.findByTestId('document-share-remove-reason:team:studio')).not.toBeNull();
+        await screen.pressByTestIdAsync('document-share-level:team:studio');
+        expect(renderedTestIds(screen, 'document-share-level:team:studio:')).toEqual([
+            'document-share-level:team:studio:edit', 'document-share-level:team:studio:admin',
+        ]);
+        await screen.pressByTestIdAsync('document-share-grant-account:ana');
+        expect(screen.findByTestId('document-share-remove:account:ana')).not.toBeNull();
+        expect(host.requests.every(request => request.method === 'GET')).toBe(true);
     });
 
     it('lets an administrator edit, add and remove grants without assigning admin', async () => {

@@ -5,16 +5,20 @@ import {
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanErrorV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { REVIEW_CREATION_AUDIENCE_PATH_V1, ReviewCreationAudienceErrorV1Schema,
+    ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import { TeamErrorCodeV1Schema, TeamErrorV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams/errors';
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
 import { ReviewCommentOperationError } from './comments/errors';
+import { resolveReviewCreationPolicyInTx } from './reviewCreationPolicy';
 
 const ReadErrorSchema = z.union([
     ReviewCommentReadErrorV1Schema,
@@ -63,6 +67,23 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
 
 /** The Artifact query owner authorizes metadata; transport supplies only the authenticated Account. */
 export function registerReviewReadRoutes(app: Fastify) {
+    // Demand-only composer read. Executable Review starts admit policy at the writer.
+    app.post(REVIEW_CREATION_AUDIENCE_PATH_V1, {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: { body: ReviewCreationAudienceRequestV1Schema, response: { 200: ReviewCreationAudienceV1Schema,
+            400: ReviewCreationAudienceErrorV1Schema, 403: ReviewCreationAudienceErrorV1Schema, 404: ReviewCreationAudienceErrorV1Schema } },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: 'source_invalid' });
+        const result = await inReadSnapshot(tx => resolveReviewCreationPolicyInTx(tx, {
+            actorAccountId: request.userId, projectSourceId: request.body.projectSourceId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        }));
+        if (result.ok) return reply.send({ teams: result.teams });
+        const status = result.error === 'source_unavailable' ? 404 : result.error === 'source_invalid' ? 400 : 403;
+        return reply.code(status).send({ error: result.error });
+    });
+
     app.post(homeDomainActionPathForMethod('reviews.list', 'POST'), {
         preHandler: app.authenticate,
         attachValidation: true,

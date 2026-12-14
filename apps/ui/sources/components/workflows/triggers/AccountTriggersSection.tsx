@@ -15,6 +15,8 @@ import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
+import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
@@ -327,6 +329,7 @@ function AccountTriggerPopover(props: Readonly<{
     const placementMachineNames = useMachineDisplayNamesById(placementMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
+    const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
@@ -357,7 +360,7 @@ function AccountTriggerPopover(props: Readonly<{
             onRequestClose={props.onRequestClose}
             onHistory={props.onHistory}
             pushedPage={props.pushedPage}
-            whenKinds={set.observationOnly ? ['pluginEvent'] : ['schedule', 'pluginEvent']}
+            whenKinds={accountReviewHabit ? ['turnEnds'] : set.observationOnly ? ['pluginEvent'] : ['schedule', 'pluginEvent']}
             sessionId={null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
@@ -379,14 +382,20 @@ function AccountTriggerPopover(props: Readonly<{
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
             hostComplete={project !== null}
-            setRows={<>
+            setRows={(when, onChange) => {
+                const filter = when.kind === 'turnEnds' ? when.filter : undefined;
+                return <>
+                {accountReviewHabit && when.kind === 'turnEnds' && filter ? <ReviewHabitLaunchProfileField
+                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(filter)}
+                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(filter, profileId) })} /> : null}
                 {needsReview && placements.length > 1 ? <Item mode="info"
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
                 <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project} onChange={setProject} accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')} />
-            </>}
+            </>;
+            }}
             showThen={deploymentTrigger ? false : undefined}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
