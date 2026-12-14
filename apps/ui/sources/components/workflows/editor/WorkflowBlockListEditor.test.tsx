@@ -120,6 +120,8 @@ afterEach(async () => {
 const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
 restoreExecutorLoader = await installRealActionExecutorModuleLoader();
 await loadHarness();
+// The app entry registers the sync runtime; Step options' Machine and Project readers ask it for their rows.
+await import('@/sync/syncEngine');
 
 const AGENT_TARGET = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 
