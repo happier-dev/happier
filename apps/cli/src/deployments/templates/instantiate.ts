@@ -26,7 +26,7 @@ import { DeploymentReceiptAcceptedResultV1Schema, DeploymentReceiptSettlementFai
     projectDeploymentReceiptSettlementAcceptedResultV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentTemplateSetInputV1Schema, environmentSecretBindingIdentityV1, resolveDeploymentStoredDefinitionRevisionV1, createOwnServerEnvironmentConfigurationV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -154,6 +154,76 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         return readPinnedDeploymentTemplateForHost(input.templateRef, { credentials: host.credentials, signal: context.signal,
             operationContext: host.savedSecretOperationContext }, input.appMappingCorrection);
     }
+    function readExistingTarget(current: DeploymentEnvironmentDetailV1, target: Extract<DeploymentTemplateInstantiateInputV1['target'], { kind: 'existing' }>, machineId: string) {
+        const link = current.targetLinks.find(item => item.targetLink.id === target.targetLinkId)?.targetLink;
+        if (!link || link.role !== 'runtime' || link.targetKind !== 'ownServer' || link.deletedAtMs !== undefined
+            || link.detachedAtMs !== undefined || link.revision !== target.expectedRevision
+            || current.environment.runtimeTargetLinkId !== link.id
+            || !link.members.some(member => member.machineId === machineId && member.installationId === target.installationId)) {
+            return refuse('target_mismatch');
+        }
+        return link;
+    }
+    /** Reattach data from admitted private provenance. Compose and bindings stay as the person copied them. */
+    async function prepareReattachment(input: DeploymentTemplateInstantiateInputV1, context: ActionExecutorContext) {
+        const { environment, target, destination } = input;
+        if (input.serverId !== host.serverId || environment.kind !== 'existing' || target.kind !== 'existing'
+            || destination.kind !== 'copiedDefinition') return refuse('target_mismatch');
+        await host.assertCurrent(context);
+        const [current, original, installation] = await Promise.all([
+            host.readEnvironment({ environmentId: environment.environmentId, context }),
+            host.readEnvironment({ environmentId: destination.source.environmentId, context }),
+            host.readInstallation(input.machineId, context),
+        ]);
+        if (current.environment.id !== environment.environmentId || current.environment.projectSourceId !== input.projectSourceId
+            || !current.environment.capabilities.manage || !current.content || !original.content
+            || original.environment.id !== destination.source.environmentId) return refuse('deployment_access_denied');
+        if (current.environment.controllerMachineId !== host.machineId || installation !== target.installationId) return refuse('target_mismatch');
+        const link = readExistingTarget(current, target, input.machineId);
+        if (link.source.kind !== 'host' || !link.members.some(member => member.machineId === input.machineId
+            && member.installationId === installation && member.state === 'active')) return refuse('target_mismatch');
+        const { content, environment: currentEnvironment } = current;
+        if (original.environment.revision !== destination.source.expectedRevision) return refuse('source_changed');
+        if (currentEnvironment.revision !== environment.expectedRevision) return refuse('deployment_conflict');
+        const { definition: copied } = content;
+        const { definition: source, template } = original.content;
+        if (!template || !sameStrictJsonValue(template.templateRef, input.templateRef)) return refuse('target_mismatch');
+        if (content.template && !sameStrictJsonValue(content.template.templateRef, template.templateRef)) return refuse('deployment_conflict');
+        let definition: typeof template.definition;
+        if (copied.kind === 'stored' && source.kind === 'stored') {
+            const { contentRevision, ...copiedDefinition } = copied;
+            const { contentRevision: _sourceRevision, ...sourceDefinition } = source;
+            if (!sameStrictJsonValue(sourceDefinition, copiedDefinition)) return refuse('deployment_conflict');
+            definition = { kind: copied.kind, contentRevision, composeDigest: copied.composeDigest };
+        } else if (copied.kind === 'repository' && source.kind === 'repository') {
+            if (currentEnvironment.projectSourceId !== original.environment.projectSourceId || !sameStrictJsonValue(source, copied)) {
+                return refuse('deployment_conflict');
+            }
+            definition = copied;
+        } else return refuse('deployment_conflict');
+        const services = new Set(destination.services);
+        const data = (template.data ?? []).filter(entry => services.has(entry.service)
+            && template.services.includes(entry.service) && entry.engine === 'postgres' && entry.logicalBackup?.adapter === 'postgres-v1');
+        if (data.length !== services.size || new Set(data.map(entry => entry.service)).size !== services.size) return refuse('target_mismatch');
+        const candidate = DeploymentEnvironmentContentV1Schema.parse({ ...content, template: {
+            ...content.template, templateRef: template.templateRef, definition,
+            services: [...new Set([...(content.template?.services ?? []), ...services])],
+            data: [...(content.template?.data ?? []).filter(entry => !services.has(entry.service)), ...data],
+        } });
+        const review: DeploymentTemplateInstantiationReviewV1 = { templateRef: template.templateRef, services: [...services],
+            profiles: [], bindings: [], generatedSecrets: [], domains: [], reattach: destination };
+        return { review, async apply(execution: ActionExecutorContext): Promise<DeploymentTemplateInstantiateResultV1 | ActionExecuteFailure> {
+            let attempted = false;
+            try {
+                const applied = await commitTemplateMetadata(candidate, environment.environmentId, environment.expectedRevision, input, execution,
+                    { owner: currentEnvironment.owner, assertCurrent: () => host.assertCurrent(execution) }, () => { attempted = true; });
+                return { kind: 'reattached', environmentId: applied.environmentId, revision: applied.revision, targetLinkId: link.id };
+            } catch (error) {
+                const refused = failure(execution.signal?.aborted && !attempted ? 'cancelled' : errorCode(error), error);
+                return carryActionFailureDiagnostic({ ...refused, effectAttempted: attempted && refused.errorCode === 'outcome_unknown' }, refused);
+            }
+        } };
+    }
     const preparePublishEntry = createPublishCatalogPreparation({
         async readSelection(input, context) {
             if (input.machineId !== host.machineId || input.serverId !== host.serverId
@@ -216,12 +286,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 || 'contentRevision' in input.destination && (current.content.definition.kind !== 'stored' || current.content.definition.contentRevision !== input.destination.contentRevision
                     || current.content.definition.composeDigest !== input.destination.composeDigest)) return refuse('deployment_conflict');
             if (target.kind === 'existing') {
-                const selectedTarget = target;
-                const link = current.targetLinks.find(item => item.targetLink.id === selectedTarget.targetLinkId)?.targetLink;
-                if (!link || link.role !== 'runtime' || link.targetKind !== 'ownServer' || link.deletedAtMs !== undefined
-                    || link.detachedAtMs !== undefined || link.revision !== target.expectedRevision
-                    || current.environment.runtimeTargetLinkId !== link.id
-                    || !link.members.some(member => member.machineId === input.machineId && member.installationId === target.installationId)) return refuse('target_mismatch');
+                readExistingTarget(current, target, input.machineId);
             } else if (current.environment.runtimeTargetLinkId || !current.environment.capabilities.manageTargets
                 || !context.actionRequestId) return refuse('target_mismatch');
         }
@@ -372,6 +437,12 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         creationReview?: DeploymentTemplateInstantiationReviewV1,
         executeCanonicalAction?: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>): Promise<DeploymentTemplateInstantiateResultV1 | ActionExecuteFailure> {
         try {
+            if (raw.destination.kind === 'copiedDefinition') {
+                const input = DeploymentTemplateInstantiateInputV1Schema.parse(raw);
+                const reattachment = await prepareReattachment(input, context);
+                if (reviewed && !areDeploymentTemplateReviewFactsEqualV1(reviewed, reattachment.review)) return failure('deployment_conflict');
+                return input.mode === 'preview' ? { kind: 'preview', review: reattachment.review } : reattachment.apply(context);
+            }
             const plan = await prepare(raw, context, creationReview, executeCanonicalAction);
             if (reviewed && !areDeploymentTemplateReviewFactsEqualV1(reviewed, plan.review)) return failure('deployment_conflict');
             return projectTemplateResult(await instantiatePrepared(plan, context, executeCanonicalAction));
@@ -621,11 +692,12 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         }
     }
     async function commitTemplateMetadata(content: DeploymentEnvironmentDetailV1['content'], environmentId: string, revision: number,
-        input: TemplatePreparationInput, context: ActionExecutorContext, authority: Parameters<Host['createContent']>[3]) {
+        input: Pick<TemplatePreparationInput, 'serverId'>, context: ActionExecutorContext, authority: Parameters<Host['createContent']>[3], onDispatch?: () => void) {
         const body = DeploymentEnvironmentTemplateSetInputV1Schema.parse({ serverId: context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? input.serverId,
             environmentId, expectedRevision: revision, ...await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, authority, 'templateMetadata') });
         const path = `/v1/deployments/environments/${encodeURIComponent(body.environmentId)}/template`;
         const headers = await host.headers(context, 'deployments.templates.instantiate', { method: 'POST', path, body });
+        onDispatch?.();
         const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`, headers, data: body,
             signal: context.signal, validateStatus: () => true }).catch(error => {
                 logger.warnLocalFile('[Deployment] Template metadata transition unavailable', {
@@ -686,6 +758,15 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         async prepare(input: DeploymentTemplateInstantiateInputV1, context: ActionExecutorContext,
             executeCanonicalAction?: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>) {
         try {
+            if (input.destination.kind === 'copiedDefinition') {
+                const parsed = DeploymentTemplateInstantiateInputV1Schema.parse(input);
+                const reattachment = await prepareReattachment(parsed, context);
+                const hostReviewedChildren: HostReviewedChildrenPreparationV1 = { children: [], async executeAdmittedAction({ context }) {
+                    const result = await reattachment.apply(context);
+                    return 'ok' in result ? result : { ok: true, result };
+                } };
+                return { input: parsed, preview: normalizeStrictJsonValue(reattachment.review), hostReviewedChildren };
+            }
             const plan = await prepare(input, context, undefined, executeCanonicalAction);
             return { input: DeploymentTemplateInstantiateInputV1Schema.parse(plan.input), preview: normalizeStrictJsonValue(plan.review),
                 hostReviewedChildren: admittedPreparation(plan, false) };

@@ -45,9 +45,13 @@ export async function createEnvironmentWithCopyForHost(request: Readonly<{
             ? 'Create acknowledged its Environment without confirming a fresh allocation. Upgrade or align Home and the client.'
             : 'This Create already allocated its Environment.'} Inspect this Environment, its database attachments and provider outcomes. Open the Environment Overview and add/manage a managed database. Link exact resources already created or explicitly create/configure remaining resources. Do not replay Duplicate.`,
     } satisfies PartialResult };
+    const unattemptedRestores = plan.restores?.map(restore => restore.service);
     const finish = async (revision: number) => {
         const finished = await copyEnvironmentDataForHost({ input, context, environmentId: created.environmentId, revision });
-        return finished.ok ? { ...created, ...finished } : finished;
+        if (finished.ok) return { ...created, ...finished, ...(plan.restores?.length ? { copyRestores: plan.restores } : {}) };
+        return unattemptedRestores?.length && isRecord(finished.details)
+            ? carryActionFailureDiagnostic({ ...finished, details: { ...finished.details, unattemptedRestores } }, finished)
+            : finished;
     };
     if (!plan.bindings.length) return finish(created.revision);
     let continuation: Continuation | undefined;
@@ -58,6 +62,7 @@ export async function createEnvironmentWithCopyForHost(request: Readonly<{
         return carryActionFailureDiagnostic({ ...(typeof cause === 'string' ? failure(cause) : cause), effectAttempted: true, details: {
             kind: 'partial', phase: 'bindings', errorCode, savedSecrets: [],
             environmentId: created.environmentId, revision: created.revision, ...(continuation ? { continuation } : {}),
+            ...(unattemptedRestores?.length ? { unattemptedRestores } : {}),
             ...(inherited ? { requiredFact: inherited.requiredFact, remedy: inherited.remedy } : {}),
             ...(plan.data?.length ? { requiredFact: [inherited?.requiredFact, ...plan.data.map(row => `data:${row.targetLinkId}:createEmpty`)].filter(Boolean).join(', '),
                 remedy: `${inherited ? `${inherited.remedy} ` : ''}Recover bindings, then open the Environment Overview and add/manage a managed database. Explicitly create/configure these unattempted resources; inspect the provider and link exact resources already created. Do not replay Duplicate.` } : {}),

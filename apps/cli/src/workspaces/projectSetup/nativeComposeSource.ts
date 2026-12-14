@@ -13,6 +13,17 @@ export const parseNativeComposeSource = parseDeploymentComposeSourceV1;
 
 export type StoredComposeDefinition = Extract<DeploymentSourceIntentV1, { kind: 'stored' }>;
 
+/** A copied definition keeps explicit Compose volume identities across projects. */
+export async function readStoredComposeCopyIsolationFailure(definition: StoredComposeDefinition) {
+    const source = await parseNativeComposeSource(definition.document);
+    if (!isNativeDefinitionRecord(source.volumes)) return null;
+    const shared = Object.entries(source.volumes).find(([, volume]) =>
+        isNativeDefinitionRecord(volume) &&
+        (typeof volume.name === 'string' || volume.external === true || isNativeDefinitionRecord(volume.external)));
+    return shared ? { ok: false, errorCode: 'copy_volume_not_isolated', error: 'copy_volume_not_isolated',
+        details: { volume: shared[0] } } as const : null;
+}
+
 /** Preserve document-only pins while binding declared sidecar bytes to the same approval. */
 export function storedComposeDefinitionDigest(source: Pick<StoredComposeDefinition, 'document' | 'publicFiles'>): string {
     const bytes = source.publicFiles?.length

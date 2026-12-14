@@ -12,6 +12,14 @@ export type DeploymentCopyTranslations = Readonly<{
   reviewOwnServer: string;
   reviewServiceExport: (params: { name: string }) => string;
   reviewRetained: (params: { count: number }) => string;
+  reviewDataRestore: (params: { name: string }) => string;
+  reviewDataEmpty: (params: { name: string }) => string;
+  reviewDataReuse: (params: { name: string }) => string;
+  reviewDataOmit: (params: { name: string }) => string;
+  restoreSkipped: (params: { names: string }) => string;
+  restoreSourceChanged: string;
+  openSourceEnvironment: string;
+  volumeNotIsolated: (params: { volume: string }) => string;
   bindings: string;
   same: string;
   choose: string;
@@ -52,6 +60,14 @@ export const deploymentCopyTranslations = {
     descriptionNoChoice: "Copies the deployment definition; nothing deploys until you choose to deploy.",
     reviewOwnServer: "Rollout and restore settings",
     reviewServiceExport: ({ name }) => `Private share: ${name}, on the Happier network`,
+    reviewDataRestore: ({ name }) => `Restore ${name} from backup after Create.`,
+    reviewDataEmpty: ({ name }) => `${name} starts empty.`,
+    reviewDataReuse: ({ name }) => `Reuse the connection to ${name}.`,
+    reviewDataOmit: ({ name }) => `Leave ${name} unattached.`,
+    restoreSkipped: ({ names }) => `Restore skipped for ${names}.`,
+    restoreSourceChanged: "The source environment changed. Open it to start a new Duplicate review.",
+    openSourceEnvironment: "Open source environment",
+    volumeNotIsolated: ({ volume }) => `Compose volume ${volume} would be shared with the source. Create a new Environment with a Compose file that uses its own volume.`,
     reviewRetained: ({ count }) => `Keeps ${count} previous ${count === 1 ? 'version' : 'versions'} for rollback`,
     bindings: "What comes along",
     same: "Same reference",

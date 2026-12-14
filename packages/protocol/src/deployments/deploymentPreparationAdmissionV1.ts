@@ -41,6 +41,7 @@ const source = lazyZodSchema(() => z.strictObject({ id, revision }));
 const templatePreparationAdmission = lazyZodSchema(() => z.strictObject({
   operation: z.literal('template'), mode: z.enum(['preview', 'apply']), source: z.optional(z.strictObject({ id })),
   newProject: z.optional(DeploymentNewProjectV1Schema), machineId: id,
+  copyFrom: z.optional(DeploymentEnvironmentCopySourceV1Schema),
   workspace: z.optional(z.strictObject({ kind: z.literal('workspace-ref'), id })),
   deploy: z.optional(z.strictObject({ requestKey: id })),
   environment: z.discriminatedUnion('kind', [
@@ -207,6 +208,7 @@ function projectTemplatePreparation(value: Readonly<Record<string, unknown>>) {
   const destination = readRecord(value.destination);
   const deploy = readDeploymentTemplateDeployIntentV1(value);
   return templatePreparationAdmission.parse({ operation: 'template', mode: value.mode,
+    ...(destination.kind === 'copiedDefinition' ? { copyFrom: destination.source } : {}),
     ...(destination.kind === 'repositoryPullRequest' ? { workspace: {
       kind: readRecord(destination.workspace).kind, id: readRecord(destination.workspace).id,
     } } : {}),

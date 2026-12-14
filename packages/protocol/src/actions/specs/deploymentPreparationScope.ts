@@ -148,6 +148,8 @@ export function readDeploymentReviewedChildPlanV1(): readonly DeploymentReviewed
  */
 export function selectDeploymentReviewedChildPlanV1(
   root: DeploymentReviewedChildRootFactsV1): readonly DeploymentReviewedChildPlanEntryV1[] | undefined {
+  const preparation = root.deploymentPreparationAdmission;
+  if (preparation?.operation === 'template' && preparation.copyFrom) return undefined;
   const entries = readDeploymentReviewedChildPlanV1().filter(row => row.root === root.actionId && (!row.when || row.when(root)))
     .map(({ role, action, effect, access }) => ({ role, action, ...(effect === undefined ? {} : { effect }), access }));
   return entries.length > 0 ? entries : undefined;

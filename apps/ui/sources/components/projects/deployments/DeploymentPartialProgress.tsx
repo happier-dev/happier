@@ -192,6 +192,8 @@ export function DeploymentPartialProgress(props: Readonly<{
   const saved = progress.environmentId
     ? t('projects.deployments.deployEnvironmentSaved', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') }) : null;
   const remedy = registry?.remedy ?? outcome.reason ?? null;
+  const skippedRestores = progress.unattemptedRestores?.length
+    ? t('projects.deployments.copy.restoreSkipped', { names: progress.unattemptedRestores.join(', ') }) : null;
   const made = [
     progress.deployment && 'deploymentId' in progress.deployment ? <Item key="deployment"
       title={deploymentStateLabel(progress.deployment.state)} showChevron={false} /> : null,
@@ -215,7 +217,7 @@ export function DeploymentPartialProgress(props: Readonly<{
         : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
         : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
         : 'projects.deployments.settingChangeFailedTitle')}
-      reason={[remedy, saved].filter(Boolean).join(' ') || undefined}
+      reason={[remedy, saved, skippedRestores].filter(Boolean).join(' ') || undefined}
       diagnosticCode={props.failure.errorCode ?? null}
       diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}
       {...(nextStep ? { action: nextStep } : {})} />

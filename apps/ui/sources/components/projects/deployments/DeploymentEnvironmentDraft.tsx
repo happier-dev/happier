@@ -80,6 +80,9 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { DeploymentNativeBackupCapturePicker } from './DeploymentNativeBackupCapturePicker';
+import { DeploymentCopyRestoreContinuation } from './DeploymentCopyRestoreContinuation';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -510,6 +513,19 @@ export const DeploymentEnvironmentDraft = React.memo(
     const missingVariable = catalogTemplate
       ? missingDeploymentTemplateVariable(catalogTemplate, templateChoices, domainChoices?.bindings) : null;
     const [copyChoices, setCopyChoices] = React.useState(() => props.copyFrom ? initialCopyChoices(props.copyFrom) : null);
+    const [nativeRestores, setNativeRestores] = React.useState<Readonly<Record<string, NativeRestoreChoice | undefined>>>({});
+    const [choosingNative, setChoosingNative] = React.useState<string | null>(null);
+    const [copyRestore, setCopyRestore] = React.useState<Readonly<{
+      environmentId: string; projectSourceId: string;
+      restores: React.ComponentProps<typeof DeploymentCopyRestoreContinuation>['restores'];
+    }> | null>(null);
+    const nativeCopySource = React.useMemo(() => {
+      const source = props.copyFrom;
+      const link = source?.targetLinks.find(row => row.targetLink.id === source.environment.runtimeTargetLinkId)?.targetLink;
+      if (!source?.content?.template || (source.content.definition.kind !== 'stored' && source.content.definition.kind !== 'repository')
+        || !link || link.targetKind !== 'ownServer') return null;
+      return { environment: source.environment, content: source.content, runtimeTargetLink: link };
+    }, [props.copyFrom]);
     const [provisionDrafts, setProvisionDrafts] = React.useState<Readonly<Record<string, ManagedDataProvisionDraft | null>>>({});
     const onProvisionDraftChange = React.useCallback((targetLinkId: string, draft: ManagedDataProvisionDraft | null) => {
       setProvisionDrafts(current => ({ ...current, [targetLinkId]: draft }));
@@ -712,6 +728,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
     const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
+    const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
+      ? nativeCopySource?.content.template?.data?.filter(row => row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1') ?? []
+      : [];
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
     const platformHomeDeployEligible = onPlatform && sourceId !== null && !props.copyFrom
@@ -862,6 +881,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Save is explicit creation intent; the host prepares omitted defaults and
     // retains the exact operands. Create runs that retained invocation, never a second preparation.
     const save = async (retryLink?: PlatformLinkRetry) => {
+      if (copyRestore) return;
       if (checkoutLocation.request) {
         if (checkoutLocation.input) checkoutLocation.answer(checkoutLocation.input);
         return;
@@ -952,8 +972,14 @@ export const DeploymentEnvironmentDraft = React.memo(
             name: name.trim(),
             ...(props.copyFrom && copyChoices ? { copyFrom: {
               environmentId: props.copyFrom.environment.id, expectedRevision: props.copyFrom.environment.revision,
-              choices: { ...copyChoices, data: copyChoices.data.map(choice => choice.kind === 'createEmpty'
-                ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice) },
+              choices: { ...copyChoices, data: [
+                ...copyChoices.data.map(choice => choice.kind === 'createEmpty'
+                  ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice),
+                ...nativeData.flatMap(({ service }) => {
+                  const selected = nativeRestores[service];
+                  return selected ? [selected] : [];
+                }),
+              ] },
             } } : { definition: props.catalogApp ? { from: 'catalogApp', templateRef: props.catalogApp.templateRef }
               : definitionKind === 'image' ? {
               from: 'image', image: imageName.trim(), port: imagePortNumber,
@@ -1003,6 +1029,15 @@ export const DeploymentEnvironmentDraft = React.memo(
           }
           createdEnvironment = { environmentId: created.environmentId, revision: created.revision,
             projectSourceId: created.projectSourceId ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
+          if (created.copyRestores?.length) {
+            if (createdEnvironment.projectSourceId) {
+              setCopyRestore({ environmentId: created.environmentId, projectSourceId: createdEnvironment.projectSourceId,
+                restores: created.copyRestores });
+            } else {
+              openSavedEnvironment(created.environmentId, createdEnvironment.projectSourceId);
+            }
+            return;
+          }
           runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         }
         let createdPlatformResourceName: string | undefined;
@@ -1536,11 +1571,11 @@ export const DeploymentEnvironmentDraft = React.memo(
       refused: !partialEnvironment && !createOutcomeUnknown && refusal?.kind === 'refused',
       // After Create, choosing a checkout folder or answering Deploy's review: the Environment exists, so the footer never
       // says nothing changes, and the screen fits what it asks instead of keeping Setup's height (R5 E4).
-      created: partialEnvironment || createOutcomeUnknown || checkoutLocation.request !== null || reviewingDeploy,
+      created: copyRestore !== null || partialEnvironment || createOutcomeUnknown || checkoutLocation.request !== null || reviewingDeploy,
       handedOff: draftStep === 'deploying' || (draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused'),
       route: handoffRoute,
       runHead: handoffCard ? runHead : null,
-      primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
+      primary: { title: primary.title, disabled: copyRestore !== null || primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
       // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
       // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3). Failed, it is the
@@ -1553,11 +1588,19 @@ export const DeploymentEnvironmentDraft = React.memo(
       revealAsk: askShown ? revealAsk : null,
       press: pressStep, back: backStep, toWhere,
     }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
-      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview,
+      primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview, copyRestore,
       discardTitle, pressDiscard, askShown, revealAsk, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
+
+    if (copyRestore && props.copyFrom && props.lifetime) {
+      const source = props.copyFrom;
+      return <DeploymentCopyRestoreContinuation {...copyRestore} lifetime={props.lifetime} source={source}
+        machineName={machineName} onApprovalRequested={props.onApprovalRequested}
+        onOpenSource={() => openSavedEnvironment(source.environment.id, source.environment.projectSourceId)}
+        onOpen={() => openSavedEnvironment(copyRestore.environmentId, copyRestore.projectSourceId)} />;
+    }
 
     if (creatingMachine && props.lifetime) return <MachineCreationContinuation
       serverId={props.lifetime.scope.serverId} testID="project-deployments.draft.createMachine"
@@ -2271,8 +2314,25 @@ export const DeploymentEnvironmentDraft = React.memo(
                     ? { binding: row.binding, kind: include ? 'include' : 'omit' } : row) } : current)} />} />)}
             </ItemGroup>
           ) : null}
-          {props.copyFrom && copyChoices && copyChoices.data.length > 0 ? (
+          {copyChoices && (copyChoices.data.length > 0 || nativeData.length > 0) ? (
             <ItemGroup title={t('projects.deployments.copy.dataTitle')}>
+              {nativeCopySource && props.lifetime ? nativeData.map(({ service }) => {
+                const id = `project-deployments.draft.copy.native:${service}`;
+                const selected = nativeRestores[service];
+                return <React.Fragment key={id}>
+                  <Item title={service} showChevron={false} rightElement={<SectionActionButton testID={`${id}.choose`}
+                    disabled={saving} title={t('projects.deployments.restoreTitle')}
+                    onPress={() => setChoosingNative(current => current === service ? null : service)} />} />
+                  {choosingNative === service || selected ? <DeploymentNativeBackupCapturePicker detail={nativeCopySource}
+                    lifetime={props.lifetime!} service={service} selected={selected?.snapshotId ?? null} testID={id}
+                    onSelect={({ copyFrom: { targetLinkId, deploymentId, snapshotId, backupOperationId } }) =>
+                      setNativeRestores(current => ({ ...current, [service]: {
+                        kind: 'restoreBackup', service, targetLinkId, deploymentId, snapshotId, backupOperationId,
+                      } }))}
+                    renderSelected={() => <SectionActionButton testID={`${id}.omit`} title={t('projects.deployments.copy.dataOmit')}
+                      onPress={() => { setNativeRestores(current => ({ ...current, [service]: undefined })); setChoosingNative(null); }} />} /> : null}
+                </React.Fragment>;
+              }) : null}
               {copyChoices.data.map((choice, index) => {
                 const link = props.copyFrom?.targetLinks.find(row => row.targetLink.id === choice.targetLinkId);
                 return <React.Fragment key={choice.targetLinkId}><SegmentedChoiceItem<DataCopyChoice>
@@ -2281,6 +2341,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   value={choice.kind}
                   options={DATA_COPY_OPTIONS()}
                   onChange={next => {
+                    if (next === 'restoreBackup') return;
                     setProvisionDrafts(current => ({ ...current, [choice.targetLinkId]: null }));
                     setCopyChoices(current => current ? { ...current, data: current.data.map((row, i) => i === index
                       ? { targetLinkId: row.targetLinkId, kind: next } : row) } : current);
@@ -2821,9 +2882,10 @@ function SteppedRailpackBuildFields(props: Omit<
   );
 }
 
-type DraftCopyDataChoice = Exclude<DeploymentEnvironmentCopyChoicesV1['data'][number], { kind: 'createEmpty' }>
+type DraftCopyDataChoice = Exclude<DeploymentEnvironmentCopyChoicesV1['data'][number], { kind: 'createEmpty' | 'restoreBackup' }>
   | Readonly<{ targetLinkId: string; kind: 'createEmpty'; provision?: ManagedDataProvisionDraft }>;
 type DraftCopyChoices = Omit<DeploymentEnvironmentCopyChoicesV1, 'data'> & { data: DraftCopyDataChoice[] };
+type NativeRestoreChoice = Extract<DeploymentEnvironmentCopyChoicesV1['data'][number], { kind: 'restoreBackup' }>;
 
 type SecretCopyChoice = 'useSameReference' | 'choose' | 'omit';
 type DataCopyChoice = DeploymentEnvironmentCopyChoicesV1['data'][number]['kind'];

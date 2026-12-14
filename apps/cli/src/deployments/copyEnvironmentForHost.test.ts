@@ -1,6 +1,8 @@
 import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describe, expect, it } from 'vitest';
-import { DeploymentEnvironmentCreateInputV1Schema, DeploymentBindingsSetInputV1Schema, DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTemplateInstantiationPartialV1Schema, readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { EnvironmentSecretBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -8,6 +10,46 @@ import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-proto
 import { createEnvironmentWithCopyForHost } from './copyEnvironmentForHost';
 
 describe('Copy acknowledged step result', () => {
+    it.each(['create only', 'bindings refused'] as const)('acknowledges the selected restore after %s', async mode => {
+        const base = createDeploymentEnvironmentDetailV1();
+        const capture = { service: 'db', deploymentId: 'source-receipt', backupOperationId: 'verified-run', snapshotId: 'verified-snapshot' };
+        const restore = { service: capture.service, deploymentId: capture.deploymentId, source: { kind: 'repository',
+            backupOperationId: capture.backupOperationId, snapshotId: capture.snapshotId,
+            origin: { environmentId: 'source', targetLinkId: 'source-runtime' } } };
+        const binding = createDeploymentVariableBindingV1({ name: 'PUBLIC', phase: 'runtime', source: { kind: 'value', value: 'reviewed' } });
+        const needsBinding = mode === 'bindings refused';
+        const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'destination',
+            requestKey: 'copy', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: 'controller', contentArtifactId: base.environment.contentArtifactId,
+            contentHeaderVersion: base.environment.contentHeaderVersion, contentBodyVersion: base.environment.contentBodyVersion,
+            copyIntentCommitment: 'A'.repeat(43), copyFrom: { environmentId: 'source', expectedRevision: 7,
+                choices: { secrets: [], values: needsBinding ? [{ kind: 'include', binding: { purpose: 'variable', name: 'PUBLIC', phase: 'runtime' } }] : [],
+                    data: [{ kind: 'restoreBackup', targetLinkId: 'source-runtime', ...capture }] } },
+            copyPlan: { bindings: needsBinding ? [binding] : [], restores: [restore] } });
+        const result = await createEnvironmentWithCopyForHost({ input, context: needsBinding ? { hostReviewedChild: { async invoke() {
+            return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+        } } } : {} }, {
+            async create() { return { ok: true, environmentId: base.environment.id, revision: 1, replayed: false }; },
+            async readEnvironment() {
+                if (!needsBinding) throw new Error('Create has no restore effect or follow-up read');
+                return { environment: base.environment, content: { ...base.content, bindings: [] }, targetLinks: [] };
+            },
+        });
+        if (needsBinding) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: {
+                kind: 'partial', phase: 'bindings', environmentId: base.environment.id, errorCode: 'action_forbidden',
+                unattemptedRestores: ['db'],
+            } });
+            if (!isActionExecuteFailure(result)) throw new Error('Expected the bindings refusal');
+            const settled = settleActionOutput('deployments.environments.create', result);
+            if (settled.ok) throw new Error('Expected the settled bindings refusal');
+            expect(readDeploymentTemplateInstantiationPartialV1(settled)?.unattemptedRestores).toEqual(['db']);
+        } else {
+            expect(DeploymentEnvironmentCreateResultV1Schema.parse(result)).toMatchObject({ ok: true, environmentId: base.environment.id,
+                copyRestores: [restore] });
+        }
+    });
+
     it.each(['applied', 'changedValue', 'changedName', 'changedPhase', 'missing', 'extra'] as const)(
         'recognizes writer-minted references without accepting %s binding drift', async state => {
             const base = createDeploymentEnvironmentDetailV1();
@@ -83,6 +125,10 @@ describe('Copy acknowledged step result', () => {
             targetLinkId, targetId: 'database', targetKind: 'database',
             contribution: { pluginId: 'com.example.data', localId: 'database' }, provision,
         }));
+        const capture = { service: 'db', deploymentId: 'source-receipt', backupOperationId: 'verified-run', snapshotId: 'verified-snapshot' };
+        const restore = { service: capture.service, deploymentId: capture.deploymentId, source: { kind: 'repository',
+            backupOperationId: capture.backupOperationId, snapshotId: capture.snapshotId,
+            origin: { environmentId: 'source', targetLinkId: 'source-runtime' } } };
         const input = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'destination',
             requestKey: 'copy', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             controllerMachineId: 'controller', contentArtifactId: base.environment.contentArtifactId,
@@ -90,8 +136,10 @@ describe('Copy acknowledged step result', () => {
             ...(outcome === 'created' ? { firstTargetLink: { contentArtifactId: 'runtime-content', contentHeaderVersion: 1,
                 contentBodyVersion: 1, machines: [{ machineId: 'controller', installationId: 'controller-installation' }] } } : {}),
             copyIntentCommitment: 'A'.repeat(43), copyFrom: { environmentId: 'source', expectedRevision: 7,
-                choices: { secrets: [], values: [], data: data.map(row => ({ targetLinkId: row.targetLinkId,
-                    kind: 'createEmpty', provision: row.provision })) } }, copyPlan: { bindings: [], data } });
+                choices: { secrets: [], values: [], data: [...data.map(row => ({ targetLinkId: row.targetLinkId,
+                    kind: 'createEmpty', provision: row.provision })),
+                    ...(outcome === 'failedBeforeEffect' ? [{ kind: 'restoreBackup', targetLinkId: 'source-runtime', ...capture }] : [])] } },
+            copyPlan: { bindings: [], data, ...(outcome === 'failedBeforeEffect' ? { restores: [restore] } : {}) } });
         const invoked: { action: unknown; input: unknown }[] = [];
         const identity = { providerAccountId: 'new-provider-account', providerResourceId: 'created', providerEnvironment: 'new' };
         const environment = { kind: 'native', selection: { branchId: 'new' } };
@@ -153,6 +201,13 @@ describe('Copy acknowledged step result', () => {
             expect(invoked).toHaveLength(1);
             expect(result.details).toMatchObject({ continuation: { actionId: 'action.invoke',
                 input: { action: provision.action, input: { ...provision.input, environmentId: base.environment.id, expectedRevision: 1 } } } });
+            if (!isActionExecuteFailure(result)) throw new Error('Expected the managed-data refusal');
+            const settled = settleActionOutput('deployments.environments.create', result);
+            if (settled.ok) throw new Error('Expected the settled managed-data refusal');
+            expect(settled).toMatchObject({ errorCode: refusal.errorCode, failureCause: refusal.failureCause });
+            expect(readDeploymentTemplateInstantiationPartialV1(settled)).toMatchObject({
+                phase: 'target', errorCode: refusal.errorCode, unattemptedRestores: ['db'],
+            });
             return;
         }
         if (outcome === 'outcomeUnknown' || outcome === 'failedWithoutEffectEvidence') {

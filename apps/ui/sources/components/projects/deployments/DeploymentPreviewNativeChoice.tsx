@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { createDeploymentDumpBackupSourceV1, deploymentDataTargetOperands,
+import { createDeploymentDumpBackupSourceV1,
   type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -15,7 +15,6 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -25,10 +24,8 @@ import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection'
 import { DeploymentTemplateMappingCorrection } from './DeploymentTemplateMappingCorrection';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentAccountController } from './useDeploymentProject';
-import { createDeploymentActions } from './deploymentActions';
-import { readDeploymentActionError } from './deploymentActionOutcome';
 import { deploymentActionRefusalRemedy } from './deploymentPresentation';
-import { deploymentBackupCaptureChoices } from './deploymentRestore';
+import { DeploymentNativeBackupCapturePicker } from './DeploymentNativeBackupCapturePicker';
 import { DEPLOYMENT_DATABASE_CATALOG_FILTER } from './deploymentNavigation';
 import { deploymentSheetStyles } from './deploymentSheet';
 
@@ -133,51 +130,11 @@ function NativeSource(props: NativeCopyProps) {
 function NativeCaptures(props: NativeCopyProps & Readonly<{
   sourceDetail: DeploymentEnvironmentReadDetailV1; sourceService: string;
 }>) {
-  const target = deploymentDataTargetOperands(props.sourceDetail);
-  const deploymentId = props.sourceDetail.runtimeTargetLink?.activeDeploymentId;
-  const backup = props.sourceDetail.content?.backup;
-  const dump = backup && !('notNeeded' in backup)
-    ? backup.sources.find(source => source.kind === 'dump' && source.service === props.sourceService) : undefined;
-  const actions = React.useMemo(() => createDeploymentActions(props.lifetime, props.sourceDetail.environment.projectSourceId),
-    [props.lifetime, props.sourceDetail.environment.projectSourceId]);
-  type Choices = ReturnType<typeof deploymentBackupCaptureChoices>;
-  const [state, setState] = React.useState<Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; code: string }>
-    | Readonly<{ kind: 'ready'; choices: Choices }>>({ kind: 'loading' });
-  const [attempt, setAttempt] = React.useState(0);
   const [selected, setSelected] = React.useState<string | null>(() => props.initialSelection?.copyFrom?.environmentId === props.sourceDetail.environment.id
     ? props.initialSelection.copyFrom.snapshotId ?? null : null);
-  const [open, setOpen] = React.useState(false);
-  React.useEffect(() => {
-    if (!target || !deploymentId || !backup || 'notNeeded' in backup || !dump) { setState({ kind: 'ready', choices: [] }); return; }
-    const controller = new AbortController();
-    setState({ kind: 'loading' });
-    void actions.backupInventory({ ...target, deploymentId, configRevision: backup.configRevision }).then(inventory => {
-      if (controller.signal.aborted || !props.lifetime.isCurrent()) return;
-      setState({ kind: 'ready', choices: deploymentBackupCaptureChoices({ inventory, target, deploymentId,
-        sourceId: dump.sourceId, service: props.sourceService, database: dump.sourceId }) });
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      const outcome = readDeploymentActionError(error);
-      setState({ kind: 'failed', code: outcome.kind === 'refused' ? outcome.code : 'deployment_unavailable' });
-    });
-    return () => controller.abort();
-  }, [actions, props.sourceDetail, props.sourceService, props.lifetime, attempt]);
-  const id = props.testID;
-  if (state.kind === 'loading') return <SurfaceStateCard testID={`${id}.captures.loading`} size="line" kind="loading" title={t('common.loading')} />;
-  if (state.kind === 'failed') return <SurfaceStateCard testID={`${id}.captures.failed`} size="line" kind="error"
-    title={t('projects.deployments.promotion.loadFailed')} diagnosticCode={state.code} reason={deploymentActionRefusalRemedy(state.code)}
-    action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />;
-  const choices = state.choices.filter(choice => choice.copyFrom);
-  const choice = choices.find(entry => entry.snapshotId === selected);
-  return <>
-    {choices.length ? <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
-      items={choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs) }))} selectedId={selected}
-      onSelect={next => { setOpen(false); setSelected(next); }} itemTrigger={{ title: t('projects.deployments.settingsSections.previewEditor.nativeCapture'),
-        showSelectedSubtitle: false }} /> : <SurfaceStateCard testID={`${id}.captures.empty`} size="line" kind="empty"
-        title={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmpty')}
-        reason={t('projects.deployments.settingsSections.previewEditor.nativeCaptureEmptyBody')} />}
-    {choice?.copyFrom ? <NativeDestination {...props} copyFrom={choice.copyFrom} /> : null}
-  </>;
+  return <DeploymentNativeBackupCapturePicker detail={props.sourceDetail} lifetime={props.lifetime} service={props.sourceService}
+    selected={selected} testID={props.testID} onSelect={choice => setSelected(choice.snapshotId)}
+    renderSelected={choice => <NativeDestination {...props} copyFrom={choice.copyFrom} />} />;
 }
 
 function NativeDestination(props: NativeCopyProps & Readonly<{

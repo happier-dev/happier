@@ -238,6 +238,7 @@ describe('native confirmation of a carried executor review', () => {
       creationDefaultsBasis: { projectSourceId: 'source-app', sourceRevision: 7, projectDefaultsRevision: 3, content: null },
       copy: { sourceEnvironmentId: 'staging', sourceRevision: 3,
         included: ['definition:repository', 'retainPreviousDeployments:copy:1', 'ownServer', 'serviceExport:database', 'app settings',
+          'data:db:restoreBackup', 'data:analytics:createEmpty',
           'binding:["variable","runtime","QA_SWEEP_197_172"]:include',
           'binding:["variable","runtime","QA_SWEEP_PRIVATE_URL"]:include'],
         omitted: ['production database', 'binding:["variable","runtime","OLD_URL"]'] },
@@ -267,6 +268,9 @@ describe('native confirmation of a carried executor review', () => {
       expect(copyReview).toContain('QA_SWEEP_197_172');
       expect(copyReview).toContain('QA_SWEEP_PRIVATE_URL');
       expect(copyReview).toContain('OLD_URL');
+      expect(copyReview).toContain('Restore db from backup after Create.');
+      expect(copyReview).toContain('analytics starts empty.');
+      expect(copyReview).not.toContain('data:');
       expect(copyReview).not.toMatch(/definition:repository|retainPreviousDeployments:copy|ownServer|binding:\[/);
       const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.chrome;
       const visible = `${chrome?.kind === 'card' ? chrome.subtitle ?? '' : ''} ${screen.getTextContent()}`;

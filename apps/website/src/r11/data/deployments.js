@@ -679,7 +679,7 @@ export default {
       title: 'Practical controls for solo builders and teams',
       items: [
         { icon: 'database', href: '/features/databases', title: 'Database Move', text: 'Split an inline Compose database into its own standalone Environment without rebuilding.' },
-        { icon: 'apps', title: 'Duplicate Environment', text: 'Clone an Environment\'s configuration to spin up Staging fast and bind fresh secrets.' },
+        { icon: 'apps', title: 'Duplicate Environment', text: 'Copy an Environment\'s configuration and bind fresh secrets. In 0.3 development builds, you can choose a verified PostgreSQL backup to restore into the copy within the same Project.' },
         { icon: 'cube', title: 'Built-in starters', text: 'Start from Static website, Expo blank, Coder Docker workspaces, or a clean-slate repo.' },
         { icon: 'branch', title: 'Automatic forge matching', text: 'Automatically filters forges (GitHub, GitLab, Bitbucket, Azure DevOps) that pair with your target.' },
         { icon: 'agent', title: 'Clear runner diagnostics', text: 'If no Machine has a ready agent or hits a usage limit, switch Agent in place and Try again.' },

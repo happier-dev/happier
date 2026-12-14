@@ -270,10 +270,13 @@ describe('authored Environment creation through protected preparation and the ex
         onTestFinished(() => channel.close());
         const source = createDeploymentEnvironmentDetailV1();
         source.environment.revision = 7;
-        const document = 'services:\n  app:\n    image: example/source:7\n';
+        const document = [
+            'services:', '  app:', '    image: example/source:7', '  db:', '    image: postgres:17',
+            '    volumes:', '      - pgdata:/var/lib/postgresql/data', 'volumes:', '  pgdata: {}', '',
+        ].join('\n');
         source.content.definition = { kind: 'stored', document, contentRevision: 9,
             composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
-            profiles: ['web'], services: ['app'], primaryService: 'app' };
+            profiles: ['web'], services: ['app', 'db'], primaryService: 'app' };
         source.content.retainPreviousDeployments = 7;
         source.content.ownServer = { rollout: 'startFirst', autoRestorePreviousRelease: false,
             migration: { service: 'app', argv: ['migrate'] },
@@ -449,7 +452,7 @@ describe('authored Environment creation through protected preparation and the ex
         const reused = await resolveEnvironmentCreateCopyForHost({ input: reusedInput, context: {} }, host);
         if ('errorCode' in reused) throw new Error(reused.errorCode);
         expect(reused.copyPlan?.bindings).toEqual(captured.copyPlan?.bindings);
-        expect(reused.review?.included).toContain(`data:${dataLink.id}:reuse`);
+        expect(reused.review?.included).toContain(`data:${dataLink.targetKind}:reuse`);
         expect(JSON.stringify(reused.review)).not.toContain('private-copy-secret');
         const unselected = await resolveEnvironmentCreateCopyForHost({ input: {
             ...reusedInput, copyFrom: { ...reusedInput.copyFrom!, choices: { ...reusedInput.copyFrom!.choices,
@@ -486,7 +489,7 @@ describe('authored Environment creation through protected preparation and the ex
         if ('errorCode' in empty) throw new Error(empty.errorCode);
         expect(empty.copyPlan?.data).toEqual([{ targetLinkId: dataLink.id, targetId: 'database', targetKind: 'database',
             contribution: { pluginId: 'example.data', localId: 'database' }, provision }]);
-        expect(empty.review?.included).toContain(`data:${dataLink.id}:createEmpty`);
+        expect(empty.review?.included).toContain('data:Database:createEmpty');
         expect(JSON.stringify(empty.review)).not.toMatch(/fresh-account|fresh-password|private-project-name|eu-west-1/u);
         const { name: _name, ...missingVendorField } = provision.input;
         const invalidProvision = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...emptyInput,
@@ -514,9 +517,54 @@ describe('authored Environment creation through protected preparation and the ex
         expect(retried.copyIntentCommitment).toBe(prepared.copyIntentCommitment);
         expect((await materializeCopy(captured, 'Changed copy')).copyIntentCommitment).not.toBe(prepared.copyIntentCommitment);
         expect((await materializeCopy(rebound)).copyIntentCommitment).not.toBe(prepared.copyIntentCommitment);
+        const capture = { deploymentId: 'source-receipt', backupOperationId: 'verified-run', snapshotId: 'verified-snapshot' };
         await expect(resolveEnvironmentCreateCopyForHost({ input: { ...input, copyFrom: { ...input.copyFrom!,
-            choices: { ...input.copyFrom!.choices, data: [{ targetLinkId: dataLink.id, kind: 'restoreBackup' }] } } }, context: {} }, host))
+            choices: { ...input.copyFrom!.choices, data: [{ targetLinkId: dataLink.id, kind: 'restoreBackup', service: 'db', ...capture }] } } }, context: {} }, host))
             .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+        const runtimeLink = source.targetLinks[0]!.targetLink;
+        source.environment.runtimeTargetLinkId = runtimeLink.id;
+        source.content.template = {
+            templateRef: { sourceId: 'registry', itemId: 'postgres', version: '17', ref: { kind: 'version', version: '17' } },
+            definition: { kind: 'stored', contentRevision: source.content.definition.contentRevision,
+                composeDigest: source.content.definition.composeDigest },
+            services: ['db'],
+            data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1' } }],
+        };
+        const emptyNativeCopy = await resolveEnvironmentCreateCopyForHost({ input, context: requesterContext }, host);
+        expect(emptyNativeCopy).toMatchObject({ review: { included: expect.arrayContaining(['data:db:createEmpty']) } });
+        const restoreChoice = { targetLinkId: runtimeLink.id, kind: 'restoreBackup', service: 'db', ...capture };
+        const restoreInput = (choice = restoreChoice) => DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input,
+            projectSourceId: source.environment.projectSourceId,
+            copyFrom: { ...input.copyFrom!, choices: { ...input.copyFrom!.choices, data: [input.copyFrom!.choices.data[0], choice] } } });
+        const restoreCopy = await resolveEnvironmentCreateCopyForHost({ input: restoreInput(), context: requesterContext }, host);
+        expect(restoreCopy).toMatchObject({ copyPlan: { restores: [{ service: 'db', deploymentId: capture.deploymentId,
+            source: { kind: 'repository', snapshotId: capture.snapshotId, backupOperationId: capture.backupOperationId,
+                origin: { environmentId: source.environment.id, targetLinkId: runtimeLink.id } } }] },
+            review: { included: expect.arrayContaining(['data:db:restoreBackup']) } });
+        await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput({ ...restoreChoice, service: 'unattached' }),
+            context: requesterContext }, host)).resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+        const platformRestore = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...restoreInput(),
+            intendedPlatform: { pluginId: 'example.platform', localId: 'app' } });
+        await expect(resolveEnvironmentCreateCopyForHost({ input: platformRestore, context: requesterContext }, host))
+            .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+        const otherProjectRestore = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...restoreInput(),
+            projectSourceId: 'unrelated-project' });
+        await expect(resolveEnvironmentCreateCopyForHost({ input: otherProjectRestore, context: requesterContext }, host))
+            .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+        const isolatedDefinition = source.content.definition;
+        const isolatedTemplate = source.content.template;
+        for (const volume of [{ name: 'live-postgres' }, { external: true }]) {
+            const document = JSON.stringify({ services: { db: { image: 'postgres:17', volumes: ['pgdata:/var/lib/postgresql/data'] } },
+                volumes: { pgdata: volume } });
+            const composeDigest = `sha256:${createHash('sha256').update(document).digest('hex')}`;
+            source.content.definition = { ...isolatedDefinition, document, composeDigest };
+            source.content.template = { ...isolatedTemplate,
+                definition: { kind: 'stored', composeDigest, contentRevision: source.content.definition.contentRevision } };
+            await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput(), context: requesterContext }, host))
+                .resolves.toMatchObject({ ok: false, errorCode: 'copy_volume_not_isolated', details: { volume: 'pgdata' } });
+        }
+        source.content.definition = isolatedDefinition;
+        source.content.template = isolatedTemplate;
         if (mode === 'e2ee') await expect(createPrepareEnvironmentCreateForHost({ ...host,
             credentials: { ...credentials, encryption: null },
             accountArtifacts: createArtifactStore({ ...credentials, encryption: null }) })({

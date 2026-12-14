@@ -29,12 +29,14 @@ const valueChoice = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ ...binding(), kind: z.literal('include') }),
   z.strictObject({ ...binding(), kind: z.literal('remap'), source: DeploymentNonSecretVariableBindingSourceV1Schema }),
 ]));
+const restoreChoice = lazyZodSchema(() => z.strictObject({ targetLinkId: id, kind: z.literal('restoreBackup'),
+  service: id, deploymentId: id, snapshotId: id, backupOperationId: id }));
 const dataChoice = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ targetLinkId: id, kind: z.literal('omit') }),
   z.strictObject({ targetLinkId: id, kind: z.literal('reuse'),
     bindings: z.optional(z.array(EnvironmentSecretBindingIdentityV1Schema)) }),
   z.strictObject({ targetLinkId: id, kind: z.literal('createEmpty'), provision: DeploymentEnvironmentCopyProvisionV1Schema }),
-  z.strictObject({ targetLinkId: id, kind: z.literal('restoreBackup') }),
+  restoreChoice,
 ]));
 
 /** Decisions name every source row; source preparation checks completeness and row kinds. */
@@ -44,7 +46,8 @@ export const DeploymentEnvironmentCopyChoicesV1Schema = lazyZodSchema(() => z.st
 }).check(z.refine(choices => {
   const bindings = [...choices.secrets, ...choices.values].map(choice => environmentSecretBindingIdentityV1(choice.binding));
   return new Set(bindings).size === bindings.length
-    && new Set(choices.data.map(choice => choice.targetLinkId)).size === choices.data.length;
+    && new Set(choices.data.map(choice => JSON.stringify(choice.kind === 'restoreBackup'
+      ? [choice.targetLinkId, choice.service] : [choice.targetLinkId]))).size === choices.data.length;
 }, { message: 'Each copied binding or data attachment has one explicit decision.' })));
 export type DeploymentEnvironmentCopyChoicesV1 = z.infer<typeof DeploymentEnvironmentCopyChoicesV1Schema>;
 
@@ -53,11 +56,19 @@ export const DeploymentEnvironmentCopyFromV1Schema = lazyZodSchema(() => z.exten
 }));
 export type DeploymentEnvironmentCopyFromV1 = z.infer<typeof DeploymentEnvironmentCopyFromV1Schema>;
 
+/** A source pointer for the person-started Restore Action. Restore owns admission and the repository read. */
+export const DeploymentEnvironmentCopyRestoreV1Schema = lazyZodSchema(() => z.strictObject({
+  service: id, deploymentId: id,
+  source: z.strictObject({ kind: z.literal('repository'), snapshotId: id, backupOperationId: id,
+    origin: z.strictObject({ environmentId: id, targetLinkId: id }) }),
+}));
+
 /** Exact Action custody only. Fresh destination grants still belong to bindings.set. */
 export const DeploymentEnvironmentCopyPlanV1Schema = lazyZodSchema(() => z.strictObject({
   bindings: z.array(EnvironmentSecretBindingStoredReadV1Schema), sourceRuntimeTargetLinkId: z.optional(id),
   data: z.optional(z.array(z.strictObject({ targetLinkId: id, targetId: id, targetKind: id,
     contribution: asProtocolZod(PluginContributionIdentityV1Schema), provision: DeploymentEnvironmentCopyProvisionV1Schema }))),
+  restores: z.optional(z.array(DeploymentEnvironmentCopyRestoreV1Schema)),
 }).check(z.refine(plan => new Set(plan.bindings.map(environmentSecretBindingIdentityV1)).size === plan.bindings.length,
   { message: 'Copied bindings retain unique purpose identities.' })));
 export type DeploymentEnvironmentCopyPlanV1 = z.infer<typeof DeploymentEnvironmentCopyPlanV1Schema>;

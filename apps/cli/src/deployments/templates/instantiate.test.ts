@@ -1185,6 +1185,82 @@ it('keeps reserved template provenance behind its sole writer at the opened-cont
         .toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
 });
 
+it('reattaches the exact copied PostgreSQL service without rewriting or deploying the definition', async () => {
+    const source = createDeploymentEnvironmentDetailV1();
+    const copy = createDeploymentEnvironmentDetailV1();
+    source.environment.id = 'original';
+    copy.environment.id = 'copied';
+    copy.environment.controllerMachineId = 'target';
+    const definition = await normalizeStoredComposeDefinitionInput({ from: 'compose',
+        document: 'services:\n  web:\n    image: nginx:1\n  db:\n    image: postgres:17\n  unrelated:\n    image: postgres:17\n',
+        profiles: [], services: ['web', 'db', 'unrelated'] });
+    const templateRef = { sourceId: 'registry', itemId: 'postgresql', version: '17', ref: { kind: 'version' as const, version: '17' } };
+    const data = { engine: 'postgres' as const, service: 'db', logicalBackup: { adapter: 'postgres-v1' as const } };
+    source.content = DeploymentEnvironmentContentV1Schema.parse({ ...source.content, definition, template: {
+        templateRef, definition: { kind: 'stored', composeDigest: definition.composeDigest, contentRevision: definition.contentRevision },
+        services: ['db', 'unrelated'], data: [data, { ...data, service: 'unrelated' }],
+    } });
+    copy.content = DeploymentEnvironmentContentV1Schema.parse({ ...copy.content, definition });
+    const link = copy.targetLinks[0]!.targetLink;
+    link.environmentId = copy.environment.id;
+    link.machines = ['target'];
+    link.members = [{ machineId: 'target', installationId: 'installed', state: 'active' }];
+    copy.environment.runtimeTargetLinkId = link.id;
+    const candidates: unknown[] = [];
+    const updates: unknown[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const path = request.url ? new URL(request.url).pathname : '';
+        if (request.method === 'GET' && path === `/v1/projects/sources/${copy.environment.projectSourceId}`) {
+            return { status: 200, data: { ok: true, canManage: true, source: { id: copy.environment.projectSourceId,
+                revision: 1, name: 'Project', createdByAccountId: 'owner', audience: [] } } };
+        }
+        if (request.method === 'POST' && path === '/v1/deployments/environments/copied/template') {
+            updates.push(request.data);
+            return { status: 200, data: { ok: true, environmentId: 'copied', revision: copy.environment.revision + 1 } };
+        }
+        throw new Error(`Unexpected request ${request.method} ${path}`);
+    });
+    const templates = createDeploymentTemplateInstantiationForHost({ credentials: { token: 'fixture', encryption: null },
+        serverId: 'home', machineId: 'target', serverHttpBaseUrl: 'https://home.test', readInstallation: async () => 'installed',
+        assertCurrent: async () => {}, headers: async () => ({}),
+        readEnvironment: async ({ environmentId }) => environmentId === source.environment.id ? source : copy,
+        readCreationDefaultInputs: async () => { throw new Error('Already created'); },
+        storage: async () => { throw new Error('Use the template CAS'); },
+        createContent: async (content, _kind, _context, _authority, slot) => {
+            expect(slot).toBe('templateMetadata');
+            candidates.push(content);
+            return { contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+        },
+    });
+    const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'preview', serverId: 'home', machineId: 'target',
+        projectSourceId: copy.environment.projectSourceId, templateRef,
+        environment: { kind: 'existing', environmentId: copy.environment.id, expectedRevision: copy.environment.revision },
+        target: { kind: 'existing', targetLinkId: link.id, expectedRevision: link.revision, installationId: 'installed' },
+        destination: { kind: 'copiedDefinition', source: { environmentId: source.environment.id, expectedRevision: source.environment.revision }, services: ['db'] },
+        bindings: [],
+    });
+    const context = { runtimeAccountId: 'owner', hostReviewedChild: unreachedReviewedChild };
+    const preview = await templates.instantiate(input, context);
+    expect(preview).toMatchObject({ kind: 'preview', review: { services: ['db'], reattach: input.destination } });
+    expect(candidates).toEqual([]);
+    expect(updates).toEqual([]);
+    const prepared = await templates.prepare({ ...input, mode: 'apply' }, context);
+    expect(prepared).toMatchObject({ hostReviewedChildren: { children: [] } });
+    expect(candidates).toEqual([]);
+    if (!('hostReviewedChildren' in prepared)) throw new Error('Template preparation did not produce an admitted parent');
+    await expect(prepared.hostReviewedChildren.executeAdmittedAction!({ context, actionId: 'deployments.templates.instantiate',
+        input, execute: async () => { throw new Error('Use the admitted template effect'); } })).resolves.toMatchObject({
+        ok: true, result: { kind: 'reattached', environmentId: 'copied', revision: copy.environment.revision + 1, targetLinkId: link.id },
+    });
+    expect(candidates).toEqual([{ ...copy.content, template: { templateRef, definition: source.content.template!.definition,
+        services: ['db'], data: [data] } }]);
+    expect(updates).toEqual([expect.objectContaining({ environmentId: 'copied', expectedRevision: copy.environment.revision })]);
+    source.environment.revision++;
+    await expect(templates.instantiate(input, context)).resolves.toMatchObject({ ok: false, errorCode: 'source_changed' });
+    await expect(templates.prepare({ ...input, mode: 'apply' }, context)).resolves.toMatchObject({ ok: false, errorCode: 'source_changed' });
+    expect(updates).toHaveLength(1);
+});
+
 it('returns runtimeTargetLinkId from instantiateCreate and preserves source_machine_access_missing diagnostics on machine refusal', async () => {
     const identity = await readOrCreateInstallationIdentity();
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;

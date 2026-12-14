@@ -24,7 +24,7 @@ import { DeploymentBindingsPatchInputV1Schema } from './deploymentBindingPatchV1
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateBaseInputV1Schema, DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
 import { DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 import { DeploymentPreviewProvenanceV1Schema } from './deploymentPreviewProvenanceV1.js';
-import { DeploymentEnvironmentCopyFromV1Schema } from './deploymentEnvironmentCopyV1.js';
+import { DeploymentEnvironmentCopyFromV1Schema, DeploymentEnvironmentCopySourceV1Schema } from './deploymentEnvironmentCopyV1.js';
 import type { DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailureV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
@@ -50,6 +50,8 @@ const deploy = lazyZodSchema(() => z.strictObject({ requestKey: id }));
 const repositoryDestination = lazyZodSchema(() => z.strictObject({ kind: z.literal('repositoryPullRequest'),
   workspace: ProjectAccountWorkspaceRefKeyV1Schema, sourceRevision: revision, repository: ScmHostingRepositoryIdentityV1Schema,
   baseCommit: ScmCommitOidSchema, baseBranch: id, branchName: id, composePath: ScmRepositoryContainedSubdirV1Schema, title: id }));
+const copiedDefinitionDestination = lazyZodSchema(() => z.strictObject({ kind: z.literal('copiedDefinition'),
+  source: DeploymentEnvironmentCopySourceV1Schema, services: z.array(id).check(z.minLength(1)) }));
 
 /** Selected Domains on a new Environment include its first deploy in the root intent. */
 export function readDeploymentTemplateDeployIntentV1(input: unknown): z.infer<typeof deploy> | undefined {
@@ -74,7 +76,7 @@ export const DeploymentTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.
   environment: z.discriminatedUnion('kind', [existingEnvironment, createEnvironment]),
   target: z.discriminatedUnion('kind', [existingTarget, newTarget]),
   managedRetention: z.optional(DeploymentTargetManagedRetentionV1Schema),
-  destination: z.union([storedPin, z.strictObject({ kind: z.literal('stored') }), repositoryDestination]),
+  destination: z.union([storedPin, z.strictObject({ kind: z.literal('stored') }), repositoryDestination, copiedDefinitionDestination]),
   bindings: StoredAppPresetBindingsV1Schema,
   generatedSecretAudience: z.optional(DeploymentTemplateGeneratedSecretAudienceV1Schema),
   connectTo: z.optional(z.strictObject({ service: id })), replace: z.optional(z.array(id)),
@@ -92,6 +94,12 @@ export const DeploymentTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.
   }
   if (input.destination.kind === 'repositoryPullRequest' && (input.environment.kind !== 'existing' || input.deploy || input.domainBindings?.length)) {
     context.addIssue({ code: 'custom', path: ['destination'], message: 'Review a repository pull request for an existing Environment; merge and deploy separately.' });
+  }
+  if (input.destination.kind === 'copiedDefinition' && (input.environment.kind !== 'existing' || input.target.kind !== 'existing'
+    || input.environment.environmentId === input.destination.source.environmentId
+    || input.bindings.length || input.appMappingCorrection || input.intent || input.managedRetention || input.generatedSecretAudience
+    || input.connectTo || input.replace || input.domainBindings || input.volumeBindings || input.companions || input.deploy)) {
+    context.addIssue({ code: 'custom', path: ['destination'], message: 'Reattach only the selected copied services. Restore and deploy separately.' });
   }
 })));
 export type DeploymentTemplateInstantiateInputV1 = z.infer<typeof DeploymentTemplateInstantiateInputV1Schema>;
@@ -190,6 +198,7 @@ export const DeploymentTemplateInstantiationReviewV1Schema = lazyZodSchema(() =>
   deploy: z.optional(deploy),
   repositoryChange: z.optional(z.strictObject({ ...repositoryDestination.shape,
     files: z.array(z.strictObject({ path: ScmRepositoryContainedSubdirV1Schema, before: z.nullable(z.string()), content: z.nullable(z.string()) })) })),
+  reattach: z.optional(copiedDefinitionDestination),
 }));
 export type DeploymentTemplateInstantiationReviewV1 = z.infer<typeof DeploymentTemplateInstantiationReviewV1Schema>;
 
@@ -208,6 +217,7 @@ export const DeploymentTemplateInstantiationPartialV1Schema = lazyZodSchema(() =
   kind: z.literal('partial'), environmentId: z.optional(id), revision: z.optional(revision),
   projectSourceId: z.optional(id),
   targetLinkId: z.optional(id), definition: z.optional(storedPin), savedSecrets,
+  unattemptedRestores: z.optional(z.array(id)),
   phase: z.enum(['generation', 'repository', 'environment', 'target', 'bindings', 'metadata', 'domains', 'deploy']), errorCode: id,
   repositoryChange: z.optional(ScmRepositoryFilesPullRequestResultV1Schema),
   requiredFact: z.optional(z.string()), remedy: z.optional(z.string()),
@@ -224,6 +234,7 @@ export const DeploymentTemplateInstantiationPartialV1Schema = lazyZodSchema(() =
 /** Acknowledged effects survive later failure; ambiguous create refs never masquerade as saved credentials. */
 export const DeploymentTemplateInstantiateResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('preview'), review: DeploymentTemplateInstantiationReviewV1Schema }),
+  z.strictObject({ kind: z.literal('reattached'), environmentId: id, revision, targetLinkId: id }),
   z.strictObject({ kind: z.literal('pullRequest'), environmentId: id, revision, savedSecrets,
     pullRequest: ScmPullRequestSummarySchema, headCommit: ScmCommitOidSchema, branchName: id }),
   z.strictObject({ kind: z.literal('applied'), environmentId: id, revision, targetLinkId: id,

@@ -40,6 +40,7 @@ import { DeploymentTargetVariablesReadResultV1Schema, DeploymentTargetVariablesS
 import { DeploymentCreationDefaultsV1Schema, ResolvedDeploymentCreationDefaultsV1Schema, DeploymentConfigurationDefaultsForV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { deploymentControllerMissingFailureV1, DeploymentControllerAvailabilityV1Schema } from './deploymentControllerAvailabilityV1.js';
 import { DeploymentPreviewForkEligibilityV1Schema } from './deploymentPreviewTemplateV1.js';
+import { DeploymentEnvironmentCopyRestoreV1Schema } from './deploymentEnvironmentCopyV1.js';
 import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { DeploymentTextV1Schema, EnvironmentVariableBindingInputV1Schema } from './storedAppInputV1.js';
 export * from './deploymentControllerAvailabilityV1.js';
@@ -532,6 +533,7 @@ export const DeploymentEnvironmentCreateResultV1Schema = lazyZodSchema(() => z.u
   z.strictObject({ ...result, projectSourceId: z.optional(DeploymentIdentifierV1Schema),
     replayed: z.optional(z.boolean()),
     runtimeTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
+    copyRestores: z.optional(z.array(DeploymentEnvironmentCopyRestoreV1Schema)),
     previewDataTargets: z.optional(DeploymentPreviewDataTargetsV1Schema),
     previewCompanionRequired: z.optional(z.literal(true)),
     // Authored companion bindings; the bindings.set writer assigns grant addresses.

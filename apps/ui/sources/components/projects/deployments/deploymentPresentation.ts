@@ -733,6 +733,11 @@ export function readDeploymentRefusalRecovery(
   errorCode: string, details?: unknown, request?: DeploymentRefusalRequestV1, causeCode?: string | null,
   context?: { failureCause?: ActionFailureCauseV1; machine?: string | null },
 ) {
+  if (errorCode === 'copy_volume_not_isolated' && isRecord(details) && typeof details.volume === 'string') {
+    return { requiredFact: errorCode, remedy: t('projects.deployments.copy.volumeNotIsolated', { volume: details.volume }),
+      nextAction: { kind: 'navigate', destination: 'source', label: t('projects.deployments.openComposeFile') },
+    } satisfies DeploymentFailureRecoveryPresentationV1;
+  }
   const permissionRemedy = errorCode === 'credential_unavailable' ? readDeploymentConnectionPermissionRemedy(errorCode, details) : null;
   if (permissionRemedy) return { requiredFact: errorCode, remedy: permissionRemedy,
     nextAction: { kind: 'navigate', destination: 'connectedAccounts', label: t('settings.connectedServices') },

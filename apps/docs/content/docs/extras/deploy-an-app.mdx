@@ -645,6 +645,20 @@ database, or volume uses the destination recorded with the backup. If a restore
 request supplies a different destination, **Check backup** refuses before
 taking a safety backup. Reopen Restore and select the intended backup.
 
+### Restore PostgreSQL when duplicating an Environment
+
+In 0.3 development builds, use **Duplicate** within the same Project and select
+a verified restore point for a native PostgreSQL service. After Create saves
+the new Environment, choose **Database template** and then **Deploy** to start
+the selected database. Open **Restore a backup** and complete **Check backup**
+and **Replace data**. Wait for verification before deploying the app that uses
+the database.
+
+Duplicate refuses a stored Compose app with a named or external volume because
+both Environments would use the same data. To create a separate Environment,
+start from a copy of the Compose file and give it its own volume. Changing the
+volume in the source Compose file can detach the source's existing data.
+
 ### Restore MySQL or MariaDB
 
 A supported MySQL or MariaDB service on your own Machine can take a logical

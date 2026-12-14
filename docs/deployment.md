@@ -2847,6 +2847,22 @@ open Add a service or database, then Managed database. Inspect the provider's
 resources and link any resource already provisioned, or explicitly create and
 configure attachments that were not attempted.
 
+For a native PostgreSQL service, Duplicate can carry a selected verified backup
+in the same Project. Create saves the definition and returns the original
+Environment, runtime link, receipt, snapshot and Backup Run references for
+review. The person reattaches the selected data service through
+`deployments.templates.instantiate` and starts it through the ordinary
+service-scoped Deploy Action. Restore has its own Prepare and Confirm before
+the person launches the dependent app. When an encrypted backup credential
+must reach another installation, `deployments.bindings.set` uses its existing
+`copyRestoreSeal` operation. The restore owner verifies the original repository,
+capture and current destination before replacing data.
+
+Stored Compose definitions with volume `name:` or `external: true` are
+refused before Create because the source and copy would share the physical
+volume. To create a separate Environment, use a copy of the Compose file with
+its own volume. Changing which volume the source uses can detach its data.
+
 Preview database, backup and alert selections remain unavailable at this leaf
 until their domain-owned schemas and first-configuration writers are connected.
 

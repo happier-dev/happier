@@ -410,10 +410,10 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
       </ItemGroup>}
       {review.buildStrategy ? <DeploymentRailpackReviewFacts strategy={review.buildStrategy} testID={`${testID}.railpack`} /> : null}
       {copyIncluded.length ? <ItemGroup title={t('projects.deployments.copy.include')}>
-        {copyIncluded.map(value => <Item key={value} mode="info" title={deploymentCopyReviewLabel(value)} />)}
+        {copyIncluded.map((value, index) => <Item key={`${value}:${index}`} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}
       {review.copy?.omitted.length ? <ItemGroup title={t('projects.deployments.copy.omit')}>
-        {review.copy.omitted.map(value => <Item key={value} mode="info" title={deploymentCopyReviewLabel(value)} />)}
+        {review.copy.omitted.map((value, index) => <Item key={`${value}:${index}`} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}
       {review.template ? <DeploymentTemplateFacts review={review.template} serverId={props.serverId} testID={`${testID}.template`} />
         : props.authoredCompose ? <DeploymentAddPortsFacts document={props.authoredCompose}
@@ -431,6 +431,17 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
 
 /** Render the host's copy facts with the same labels used by the deployment pages. */
 function deploymentCopyReviewLabel(value: string): string {
+  if (value.startsWith('data:')) {
+    const data = /^data:(.+):(restoreBackup|createEmpty|reuse|omit)$/u.exec(value);
+    const name = data?.[1];
+    if (!name) return t('projects.deployments.copy.dataOmit');
+    switch (data?.[2]) {
+      case 'restoreBackup': return t('projects.deployments.copy.reviewDataRestore', { name });
+      case 'createEmpty': return t('projects.deployments.copy.reviewDataEmpty', { name });
+      case 'reuse': return t('projects.deployments.copy.reviewDataReuse', { name });
+      case 'omit': return t('projects.deployments.copy.reviewDataOmit', { name });
+    }
+  }
   const exportedService = /^serviceExport:(.+)$/u.exec(value)?.[1];
   if (exportedService !== undefined) return t('projects.deployments.copy.reviewServiceExport', { name: exportedService });
   const rollbackCount = /^retainPreviousDeployments:copy:(\d+)$/u.exec(value)?.[1];

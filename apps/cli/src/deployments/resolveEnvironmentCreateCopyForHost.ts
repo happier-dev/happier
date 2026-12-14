@@ -4,11 +4,13 @@ import type { ActionExecutorContext, DeploymentEnvironmentCreateIntentInputV1, D
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentEnvironmentCopyProvisionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
+import { readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readStoredComposeCopyIsolationFailure } from '@/workspaces/projectSetup/nativeComposeSource';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { projectDeploymentException } from './deploymentFailure';
 import type { EnvironmentCreateHost } from './prepareEnvironmentCreateForHost';
@@ -64,16 +66,44 @@ export async function resolveEnvironmentCreateCopyForHost(
                 authorizationHeaders: headers,
             })),
         });
+        if (source.content.definition.kind === 'stored') {
+            const isolationFailure = await readStoredComposeCopyIsolationFailure(source.content.definition);
+            if (isolationFailure) return isolationFailure;
+        }
         const secretRows = source.content.bindings.filter(binding => binding.source.kind === 'secret');
         const valueRows = source.content.bindings.filter(binding => binding.source.kind !== 'secret');
         const secrets = exactChoices(copyFrom.choices.secrets, choice => environmentSecretBindingIdentityV1(choice.binding),
             secretRows.map(environmentSecretBindingIdentityV1));
         const values = exactChoices(copyFrom.choices.values, choice => environmentSecretBindingIdentityV1(choice.binding),
             valueRows.map(environmentSecretBindingIdentityV1));
-        const data = exactChoices(copyFrom.choices.data, choice => choice.targetLinkId,
-            source.targetLinks.filter(link => link.role === 'data').map(link => link.id));
+        const dataLinks = source.targetLinks.filter(link => link.role === 'data');
         const review: DeploymentEnvironmentCopyReviewV1 = { sourceEnvironmentId: source.environment.id,
             sourceRevision: source.environment.revision, included: [`definition:${source.content.definition.kind}`], omitted: [] };
+        const restores: NonNullable<DeploymentEnvironmentCopyPlanV1['restores']> = [];
+        const nativeData = source.content.template?.data ?? [];
+        const runtime = source.targetLinks.find(link => link.id === source.environment.runtimeTargetLinkId);
+        const backup = source.content.backup;
+        for (const choice of copyFrom.choices.data) {
+            if (choice.kind !== 'restoreBackup') continue;
+            if (dataLinks.some(link => link.id === choice.targetLinkId)) return refuse('unsupported_action');
+            if (input.intendedPlatform || input.projectSourceId !== source.environment.projectSourceId
+                || !runtime || runtime.id !== choice.targetLinkId || runtime.role !== 'runtime'
+                || runtime.source.kind !== 'host' || runtime.targetKind !== 'ownServer'
+                || !nativeData.some(row => row.service === choice.service && row.engine === 'postgres'
+                    && row.logicalBackup?.adapter === 'postgres-v1')
+                || !backup || 'notNeeded' in backup || !backup.sources.some(row => row.kind === 'dump' && row.service === choice.service)) {
+                return refuse('target_mismatch');
+            }
+            restores.push({ service: choice.service, deploymentId: choice.deploymentId, source: { kind: 'repository',
+                snapshotId: choice.snapshotId, backupOperationId: choice.backupOperationId,
+                origin: { environmentId: source.environment.id, targetLinkId: runtime.id } } });
+        }
+        const restoredServices = new Set(restores.map(restore => restore.service));
+        for (const { service } of nativeData) {
+            review.included.push(`data:${service}:${restoredServices.has(service) ? 'restoreBackup' : 'createEmpty'}`);
+        }
+        const data = exactChoices(copyFrom.choices.data.filter(choice => choice.kind !== 'restoreBackup'),
+            choice => choice.targetLinkId, dataLinks.map(link => link.id));
         const bindings: EnvironmentSecretBindingV1[] = [];
         for (const binding of source.content.bindings) {
             const identity = environmentSecretBindingIdentityV1(binding);
@@ -92,8 +122,10 @@ export async function resolveEnvironmentCreateCopyForHost(
         const copiedData: NonNullable<DeploymentEnvironmentCopyPlanV1['data']> = [];
         const selectedConnections = new Set(bindings.filter(binding => binding.purpose === 'variable'
             && binding.source.kind === 'secret').map(environmentSecretBindingIdentityV1));
+        const dataLinksById = new Map(dataLinks.map(link => [link.id, link]));
         for (const [index, choice] of [...data.values()].entries()) {
-            if (choice.kind === 'omit') { review.omitted.push(`data:${choice.targetLinkId}`); continue; }
+            const link = dataLinksById.get(choice.targetLinkId)!;
+            if (choice.kind === 'omit') { review.omitted.push(`data:${link.targetKind}:omit`); continue; }
             if (choice.kind === 'reuse') {
                 const connections = choice.bindings?.map(environmentSecretBindingIdentityV1) ?? [];
                 if (connections.length === 0 || new Set(connections).size !== connections.length
@@ -103,11 +135,10 @@ export async function resolveEnvironmentCreateCopyForHost(
                 }
                 // Share only explicitly selected Saved Secret connections. The source
                 // provider resource stays attached to its original Environment.
-                review.included.push(`data:${choice.targetLinkId}:reuse`);
+                review.included.push(`data:${link.targetKind}:reuse`);
                 continue;
             }
             if (choice.kind === 'createEmpty') {
-                const link = source.targetLinks.find(row => row.id === choice.targetLinkId)!;
                 if (link.source.kind !== 'plugin') return refuse('unsupported_action');
                 const declaration = await host.readDataProvisionDeclaration?.(link.source);
                 if (!declaration) return refuse('unsupported_action');
@@ -122,10 +153,9 @@ export async function resolveEnvironmentCreateCopyForHost(
                 }
                 copiedData.push({ targetLinkId: link.id, targetId: declaration.target.id, targetKind: link.targetKind,
                     contribution: link.source.contribution, provision: choice.provision });
-                review.included.push(`data:${choice.targetLinkId}:createEmpty`);
+                review.included.push(`data:${readDeploymentTargetDisplayNameV1(declaration.target)}:createEmpty`);
                 continue;
             }
-            return refuse('unsupported_action');
         }
         const definition = source.content.definition;
         const authoredDefinition: NonNullable<DeploymentEnvironmentCreateIntentInputV1['definition']> = definition.kind === 'repository'
@@ -152,7 +182,8 @@ export async function resolveEnvironmentCreateCopyForHost(
         return { input: { ...input, definition: authoredDefinition,
             ...(retention === undefined ? {} : { retainPreviousDeployments: retention }) },
             content: { ownServer: source.content.ownServer }, review,
-            copyPlan: { bindings, ...(copiedData.length ? { data: copiedData } : {}), ...(source.environment.runtimeTargetLinkId === undefined ? {}
+            copyPlan: { bindings, ...(copiedData.length ? { data: copiedData } : {}), ...(restores.length ? { restores } : {}),
+                ...(source.environment.runtimeTargetLinkId === undefined ? {}
                 : { sourceRuntimeTargetLinkId: source.environment.runtimeTargetLinkId }) } };
     } catch (error) {
         if (!context.signal?.aborted && error instanceof ArtifactEncryptionMaterialUnavailableError) {
