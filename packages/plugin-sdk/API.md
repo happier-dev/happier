@@ -4134,6 +4134,7 @@
 | `./sessions/external` | `AgentExternalSessionsTranscriptPage` | type | daemon |
 | `./sessions/external` | `AgentLocalHistoryContribution` | type | daemon |
 | `./sessions/external` | `AgentLocalHistoryManagedEndpointDelete` | type | daemon |
+| `./sessions/external` | `DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES` | value | daemon |
 | `./sessions/external` | `ExternalSessionActivityPageBudgetError` | value | daemon |
 | `./sessions/external` | `ExternalSessionActivityPosition` | type | daemon |
 | `./sessions/external` | `ExternalSessionAgentId` | type | daemon |

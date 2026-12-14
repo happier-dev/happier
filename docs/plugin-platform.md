@@ -11209,7 +11209,14 @@ pending for the writer to finish.
 Accounting frontiers advance only past applied records. A projector exception
 returns `read_failed` without publishing a new cursor, so retrying the previous
 cursor can apply that record. Malformed or unsupported content retains explicit
-incomplete coverage. An accounting reader may use the host's optional
+incomplete coverage. An explicit `maxSerializedBytes` bounds the complete
+serialized result, including the cursor. When omitted, the SDK JSONL reader
+uses the shared 512 KiB page budget for observations alone. It sets
+`coverage.reason` to `'reading'` while more records remain.
+A record that exceeds the default advances on its own page. The cursor is
+returned intact in every case that advances.
+
+An accounting reader may use the host's optional
 `changedFiles` watch evidence to read files already in its accepted frontier.
 Missing or uncertain watch evidence calls for a full scan. Backward history
 treats only a missing file (`ENOENT`) as empty. Other filesystem failures

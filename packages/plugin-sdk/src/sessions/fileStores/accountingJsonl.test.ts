@@ -53,6 +53,34 @@ async function setup(failProjection?: () => boolean) {
   };
   return { root, file, read };
 }
+
+it('pages around an oversized observation once while retaining the explicit whole-result limit', async () => {
+  const { file, read } = await setup();
+  const oversized = 'x'.repeat(524_288);
+  await appendFile(file, line(oversized, 20) + line('last', 30));
+
+  const first = await read();
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected initial page');
+  expect(first.value.observations).toHaveLength(1);
+  expect(first.value.observations[0]?.inferenceId).toBe('first');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  await expect(read(first.value.nextCursor, undefined, 32 * 1024)).resolves.toMatchObject({
+    ok: false, code: 'agent_error', retryable: false,
+  });
+
+  const oversizedPage = await read(first.value.nextCursor);
+  if (!oversizedPage.ok || oversizedPage.value.outcome !== 'advanced') throw new Error('Expected oversized page');
+  expect(oversizedPage.value.observations.map(row => row.inferenceId?.length)).toEqual([oversized.length]);
+  expect(oversizedPage.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(oversizedPage.value.nextCursor).not.toBe(first.value.nextCursor);
+
+  const last = await read(oversizedPage.value.nextCursor);
+  if (!last.ok || last.value.outcome !== 'advanced') throw new Error('Expected final page');
+  expect(last.value.observations.map(row => row.inferenceId)).toEqual(['last']);
+  expect(last.value.coverage).toEqual({ complete: true });
+  await expect(read(last.value.nextCursor)).resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
 it('retries a transient projection failure without acknowledging or losing an appended Usage record', async () => {
   let fail = false;
   const { file, read } = await setup(() => { const current = fail; fail = false; return current; });

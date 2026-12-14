@@ -7,6 +7,7 @@ export {
 export { AGENT_EXTERNAL_SESSION_TAKEOVER_LIMITS } from '../externalSessionTakeover.js';
 export {
     createAgentExternalSessionsProducerOverflowFailure,
+    DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES,
     getAgentExternalSessionsInvocationFailure,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,

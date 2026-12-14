@@ -128,6 +128,9 @@ export type AgentLocalHistoryManagedEndpointDelete = (
     request: Readonly<{ pathAndQuery: string }>,
 ) => Promise<AgentExternalSessionsManagedEndpointReadResponse>;
 
+/** Default page budget shared by the host transcript policy and SDK JSONL accounting. */
+export const DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES = 524_288;
+
 /**
  * Caller-owned cancellation and optional operation budgets. Omission does not
  * establish an implicit deadline or serialized-result limit.
@@ -381,6 +384,11 @@ export type AgentExternalSessionAccountingObservation = Readonly<{
     }>;
 }>;
 
+/**
+ * An explicit maxSerializedBytes bounds the complete serialized result. When
+ * omitted, the SDK JSONL reader pages the serialized observations separately
+ * from the opaque cursor. A record larger than that default advances alone.
+ */
 export type AgentExternalSessionsReadAccountingRequest = AgentExternalSessionsInvocation & Readonly<{
     source: AgentExternalSessionSource;
     /** Opaque source-owned cursor; omission requests initial capture. */

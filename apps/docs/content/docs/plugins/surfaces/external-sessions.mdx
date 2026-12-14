@@ -244,6 +244,12 @@ the Agent's `externalSessions` contribution and return `accountingSource`
 from `resolveSource` for the source you can read. Happier calls the reader
 when collection is enabled for that source.
 
+An explicit `maxSerializedBytes` bounds the complete serialized accounting
+result, including its cursor. Without that option, the SDK JSONL reader uses a
+512 KiB page budget for the observations. It sets `coverage.reason` to
+`'reading'` and returns an opaque cursor when more records remain. An individual record
+that exceeds the default advances on its own page.
+
 This synthetic reader emits one observation totalling 12 tokens. The host
 passes the last accepted cursor back on the next read. The reader first
 checks the host's invocation controls so it can return a typed failure

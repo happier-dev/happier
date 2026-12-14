@@ -29,7 +29,7 @@ import type {
     AgentLocalHistoryContribution,
     AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, runWithSessionInputPromptUserTextReader } from '@happier-dev/plugin-sdk/sessions/external';
+import { DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, runWithSessionInputPromptUserTextReader } from '@happier-dev/plugin-sdk/sessions/external';
 import { createCodingSessionInputPromptUserTextReader } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -66,8 +66,8 @@ import {
 
 export const EXTERNAL_SESSIONS_INVOCATION_POLICY = Object.freeze({
     listCandidates: Object.freeze({ maxItems: EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS, maxSerializedBytes: 1_048_576 }),
-    pageTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: 524_288 }),
-    readAfterTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: 524_288 }),
+    pageTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES }),
+    readAfterTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES }),
     sourceKindMaxCodeUnits: MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
     titleMaxCodeUnits: MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS,
     sourceMaxSerializedBytes: MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,

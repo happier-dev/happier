@@ -254,6 +254,82 @@ describe('native usage daemon lifetime', () => {
         }
     });
 
+    it('publishes real accounting pages while the saved frontier grows past the observation budget', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-codex-frontier-'));
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const expected = Array.from({ length: 3_000 }, (_, index) => index + 1);
+        const published: (number | null | undefined)[] = [];
+        const pages: { observations: number; bytes: number; cursorBytes: number; reading: boolean }[] = [];
+        let lastPublishedCursor: string | undefined;
+        let sourceId: string | undefined;
+        vi.stubEnv('CODEX_HOME', directory);
+        const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
+                legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } })));
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (new URL(url).pathname !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error('Unexpected Usage request');
+            const checkpoint = (await store.load()).sources.find(source => source.sourceId === sourceId);
+            if (!checkpoint?.cursor) throw new Error('Accounting page was not persisted before publication');
+            if (checkpoint.cursor !== lastPublishedCursor) {
+                lastPublishedCursor = checkpoint.cursor;
+                pages.push({ observations: checkpoint.pending.length, bytes: Buffer.byteLength(JSON.stringify(checkpoint.pending)),
+                    cursorBytes: Buffer.byteLength(checkpoint.cursor), reading: checkpoint.coverage?.reason === 'reading' });
+            }
+            const { events } = body as { events: UsageEventIngestRequest[] };
+            for (const event of events) published.push(event.tokens?.total);
+            return { status: 200, data: { acknowledgedCount: events.length } };
+        });
+        const observation = createExternalSessionObservationDaemonProjection({
+            publishField: async () => {}, watchFile: () => () => {}, watchTopologyDirectory: () => () => {},
+        });
+        let adopted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const native = join(directory, 'sessions');
+            await mkdir(native);
+            const timestamp = '2026-11-20T10:00:00.000Z';
+            for (let index = 0; index < expected.length; index += 64) {
+                await Promise.all(expected.slice(index, index + 64).map(async total => {
+                    const id = `native-${String(total).padStart(4, '0')}`;
+                    const records = [
+                        { type: 'session_meta', timestamp, payload: { id } },
+                        { type: 'token_usage_record', timestamp, payload: { thread_id: id, response_id: `${id}-paid`,
+                            model: 'gpt-5.4', usage: { input_tokens: total, output_tokens: 0, total_tokens: total } } },
+                    ];
+                    await writeFile(join(native, `rollout-${id}.jsonl`), `${records.map(record => JSON.stringify(record)).join('\n')}\n`);
+                }));
+            }
+            adopted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+                runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+            runtime = createNativeUsageDaemonRuntime({ authority, storage, observation, token,
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-frontier.test',
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() });
+            const service = runtime.owner.service;
+            sourceId = (await service.discover()).find(row => row.agent.pluginId === 'happier.agent.codex')?.sourceId;
+            if (!sourceId) throw new Error('Codex source must be discoverable');
+            await service.setConsent(sourceId, true);
+            await vi.waitFor(async () => {
+                expect(published).toHaveLength(expected.length);
+                expect((await service.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            }, { timeout: 20_000 });
+            expect(pages.length).toBeGreaterThan(1);
+            expect(pages.some(page => page.reading && page.cursorBytes > 524_288)).toBe(true);
+            expect(pages.every(page => page.bytes <= 524_288 && page.observations > 0)).toBe(true);
+            expect(pages.at(-1)?.reading).toBe(false);
+            expect(published).toEqual(expected);
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await adopted?.dispose();
+            profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    }, 30_000);
+
     it('changes and resets an isolated OpenCode directory through the daemon source owner', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-opencode-root-'));
         vi.stubEnv('CODEX_HOME', directory);

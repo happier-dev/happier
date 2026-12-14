@@ -12,7 +12,11 @@ import type {
   AgentExternalSessionsReadAccountingResult,
   AgentExternalSessionsResult,
 } from '../../externalSessions.js';
-import { getAgentExternalSessionsInvocationFailure, createAgentExternalSessionsProducerOverflowFailure } from '../../externalSessions.js';
+import {
+  createAgentExternalSessionsProducerOverflowFailure,
+  DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES,
+  getAgentExternalSessionsInvocationFailure,
+} from '../../externalSessions.js';
 
 // Invocation-owned scalar codec state; never holds raw records or spend facts.
 export type AgentAccountingJsonlState = Record<string, string>;
@@ -182,7 +186,8 @@ async function matchesRecordWitness(path: string, witness: RecordWitness, signal
 
 /** Source-owned frontier over complete appended JSONL records. Raw records are
  * released after projection; only normalized accounting and codec state survive.
- * The caller's existing serialized-result budget controls page size. */
+ * An explicit budget includes the whole result. By default only observations
+ * count, so paging can advance even after the opaque frontier outgrows a page. */
 export async function readAgentAccountingJsonlSource(params: Readonly<{
   roots: readonly string[];
   sourceKey: string;
@@ -367,9 +372,15 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         if (budget !== undefined && prior && prior.offset < prior.size) retainedPartialTails -= 1;
         if (frontier.offset === size) return;
         let pendingLastLine: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined;
+        const pause = (lastLine: typeof pendingLastLine) => {
+          materializeLastRecord(frontier, lastLine);
+          // A budget pause is ready work, unlike an unchanged partial tail.
+          frontier.size = frontier.offset;
+          return result(true);
+        };
         for await (const item of completeRecords(readPath, frontier.offset, size, params.invocation.signal)) {
           const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
-          const oldState = budget === undefined ? frontier.state : { ...frontier.state };
+          const oldState = budget !== undefined || observations.length > 0 ? { ...frontier.state } : frontier.state;
           const oldOffset = frontier.offset; const oldIncomplete = cursor.incomplete; const oldReason = cursor.incompleteReason;
           const oldWitness = frontier.lastRecord;
           const prevPendingLastLine = pendingLastLine;
@@ -378,6 +389,14 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           else if (item.value !== null) {
             projection = await params.projectRecord(item.value, frontier.state, logical, item.offset, context);
           }
+          const addedBytes = projection.observations.length > 0
+            ? jsonBytes(projection.observations) - 2 + (observations.length === 0 ? 0 : 1)
+            : 0;
+          if (budget === undefined && addedBytes > 0 && observations.length > 0
+            && observationBytes + addedBytes + 2 > DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES) {
+            frontier.state = oldState;
+            return pause(pendingLastLine);
+          }
           frontier.state = projection.state; frontier.offset = item.endOffset;
           if (item.rawLine) {
             pendingLastLine = { start: item.offset, end: item.endOffset, rawLine: item.rawLine };
@@ -385,9 +404,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           }
           cursor.incomplete ||= projection.incomplete === true;
           if (projection.incompleteReason) cursor.incompleteReason = projection.incompleteReason;
-          if (budget !== undefined && projection.observations.length > 0) {
-            observationBytes += jsonBytes(projection.observations) - 2 + (observations.length === 0 ? 0 : 1);
-          }
+          observationBytes += addedBytes;
           observations.push(...projection.observations);
           if (budget === undefined) continue;
 
@@ -416,10 +433,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           frontier.state = oldState; frontier.offset = oldOffset; cursor.incomplete = oldIncomplete;
           frontier.lastRecord = oldWitness;
           cursor.incompleteReason = oldReason;
-          materializeLastRecord(frontier, prevPendingLastLine);
-          // A budget pause is ready work, unlike an unchanged partial tail.
-          frontier.size = oldOffset;
-          const page = result(true);
+          const page = pause(prevPendingLastLine);
           return fits(page) && (observations.length > 0 || oldOffset > (prior?.offset ?? 0))
             ? page : createAgentExternalSessionsProducerOverflowFailure('Accounting record or source frontier exceeds the admitted result budget.');
         }
