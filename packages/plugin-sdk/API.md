@@ -2939,6 +2939,9 @@
 | `./protocol` | `CONVERSATION_MANAGEMENT_ACTION_IDS_V1` | value | any |
 | `./protocol` | `CONVERSATION_PROVIDER_FAILURE_REASONS_V1` | value | any |
 | `./protocol` | `CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1` | value | any |
+| `./protocol` | `CloudSavedEnvironmentListV1Schema` | value | any |
+| `./protocol` | `CloudSavedEnvironmentV1` | type | any |
+| `./protocol` | `CloudSavedEnvironmentV1Schema` | value | any |
 | `./protocol` | `ConversationChannelRelationIdV1ProtocolSchema` | value | any |
 | `./protocol` | `ConversationCollectionRowRevisionV1ProtocolSchema` | value | any |
 | `./protocol` | `ConversationDeliveryResultV1ProtocolSchema` | value | any |
@@ -3404,6 +3407,7 @@
 | `./resources` | `StoreCopyUpdateStatusV1` | type | any |
 | `./resources` | `StoredContentPublicSharesListResponseV1Schema` | value | any |
 | `./resources` | `classifyStoreCopyReadFailureV1` | value | any |
+| `./resources` | `createCloudSavedEnvironmentOptionsResource` | value | any |
 | `./resources` | `createDeploymentTargetOptionsResource` | value | any |
 | `./resources` | `evaluateStoreCopyUpdateV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |

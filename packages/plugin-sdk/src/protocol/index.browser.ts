@@ -294,3 +294,4 @@ export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfileP
 export { selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { selectPublicTelemetryCollectorDomainV1 } from './deployment.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';
+export { CloudSavedEnvironmentListV1Schema, CloudSavedEnvironmentV1Schema, type CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';

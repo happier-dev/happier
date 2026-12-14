@@ -13,8 +13,11 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 describe('activate', () => {
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
     expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
+      'actions',
       'agents',
       'connectedAccountDescriptors',
+      'inputTypes',
+      'resources',
       'settings',
       'systemTools',
     ]);

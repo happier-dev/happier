@@ -3403,8 +3403,14 @@ transcript reads. Native local readers retain their file observation paths.
 
 Cursor's hosted writes use the separate `cloud-session` Connected Account
 purpose. The Agent's Cloud runtime consumes the admitted source descriptor to
-start in a saved environment or continue the exact vendor Agent. Its per-run
-SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
+start in a saved environment or continue the exact vendor Agent. The
+`action.options.resolve` field for Cursor Cloud lists named environments with
+the requester's selected Cursor API key. It uses the GitHub origin when the
+selected checkout supplies it and returns the vendor's continuation for another
+page. A refused or unreachable list returns its diagnostic so the picker can
+offer ID entry.
+
+The runtime's per-run SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
 and the stream, and the runner draws one chunk at a time for the active turn.
 Explicit Stop uses the run ID from the accepted turn's Cursor receipt, and the
 run stream reports the cancellation outcome. Cursor steering can queue a later

@@ -5,11 +5,12 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { interpretCursorCliAuthCommand } from './agent/auth/status.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
+import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
-import { CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
@@ -18,7 +19,7 @@ const {
 } = CURSOR_AGENT_SETTINGS_CONTRIBUTION;
 
 export const CURSOR_PLUGIN = definePlugin({
-  id: 'happier.agent.cursor',
+  id: CURSOR_CLOUD_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Cursor',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
@@ -51,11 +52,15 @@ export const CURSOR_PLUGIN = definePlugin({
       id: 'cursor-cloud-session-network', capability: 'network',
       reason: 'Start and continue Cursor Cloud Sessions with the requester’s selected API key.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: CURSOR_CLOUD_ORIGIN }], methods: ['GET', 'POST'] },
+    }, {
+      id: CURSOR_CLOUD_SESSION_PURPOSE.purpose, capability: 'connectedAccounts',
+      reason: 'List Cursor Cloud environments with the requester’s selected API key.',
+      scope: { serviceRefs: [CURSOR_CLOUD_ACCOUNT_SERVICE.localId], operations: ['select', 'use'], materializationKinds: ['httpHeaders'] },
     }],
     optional: [],
   },
   connectedAccountDescriptors: {
-    'cursor-account': {
+    [CURSOR_CLOUD_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'Cursor',
         ui: { iconResourceId: 'agent-mark' },
@@ -145,13 +150,13 @@ export const CURSOR_PLUGIN = definePlugin({
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         connectedAccounts: [{
-          purpose: CURSOR_NATIVE_PURPOSE_ID, service: 'cursor-account', required: false,
+          purpose: CURSOR_NATIVE_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false,
           credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
         }, {
-          purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: 'cursor-account', required: false,
+          purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false,
           credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
         }, {
-          purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose, service: 'cursor-account', required: false,
+          purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false,
           credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
         }],
         catalog: {
@@ -203,7 +208,7 @@ export const CURSOR_PLUGIN = definePlugin({
             ] },
             key: { segments: [{ kind: 'literal', value: CURSOR_CLOUD_SOURCE_KIND }, { kind: 'field', field: 'accountId' }] },
             instances: [{
-              kind: 'qualifiedConnectedAccounts', service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+              kind: 'qualifiedConnectedAccounts', service: CURSOR_CLOUD_ACCOUNT_SERVICE,
               field: 'accountId', authenticationModeId: 'api-key', purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID,
               materialization: { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
               constants: {},
@@ -244,7 +249,10 @@ export const CURSOR_PLUGIN = definePlugin({
   settings: {
     [CURSOR_AGENT_SETTINGS_CONTRIBUTION_ID]: CURSOR_AGENT_SETTINGS_DECLARATION,
   },
+  actions: cursorCloudEnvironmentActions,
+  inputTypes: cursorCloudEnvironmentInputTypes,
   resources: {
+    ...cursorCloudEnvironmentResources,
     'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
   },
 });

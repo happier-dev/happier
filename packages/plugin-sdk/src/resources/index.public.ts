@@ -82,5 +82,6 @@ export { PluginSessionInboxResourceBindingV1Schema, PluginSessionInboxRowV1Schem
 export type { PluginSessionInboxResourceBindingV1, PluginSessionInboxRowV1, PluginSessionInboxRowPageV1 } from './sessionInbox.js';
 
 export { createDeploymentTargetOptionsResource } from '../resources.js';
+export { createCloudSavedEnvironmentOptionsResource } from './cloudSavedEnvironmentOptions.js';
 
 export { readSkillFrontmatterV1 } from '../resources.js';
