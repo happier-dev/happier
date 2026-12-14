@@ -27,7 +27,9 @@ export function useWidgetFrameBodyCaption(caption: string | null | false): void 
   const lend = React.useContext(WidgetFrameBodyCaptionContext);
   const hold = React.useContext(WidgetFrameBodyCaptionHeldContext);
   const named = caption === false ? null : caption;
-  React.useEffect(() => {
+  // Before paint too: a body that names its source when it mounts would otherwise paint (and have its frame measure
+  // and hold) the held line for one frame, leaving that line as blank room once the caption settles on the title line.
+  React.useLayoutEffect(() => {
     lend?.(named);
     return () => lend?.(null);
   }, [named, lend]);
