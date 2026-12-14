@@ -4,9 +4,11 @@ import {
   type AgentRuntimeDaemonServiceTurnWitnessInputV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { projectMcpToolApprovalSettings } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
@@ -73,6 +75,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
     ...(!bootstrap.allowNativeAccountCredentials ? { detectedMcpServers: [] } : {}),
+    ...await selectRequesterMcpEnvironment({ isMachineCustodian: bootstrap.allowNativeAccountCredentials,
+      machineEnvironment: sessionProcessEnvironment() }),
     admittedStdio: input.nativeStdio, isolationEnabled: input.isPlacementIsolated,
     readExecutionSource: async signal => {
       const homeServerIdentityId = bootstrap.homeServerIdentityId;

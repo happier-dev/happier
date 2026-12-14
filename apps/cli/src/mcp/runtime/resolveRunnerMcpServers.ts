@@ -219,6 +219,8 @@ type RunnerMcpServersParams = Readonly<{
   mcpToolCallIdMetaKey?: PluginAgentToolsCapabilityV2['mcpToolCallIdMetaKey'];
   sessionMetadata?: Readonly<Record<string, unknown>> | null;
   env?: ProcessEnvInput;
+  /** What a selected definition's `${NAME}` may read when it isn't `env`. */
+  expansionEnv?: ProcessEnvInput;
   tmpDir?: string | null;
   commandMode?: NonNullable<Parameters<typeof createHappierMcpBridge>[1]>['commandMode'];
   resolvedMcpServers?: Record<string, McpServerConfig>;
@@ -1004,6 +1006,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     session: { sessionId: params.session.sessionId,
       ...(attestation.success ? { attestedContext: attestation.data } : {}) },
     processEnv: params.admittedStdio?.environment ?? env,
+    ...(params.expansionEnv ? { expansionEnv: params.expansionEnv } : {}),
     tmpDir: params.tmpDir ?? null,
     signal: sourceSignal,
     agentLaunchTarget: params.admittedStdio?.target,

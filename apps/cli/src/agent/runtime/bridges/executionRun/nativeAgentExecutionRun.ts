@@ -2,7 +2,9 @@ import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agen
 import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -535,17 +537,27 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     selected = { ...selected, selectedServersByName: Object.fromEntries(attached.map(server => [server.name,
                         applyAttachedPluginMcpTransport(selected.selectedServersByName[server.name]!, server.transport)])) };
                 }
-                const processEnv = { ...sessionProcessEnvironment(), ...params.sourceEnvironment };
                 const capturedMcpAccount = params.resolveAccountSettingsSnapshot?.readOperationContext?.();
+                const requesterAdmission = capturedMcpAccount?.machineAdmission;
+                // Inside a hosted Session the environment is that Session's own; outside, it is the Machine's.
+                const isMachineCustodian = readHostedSessionScope() !== undefined || !requesterAdmission
+                    || isCustodianMachineAdmission(requesterAdmission);
+                const { env: processEnv, expansionEnv } = await selectRequesterMcpEnvironment({ isMachineCustodian,
+                    machineEnvironment: sessionProcessEnvironment(), requesterEnvironment: params.sourceEnvironment });
                 mcpMaterial = await materializeMcpServerConfigRecord({
                     resolved: { directory: params.directory, strictMode: selected.strictMode, serversByName: selected.selectedServersByName },
                     savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot,
                         references: listSelectedMcpSharedSecretReferences(selected.selectedServersByName),
                         operationContext: capturedMcpAccount ?? undefined,
                         secretSources: params.runtimeRegistry?.secretSources, signal }),
-                    processEnv, tmpDir: null, signal,
+                    processEnv, expansionEnv, tmpDir: null, signal,
                     sessionConnections: { hostOnlyNames: new Set(Object.keys(selected.selectedServersByName)) },
                 });
+                // A Run has no transcript notice for a left-out server, so say it here instead of dropping it.
+                const unresolved = isMachineCustodian ? undefined
+                    : mcpMaterial.warnings.find(warning => warning.code === 'missing_value_ref');
+                if (unresolved) throw createExecutionRunCodedError('mcp_server_value_unavailable',
+                    `MCP server ${unresolved.serverName} needs a value this Run cannot read (${unresolved.detail}).`);
                 const settings = readMcpServersSettingsFromAccountSettings(snapshot);
                 const customServers = new Map<string, SessionCustomMcpServer>();
                 for (const [source, connection] of Object.entries(mcpMaterial.sessionConnections ?? {})) {

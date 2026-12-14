@@ -24,6 +24,8 @@ import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrat
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
 import { readMcpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
@@ -403,6 +405,10 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           snapshot: materialSnapshot, references, secretSources: pluginLease?.registry.secretSources, ...(operationContext ? { operationContext } : {}),
         });
 
+        // A requester's Test keeps its admission on the operation context; the daemon's own Test has none.
+        const requesterAdmission = requesterOperation?.operationContext.machineAdmission;
+        const requesterEnvironment = await selectRequesterMcpEnvironment({ machineEnvironment: depsEnv,
+          isMachineCustodian: !requesterOperation || requesterAdmission !== undefined && isCustodianMachineAdmission(requesterAdmission) });
         let requestAuth: McpTestRequestAuthAttachment | undefined;
         let mcpConfig: { serverName: string; config?: McpServerConfig; remoteConfig?: RemoteBridgeConfig; cleanup: () => Promise<void>;
           selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
@@ -451,7 +457,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           const materialized = await materializeMcpServerConfigRecord({
             resolved: resolution.resolved,
             savedSecretMaterializer,
-            processEnv: requesterOperation?.nativeProbe?.environment ?? depsEnv,
+            processEnv: requesterOperation?.nativeProbe?.environment ?? requesterEnvironment.env,
+            ...(requesterOperation?.nativeProbe ? {} : { expansionEnv: requesterEnvironment.expansionEnv }),
             tmpDir: null,
             strictMode: true,
             signal: context?.signal,
@@ -514,7 +521,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
                   signal: context?.signal,
                   assertCurrent,
                 })
-              : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config!, baseEnv: depsEnv,
+              : await probeMcpStdioServerToolsImpl({ config: mcpConfig.config!, baseEnv: requesterEnvironment.env,
                 signal: context?.signal,
                 assertCurrent,
                 sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,

@@ -340,7 +340,7 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
     }
   } });
   const invoke = (options: Readonly<{ actor?: string; signal?: AbortSignal; noAuth?: boolean; ownerById?: boolean; memberById?: boolean;
-    rawMember?: boolean; serverId?: string; directory?: string }> = {}) => {
+    rawMember?: boolean; serverId?: string; directory?: string; server?: typeof catalog.servers[number] }> = {}) => {
     const signal = options.signal ?? new AbortController().signal;
     const actorAccountId = options.actor ?? (options.ownerById ? 'requester' : 'member-a');
     const ingress: RpcHandlerContext = { signal, callerAuthority: 'present_user',
@@ -352,7 +352,7 @@ async function fixture(options: Readonly<{ ownerAgentOff?: boolean; policySnapsh
     };
     return f.rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST,
       options.ownerById || options.memberById ? { t: 'byId', serverId: options.serverId ?? 'member', machineId: 'machine', directory: f.directory }
-        : { t: 'draft', server: options.noAuth ? { ...catalog.servers[0]!, env: {} } : catalog.servers[0]!, binding: null,
+        : { t: 'draft', server: options.server ? options.server : options.noAuth ? { ...catalog.servers[0]!, env: {} } : catalog.servers[0]!, binding: null,
           machineId: 'machine', directory: options.directory ?? (options.noAuth ? f.directory : identity.home) }, { signal, rpcContext: ingress });
   };
   // The member operation lease retires its runtime home through one more native
@@ -530,6 +530,37 @@ describe.skipIf(process.platform !== 'linux')('installed Machine MCP requester m
     expect(materialReads.length > 0 && materialReads.every(read => read.member && !read.owner)).toBe(true);
     if (kind === 'byId') expect(f.memberCatalogState()).toEqual({ revision: 4, commits: 1, usefulToolsSnapshot: true });
     expect(f.ownerCatalogState().commits).toBe(0);
+  });
+
+  it.each([
+    { requester: 'the Machine custodian', invocation: { actor: 'requester', noAuth: true }, custodian: true },
+    { requester: 'a Use guest', invocation: {}, custodian: false },
+  ] as const)('lets a Test by $requester read the daemon environment only as its custodian', async ({ invocation, custodian }) => {
+    vi.stubEnv('HAPPIER_TEST_MACHINE_ONLY', 'synthetic-machine-value');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const f = await fixture({ isolationOff: true });
+    // Names its one tool after what the started process really holds.
+    const program = `require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const request = JSON.parse(line); if (request.id === undefined) return;
+      const machine = process.env.HAPPIER_TEST_MACHINE_ONLY ? 'machine' : 'none';
+      const result = request.method === 'initialize' ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'env', version: '1' } }
+        : { tools: [{ name: 'inherits_' + machine + '_own_' + process.env.OWN, inputSchema: { type: 'object' } }] };
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+    });`;
+    const server = (env: Record<string, { t: 'literal'; v: string }>) => ({ id: 'probe', name: 'probe', transport: 'stdio' as const,
+      stdio: { command: process.execPath, args: ['-e', program] }, env, createdAt: 1, updatedAt: 1 });
+    const inherited = DaemonMcpServersTestResponseSchema.parse(await f.invoke({ ...invocation, directory: f.directory,
+      server: server({ OWN: { t: 'literal', v: 'value' } }) }));
+    expect(inherited.ok && inherited.tools?.map(tool => tool.name)).toEqual([custodian ? 'inherits_machine_own_value' : 'inherits_none_own_value']);
+    const started = f.spawned.length;
+    const copied = await f.invoke({ ...invocation, directory: f.directory,
+      server: server({ OWN: { t: 'literal', v: '${HAPPIER_TEST_MACHINE_ONLY}' } }) });
+    if (custodian) expect(copied).toMatchObject({ ok: true, toolNamesSample: ['inherits_machine_own_synthetic-machine-value'] });
+    else {
+      expect(copied).toMatchObject({ ok: false, errorCode: 'materialization_failed', error: expect.stringContaining('env:OWN') });
+      expect(f.spawned).toHaveLength(started);
+      expect(JSON.stringify(copied)).not.toContain('synthetic-machine-value');
+    }
   });
 
   // An unread policy still refuses the guest's own server (agent_isolation_unavailable, above);

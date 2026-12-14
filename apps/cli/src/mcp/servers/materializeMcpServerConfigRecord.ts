@@ -281,6 +281,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
   savedSecretMaterializer?: SavedSecretMaterializerV1;
   session?: Parameters<typeof resolveValueRefPlaintext>[0]['session'];
   processEnv?: ProcessEnvInput;
+  /** What `${NAME}` in a definition may read; defaults to `processEnv`. Never the Machine's for another person. */
+  expansionEnv?: ProcessEnvInput;
   tmpDir: string | null;
   strictMode?: boolean;
   signal?: AbortSignal;
@@ -299,6 +301,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
 }>): Promise<MaterializeMcpServerConfigRecordResult> {
   const strictMode = params.strictMode ?? params.resolved.strictMode;
   const processEnv = params.processEnv ?? process.env;
+  const expansionEnv = params.expansionEnv ?? processEnv;
   const rawDeps: Deps = params.deps ?? {};
   let stdioLauncherCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
   let remoteBridgeCommandPromise: Promise<Readonly<{ command: string; args: string[]; env?: Record<string, string> }>> | undefined;
@@ -361,7 +364,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       const resolved = resolveValueRefPlaintext({
         valueRef,
         savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv,
+        processEnv: expansionEnv,
         onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
       });
       if (
@@ -491,7 +494,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       const resolved = resolveValueRefPlaintext({
         valueRef: server.remote.urlTemplate,
         savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv,
+        processEnv: expansionEnv,
         onResolvedValue: value => {
           if (value) { diagnosticRedaction.add([value]); urlRedactionValues.push(value); }
         },
@@ -518,7 +521,7 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       const resolved = resolveValueRefPlaintext({
         valueRef,
         savedSecretMaterializer: params.savedSecretMaterializer,
-        processEnv,
+        processEnv: expansionEnv,
         session: params.session,
         onResolvedValue: value => { if (value) diagnosticRedaction.add([value]); },
       });
