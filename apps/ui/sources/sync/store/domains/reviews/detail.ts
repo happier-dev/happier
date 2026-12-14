@@ -14,6 +14,8 @@ export type ReviewDetailData = Readonly<{
     partialRound?: ReviewArtifactV1['rounds'][number];
     /** The opened Review when a consumer needs its name and exact round history; null if unreadable. */
     record?: ReviewArtifactV1 | null;
+    /** A failed body read keeps its typed cause beside the admitted metadata. */
+    recordFailure?: HomeActionFailure;
     /** The same opened record's authenticated Artifact authority, for its detail controls. */
     artifact?: DecryptedArtifact | null;
     /** The same opened record's codec, minted for this Review under this Account, for its comment reads. */

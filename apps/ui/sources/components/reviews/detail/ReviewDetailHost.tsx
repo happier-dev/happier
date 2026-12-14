@@ -338,7 +338,8 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     includeRecord: needsRecord, openedContent: props.openedContent });
   const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
   if (!artifact) {
-    return detail.error ? <ReviewReadFailure testID="review-detail:failed" failure={detail.error} onRetry={detail.refresh} />
+    const failure = detail.error ?? detail.data?.recordFailure;
+    return failure ? <ReviewReadFailure testID="review-detail:failed" failure={failure} onRetry={detail.refresh} />
       : <ReviewDetailState kind={detail.data ? 'missing' : 'loading'} />;
   }
   return <ServerCredentialAccountScopeBindingProvider serverId={detail.scope?.serverId ?? null} state={detail.bindingState}>
@@ -370,10 +371,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const id = artifact.sourceServerId ?? scope?.serverId;
     return id ? [id] : [];
   }, [artifact.sourceServerId, scope?.serverId]);
+  const readFailure = detail.error ?? detail.data?.recordFailure;
   const homeNotice = <HomeReachabilityGate variant="line" presentation="inline"
     relevantServerIds={noticeServerIds}>
-    {detail.error ? <ReviewReadFailure testID="review-detail:metadata-failure" size="line"
-      failure={detail.error} onRetry={detail.refresh} /> : null}
+    {readFailure ? <ReviewReadFailure testID="review-detail:metadata-failure" size="line"
+      failure={readFailure} onRetry={detail.refresh} /> : null}
   </HomeReachabilityGate>;
   const review = detail.data?.review ?? null;
   const human = detail.data?.human ?? null;
@@ -616,7 +618,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
-    const state = props.bodyState === 'loading' ? <ReviewDetailState kind="loading" />
+    const state = detail.data?.recordFailure ? <ReviewReadFailure testID="review-detail:failed"
+        failure={detail.data.recordFailure} onRetry={detail.refresh} />
+      : props.bodyState === 'loading' ? <ReviewDetailState kind="loading" />
       : props.bodyState === 'failed' ? <ReviewDetailState kind="failed" onRetry={props.onRetry} />
       : <ReviewDetailState kind="missing" reason={t('reviewWalkthrough.detail.unreadable')} />;
     return <><NavigationChromeTitle title={artifact.title || t('detailsSurface.review.title')} />{state}</>;

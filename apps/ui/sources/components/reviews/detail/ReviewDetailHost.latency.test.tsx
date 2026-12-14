@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
+import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -29,6 +30,39 @@ function detailResponse(artifact: Extract<DecryptedArtifact, { isDecrypted: true
         contentArtifact: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture(artifact, 'alice')) };
 }
 
+it('explains a body read refusal when opening a Review by id and opens its recovered content on retry', async () => {
+    const artifact = reviewArtifact('review-id-body-retry');
+    let refused = true;
+    fixture = await createSessionFilesViewFixture({ request: async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/reviews/get') {
+            const response = detailResponse(artifact);
+            return Response.json(refused ? { ...response, contentArtifact: undefined } : response);
+        }
+        if (path === `/v1/artifacts/${artifact.id}` && refused) {
+            return Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 });
+        }
+        if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+        return null;
+    } });
+    const { ReviewDetailHost } = await import('./ReviewDetailHost');
+    const screen = await fixture.render(<ReviewDetailHost reviewId={artifact.id} />);
+    try {
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+        const key = reviewDetailKey({ serverId: fixture.scope.serverId, accountId: 'alice' }, artifact.id);
+        await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(key).status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:failed-action')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-detail:failed-details-toggle');
+        expect(screen.getTextContent()).toContain('database_transaction_conflict_exhausted');
+        expect(screen.getTextContent()).not.toContain('Captured review');
+        refused = false;
+        await screen.pressByTestIdAsync('review-detail:failed-action');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Captured review'));
+        expect(screen.findByTestId('review-detail:failed')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('opens a known Review from one bundled detail read without a standalone Artifact body read', async () => {
     const artifact = reviewArtifact('bundled-review-latency');
     const requests: { path: string; search: string; body: unknown }[] = [];
@@ -39,7 +73,6 @@ it('opens a known Review from one bundled detail read without a standalone Artif
         if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
         return null;
     } });
-    fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
     const { ArtifactView } = await import('@/components/artifacts/ArtifactView');
     const screen = await fixture.render(<ArtifactView artifactId={artifact.id}
         artifact={{ ...artifact, body: undefined, sourceServerId: fixture.scope.serverId }} presentation="page" />);
@@ -131,6 +164,10 @@ async function renderLatestOpened(artifact: Extract<DecryptedArtifact, { isDecry
     const headerReads: string[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
         const path = new URL(String(url)).pathname;
+        // These are pre-existing, unchanged rows. The Account's standby catch-up
+        // has no Artifact changes to publish while the Review opens.
+        if (path === '/v2/cursor') return Response.json(CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }));
+        if (path === '/v2/changes') return Response.json(ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
         if (path === '/v1/artifacts/read') {
             headerReads.push(...((typeof init?.body === 'string' ? JSON.parse(init.body) : {}) as { artifactIds?: string[] }).artifactIds ?? []);
         }

@@ -58,7 +58,11 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true;
-        const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch(() => null) : undefined;
+        let recordFailure: HomeActionFailure | undefined;
+        const content = includeRecord || value.review.state === 'partial' ? await readArtifact().catch(error => {
+            recordFailure = homeDomainFailureFromActionFailure(normalizeActionExecutorThrownError(error), 'artifact.get');
+            return null;
+        }) : undefined;
         const record: ReviewArtifactV1 | null | undefined = content
             ? (() => { try { return openReviewArtifactV1(content); } catch { return null; } })()
             : (content === null ? null : undefined);
@@ -72,6 +76,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
                 return content;
             } } : undefined;
         return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
+            ...(recordFailure ? { recordFailure } : {}),
             ...(includeRecord ? { record, artifact: content?.artifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };
     } catch (error) {
         return { kind: 'failed', failure: homeDomainFailureFromActionFailure(
