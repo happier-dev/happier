@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
+import { OutgoingMessageQueue } from '../utils/OutgoingMessageQueue';
 import { createClaudeRemoteStreamedTranscriptSession } from './createClaudeRemoteStreamedTranscriptSession';
+
+const directTranscriptOrder = { runInOrder: <T,>(commit: () => Promise<T>) => commit() };
 
 async function flushTranscriptCommitMicrotasks(): Promise<void> {
     for (let i = 0; i < 6; i += 1) {
@@ -36,7 +39,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
                 ephemeralCalls.push({ provider, body, opts });
                 return { accepted: true, epoch: 0 };
             },
-        });
+        }, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeral).toBeTypeOf('function');
 
@@ -85,7 +88,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         const session = createClaudeRemoteStreamedTranscriptSession({
             sendAgentMessage: () => {},
             sendAgentMessageCommitted: async () => {},
-        });
+        }, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeral).toBeUndefined();
     });
@@ -100,7 +103,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
             sendAgentMessage: vi.fn(),
             sendAgentMessageCommitted,
             enqueueAgentMessageCommitted,
-        } as any);
+        } as any, directTranscriptOrder);
         const writer = createStreamedTranscriptWriter({
             provider: 'claude' as any,
             session,
@@ -122,6 +125,47 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         expect(enqueueAgentMessageCommitted).not.toHaveBeenCalled();
     });
 
+    it('commits streamed assistant text after Claude transcript rows queued before it', async () => {
+        // Stand-in for the session commit lane: entry order is relay order, ACKs settle later.
+        const relayOrder: string[] = [];
+        const acks: Array<() => void> = [];
+        const enterLane = (row: string) => {
+            relayOrder.push(row);
+            return new Promise<void>((resolve) => acks.push(resolve));
+        };
+        const messageQueue = new OutgoingMessageQueue((message: { uuid: string }) => enterLane(message.uuid));
+        const session = createClaudeRemoteStreamedTranscriptSession({
+            sendAgentMessage: vi.fn(),
+            sendAgentMessageCommitted: (_provider, body) =>
+                enterLane(body.type === 'message' ? `text:${body.message}` : body.type),
+        }, messageQueue);
+        const writer = createStreamedTranscriptWriter({
+            provider: 'claude' as any,
+            session,
+            makeLocalId: () => 'segment-1',
+            initialCheckpointDelayMs: 10_000,
+            checkpointIntervalMs: 10_000,
+            checkpointMinChars: 999,
+        });
+
+        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
+        messageQueue.enqueue({ type: 'user', uuid: 'tool-result', message: { role: 'user', content: [] } });
+        writer.appendAssistantDelta('final answer');
+        let flushed = false;
+        const flush = writer.flushAll({ reason: 'turn-end' }).then(() => {
+            flushed = true;
+        });
+        while (!flushed) {
+            for (const ack of acks.splice(0)) ack();
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        await flush;
+
+        expect(relayOrder.slice(0, 2)).toEqual(['tool-call', 'tool-result']);
+        expect(relayOrder.slice(2)).toContain('text:final answer');
+    });
+
     it('proxies optional ephemeral delta sends and connection epochs when the session client supports them', () => {
         const acceptedOutcome = { accepted: true as const, epoch: 3 };
         const sendAgentMessageEphemeralDelta = vi.fn(() => acceptedOutcome);
@@ -133,7 +177,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
             sendAgentMessageEphemeral: () => acceptedOutcome,
             sendAgentMessageEphemeralDelta,
             getEphemeralStreamConnectionEpoch,
-        });
+        }, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeralDelta).toBeTypeOf('function');
         const outcome = session.sendAgentMessageEphemeralDelta?.(
@@ -164,7 +208,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
                 return this.expectedOutcome;
             },
         };
-        const session = createClaudeRemoteStreamedTranscriptSession(client);
+        const session = createClaudeRemoteStreamedTranscriptSession(client, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeral?.(
             'claude',
@@ -183,7 +227,7 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
             sendAgentMessage: () => {},
             sendAgentMessageCommitted: async () => {},
             sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 0 }),
-        });
+        }, directTranscriptOrder);
 
         expect(session.sendAgentMessageEphemeralDelta).toBeUndefined();
         expect(session.getEphemeralStreamConnectionEpoch).toBeUndefined();

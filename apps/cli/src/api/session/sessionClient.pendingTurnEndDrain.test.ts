@@ -6,6 +6,7 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput
 import { createClaudeUnifiedInputArbiter } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedInputArbiter';
 import { createClaudeUnifiedPendingQueuePump } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedPendingQueuePump';
 import { createDeferred } from '@/testkit/async/deferred';
+import { OutgoingMessageQueue } from '@/backends/claude/utils/OutgoingMessageQueue';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import {
   type ApiSessionSocketStub,
@@ -2262,6 +2263,112 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
       localId: 'new-server-local',
     });
     expect(hasProviderInputAcceptance(client, 'new-server-local')).toBe(true);
+  });
+
+  it('settles an accepted input after the output its runtime queued first and before later output', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    await waitForCurrentPendingInputContract(client);
+    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('ordered-prompt'));
+    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    // The relay acknowledges transcript commits slowly; record the order they reach it.
+    const relayOrder: string[] = [];
+    const earlierRowAck = createDeferred<void>();
+    const promptRowAck = createDeferred<void>();
+    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
+      relayOrder.push(row.id);
+      if (row.id === 'row-before') await earlierRowAck.promise;
+    });
+    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
+      await promptRowAck.promise;
+      relayOrder.push('ordered-prompt');
+      return {
+        didResolve: true,
+        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+      };
+    });
+    const observe = client.bindProviderInputOutcomeProducer({
+      providerId: 'codex',
+      mode: 'unifiedTerminal',
+      matchesCurrentSession: () => true,
+      transcriptCommitOrder: transcriptQueue,
+    });
+
+    transcriptQueue.enqueue({ id: 'row-before' });
+    observe({ kind: 'accepted', localId: 'ordered-prompt' });
+    transcriptQueue.enqueue({ id: 'row-after' });
+    await waitUntil(() => relayOrder.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relayOrder).toEqual(['row-before']);
+    expect(resolveAcceptedPendingDeliveryMock).not.toHaveBeenCalled();
+
+    earlierRowAck.resolve();
+    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relayOrder).toEqual(['row-before']);
+
+    promptRowAck.resolve();
+    await transcriptQueue.flush();
+    expect(relayOrder).toEqual(['row-before', 'ordered-prompt', 'row-after']);
+    expect((client as any).canonicalPendingDeliveryByLocalId.has('ordered-prompt')).toBe(false);
+  });
+
+  it('keeps a queued accepted settlement in its place when the session reconnects before it starts', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    await waitForCurrentPendingInputContract(client);
+    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('reconnected-prompt'));
+    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    const relayOrder: string[] = [];
+    const earlierRowAck = createDeferred<void>();
+    const promptRowAck = createDeferred<void>();
+    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
+      relayOrder.push(row.id);
+      if (row.id === 'row-before') await earlierRowAck.promise;
+    });
+    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
+      await promptRowAck.promise;
+      relayOrder.push('reconnected-prompt');
+      return {
+        didResolve: true,
+        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+      };
+    });
+    const observe = client.bindProviderInputOutcomeProducer({
+      providerId: 'codex',
+      mode: 'unifiedTerminal',
+      matchesCurrentSession: () => true,
+      transcriptCommitOrder: transcriptQueue,
+    });
+
+    transcriptQueue.enqueue({ id: 'row-before' });
+    observe({ kind: 'accepted', localId: 'reconnected-prompt' });
+    transcriptQueue.enqueue({ id: 'row-after' });
+    await waitUntil(() => relayOrder.length === 1);
+
+    // The session connection is replaced while the settlement still waits behind the earlier row.
+    if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
+    await supervisorOnConnected();
+    earlierRowAck.resolve();
+    await waitUntil(() => resolveAcceptedPendingDeliveryMock.mock.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(relayOrder).toEqual(['row-before']);
+
+    promptRowAck.resolve();
+    await transcriptQueue.flush();
+    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('reconnected-prompt'));
+    expect(relayOrder).toEqual(['row-before', 'reconnected-prompt', 'row-after']);
+    expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
   });
 
   it('retries only the exact accepted settlement at typed 503 delay without changing socket health', async () => {

@@ -17,6 +17,7 @@ interface QueueItem {
     toolCallIds?: string[];        // Tool calls to track for early release
     released: boolean;             // Whether delay has been released
     sent: boolean;                 // Whether message has been sent
+    orderedTask?: () => Promise<void>; // Another transcript writer's commit, run in queue order
 }
 
 export class OutgoingMessageQueue {
@@ -89,6 +90,36 @@ export class OutgoingMessageQueue {
     }
     
     /**
+     * Run another transcript writer's commit after every message enqueued before it, so the
+     * relay receives rows in production order. The task's result or error reaches the caller.
+     */
+    runInOrder<T>(task: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            const orderedTask = async (): Promise<void> => {
+                try {
+                    resolve(await task());
+                } catch (error) {
+                    reject(error);
+                }
+            };
+            void this.lock.inLock(async () => {
+                this.queue.push({
+                    id: this.nextId++,
+                    logMessage: null,
+                    delayed: false,
+                    delayMs: 0,
+                    released: true,
+                    sent: false,
+                    orderedTask,
+                });
+                // Process now rather than on a timer: destroy() at launch teardown clears timers,
+                // and this caller awaits the result.
+                await this.processQueueInternal();
+            }).catch(reject);
+        });
+    }
+
+    /**
      * Release specific item by ID
      */
     private async releaseItem(itemId: number): Promise<void> {
@@ -149,7 +180,11 @@ export class OutgoingMessageQueue {
             }
             
             // Send if not already sent
-            if (!item.sent) {
+            if (!item.sent && item.orderedTask) {
+                // Settles its caller's promise itself; never rejects.
+                await item.orderedTask();
+                item.sent = true;
+            } else if (!item.sent) {
                 try {
                     if (item.logMessage.type !== 'system') {
                         await this.sendFunction(item.logMessage, item.meta);

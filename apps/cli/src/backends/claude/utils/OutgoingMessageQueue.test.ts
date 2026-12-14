@@ -48,6 +48,41 @@ describe('OutgoingMessageQueue', () => {
     expect(didFlush).toBe(true);
   });
 
+  it('runs an ordered commit behind a delayed head item and returns its failure to the caller', async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    const queue = new OutgoingMessageQueue((message: any) => {
+      order.push(message.message.content);
+    });
+
+    queue.enqueue({ type: 'assistant', message: { role: 'assistant', content: 'tool call' } }, { delay: 250 });
+    const ordered = queue.runInOrder(async () => {
+      order.push('reply text');
+      throw new Error('commit rejected');
+    });
+    const outcome = ordered.then(() => 'resolved', (error: Error) => error.message);
+    queue.enqueue({ type: 'user', message: { role: 'user', content: 'later row' } });
+
+    await vi.runOnlyPendingTimersAsync();
+    expect(order).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(250);
+    await vi.runOnlyPendingTimersAsync();
+
+    expect(order).toEqual(['tool call', 'reply text', 'later row']);
+    await expect(outcome).resolves.toBe('commit rejected');
+  });
+
+  it('still runs an ordered commit queued just before launch teardown destroys the queue', async () => {
+    const queue = new OutgoingMessageQueue(() => {});
+
+    const ordered = queue.runInOrder(async () => 'committed');
+    queue.destroy();
+    const outcome = await Promise.race([ordered, new Promise((resolve) => setTimeout(resolve, 50, 'still waiting'))]);
+
+    expect(outcome).toBe('committed');
+  });
+
   it('does not send messages behind an unreleased delayed head item (head-of-line blocking)', async () => {
     vi.useFakeTimers();
     const send = vi.fn();

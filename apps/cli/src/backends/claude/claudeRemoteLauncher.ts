@@ -552,7 +552,10 @@ export async function claudeRemoteLauncher(
             }
             await recordUnifiedPromptTurnCancelled?.();
             session.abortCurrentTaskTurn();
-            session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+            // The interrupted text can still be queued behind earlier rows; the notice follows it.
+            void messageQueue.runInOrder(async () => {
+                session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+            }).catch((error) => logger.debug('[remote]: failed to send the abort notice (non-fatal)', { error }));
             return;
         }
 	        session.noteUserAbortRequested();
@@ -645,7 +648,7 @@ export async function claudeRemoteLauncher(
 
     const streamedTranscriptWriter: StreamedTranscriptWriter = createStreamedTranscriptWriter({
         provider: 'claude' as any,
-        session: createClaudeRemoteStreamedTranscriptSession(session.client),
+        session: createClaudeRemoteStreamedTranscriptSession(session.client, messageQueue),
     });
 
     // Centralized Claude Dynamic Workflow ACTIVITY source (CWF2/CWF3/CWF4). Built at the launcher
@@ -2082,7 +2085,10 @@ export async function claudeRemoteLauncher(
                             publishClaudeInFlightSteerBackendUnsupported({ session: session.client });
                         }
                         if (runner === null) return;
-                        remoteProviderInputOutcomes = createClaudeRemoteProviderInputOutcomeBridge(session.client);
+                        // Accepted prompts commit their transcript row behind the rows queued before them.
+                        remoteProviderInputOutcomes = createClaudeRemoteProviderInputOutcomeBridge(session.client, {
+                            transcriptCommitOrder: messageQueue,
+                        });
                         reportClaudeSubscriptionAccessTokenRefreshCapability(runner);
                         // Resume sessions know the transcript path up front; new sessions learn it via
                         // onSessionFound (which also starts the tail). Idempotent for the same path.

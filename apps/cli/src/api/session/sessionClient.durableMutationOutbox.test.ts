@@ -14,6 +14,7 @@ import {
   SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
 } from '@happier-dev/protocol';
 
+import { OutgoingMessageQueue } from '@/backends/claude/utils/OutgoingMessageQueue';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
   type ApiSessionSocketStub,
@@ -1254,7 +1255,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       : createCurrentSessionTranscriptPort(() => client);
     if (withPublisher) {
       transcriptSession = (await import('@/backends/claude/remote/createClaudeRemoteStreamedTranscriptSession'))
-        .createClaudeRemoteStreamedTranscriptSession(client);
+        .createClaudeRemoteStreamedTranscriptSession(client, new OutgoingMessageQueue(async () => {}));
     }
     let deferredToAttach: DeferredApiSessionClient | null = null;
     if (scenario === 'deferred' || scenario === 'deferred-before-attach') {
@@ -1265,7 +1266,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       if (scenario === 'deferred-before-attach') deferredToAttach = deferred;
       else await deferred.attach(client as unknown as DeferredApiSessionTarget);
       transcriptSession = (await import('@/backends/claude/remote/createClaudeRemoteStreamedTranscriptSession'))
-        .createClaudeRemoteStreamedTranscriptSession(deferred);
+        .createClaudeRemoteStreamedTranscriptSession(deferred, new OutgoingMessageQueue(async () => {}));
     }
     const writer = createStreamedTranscriptWriter({
       provider: scenario === 'opencode' ? 'opencode' : withPublisher ? 'claude' : 'codex', session: transcriptSession,

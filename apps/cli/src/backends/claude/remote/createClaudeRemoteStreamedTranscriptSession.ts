@@ -1,6 +1,7 @@
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { EphemeralSendResult } from '@/api/session/ephemeralSendOutcome';
+import type { SessionTranscriptCommitOrder } from '@/api/session/sessionClient';
 import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 
 export type ClaudeRemoteStreamedTranscriptEphemeralOptions = Readonly<{
@@ -64,6 +65,7 @@ export type ClaudeRemoteStreamedTranscriptSession = StreamedTranscriptWriterSess
 
 export function createClaudeRemoteStreamedTranscriptSession(
     client: ClaudeRemoteStreamedTranscriptClient,
+    transcriptOrder: SessionTranscriptCommitOrder,
 ): ClaudeRemoteStreamedTranscriptSession {
     const sendEphemeral = client.sendAgentMessageEphemeral?.bind(client);
     const sendEphemeralDelta = client.sendAgentMessageEphemeralDelta?.bind(client);
@@ -72,8 +74,10 @@ export function createClaudeRemoteStreamedTranscriptSession(
         sendAgentMessage: (provider, body, opts) => client.sendAgentMessage(provider, body, opts),
         ...(typeof client.sendAgentMessageCommitted === 'function'
             ? {
-                sendAgentMessageCommitted: (provider, body, opts) =>
-                    client.sendAgentMessageCommitted?.(provider, body, opts) ?? Promise.resolve(),
+                // Streamed text is produced after SDK rows already queued; commit it behind them.
+                sendAgentMessageCommitted: (provider, body, opts) => transcriptOrder.runInOrder(
+                    () => client.sendAgentMessageCommitted?.(provider, body, opts) ?? Promise.resolve(),
+                ),
             }
             : {}),
         ...(typeof client.enqueueAgentMessageCommitted === 'function'

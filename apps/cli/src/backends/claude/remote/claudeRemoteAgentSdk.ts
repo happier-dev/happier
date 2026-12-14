@@ -966,13 +966,19 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 	    const flushStreamedTranscriptWriter = async (
 	        reason: 'tool-call-boundary' | 'turn-end' | 'abort',
 	        interruptedReason?: string,
+        // Text commits behind the transcript rows queued before it, so its acknowledgement waits
+        // for them. Paths that must not hold Claude wait only until the text is queued.
+        wait: 'acknowledgement' | 'admission' = 'acknowledgement',
 	    ): Promise<StreamedTranscriptFlushSummary | null> => {
 	        if (!streamedTranscriptWriter) return null;
+        const flushOpts = {
+            reason,
+            ...(reason === 'abort' && interruptedReason ? { interruptedReason } : {}),
+        };
         try {
-            return await streamedTranscriptWriter.flushAll({
-                reason,
-                ...(reason === 'abort' && interruptedReason ? { interruptedReason } : {}),
-            });
+            return wait === 'admission'
+                ? await streamedTranscriptWriter.flushAllThroughDurableAdmission(flushOpts)
+                : await streamedTranscriptWriter.flushAll(flushOpts);
         } catch (error) {
             logger.debug('[claudeRemoteAgentSdk] Failed flushing streamed transcript writer (non-fatal)', { error, reason });
             return null;
@@ -1813,7 +1819,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 detachedTaskInterruptId = null;
             }
             if (interruptedReason) {
-                lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason);
+                // A replacement prompt waits for this settlement, so do not wait for earlier rows' acknowledgements.
+                lastTurnFlushSummary = await flushStreamedTranscriptWriter('abort', interruptedReason, 'admission');
             } else {
                 updateThinking(false);
                 lastTurnFlushSummary = await flushStreamedTranscriptWriter('turn-end');
@@ -2012,7 +2019,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 const toolUseStart = extractToolUseStartFromStreamEvent(message);
                 if (toolUseStart) {
                     clearFinalizeGuardForNextTurnStart();
-                    await flushStreamedTranscriptWriter('tool-call-boundary');
+                    await flushStreamedTranscriptWriter('tool-call-boundary', undefined, 'admission');
                     flushBufferedStreamEventAssistantMessage(message);
                     const { key, sessionId, parentToolUseId } = buildStreamEventToolBlockKey(message);
                     streamingToolUses.set(key, {
@@ -2484,9 +2491,11 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 if (retainForeground) {
                     // Preserve output from earlier or partially answered work until the submitted
                     // prompts have outcomes. Session backlog alone does not identify those prompts.
+                    // Claude is already answering the queued prompts, so do not wait for acknowledgement.
+                    // The fallback still skips streamed text: this result marked it published.
                     lastTurnFlushSummary = interruptedReason
-                        ? await flushStreamedTranscriptWriter('abort', interruptedReason)
-                        : await flushStreamedTranscriptWriter('turn-end');
+                        ? await flushStreamedTranscriptWriter('abort', interruptedReason, 'admission')
+                        : await flushStreamedTranscriptWriter('turn-end', undefined, 'admission');
                     if (!interruptedReason) maybeEmitResultAssistantFallback(message, resultText);
                     if (!didReleaseTurnForResult && !didFinalizeTurn) resetForegroundTurn();
                     if (isCompactCommand) {

@@ -368,11 +368,21 @@ function reportPendingMaterializationDiagnosticPhase(
     }
 }
 
+/** A runtime-owned transcript order: runs a commit after the rows the runtime produced before it. */
+export type SessionTranscriptCommitOrder = Readonly<{
+    runInOrder: <T>(commit: () => Promise<T>) => Promise<T>;
+}>;
+
 export type SessionProviderInputOutcomeProducer = Readonly<{
     providerId: CatalogAgentId;
     mode: string;
     /** Provider-owned proof that this producer is the active runtime tuple for this session. */
     matchesCurrentSession: (session: Readonly<{ metadata: Metadata | null }>) => boolean;
+    /**
+     * Commits an accepted input's transcript row in the runtime's order, after the output the
+     * runtime produced before accepting it. Without it, the row commits as soon as it is accepted.
+     */
+    transcriptCommitOrder?: SessionTranscriptCommitOrder;
 }>;
 
 type SessionProviderInputOutcomeIdentity = Readonly<{
@@ -5542,7 +5552,7 @@ export class ApiSessionClient extends EventEmitter {
             }
             this.observeProviderInputOutcome(
                 outcome,
-                { providerId: producer.providerId, mode },
+                { providerId: producer.providerId, mode, transcriptCommitOrder: producer.transcriptCommitOrder },
                 generation,
             );
         };
@@ -5551,7 +5561,7 @@ export class ApiSessionClient extends EventEmitter {
     /** Exact accepted/rejected outcomes are terminal and monotonic per Queue localId. */
     private observeProviderInputOutcome(
         outcome: SessionProviderInputOutcome,
-        producer: Pick<SessionProviderInputOutcomeProducer, 'providerId' | 'mode'>,
+        producer: Pick<SessionProviderInputOutcomeProducer, 'providerId' | 'mode' | 'transcriptCommitOrder'>,
         producerGeneration: number,
     ): void {
         const localId = readPendingLocalId(outcome.localId);
@@ -5665,6 +5675,16 @@ export class ApiSessionClient extends EventEmitter {
             // Exact provider acceptance supersedes any earlier ambiguity/pre-effect block write
             // that failed and was parked for retry. A late failure must not resurrect that block.
             this.acceptedProviderInputLocalIds.add(localId);
+            const order = producer.transcriptCommitOrder;
+            if (order) {
+                // The settlement commits the input's transcript row, so it waits behind the output the
+                // runtime produced first. It reads authority when it starts, which can follow a reconnect.
+                this.trackAcceptedCanonicalPendingDeliveryResolution(localId, order.runInOrder(async () => {
+                    const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
+                    if (authority) await this.resolveAcceptedCanonicalPendingDelivery(localId, authority);
+                }));
+                return;
+            }
             const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
             if (!authority) return;
             this.trackAcceptedCanonicalPendingDeliveryResolution(
