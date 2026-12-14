@@ -32,7 +32,7 @@ import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicatio
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
-import { buildWidgetDefinitionArtifactHeaderV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema, WidgetAreaLayoutV1StoredSchema, WidgetDefinitionV1Schema, type WidgetDefinitionV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetDefinitionArtifactHeaderV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1, WidgetAreaLayoutV1Schema, WidgetAreaLayoutV1StoredSchema, WidgetDefinitionV1Schema, type WidgetDefinitionV1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 import { widgetInstalledPackage, widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
@@ -2509,6 +2509,24 @@ describe('DocumentShareSheet', () => {
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
             expect(host.approvalArtifacts.size).toBe(1);
         } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+    });
+
+    it('offers reading the saved widget Artifact without implying permission to open the widget on a shared Board', async () => {
+        const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'visual', name: 'Metric',
+            sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+            body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Metric' } } },
+            inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } } });
+        const header = buildWidgetDefinitionArtifactHeaderV1(definition);
+        host.document = { header, body: JSON.stringify(definition) };
+        const screen = await renderScreen(<DocumentShareSheet artifactId={definition.id} kind={WIDGET_DEFINITION_ARTIFACT_KIND_V1} />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-level:team:studio');
+        const view = screen.findByTestId('document-share-level:team:studio:view');
+        expect(view).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('shareSheet.documents.levels.canRead'));
+        await screen.pressByTestIdAsync('document-share-help');
+        expect(screen.getTextContent()).toContain('Only its owner can open this widget.');
+        expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
     });
 
     it.each([false, true])('restricts a saved typed visual public link (additive fields: %s) without changing its definition', async additive => {

@@ -20349,6 +20349,7 @@ settingsSession: {
         definitionUnavailable: "此小组件的私有定义不可用。",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} 创建了此小组件。只有对方能看到它的构成。`,
         definitionUnavailableReason: "只有创建者能看到它的构成。",
+        definitionOwnerOnly: '只有所有者才能打开此小组件。',
         pluginUnavailableReason: "此小组件的插件在这里对你不可用。其他内容不受影响。",
         collapse: "折叠小组件",
         expand: "展开小组件",

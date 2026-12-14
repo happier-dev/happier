@@ -20834,6 +20834,7 @@ settingsSession: {
             definitionUnavailable: "Die private Definition dieses Widgets ist nicht verfügbar.",
             definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} hat dieses Widget erstellt. Nur diese Person sieht, wie es aufgebaut ist.`,
             definitionUnavailableReason: "Nur die Person, die es erstellt hat, sieht, wie es aufgebaut ist.",
+            definitionOwnerOnly: 'Nur die Person, der das Widget gehört, kann es öffnen.',
             pluginUnavailableReason: "Sein Plugin ist hier für dich nicht verfügbar. Alles andere funktioniert ohne es.",
             collapse: "Widget einklappen",
             expand: "Widget ausklappen",

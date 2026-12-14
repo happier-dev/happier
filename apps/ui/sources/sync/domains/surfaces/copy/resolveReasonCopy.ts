@@ -399,6 +399,7 @@ const STREAM_PLAYER_KEYS = {
 const WIDGET_KEYS = {
     widget_definition_unavailable: 'projects.widgets.definitionUnavailable',
     widget_definition_account_mismatch: 'projects.widgets.definitionUnavailable',
+    widget_definition_owner_only: 'projects.widgets.definitionOwnerOnly',
 } as const;
 
 /**

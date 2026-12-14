@@ -164,15 +164,15 @@ it('explains another Account\u2019s saved definition as a neutral durable fact w
         machineId: 'machine-1', serverId: viewer.serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
         clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
     const about = vi.fn();
-    const screen = await renderScreen(<WidgetAboutContext.Provider value={about}><WidgetSurface scope={{ serverId: viewer.serverId, accountId: 'dashboard-owner', owner: { kind: 'home' } }}
+    const screen = await renderScreen(<WidgetAboutContext.Provider value={about}><WidgetSurface scope={{ serverId: viewer.serverId, accountId: 'dashboard-owner', owner: { kind: 'workBoard', boardId: 'shared-board' } }}
         instance={{ v: 1, id: 'private-copy', definition: { kind: 'artifact', artifactId: 'owner-private-definition' }, bindings: {} }} descriptor={null}
-        providedContext={{}} appRuntime={runtime} recordRevision="private:1" presentation="content" testID="private-definition" /></WidgetAboutContext.Provider>);
+        admittedViewer={viewer} providedContext={{}} appRuntime={runtime} recordRevision="private:1" presentation="content" testID="private-definition" /></WidgetAboutContext.Provider>);
     try {
         const cards = screen.tree.root.findAllByType(SurfaceStateCard);
         expect(cards).toHaveLength(1);
-        // Which kind of unavailable, and why: the definition stays its maker's (lab p-overview TEAM).
-        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', layout: 'inline', title: t('projects.widgets.definitionUnavailable'),
-            reason: t('projects.widgets.definitionUnavailableReason') });
+        // The mounted viewer is on the owner's Home and cannot open the saved widget from a shared layout.
+        expect(cards[0]!.props).toMatchObject({ kind: 'unavailable', replacesContent: true, title: t('projects.widgets.definitionUnavailable'),
+            reason: 'Only its owner can open this widget.' });
         await screen.pressByTestIdAsync('private-definition-about');
         expect(about).toHaveBeenCalledTimes(1);
     } finally { await screen.unmount(); await connection.dispose(); }

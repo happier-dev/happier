@@ -117,7 +117,9 @@ function useWidgetManagementCommand(onManagePlugin: (() => void) | undefined, te
 }
 
 /** A saved definition the viewer cannot read: a durable access fact, not a wait. */
-const DEFINITION_FACT_CODES: ReadonlySet<string> = new Set(['widget_definition_unavailable', 'widget_definition_account_mismatch']);
+const DEFINITION_FACT_CODES: ReadonlySet<string> = new Set([
+    'widget_definition_unavailable', 'widget_definition_account_mismatch', 'widget_definition_owner_only',
+]);
 
 /**
  * A widget that keeps its place but cannot draw (lab p-overview TEAM `unavailW`): which kind of
@@ -159,15 +161,16 @@ function UnavailableDefinitionFact(props: Readonly<{
     title: string;
     diagnosticCode: string | null;
     owner?: Readonly<{ serverId: string; accountId: string }>;
+    reason?: string;
 }>): React.ReactElement {
     const viewer = useActiveServerAccountScope();
-    const someoneElse = props.owner && viewer?.accountId !== props.owner.accountId ? props.owner : null;
+    const someoneElse = !props.reason && props.owner && viewer?.accountId !== props.owner.accountId ? props.owner : null;
     const owner = useProjectDashboardOwner(someoneElse?.serverId ?? '', someoneElse?.accountId ?? null);
     // An Account without a name is not named in a sentence ("Unnamed account made this widget").
     const shown = someoneElse ? owner?.displayName?.trim() : undefined;
     const name = shown && shown !== t('accountDisplay.unnamed') ? shown : undefined;
     return <UnavailableWidgetFact testID={props.testID} kind="definition" title={props.title}
-        reason={name ? t('projects.widgets.definitionUnavailableOwner', { owner: name }) : t('projects.widgets.definitionUnavailableReason')}
+        reason={props.reason ?? (name ? t('projects.widgets.definitionUnavailableOwner', { owner: name }) : t('projects.widgets.definitionUnavailableReason'))}
         diagnosticCode={props.diagnosticCode} />;
 }
 
@@ -202,8 +205,10 @@ export function UnavailableInstalledWidget(props: Readonly<{
         );
     }
     if (definitionFact) {
+        const ownerOnly = props.unresolved.reasonCode === 'widget_definition_owner_only';
         return <UnavailableDefinitionFact testID={props.testID} title={t('projects.widgets.definitionUnavailable')}
-            diagnosticCode={presentation.diagnosticCode} owner={props.definitionOwner} />;
+            diagnosticCode={presentation.diagnosticCode} owner={props.definitionOwner}
+            reason={ownerOnly ? presentation.card?.title : undefined} />;
     }
     const card = presentation.card ?? Object.freeze({
         kind: 'unavailable' as const,

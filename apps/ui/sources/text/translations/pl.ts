@@ -20559,6 +20559,7 @@ settingsSession: {
         definitionUnavailable: "Prywatna definicja tego widżetu jest niedostępna.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} utworzył(a) ten widżet. Tylko ta osoba widzi, jak jest zbudowany.`,
         definitionUnavailableReason: "Tylko osoba, która go utworzyła, widzi, jak jest zbudowany.",
+        definitionOwnerOnly: 'Tylko właściciel może otworzyć ten widżet.',
         pluginUnavailableReason: "Jego wtyczka nie jest tu dla Ciebie dostępna. Cała reszta działa bez niej.",
         collapse: "Zwiń widżet",
         expand: "Rozwiń widżet",

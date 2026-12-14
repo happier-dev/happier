@@ -23488,6 +23488,7 @@ const enProjects = {
       definitionUnavailable: "This widget’s private definition is unavailable.",
       definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} made this widget. Only they can see how it’s built.`,
       definitionUnavailableReason: "Only the person who made it can see how it’s built.",
+      definitionOwnerOnly: 'Only its owner can open this widget.',
       pluginUnavailableReason: "Its plugin isn’t available to you here. Everything else works without it.",
       collapse: "Collapse widget",
       expand: "Expand widget",

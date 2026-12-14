@@ -958,7 +958,7 @@ describe('widget definition flows', () => {
         const ownerScope = { serverId, accountId: 'account-owner', owner: { kind: 'home' as const } };
         const hook = await renderHook(() => useWidgetDefinition(ownerScope, { kind: 'artifact', artifactId: 'owner-private-definition' }));
         try {
-            expect(hook.getCurrent()).toEqual({ definition: null, state: 'unavailable', reasonCode: 'widget_definition_unavailable' });
+            expect(hook.getCurrent()).toEqual({ definition: null, state: 'unavailable', reasonCode: 'widget_definition_owner_only' });
         } finally { await hook.unmount(); publishAppliedActiveServerSnapshot(snapshot); }
     });
 

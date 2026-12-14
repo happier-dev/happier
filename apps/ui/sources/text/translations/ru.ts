@@ -20688,6 +20688,7 @@ settingsSession: {
         definitionUnavailable: "Частное определение этого виджета недоступно.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} создал(а) этот виджет. Только этот человек видит, как он устроен.`,
         definitionUnavailableReason: "Только тот, кто его создал, видит, как он устроен.",
+        definitionOwnerOnly: 'Открыть этот виджет может только его владелец.',
         pluginUnavailableReason: "Его плагин здесь вам недоступен. Всё остальное работает без него.",
         collapse: "Свернуть виджет",
         expand: "Развернуть виджет",

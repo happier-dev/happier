@@ -20643,6 +20643,7 @@ settingsSession: {
         definitionUnavailable: "このウィジェットの非公開定義は利用できません。",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} がこのウィジェットを作成しました。構成を見られるのはその人だけです。`,
         definitionUnavailableReason: "構成を見られるのは作成した人だけです。",
+        definitionOwnerOnly: 'このウィジェットを開けるのは所有者だけです。',
         pluginUnavailableReason: "このウィジェットのプラグインはここでは利用できません。ほかはすべてそのまま使えます。",
         collapse: "ウィジェットを折りたたむ",
         expand: "ウィジェットを展開",

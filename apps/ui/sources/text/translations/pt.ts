@@ -20837,6 +20837,7 @@ settingsSession: {
         definitionUnavailable: "A definição privada deste widget está indisponível.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} criou este widget. Só essa pessoa pode ver como ele é feito.`,
         definitionUnavailableReason: "Só quem o criou pode ver como ele é feito.",
+        definitionOwnerOnly: 'Somente o proprietário pode abrir este widget.',
         pluginUnavailableReason: "O plugin dele não está disponível para você aqui. Todo o resto funciona sem ele.",
         collapse: "Recolher widget",
         expand: "Expandir widget",

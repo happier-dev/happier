@@ -40,11 +40,11 @@ export function useWidgetDefinition(scope: WidgetSurfaceRefV1, reference: Widget
         }
     }, [artifact, artifactId, scope.accountId, body.state]);
     if (!current) {
-        // A saved definition is its owner's private Artifact: another Account's viewer on a live Home never
-        // reads it, a durable access fact and not a Home that is still being applied.
+        // A saved widget opens only for its owner. Sharing its Artifact does not admit a guest
+        // to open it on a live surface.
         const privateToOwner = enabled && reference.kind === 'artifact' && !!lifetime?.isCurrent() && !!viewer
             && areServerProfileIdentifiersEquivalent(viewer.serverId, scope.serverId) && viewer.accountId !== scope.accountId;
-        return { definition: null, state: 'unavailable', reasonCode: privateToOwner ? 'widget_definition_unavailable' : 'widget_scope_unavailable' };
+        return { definition: null, state: 'unavailable', reasonCode: privateToOwner ? 'widget_definition_owner_only' : 'widget_scope_unavailable' };
     }
     if (reference.kind === 'inline') return { definition: reference.definition, state: 'available' };
     return opened;

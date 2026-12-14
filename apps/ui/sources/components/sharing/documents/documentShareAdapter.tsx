@@ -3,6 +3,7 @@ import type { ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/a
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { classifyArtifactBrowserKind } from '@/components/artifacts/artifactBrowserModel';
 import { Text } from '@/components/ui/text/Text';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -50,10 +51,10 @@ function documentUseHelp(artifactId: string, kind: DocumentShareKind): string {
     }
 }
 
-/** A document or board is read; everything that runs or is used in a session keeps "Can use". */
+/** Document and saved widget definition grants give read access. */
 function documentViewLabel(artifactId: string, kind: DocumentShareKind): string {
     if (kind === 'bot_template.v1') return t('botTemplates.canCopy');
-    if (kind === 'widget-area-layout.v1') return t('shareSheet.documents.levels.canRead');
+    if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canRead');
     const browserKind = classifyArtifactBrowserKind({ id: artifactId, header: kind === null ? null : { title: null, kind } });
     return browserKind === 'document' || browserKind === 'memory' || browserKind === 'board'
         ? t('shareSheet.documents.levels.canRead')
@@ -73,6 +74,7 @@ export function documentShareAccessLabel(artifactId: string, kind: DocumentShare
 function documentShareNotes(kind: DocumentShareKind, grants: readonly ArtifactAccessGrantRowV1[]): readonly string[] {
     switch (kind) {
         case 'widget-area-layout.v1': return [t('shareSheet.documents.notes.dashboardAccess')];
+        case WIDGET_DEFINITION_ARTIFACT_KIND_V1: return [t('projects.widgets.definitionOwnerOnly')];
         case 'workflow-definition.v1': {
             const team = grants.some((row) => row.principal.kind === 'team');
             const personal = grants.length === 0 || grants.some((row) => row.principal.kind !== 'team');

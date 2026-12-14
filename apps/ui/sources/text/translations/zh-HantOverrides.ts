@@ -16110,6 +16110,7 @@ settingsSession: {
             definitionUnavailable: "此小工具的私人定義無法使用。",
             definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} 建立了此小工具。只有對方能看到它的構成。`,
             definitionUnavailableReason: "只有建立者能看到它的構成。",
+            definitionOwnerOnly: '只有擁有者能開啟這個小工具。',
             pluginUnavailableReason: "此小工具的外掛程式在這裡對你無法使用。其他內容不受影響。",
             collapse: "收合小工具",
             expand: "展開小工具",
