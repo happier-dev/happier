@@ -1,6 +1,8 @@
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -27,6 +29,93 @@ const runner = mode === 'direct' ? undefined : createHostScmCommandRunner({
 });
 const runScmCommand: typeof runCanonicalScmCommand = input => runWithScmCommandRunner(runner, () => runCanonicalScmCommand(input));
 const probeScmExecutableAvailable: typeof probeCanonicalScmExecutableAvailable = input => runWithScmCommandRunner(runner, () => probeCanonicalScmExecutableAvailable(input));
+
+    it('passes a real Git patch to patch-id without charging its bytes to captured output', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-patch-pipe-'));
+        try {
+            initRepo(cwd);
+            writeFileSync(join(cwd, 'a.txt'), 'patch data\n'.repeat(2_000));
+            const args = ['diff', '--no-color', '--no-ext-diff', 'HEAD'];
+            const patch = execFileSync('git', args, { cwd, stdio: 'pipe' });
+            const expected = execFileSync('git', ['patch-id', '--stable'], { cwd, input: patch, encoding: 'utf8' });
+            const input = {
+                bin: 'git', cwd, args, pipeTo: ['patch-id', '--stable'], maxOutputBytes: 128,
+            };
+            const result = await runScmCommand(input);
+            expect(result).toMatchObject({ success: true, stdout: expected });
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
+    it('fails the pipeline when Git patch-id refuses the producer output', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-patch-consumer-'));
+        try {
+            initRepo(cwd);
+            writeFileSync(join(cwd, 'a.txt'), 'different text\n');
+            const input = {
+                bin: 'git', cwd, args: ['diff', '--no-color', '--no-ext-diff', 'HEAD'],
+                pipeTo: ['patch-id', '--invalid-patch-id-option'],
+            };
+            const result = await runScmCommand(input);
+            expect(result).toMatchObject({ success: false, exitCode: 129, stdout: '' });
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
+    it('never returns a usable patch-id from a producer that emits a valid patch and then fails', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-patch-producer-'));
+        try {
+            initRepo(cwd);
+            writeFileSync(join(cwd, 'a.txt'), 'different text\n');
+            const patch = execFileSync('git', ['diff', 'HEAD'], { cwd });
+            const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: patch, encoding: 'utf8' }).trim();
+            const args = ['cat-file', '--batch-command'];
+            const stdin = `contents ${blob}\ninvalid-command\n`;
+            const failedProducer = spawnSync('git', args, { cwd, input: stdin });
+            expect(failedProducer.status).toBe(128);
+            expect(execFileSync('git', ['patch-id', '--stable'], {
+                cwd, input: failedProducer.stdout, encoding: 'utf8',
+            })).toMatch(/^[a-f0-9]+ /);
+            const input = {
+                bin: 'git', cwd, args, stdin, pipeTo: ['patch-id', '--stable'],
+            };
+            const result = await runScmCommand(input);
+            expect(result).toMatchObject({ success: false, exitCode: 128, stdout: '' });
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
+    it.each(['timeout', 'cancel'] as const)('settles when a placed Git consumer stalls (%s)', async reason => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-patch-stalled-consumer-'));
+        const controller = new AbortController();
+        const remote = createServer();
+        try {
+            initRepo(cwd);
+            remote.listen(0, '127.0.0.1');
+            await once(remote, 'listening');
+            const address = remote.address();
+            if (!address || typeof address === 'string') throw new Error('Expected Git test remote to listen on TCP');
+            // Hold the real Git HTTP request open until the caller stops the operation.
+            let socketClosed = false;
+            remote.once('request', request => {
+                request.socket.once('close', () => { socketClosed = true; });
+                if (reason === 'cancel') controller.abort();
+            });
+            const input = {
+                bin: 'git', cwd, args: ['diff', 'HEAD'],
+                pipeTo: ['ls-remote', `http://127.0.0.1:${address.port}/repo.git`],
+                signal: controller.signal,
+                ...(reason === 'timeout' ? { timeoutMs: 2_500 } : {}),
+            };
+            const result = await runScmCommand(input);
+            expect(result).toMatchObject({
+                success: false, timedOut: reason === 'timeout', aborted: reason === 'cancel', stdout: '',
+            });
+            await expect.poll(() => socketClosed).toBe(true);
+        } finally {
+            controller.abort();
+            remote.closeAllConnections();
+            remote.close();
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    }, 15_000);
 
     it('reports status without writing the optional index refresh', async () => {
         const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-optional-locks-'));

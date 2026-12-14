@@ -98,6 +98,49 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         });
     });
 
+    it('keeps squash detection on separate Git commands through the managed target holder', async () => {
+        const repository = join(root, 'target-patch-id');
+        const worktree = join(root, 'target-patch-id-feature');
+        await mkdir(repository);
+        runGit(repository, ['init', '-q', '-b', 'main']);
+        runGit(repository, ['config', 'user.name', 'Test']);
+        runGit(repository, ['config', 'user.email', 'test@example.invalid']);
+        runGit(repository, ['config', 'init.defaultBranch', 'main']);
+        runGit(repository, ['commit', '--allow-empty', '-m', 'initial']);
+        runGit(repository, ['worktree', 'add', '-b', 'feature', worktree, 'main']);
+        const file = join(worktree, 'feature.txt');
+        await writeFile(file, 'first\n');
+        runGit(worktree, ['add', 'feature.txt']);
+        runGit(worktree, ['commit', '-m', 'first']);
+        await writeFile(file, 'first\nsecond\n');
+        runGit(worktree, ['commit', '-am', 'second']);
+        runGit(repository, ['merge', '--squash', 'feature']);
+        runGit(repository, ['commit', '-m', 'squash']);
+        const registration = createGitScmBackendRuntimeRegistration();
+        if (!registration.runtime) throw new Error('Git backend unavailable');
+        const backend = createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+            executableDefinition: registration.runtime, registration,
+            hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(),
+        });
+        const source = createHolderWorkspaceSource({ id: 'target-patch-id', rootPath: root, holder, helperPath: helperExecutable! });
+        const downstream = vi.spyOn(holder, 'spawnStream');
+        const requester = vi.fn(async () => { throw new Error('Managed-target Git escaped the holder'); });
+        try {
+            const result = await runWithWorkspaceSource(source, () => runWithRequesterScmCommandRunner(requester, () =>
+                backend.worktreesEnrichment!({
+                    context: { cwd: repository, projectKey: repository, detection: { isRepo: true, rootPath: repository, mode: '.git' } },
+                    request: { worktreePaths: [worktree] },
+                })));
+            expect(result).toMatchObject({ success: true, worktrees: [{ path: worktree, mergedIntoDefault: true,
+                mergedByPatchId: true, mergeStatus: 'merged_patch_id' }] });
+            const commands = downstream.mock.calls.flatMap(([request]) => 'argv' in request ? [request.argv.slice(2)] : []);
+            expect(commands).toContainEqual(['patch-id', '--stable']);
+            expect(commands.filter(args => args[0] === 'patch-id')).toHaveLength(2);
+            expect(requester).not.toHaveBeenCalled();
+        } finally { downstream.mockRestore(); }
+    });
+
     it.each([false, true])('settles stdout files only after the asynchronous filesystem write finishes (cancel=%s)', async cancel => {
         const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
         let releaseWrite: (() => void) | undefined;

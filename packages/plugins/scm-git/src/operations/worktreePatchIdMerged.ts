@@ -1,7 +1,7 @@
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
-import { runScmCommand } from '../runtime.js';
+import { runGitPatchId, runScmCommand } from '../runtime.js';
 
 export type PatchIdMergedDetectionResult = Readonly<{
     mergedByPatchId: boolean;
@@ -61,15 +61,14 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     basePatchIdsCache?: Map<string, Set<string>>;
 }>): Promise<PatchIdMergedDetectionResult> {
     const headRef = input.headRef ?? 'HEAD';
-    const command = (args: string[], stdin?: string) => runScmCommand({
-        bin: 'git',
+    const commandOptions = {
         cwd: input.cwd,
-        args,
-        stdin,
         timeoutMs: input.timeoutMs,
         env: buildScmNonInteractiveEnv(),
         signal: input.signal,
-    });
+    };
+    const command = (args: string[]) => runScmCommand({ ...commandOptions, bin: 'git', args });
+    const patchId = (args: string[]) => runGitPatchId({ ...commandOptions, args });
 
     // Run merge-base and cherry (rebase-merge / cherry-pick equivalence) in parallel.
     const [mergeBaseResult, cherryResult] = await Promise.all([
@@ -107,19 +106,12 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     // 2. Squash-merge equivalence: compute the branch diff patch-id and base commit
     // patch-ids in parallel, reusing `basePatchIdsCache` per (mergeBase, baseRef).
     const readBranchPatchId = async (): Promise<string | null> => {
-        const branchDiff = await command([
+        const branchPatchIdResult = await patchId([
             'diff',
             '--no-color',
             '--no-ext-diff',
             `${mergeBase}..${headRef}`,
         ]);
-        if (!branchDiff.success || branchDiff.timedOut || branchDiff.outputLimitExceeded) {
-            return null;
-        }
-        if (branchDiff.stdout.trim().length === 0) {
-            return null;
-        }
-        const branchPatchIdResult = await command(['patch-id', '--stable'], branchDiff.stdout);
         if (!branchPatchIdResult.success || branchPatchIdResult.timedOut || branchPatchIdResult.outputLimitExceeded) {
             return null;
         }
@@ -127,7 +119,7 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     };
 
     const computeBasePatchIds = async (): Promise<Set<string> | null> => {
-        const baseLog = await command([
+        const basePatchIdsResult = await patchId([
             'log',
             '--no-merges',
             '-p',
@@ -136,13 +128,6 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
             '--format=commit %H',
             `${mergeBase}..${input.baseRef}`,
         ]);
-        if (!baseLog.success || baseLog.timedOut || baseLog.outputLimitExceeded) {
-            return null;
-        }
-        if (baseLog.stdout.trim().length === 0) {
-            return new Set<string>();
-        }
-        const basePatchIdsResult = await command(['patch-id', '--stable'], baseLog.stdout);
         if (!basePatchIdsResult.success || basePatchIdsResult.timedOut || basePatchIdsResult.outputLimitExceeded) {
             return null;
         }

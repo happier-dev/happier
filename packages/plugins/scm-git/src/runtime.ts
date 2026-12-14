@@ -75,6 +75,26 @@ export function runScmCommand(input: {
   });
 }
 
+export async function runGitPatchId(input: Readonly<{
+  cwd: string;
+  args: string[];
+  timeoutMs?: number;
+  env?: Record<string, string | undefined>;
+  signal?: AbortSignal;
+}>): Promise<ScmExecResult> {
+  const runPlacedPatchId = readCurrentBackendRuntimeServices()?.runGitPatchId;
+  if (runPlacedPatchId) return runPlacedPatchId({
+    ...input, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID,
+    maxOutputBytes: resolveScmMaxOutputBytes(undefined),
+    env: { ...input.env, GIT_ALLOW_PROTOCOL: SAFE_GIT_ALLOW_PROTOCOL },
+  });
+
+  // Managed targets still use one holder command per argv.
+  const patch = await runScmCommand({ ...input, bin: 'git' });
+  if (!patch.success || patch.timedOut || patch.outputLimitExceeded || !patch.stdout.trim()) return patch;
+  return runScmCommand({ ...input, bin: 'git', args: ['patch-id', '--stable'], stdin: patch.stdout });
+}
+
 function validateContainedPath(rawPath: string, cwd: string): { ok: true; relativePath: string } | { ok: false; error: string } {
   const selectedPath = ScmSelectedMutationPathSchema.safeParse(rawPath);
   if (!selectedPath.success) {

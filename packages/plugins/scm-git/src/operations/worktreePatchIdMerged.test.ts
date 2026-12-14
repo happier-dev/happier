@@ -81,6 +81,39 @@ describe('git patch-id squash/rebase-merged detection', () => {
         });
     });
 
+    it('matches a rename, mode and whitespace squash reachable through a base-side merge', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const feature = join(root, 'wt-feature');
+        const landedSide = join(root, 'wt-landed-side');
+        const contents = 'baseline line\n'.repeat(32);
+        await writeFile(join(repo, 'base.txt'), contents);
+        git(repo, 'commit', '-am', 'expand base fixture');
+        git(repo, 'worktree', 'add', '-b', 'feat-rename-mode', feature, 'main');
+        git(repo, 'worktree', 'add', '-b', 'landed-side', landedSide, 'main');
+
+        git(feature, 'mv', 'base.txt', 'renamed.txt');
+        git(feature, 'update-index', '--chmod=+x', 'renamed.txt');
+        git(feature, 'commit', '-m', 'rename and mode change');
+        await writeFile(join(feature, 'renamed.txt'), `${contents}  whitespace change\n`);
+        git(feature, 'add', 'renamed.txt');
+        git(feature, 'update-index', '--chmod=+x', 'renamed.txt');
+        git(feature, 'commit', '-m', 'add an indented line');
+        git(landedSide, 'merge', '--squash', 'feat-rename-mode');
+        git(landedSide, 'commit', '-m', 'squash the feature on the base side');
+        git(repo, 'merge', '--no-ff', 'landed-side', '-m', 'merge the side into main');
+        git(repo, 'push', 'origin', 'main');
+
+        const detect = () => runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: feature, baseRef: 'origin/main' }));
+        await expect(detect()).resolves.toEqual({ mergedByPatchId: true, mergeStatus: 'merged_patch_id' });
+
+        await writeFile(join(feature, 'renamed.txt'), `${contents}  different content\n`);
+        git(feature, 'add', 'renamed.txt');
+        git(feature, 'update-index', '--chmod=+x', 'renamed.txt');
+        git(feature, 'commit', '-m', 'unlanded follow-up');
+        await expect(detect()).resolves.toEqual({ mergedByPatchId: false, mergeStatus: 'unmerged' });
+    });
+
     it('detects a rebase-merged multi-commit branch with rewritten SHAs', async () => {
         const { repo, root } = await createRepoWithRemoteFixture();
         const worktree = join(root, 'wt-rebase');

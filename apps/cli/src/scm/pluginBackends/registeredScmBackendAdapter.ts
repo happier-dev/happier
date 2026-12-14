@@ -115,7 +115,7 @@ function createScmBackendRuntimeServices(
     runner?: ScmCommandRunner,
 ): ScmBackendRuntimeServices {
     const commandAuthorization = createScmInstallableCommandAuthorization(definition.commands);
-    const runCommand = async (input: BackendCommandRunInput | BackendCommandStreamInput) => {
+    const runCommand = async (input: BackendCommandRunInput | BackendCommandStreamInput, pipeTo?: readonly string[]) => {
         const unauthorizedCommand = rejectUnauthorizedScmInstallableCommand({
             ...input,
             authorization: commandAuthorization,
@@ -132,10 +132,16 @@ function createScmBackendRuntimeServices(
             maxOutputBytes: input.maxOutputBytes,
             env: input.env,
             signal: input.signal,
+            ...(pipeTo ? { pipeTo } : {}),
             ...('stdoutConsumer' in input ? { stdoutConsumer: input.stdoutConsumer } : {}),
         }));
     };
     return { readEnvironment: sessionProcessEnvironment, runCommand, runCommandStreaming: runCommand,
+        get runGitPatchId() {
+            return currentWorkspaceSource().kind === 'local'
+                ? (input: BackendCommandRunInput) => runCommand({ ...input, command: 'git' }, ['patch-id', '--stable'])
+                : undefined;
+        },
         get projectFilesSource() {
             const project = scmRpcOperationContextStorage.getStore()?.managedProject;
             if (!project) return readHostedSessionScope()?.projectFilesSource;

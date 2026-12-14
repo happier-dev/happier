@@ -32,6 +32,7 @@ import { readScmRequesterCredentials } from './accountScope';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { isWithinScmCommandOperation, resolveScmCommandOperationInput } from './commandOperation';
 import { observeScmCommandResult, type ScmExecResult } from './commandDiagnostics';
+import { runScmCommandPipeline } from './commandPipeline';
 
 export type { ScmExecResult } from './commandDiagnostics';
 
@@ -114,6 +115,8 @@ export type ScmCommandInput = {
     env?: Record<string, string | undefined>;
     signal?: AbortSignal;
     stdoutConsumer?: BackendCommandStreamInput['stdoutConsumer'];
+    /** Host-owned same-executable pipeline; the producer's output is never captured. */
+    pipeTo?: readonly string[];
     /** Internal host-owned output file; exclusive creation, without collecting stdout. */
     stdoutFilePath?: string;
 };
@@ -195,6 +198,34 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
         }
         const tool = await exec.systemTools.resolve({ toolId: input.bin, purpose: 'scm', cwd: input.cwd, signal: input.signal });
         const maxOutputBytes = resolveScmMaxOutputBytes(input.maxOutputBytes);
+        const env = Object.fromEntries(Object.entries(input.env ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+        if (input.pipeTo) {
+            const { spawnPluginExecPipelineStageForHost } = await import('@/plugins/runtime/invocation/services/exec');
+            const consumerArgs = [...input.pipeTo];
+            return await runScmCommandPipeline({ ...input, maxOutputBytes,
+                async start(stage, output, signal) {
+                    const producer = stage === 'producer';
+                    const args = producer ? input.args : consumerArgs;
+                    const process = await spawnPluginExecPipelineStageForHost(exec, {
+                        executable: tool.executable, args: scmProcessArgs({ ...input, args }), cwd: input.cwd, env,
+                        maxStdoutBytes: 0, maxStderrBytes: 0,
+                    }, { signal, ...(producer ? { pipeStdout: true } : {}) });
+                    const subscription = process.handle.onOutput(chunk => output(chunk.stream, chunk.data));
+                    if (producer) writeChildStdin(process.child.stdin, input.stdin);
+                    return {
+                        stdin: process.child.stdin, stdout: process.child.stdout,
+                        wait: process.handle.wait().then(({ termination: { observed } }) => {
+                            if (observed.kind === 'exit') return { exitCode: observed.exitCode };
+                            if (observed.kind === 'signal') return { exitCode: -1, signal: observed.signal };
+                            return { exitCode: -1, stderr: observed.diagnostic.code,
+                                ...(!signal.aborted && observed.diagnostic.code === 'PLUGIN_EXEC_PROCESS_FAILED'
+                                    && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) };
+                        }),
+                        stop: () => process.dispose(), release: () => subscription.dispose(),
+                    };
+                },
+            });
+        }
         const cancellation = new AbortController();
         const abort = () => cancellation.abort();
         input.signal?.addEventListener('abort', abort, { once: true });
@@ -215,7 +246,7 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
         try {
             if (input.stdoutFilePath) descriptor = openSync(input.stdoutFilePath, 'wx', 0o600);
             const child = await exec.spawn({ executable: tool.executable, args: scmProcessArgs(input), cwd: input.cwd,
-                env: Object.fromEntries(Object.entries(input.env ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+                env,
                 maxStdoutBytes: 0, maxStderrBytes: 0,
             }, { signal: cancellation.signal });
             if (input.timeoutMs !== undefined) {
@@ -430,6 +461,26 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
     if (input.stdoutFilePath && (input.stdoutConsumer || input.stdinInteraction)) {
         return Promise.resolve({ success: false, stdout: '',
             stderr: 'SCM stdout file cannot be combined with a stdout consumer or interaction', exitCode: -1 });
+    }
+
+    if (input.pipeTo) {
+        if (source.kind === 'target') return Promise.resolve({ success: false, stdout: '',
+            stderr: 'SCM pipeline requires a local workspace', exitCode: -1 });
+        const consumerArgs = [...input.pipeTo];
+        return runScmCommandPipeline({ ...input, maxOutputBytes: resolveScmMaxOutputBytes(input.maxOutputBytes), start(stage, output) {
+            const args = stage === 'producer' ? input.args : consumerArgs;
+            const child = source.spawn({ command: resolvedBinPath, args: scmProcessArgs({ ...input, args }), cwd: input.cwd, env: execEnv });
+            const wait = new Promise<{ exitCode: number; stderr?: string; signal?: string; workingDirectoryMissing?: true }>(resolve => {
+                child.once('error', error => resolve({ exitCode: -1, stderr: error.message,
+                    ...(workingDirectoryMissing() ? { workingDirectoryMissing: true as const } : {}) }));
+                child.once('close', (code, signal) => resolve({ exitCode: code ?? -1, ...(signal ? { signal } : {}) }));
+            });
+            child.stderr.on('data', chunk => output('stderr', chunk));
+            if (stage === 'producer') writeChildStdin(child.stdin, input.stdin);
+            else child.stdout.on('data', chunk => output('stdout', chunk));
+            return { stdin: child.stdin, stdout: child.stdout, wait,
+                stop: () => child.terminateTree() };
+        } });
     }
 
     return new Promise((resolvePromise, rejectPromise) => {

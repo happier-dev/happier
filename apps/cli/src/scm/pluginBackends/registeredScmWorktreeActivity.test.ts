@@ -1,17 +1,25 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createRegisteredScmBackendAdapter } from './registeredScmBackendAdapter';
+import { createHostScmCommandRunner, runWithScmCommandRunner } from '../runtime';
 import { scmWorktreeMutationActivity } from '../worktreeMutationActivity';
 import { createScmBackendRegistry } from '../registry';
 import { createScmHostingProviderRegistry } from '../hostingProviders/registry';
 import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
+import { createStorageService } from '@/storage/storageService';
+import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource, type WorkspaceChildProcess } from '@/workspaces/source/workspaceSource';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { createStorageWorktreeOperations } from '@/storage/worktrees/storageWorktreeOperations';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 
 const roots: string[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
@@ -51,10 +59,127 @@ async function fixture() {
 beforeAll(() => console.info('SCM activity fixture runtime:', process.platform, process.version,
     execFileSync('git', ['--version'], { encoding: 'utf8' }).trim()));
 afterEach(async () => {
+    vi.unstubAllEnvs();
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
 describe('registered worktree mutation activity', () => {
+    it('retires the in-flight Git pipeline when the last Storage refresh reader cancels', async () => {
+        const f = await fixture();
+        await writeFile(join(f.first, 'file'), 'feature part one');
+        git(f.first, 'commit', '-am', 'feature part one');
+        await writeFile(join(f.first, 'file'), 'feature part two');
+        git(f.first, 'commit', '-am', 'feature part two');
+        git(f.root, 'merge', '--squash', 'first');
+        git(f.root, 'commit', '-m', 'squash first');
+        git(f.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+        git(f.root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+        const registry = createScmBackendRegistry([f.backend]);
+        const service = createStorageService({
+            scmRegistry: registry,
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: {
+                happyHomeDir: join(f.root, 'home'), activeServerDir: join(f.root, 'server'), tempRoot: join(f.root, 'tmp'),
+                readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot: f.root }] }),
+                readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readWorktrees: () => readStorageWorktrees({ cwds: [f.root], registry }),
+                worktreeOperations: createStorageWorktreeOperations({ happyHomeDir: join(f.root, 'home'), registry }),
+            },
+            readVolumes: () => [],
+        });
+        const remote = createServer();
+        const requestStarted = deferred();
+        let socketClosed = false;
+        remote.on('request', request => {
+            requestStarted.resolve();
+            request.socket.once('close', () => { socketClosed = true; });
+        });
+        const controller = new AbortController();
+        const children = new Set<WorkspaceChildProcess>();
+        let refresh: Promise<unknown> | undefined;
+        try {
+            remote.listen(0, '127.0.0.1');
+            await once(remote, 'listening');
+            const address = remote.address();
+            if (!address || typeof address === 'string') throw new Error('Expected the Git test remote to listen on TCP');
+            const source: typeof localWorkspaceSource = { ...localWorkspaceSource, spawn(request) {
+                const isBasePatch = request.args.includes('log') && request.args.includes('-p');
+                // Stall the OS producer at a real Git HTTP helper. The Storage
+                // catalog, backend, pipeline and cancellation path stay real.
+                const child = localWorkspaceSource.spawn(isBasePatch ? {
+                    ...request, args: ['ls-remote', `http://127.0.0.1:${address.port}/repo.git`],
+                    env: { ...request.env, GIT_ALLOW_PROTOCOL: 'http' },
+                } : request);
+                if (isBasePatch || request.args.includes('patch-id')) {
+                    children.add(child);
+                    child.once('close', () => children.delete(child));
+                }
+                return child;
+            } };
+            const pending = runWithWorkspaceSource(source, () => service.refresh({ signal: controller.signal }));
+            let settled = false;
+            refresh = pending.catch(() => undefined).finally(() => { settled = true; });
+            await Promise.race([requestStarted.promise, pending.then(() => {
+                throw new Error('Storage refresh completed before the Git producer made its request');
+            })]);
+            expect(children.size).toBeGreaterThanOrEqual(2);
+            controller.abort();
+            await expect.poll(() => settled, { timeout: 4_000 }).toBe(true);
+            await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            expect(children.size).toBe(0);
+            await expect.poll(() => socketClosed).toBe(true);
+        } finally {
+            controller.abort();
+            await Promise.allSettled([...children].map(child => child.terminateTree()));
+            remote.closeAllConnections();
+            remote.close();
+            await refresh;
+            service.dispose();
+        }
+    }, 15_000);
+
+    it.each(['direct', 'delegated Exec'] as const)('reports a local squash match to Storage when the patch exceeds the SCM capture budget (%s)', async mode => {
+        const f = await fixture();
+        const feature = join(f.first, 'feature.txt');
+        const firstPart = 'first patch line\n'.repeat(1_000);
+        await writeFile(feature, firstPart);
+        git(f.first, 'add', 'feature.txt');
+        git(f.first, 'commit', '-m', 'first feature part');
+        await writeFile(feature, firstPart + 'second patch line\n');
+        git(f.first, 'commit', '-am', 'second feature part');
+        git(f.root, 'merge', '--squash', 'first');
+        git(f.root, 'commit', '-m', 'squash first');
+        git(f.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+        git(f.root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+        await writeFile(join(f.second, 'feature.txt'), firstPart + 'different patch line\n');
+        git(f.second, 'add', 'feature.txt');
+        git(f.second, 'commit', '-m', 'near miss');
+        const captureBudget = 4_096;
+        expect(Buffer.byteLength(git(f.root, 'log', '-1', '-p'))).toBeGreaterThan(captureBudget);
+
+        const registry = createScmBackendRegistry([f.backend]);
+        vi.stubEnv('HAPPIER_SCM_MAX_OUTPUT_BYTES', String(captureBudget));
+        const runner = mode === 'delegated Exec' ? createHostScmCommandRunner({
+            agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux',
+                agentUser: 'happier-agent' }, workspaceRoots: [] }) },
+            isCurrent: () => true,
+        }) : undefined;
+        const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root], registry }));
+
+        expect(worktrees.find(worktree => canonicalAbsolutePathsEqual(worktree.path, f.first))?.facts).toMatchObject({
+            mergedIntoDefault: true, mergedByPatchId: true, mergeStatus: 'merged_patch_id',
+        });
+        expect(worktrees.find(worktree => canonicalAbsolutePathsEqual(worktree.path, f.second))?.facts).toMatchObject({
+            mergedIntoDefault: false, mergedByPatchId: false, mergeStatus: 'unmerged',
+        });
+        const main = worktrees.find(worktree => canonicalAbsolutePathsEqual(worktree.path, f.root));
+        expect(main?.facts?.retention?.losses?.unpushedBranches).toEqual([
+            { name: 'first', ahead: 2, mergedByPatchId: true },
+            { name: 'second', ahead: 1 },
+        ]);
+    });
+
     it('binds the maintenance idle requirement to both current and recovered SCM owner adapters', async () => {
         const f = await fixture();
         const registry = createScmBackendRegistry([f.backend]);

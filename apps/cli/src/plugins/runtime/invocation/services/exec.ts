@@ -697,6 +697,22 @@ export type PluginExecProcessCustodyForHost = Readonly<{
 // Host-only lookup for the resources already owned by this exact Exec service.
 const INTERNAL_PROCESS_CUSTODY = new WeakMap<ExecService, PluginExecProcessCustodyForHost>();
 
+const INTERNAL_PIPELINE_STAGE_SPAWNERS = new WeakMap<ExecService, (
+    request: Parameters<ExecService['spawn']>[0],
+    options: Readonly<{ signal: AbortSignal; pipeStdout?: true }>,
+) => Promise<SupervisedPluginProcess>>();
+
+/** Give a host-owned pipeline its raw producer stream under ordinary Exec custody. */
+export function spawnPluginExecPipelineStageForHost(
+    service: ExecService,
+    request: Parameters<ExecService['spawn']>[0],
+    options: Readonly<{ signal: AbortSignal; pipeStdout?: true }>,
+): Promise<SupervisedPluginProcess> {
+    const spawn = INTERNAL_PIPELINE_STAGE_SPAWNERS.get(service);
+    if (!spawn) return fail('plugin_exec_launch_authorization_unavailable', 'Pipeline launch is unavailable in this invocation host');
+    return spawn(request, options);
+}
+
 export function readPluginExecProcessCustodyForHost(service: ExecService): PluginExecProcessCustodyForHost {
     const custody = INTERNAL_PROCESS_CUSTODY.get(service);
     if (!custody) return fail('plugin_exec_process_custody_unavailable', 'Native process custody is unavailable in this invocation host');
@@ -2866,6 +2882,8 @@ export function createStablePluginExecService(params: Readonly<{
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
     INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection, linuxUserSessionEnvironment) =>
         authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection, linuxUserSessionEnvironment));
+    INTERNAL_PIPELINE_STAGE_SPAWNERS.set(service, (request, options) =>
+        launchProcess(request, { signal: options.signal }, true, options.pipeStdout === true));
     INTERNAL_PROCESS_CUSTODY.set(service, custody);
     INTERNAL_EXECUTABLE_RESOLVERS.set(service, async (executable, options) => {
         guard(options?.signal);

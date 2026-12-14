@@ -26,6 +26,7 @@ import type { SizedStorageCategoryItem, StoragePathUse } from './categories/type
 import { logger } from '@/ui/logger';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { scmWorktreeMutationActivity } from '@/scm/worktreeMutationActivity';
+import { runWithScmCommandOperation } from '@/scm/commandOperation';
 import { isDeepStrictEqual } from 'node:util';
 import { storagePolicyUnavailableError } from './storagePolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -262,7 +263,8 @@ export function createStorageService(deps: StorageServiceDeps) {
         // including after slow sizing. Vitals publishes capacity independently.
         const inUse = await timeWebLatencyPhase('storage.facts.in-use', () => deps.catalog.readInUsePaths?.()
             ?? { reliable: false, paths: [] });
-        const discovery = await timeWebLatencyPhase('storage.summary.catalog', () => catalog.discoverSnapshot([], inUse));
+        const discovery = await timeWebLatencyPhase('storage.summary.catalog', () =>
+            runWithScmCommandOperation(signal, () => catalog.discoverSnapshot([], inUse)));
         // Denied ancestry remains in the catalog's protection facts. It is not
         // a readable sizing candidate and must not be probed again here.
         const candidates = discovery.items.filter(item => item.evidence.length !== 1 || item.evidence[0] !== 'directory_permission_unavailable');
