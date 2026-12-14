@@ -32,6 +32,7 @@ import axios from 'axios';
 import { readSessionRuntimeFailureCause } from './readSessionRuntimeFailureCause';
 import { readNativeStartupFailureDetail } from './nativeStartupFailureDetail';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -671,6 +672,10 @@ export function classifyPrimarySessionRuntimeIssue(
   const metadataPrivacyUpgradeRequired = !teamCredentialDenial
     && errorCode.kind === 'string'
     && errorCode.value === 'metadata_privacy_upgrade_required';
+  // This Machine's sign-in can't open the Account's content: the cause is known, not a provider failure.
+  const reLinkRequired = !teamCredentialDenial
+    && errorCode.kind === 'string'
+    && errorCode.value === PAIRING_CONTENT_RELINK_REQUIRED;
   // Host turn publication reclassifies its typed diagnostic, not the original Error instance.
   const promptPreparationCode = teamCredentialDenial ? null
     : homeHttpFailure ? 'preparation_pending'
@@ -690,7 +695,7 @@ export function classifyPrimarySessionRuntimeIssue(
     : input.preparingPrompt === true && !typedDiagnostic && !providerFailure
       && !startupFailureCode && !sessionPreparationFailureCode && !runtimeAuthSource && !declaredSource
     ? 'preparation_pending' : null;
-  const source = missingCli || catalogUnavailable || metadataPrivacyUpgradeRequired || promptPreparationCode
+  const source = missingCli || catalogUnavailable || metadataPrivacyUpgradeRequired || reLinkRequired || promptPreparationCode
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     || sessionPreparationFailureCode === 'mcp_catalog_unavailable'
@@ -726,6 +731,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const code = missingCli ? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
     : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
     : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
+    : reLinkRequired ? PAIRING_CONTENT_RELINK_REQUIRED
     : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
       : source === 'agent_session_error' || (source === 'auth_error' && diagnosticAuthenticationFailure)
         ? typedDiagnostic?.code ?? source : source);
@@ -744,6 +750,7 @@ export function classifyPrimarySessionRuntimeIssue(
     sanitizedPreview: (missingCli ? AGENT_CLI_MISSING_PREVIEW : null)
       ?? (catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW : null)
       ?? (metadataPrivacyUpgradeRequired ? 'Session startup needs a compatible Home. Update or reconnect, then retry the Session.' : null)
+      ?? (reLinkRequired ? "This Machine can't open your Account's encrypted content. If the Machine is yours, sign it in again, then retry the Session." : null)
       ?? (errorCode.kind === 'string' && errorCode.value === 'metadata_tuple_ambiguous'
         ? 'Session state could not be confirmed. Check the Home connection, then retry the Session.' : null)
       ?? (homeHttpFailure ? 'Session startup could not reach a ready Home. Check the Home connection, then retry the Session.' : null)
@@ -768,7 +775,9 @@ export function classifyPrimarySessionRuntimeIssue(
       ...(failureCause.success ? failureCause.data : {}),
       code: teamCredentialReason,
       ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
-    } } : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
+    } } : reLinkRequired ? { failureCause: { phase: input.startupPhase ?? 'turn' as const,
+      code: PAIRING_CONTENT_RELINK_REQUIRED, failureReason: 'unknown' as const } }
+    : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
       ...(nativeConstructionFailure.failureCauseCode ? { code: nativeConstructionFailure.failureCauseCode } : {}),
       ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }),
       ...(failureCause.success ? failureCause.data : {}),

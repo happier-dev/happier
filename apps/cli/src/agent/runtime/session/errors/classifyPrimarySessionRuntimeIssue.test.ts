@@ -11,6 +11,7 @@ import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSe
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { StructuredInputComposerAttachmentResolutionError, StructuredInputComposerAttachmentUnavailableError } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 
 describe('classifyPrimarySessionRuntimeIssue', () => {
@@ -1088,6 +1089,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       source: 'agent_session_error',
       code: 'agent_session_error',
     });
+  });
+
+  it('keeps the re-link refusal typed when a Session cannot open its key at start', () => {
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 1_000, startupPhase: 'client_start',
+      error: new PairingContentRelinkRequiredError() });
+    expect(issue).toMatchObject({ source: 'dependency_failure', code: 're_link_required',
+      failureCause: { phase: 'client_start', code: 're_link_required', failureReason: 'unknown' } });
+    expect(issue.failureCause).not.toHaveProperty('providerErrorCode');
+    expect(issue.sanitizedPreview).not.toContain('trusted device');
   });
 
   it('classifies a metadata privacy compatibility refusal as an actionable startup issue', () => {
