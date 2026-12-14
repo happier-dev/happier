@@ -392,11 +392,18 @@ describe('Social native surfaces', () => {
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const calls: Called = [];
+    const reads: Called = [];
+    const account = { ...nativeAccount, service: { pluginId: 'other.social', localId: 'test-social' } };
     const page = await mountNative(surface, {
-      executeAction: ({ action }) => action === 'connectedServices.accounts.list' ? nativeAccounts : {
-        items: [{ id: 'missed', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Missed post' }], automationId: 'automation-1',
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        reads.push([id, input]);
+        if (id === 'connectedServices.accounts.list') return { accounts: [{ account: { ref: account, displayName: 'Alice', status: 'connected' } }] };
+        if (id === 'providers-list') return { providers: [{ id: 'test-social', label: 'Test Social', service: account.service }] };
+        if (input && typeof input === 'object' && 'summary' in input) return { needYou: 1 };
+        return { items: [{ id: 'missed', account, scheduledAt: NOW, parts: [{ text: 'Missed post' }], automationId: 'automation-1',
           automation: { automationId: 'automation-1', enabled: true, missedSchedules: [{ dueAt: NOW }] }, outcome: null }],
-        nextCursor: null,
+        nextCursor: null };
       },
       openSurface: ({ view }) => { calls.push(['openSurface', view]); },
     });
@@ -405,6 +412,8 @@ describe('Social native surfaces', () => {
     if (!posts) throw new Error('Posts navigation is missing');
     await page.press(posts);
     expect(calls).toEqual([['openSurface', { pluginId: 'happier.social', localId: 'posts' }]]);
+    expect(reads.filter(([id]) => id === 'providers-list')).toHaveLength(1);
+    expect(reads.filter(([id]) => id === 'scheduled-list')).toEqual([['scheduled-list', { summary: true }]]);
   });
 
   it('passes a missed post to the publish Action and refreshes the same history', async () => {
@@ -1662,6 +1671,22 @@ describe('Social surface: Send to Social', () => {
 });
 
 describe('Social surface: optional plugins', () => {
+  it('opens the connection prompt without reading scheduled history', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    let historyReads = 0;
+    await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (id === 'scheduled-list') historyReads += 1;
+        if (id === 'connectedServices.accounts.list') return { accounts: [] };
+        return { items: [], nextCursor: null };
+      },
+    });
+    expect(byTestId('social.noAccount')).not.toBeNull();
+    expect(historyReads).toBe(0);
+  });
+
   it('never crashes or shows a fake 0 when Design, SEO and Analytics are absent', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const probes: unknown[] = [];

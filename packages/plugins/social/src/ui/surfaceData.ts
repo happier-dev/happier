@@ -6,10 +6,10 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
 import { attachment } from '../postRecords.js';
-import { hostedSecretPurpose } from '../providerRegistry.js';
+import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
-  accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
+  accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts, type SocialProviderFacts,
 } from './model.js';
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
@@ -64,19 +64,25 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
   return rows;
 }
 
-async function readAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
+export const NATIVE_PROVIDERS: readonly SocialProviderFacts[] = nativeProviders.map(provider => ({ ...provider, service: socialRef(provider.id) }));
+
+async function readProviders(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialProviderFacts[]> {
+  try {
+    const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.providersList), {}, { signal, machineAvailability: 'current' });
+    if (result && typeof result === 'object' && 'providers' in result && Array.isArray(result.providers)) {
+      return result.providers as unknown as readonly SocialProviderFacts[];
+    }
+  } catch { signal.throwIfAborted(); }
+  return NATIVE_PROVIDERS;
+}
+
+async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
+  providers?: Promise<readonly SocialProviderFacts[]>): Promise<SocialAccountFacts[]> {
   const { accounts } = await host.executeAction('connectedServices.accounts.list', {}, { signal });
   const external = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID);
   const known = new Set<string>();
-  if (external) {
-    try {
-      const catalog = await host.executeAction(socialRef(SOCIAL_ACTIONS.providersList), {}, { signal, machineAvailability: 'current' });
-      if (catalog && typeof catalog === 'object' && 'providers' in catalog && Array.isArray(catalog.providers)) {
-        for (const descriptor of catalog.providers as { service: HistoryRow['account']['service'] }[]) {
-          known.add(JSON.stringify([descriptor.service.pluginId, descriptor.service.localId]));
-        }
-      }
-    } catch { signal.throwIfAborted(); }
+  if (external) for (const { service } of await (providers ?? readProviders(host, signal))) {
+    known.add(JSON.stringify([service.pluginId, service.localId]));
   }
   return accounts.flatMap(({ account }) => {
     const { accountId, service } = account.ref;
@@ -85,6 +91,20 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise
     const name = account.displayName ?? accountId;
     return [{ id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth' }];
   });
+}
+
+export async function readSettingsAccounts(host: PluginUiHostApi, signal: AbortSignal) {
+  const catalog = readProviders(host, signal);
+  const [[accounts], providers] = await Promise.all([Promise.allSettled([readAccounts(host, signal, catalog)]), catalog]);
+  return { accounts, providers };
+}
+
+export async function readScheduledAttention(host: PluginUiHostApi, signal: AbortSignal) {
+  const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), { summary: true }, { signal });
+  if (!result || typeof result !== 'object' || !('needYou' in result) || typeof result.needYou !== 'number') {
+    throw new PluginError({ code: 'social_history_unavailable' });
+  }
+  return result.needYou;
 }
 
 async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
@@ -182,8 +202,10 @@ export function useOptionalPlugins(host: PluginUiHostApi) {
 }
 
 export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
-  const [historyRead, reloadHistory] = useSocialRead(host, readHistory);
   const [accountsRead, reloadAccounts] = useSocialRead(host, withPostingFacts ? readPostingAccounts : readAccounts);
+  const hasAccounts = accountsRead?.status === 'fulfilled' && accountsRead.value.length > 0;
+  const [read, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null);
+  const historyRead = hasAccounts ? read : undefined;
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
