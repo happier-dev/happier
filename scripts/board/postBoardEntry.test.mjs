@@ -81,6 +81,50 @@ async function fixture(t, contents = header + newPost + oldPost) {
   return { directory, board, entryFile };
 }
 
+test('the board keeps a bounded hour of complete pre-replace versions', async t => {
+  const { directory, board, entryFile } = await fixture(t, header + newPost + oldPost + 'x'.repeat(237_000) + '\n');
+  const backupDirectory = path.join(directory, '.board-backups', 'HANDOFF.md');
+  const first = await fs.readFile(board);
+  let before;
+  const started = performance.now();
+  for (let post = 0; post < 122; post += 1) {
+    before = await fs.readFile(board);
+    await postBoardEntry(board, entryFile);
+  }
+  t.diagnostic(`122 guarded posts to a 237 KB board: ${Math.round(performance.now() - started)} ms`);
+  const backups = await fs.readdir(backupDirectory);
+  assert.equal(backups.length, 120);
+  const versions = await Promise.all(backups.map(file => fs.readFile(path.join(backupDirectory, file))));
+  assert.ok(versions.some(version => version.equals(before)), 'keeps the byte-exact previous board');
+  assert.ok(!versions.some(version => version.equals(first)), 'prunes the oldest board');
+});
+
+test('a short backup write leaves the live board intact', async t => {
+  const { board, entryFile } = await fixture(t);
+  const current = await fs.readFile(board);
+  const writeFile = fs.writeFile.bind(fs);
+  t.mock.method(fs, 'writeFile', (target, bytes, options) => writeFile(
+    target, String(target).endsWith('.draft') ? bytes.subarray(0, 10) : bytes, options,
+  ));
+  await assert.rejects(postBoardEntry(board, entryFile), /backup byte verification/u);
+  assert.deepEqual(await fs.readFile(board), current);
+});
+
+test('the slots CLI uses atomic posting for concurrent claims', async t => {
+  const { directory, entryFile } = await fixture(t);
+  const slots = path.join(directory, 'SLOTS.md');
+  const next = path.join(directory, 'next.md');
+  await fs.writeFile(slots, header + oldPost);
+  const second = '### 2026-10-31 13:01 UTC — Writer → LANE-A — CLAIM — release slot\nOwn slot released.\n';
+  await fs.writeFile(next, second);
+  await Promise.all([entryFile, next].map(entry =>
+    run(process.execPath, [writer, '--slots', slots, entry])));
+  const posted = await fs.readFile(slots, 'utf8');
+  assert.ok(posted.includes(oldPost));
+  assert.ok(posted.includes(await fs.readFile(entryFile, 'utf8')));
+  assert.ok(posted.includes(second));
+});
+
 test('refuses a short temporary write and preserves the current board', async (t) => {
   const { board, entryFile } = await fixture(t);
   const before = await fs.readFile(board);
@@ -502,14 +546,16 @@ test('action addressees need a recent post or a roster entry and receive live su
   const utc = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
   const now = Date.now();
   const heading = (time, sender) => `### ${utc(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
-  const f = await fixture(t, header + heading(now - 60_000, 'GATE-LIVE') + heading(now - 25 * 60 * 60_000, 'GATE-OLD'));
+  // A rotation within the last day left only recent posts on the board, so the archive is read.
+  const f = await fixture(t, header + heading(now - 60_000, 'GATE-LIVE'));
   const cutoffDay = new Date(now).toISOString().slice(0, 10);
   await seed(f.directory, {
     '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md': '# Active leads\n- ROSTER\n',
     '.project/tmp/WAITING.md': 'BLOCKED — awaiting approval\n',
     '.project/tmp/VERIFY.md': 'IMPLEMENTED_NOT_VERIFIED — check pending\n',
     '.project/tmp/WORK.md': 'IN PROGRESS — working\nDONE — old copied note\n',
-    [`board-archive/HANDOFF-before-${cutoffDay}.md`]: heading(now - 60 * 60_000, 'ARCHIVED-LIVE'),
+    [`board-archive/HANDOFF-before-${cutoffDay}.md`]: heading(now - 60 * 60_000, 'ARCHIVED-LIVE')
+      + heading(now - 25 * 60 * 60_000, 'GATE-OLD'),
   });
   const action = async to => {
     await fs.writeFile(f.entryFile, `### ${utc(now)} UTC — GATE-LIVE → ${to} — ASK — refresh\nBody\n`);
@@ -520,4 +566,110 @@ test('action addressees need a recent post or a roster entry and receive live su
   await assert.rejects(action('WAITING (act)'), /WAITING.*ended/s);
   await assert.rejects(action('VERIFY (act)'), /VERIFY.*ended/s);
   await action('GATE-LIVE (act), ARCHIVED-LIVE (act), ROSTER (act), WORK (info), GATE-OLD (info)');
+});
+
+const utcHeading = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
+const DAY = 24 * 60 * 60_000;
+
+test('the first post after a UTC day boundary archives posts before the previous UTC day, once', async t => {
+  const now = Date.now();
+  const today = Math.floor(now / DAY) * DAY;
+  const yesterday = new Date(today - DAY).toISOString().slice(0, 10);
+  const post = (time, sender) => `### ${utcHeading(time)} UTC — ${sender} → LANE-A — CLAIM — status\nBody of ${sender}.\n`;
+  const kept = post(now - 60_000, 'NOW') + post(today - DAY + 60_000, 'YESTERDAY');
+  const stale = post(today - DAY - 60_000, 'BEFORE-YESTERDAY');
+  // A post appended below the oldest ones is still selected by its own timestamp.
+  const appended = post(now - 120_000, 'APPENDED');
+  const { directory, board, entryFile } = await fixture(t, header + kept + stale + appended);
+  await fs.writeFile(entryFile, post(now, 'Writer'));
+  const entry = await fs.readFile(entryFile);
+  await postBoardEntry(board, entryFile, { dailyRotation: true });
+  const archive = path.join(directory, 'board-archive', `HANDOFF-before-${yesterday}.md`);
+  assert.equal(await fs.readFile(archive, 'utf8'), stale);
+  assert.deepEqual(await fs.readFile(board), Buffer.concat([Buffer.from(header), entry, Buffer.from(kept + appended)]));
+  await postBoardEntry(board, entryFile, { dailyRotation: true });
+  assert.deepEqual(await fs.readdir(path.join(directory, 'board-archive')), [path.basename(archive)]);
+  assert.equal(await fs.readFile(archive, 'utf8'), stale);
+  assert.deepEqual(await fs.readFile(board), Buffer.concat([Buffer.from(header), entry, entry, Buffer.from(kept + appended)]));
+});
+
+test('daily rotation is the default only for the canonical board of the posting checkout', async t => {
+  const now = Date.now();
+  const old = `### ${utcHeading(now - 3 * DAY)} UTC — OLD → LANE-A — CLAIM — status\nOld.\n`;
+  const { directory, board, entryFile } = await fixture(t, header + old);
+  await postBoardEntry(board, entryFile);
+  assert.ok((await fs.readFile(board, 'utf8')).includes(old));
+  const canonical = path.join(directory, '.project/plans/2026-10-26-implementation/BOARD.md');
+  await seed(directory, { '.project/plans/2026-10-26-implementation/BOARD.md': header + old });
+  await postBoardEntry(canonical, entryFile, { repo: directory });
+  assert.ok(!(await fs.readFile(canonical, 'utf8')).includes(old));
+});
+
+test('a board that covers the live window screens (act) addressees without reading rotation archives', async t => {
+  const now = Date.now();
+  const heading = (time, sender) => `### ${utcHeading(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const f = await fixture(t, header + heading(now - 60_000, 'GATE-LIVE') + heading(now - 25 * 60 * 60_000, 'GATE-OLD'));
+  const archive = path.join(f.directory, 'board-archive', `HANDOFF-before-${new Date(now).toISOString().slice(0, 10)}.md`);
+  await seed(f.directory, { [path.relative(f.directory, archive)]: heading(now - 26 * 60 * 60_000, 'ARCHIVED-OLD') });
+  // An unreadable archive fails screening if it is read at all.
+  await fs.chmod(archive, 0);
+  await fs.writeFile(f.entryFile, `### ${utcHeading(now)} UTC — GATE-LIVE → GATE-LIVE (act) — ASK — refresh\nBody\n`);
+  await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+  assert.ok((await fs.readFile(f.board, 'utf8')).includes('— ASK — refresh'));
+});
+
+test('an ordinary post reads the board once to screen and once under the lock', async t => {
+  const { board, entryFile } = await fixture(t);
+  const resolved = await fs.realpath(board);
+  const reads = [];
+  const readFile = fs.readFile.bind(fs);
+  const open = fs.open.bind(fs);
+  t.mock.method(fs, 'readFile', (target, ...rest) => {
+    if (path.resolve(String(target)) === resolved) reads.push('readFile');
+    return readFile(target, ...rest);
+  });
+  t.mock.method(fs, 'open', (target, ...rest) => {
+    if (path.resolve(String(target)) === resolved) reads.push('open');
+    return open(target, ...rest);
+  });
+  await postBoardEntry(board, entryFile);
+  assert.deepEqual(reads.sort(), ['open', 'readFile']);
+});
+
+test('a same-size rewrite outside the lock refuses the stale replacement', async t => {
+  const { board, entryFile } = await fixture(t);
+  const before = await fs.readFile(board);
+  const outside = Buffer.from(before);
+  outside[outside.indexOf(Buffer.from('Older'))] = 0x6f;
+  const writeFile = fs.writeFile.bind(fs);
+  t.mock.method(fs, 'writeFile', async (target, bytes, options) => {
+    await writeFile(target, bytes, options);
+    if (String(target).endsWith('.tmp')) await writeFile(board, outside);
+  });
+  await assert.rejects(postBoardEntry(board, entryFile), /changed outside the lock/);
+  assert.deepEqual(await fs.readFile(board), outside);
+});
+
+test('rotation archives only existing posts: a new post with an old timestamp is still published on the board', async t => {
+  const now = Date.now();
+  const old = `### ${utcHeading(now - 3 * DAY)} UTC — OLD → LANE-A — CLAIM — status\nOld.\n`;
+  const { directory, board, entryFile } = await fixture(t, header + old);
+  const misdated = `### ${utcHeading(now - 2 * DAY)} UTC — Writer → LANE-A — CLAIM — late\nPosted now.\n`;
+  await fs.writeFile(entryFile, misdated);
+  await postBoardEntry(board, entryFile, { dailyRotation: true });
+  assert.equal(await fs.readFile(board, 'utf8'), header + misdated);
+  const [archive] = await fs.readdir(path.join(directory, 'board-archive'));
+  assert.equal(await fs.readFile(path.join(directory, 'board-archive', archive), 'utf8'), old);
+});
+
+test('daily rotation recognizes the canonical board through a symlinked checkout path', async t => {
+  const now = Date.now();
+  const old = `### ${utcHeading(now - 3 * DAY)} UTC — OLD → LANE-A — CLAIM — status\nOld.\n`;
+  const { directory, entryFile } = await fixture(t);
+  const real = path.join(directory, 'real-checkout');
+  const linked = path.join(directory, 'linked-checkout');
+  await seed(real, { '.project/plans/2026-10-26-implementation/BOARD.md': header + old });
+  await fs.symlink(real, linked);
+  await postBoardEntry(path.join(linked, '.project/plans/2026-10-26-implementation/BOARD.md'), entryFile, { repo: linked });
+  assert.ok(!(await fs.readFile(path.join(real, '.project/plans/2026-10-26-implementation/BOARD.md'), 'utf8')).includes(old));
 });

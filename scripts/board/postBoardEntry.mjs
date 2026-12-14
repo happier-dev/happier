@@ -20,6 +20,10 @@ const liveNameKey = name => name.trim().toLowerCase();
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 /** The canonical board in the checkout that holds this script. */
 export const defaultBoard = path.join(repoRoot, BOARD_PATH);
+const defaultSlots = path.join(path.dirname(defaultBoard), 'SLOTS.md');
+// Keep an hour of prior board versions at the observed Dec 7 peak of
+// 117 posts in a rolling hour, rounded up to 120.
+const PRE_REPLACE_VERSIONS = 120;
 
 /**
  * The lock and the draft exist for milliseconds. Source sync ignores `.tmp`; beside the board, a
@@ -232,8 +236,15 @@ async function inspectNames(board, exactNames, needsLive) {
   const live = new Map();
   const now = Date.now();
   const cutoff = now - LIVE_LOOKBACK_MS;
-  const archives = needsLive ? await liveBoardArchives(board, cutoff) : [];
-  for (const file of [board, ...archives, ARCHIVED_BOARD_PATH]) {
+  // Rotation moves only posts older than its cutoff, so once the live board holds a post from
+  // before the lookback, every archive is older still: archives are read only when it does not.
+  let covered = false;
+  const files = async function* () {
+    yield board;
+    if (needsLive && !covered) yield* await liveBoardArchives(board, cutoff);
+    yield ARCHIVED_BOARD_PATH;
+  };
+  for await (const file of files()) {
     // The main board precedes the rotation archive for successor suggestions.
     for (const parsed of readBoardHeadings(await read(file))) {
       known.add(nameKey(parsed.sender));
@@ -242,6 +253,7 @@ async function inspectNames(board, exactNames, needsLive) {
       const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
       const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
       const key = liveNameKey(parsed.sender);
+      if (file === board && when < cutoff) covered = true;
       if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) live.set(key, parsed.sender);
     }
   }
@@ -445,7 +457,45 @@ function preserveHeadings(current, output) {
   }
 }
 
-async function replaceBoard(board, current, candidate, archived, mode, minimumBytes) {
+async function savePreviousBoard(board, current, mode) {
+  const directory = path.join(path.dirname(board), '.board-backups', path.basename(board));
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  const entries = await fs.readdir(directory);
+  const versions = entries.filter(name => /^\d{16}\.md$/u.test(name)).sort();
+  // Only this board's writer makes these drafts, under the same lock.
+  const interrupted = entries.filter(name => /^\d{16}\.md\.draft$/u.test(name));
+  await Promise.all([...interrupted, ...versions.slice(0, Math.max(0, versions.length - PRE_REPLACE_VERSIONS + 1))]
+    .map(name => fs.rm(path.join(directory, name))));
+  const stamp = Math.max(Date.now(), Number(versions.at(-1)?.slice(0, 16) ?? 0) + 1);
+  const version = path.join(directory, `${String(stamp).padStart(16, '0')}.md`);
+  const temporary = `${version}.draft`;
+  try {
+    await fs.writeFile(temporary, current, { flag: 'wx', mode });
+    if (!(await fs.readFile(temporary)).equals(current)) throw new Error('Board backup byte verification failed');
+    await fs.rename(temporary, version);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+/** Every writer holds the board lock, so identity, size and change times observed when the board
+ * was read detect an outside writer without reading the board again. */
+const sameBoardVersion = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
+  && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+
+async function readBoardUnderLock(board) {
+  const handle = await fs.open(board, 'r');
+  try {
+    const observed = await handle.stat();
+    const current = await handle.readFile();
+    if (current.length !== observed.size) throw new Error('Board changed outside the lock; refusing a stale replacement');
+    return { current, observed };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function replaceBoard(board, { current, observed }, candidate, mode, minimumBytes) {
   const temporary = `${transientPath(board)}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, candidate, { flag: 'wx', mode });
@@ -456,13 +506,28 @@ async function replaceBoard(board, current, candidate, archived, mode, minimumBy
     const verified = await fs.readFile(temporary);
     if (!verified.equals(candidate)) throw new Error('Board byte verification failed; board was not replaced');
     await fs.chmod(temporary, mode);
-    const latest = await fs.readFile(board);
-    preserveHeadings(latest, Buffer.concat([verified, archived]));
-    if (!latest.equals(current)) throw new Error('Board changed outside the lock; refusing a stale replacement');
+    await savePreviousBoard(board, current, mode);
+    if (!sameBoardVersion(await fs.stat(board), observed)) {
+      throw new Error('Board changed outside the lock; refusing a stale replacement');
+    }
     await fs.rename(temporary, board);
   } finally {
     await fs.rm(temporary, { force: true });
   }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Daily rotation keeps every post since the start of the previous UTC day: at least the 24 hours
+ * that live (act) routing reads (LIVE_LOOKBACK_MS) and today's posts for same-day deduplication,
+ * at most 48 hours. The first post after a UTC day boundary archives older posts. */
+const dailyRotationDay = now => new Date(Math.floor(now / DAY_MS) * DAY_MS - DAY_MS).toISOString().slice(0, 10);
+
+function rotationArchive(board, rotateBefore) {
+  return path.join(path.dirname(board), 'board-archive', `${path.basename(board, '.md')}-before-${rotateBefore.replaceAll(':', '-')}.md`);
+}
+
+async function exists(file) {
+  try { await fs.stat(file); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
 
 function singleCommitLane(values) {
@@ -499,11 +564,19 @@ function routeCommitReport(entry, repo) {
 }
 
 /** Post raw entry bytes; optional rotation archives older posts under the same lock. */
-export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env, oncePerUtcDay = false } = {}) {
+export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env,
+  oncePerUtcDay = false, slots = false, dailyRotation } = {}) {
   refuseArchivedBoard(board);
   const original = await fs.readFile(entryFile);
   validateEntry(original);
-  const entry = await screenEntry(board, routeCommitReport(original, repo));
+  const boardPath = await fs.realpath(board);
+  refuseArchivedBoard(boardPath);
+  // Compare real paths: a checkout reached through a symlink is still the canonical board.
+  const canonicalBoard = path.resolve(repo, BOARD_PATH);
+  const isCanonicalBoard = boardPath === await fs.realpath(canonicalBoard).catch(() => canonicalBoard);
+  if (slots && path.basename(boardPath) !== 'SLOTS.md') throw new Error('--slots requires a SLOTS.md destination');
+  const coordinationBoard = slots ? path.join(path.dirname(boardPath), 'BOARD.md') : board;
+  const entry = await screenEntry(coordinationBoard, slots ? original : routeCommitReport(original, repo));
   let cutoff;
   if (rotateBefore !== undefined) {
     const normalized = /^\d{4}-\d{2}-\d{2}$/.test(rotateBefore)
@@ -515,13 +588,12 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
       throw new Error('Rotation cutoff must be a valid YYYY-MM-DD date or UTC ISO timestamp');
     }
   }
-  const boardPath = await fs.realpath(board);
-  refuseArchivedBoard(boardPath);
   const lockPath = `${transientPath(boardPath)}.lock`;
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
   const release = await acquireLock(lockPath);
   try {
-    const current = await fs.readFile(boardPath);
+    const read = await readBoardUnderLock(boardPath);
+    const { current } = read;
     const text = entry.toString('utf8');
     const verdictKey = /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
     if (verdictKey && parseBoardHeading(text.split('\n')[0])?.sender === 'P03-COMMIT-CHECKS') {
@@ -538,29 +610,33 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
         previous.heading.startsWith(`### ${day} `) && previous.sender === post.sender
         && previous.kind === post.kind && previous.subject === post.subject)) return;
     }
-    const mode = (await fs.stat(boardPath)).mode & 0o777;
-    // latin1 keeps regexp offsets equal to byte offsets, even for non-ASCII history.
-    const offset = /^### 20/m.exec(current.toString('latin1'))?.index ?? current.length;
-    const separator = entry.length > 0 && entry.at(-1) !== 10 ? Buffer.from('\n') : Buffer.alloc(0);
-    let candidate = Buffer.concat([current.subarray(0, offset), entry, separator, current.subarray(offset)]);
+    const mode = read.observed.mode & 0o777;
+    if (rotateBefore === undefined && (dailyRotation ?? isCanonicalBoard)) {
+      const day = dailyRotationDay(Date.now());
+      if (!await exists(rotationArchive(boardPath, day))) {
+        rotateBefore = day;
+        cutoff = Date.parse(`${day}T00:00:00.000Z`);
+      }
+    }
+    let retainedBoard = current;
     let minimumBytes = current.length + entry.length;
-    let archivedBytes = Buffer.alloc(0);
+    // Rotation selects existing posts only: the entry being published always lands on the board,
+    // whatever its timestamp, so watchers of the live board still deliver it.
     if (rotateBefore !== undefined) {
-      const headings = [...candidate.toString('latin1').matchAll(/^### 20[^\n]*/gm)];
-      const retained = [candidate.subarray(0, headings[0]?.index ?? candidate.length)];
+      const headings = [...current.toString('latin1').matchAll(/^### 20[^\n]*/gm)];
+      const retained = [current.subarray(0, headings[0]?.index ?? current.length)];
       const archived = [];
       for (const [index, heading] of headings.entries()) {
         const timestamp = /^### (20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\b/.exec(heading[0]);
-        const post = candidate.subarray(heading.index, headings[index + 1]?.index ?? candidate.length);
+        const post = current.subarray(heading.index, headings[index + 1]?.index ?? current.length);
         // Unrecognized headings stay visible for manual reconciliation.
         const isOld = timestamp && Date.parse(`${timestamp[1]}T${timestamp[2]}:00Z`) < cutoff;
         (isOld ? archived : retained).push(post);
       }
       if (archived.length) {
         const tail = Buffer.concat(archived);
-        const archiveDirectory = path.join(path.dirname(boardPath), 'board-archive');
-        await fs.mkdir(archiveDirectory, { recursive: true });
-        const archive = path.join(archiveDirectory, `${path.basename(boardPath, '.md')}-before-${rotateBefore.replaceAll(':', '-')}.md`);
+        const archive = rotationArchive(boardPath, rotateBefore);
+        await fs.mkdir(path.dirname(archive), { recursive: true });
         // Exclusive creation preserves an earlier archive, including one left by an interrupted rotation.
         await fs.writeFile(archive, tail, { flag: 'wx', mode });
         const verified = await fs.readFile(archive);
@@ -573,17 +649,25 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
         if (!verified.equals(tail)) {
           throw new Error('Archive byte verification failed; board was not trimmed');
         }
-        archivedBytes = verified;
-        candidate = Buffer.concat(retained);
-        minimumBytes = candidate.length;
+        retainedBoard = Buffer.concat(retained);
+        // Rotation regroups posts: the retained board and the archive together keep every heading.
+        preserveHeadings(current, Buffer.concat([retainedBoard, verified]));
+        minimumBytes = retainedBoard.length + entry.length;
       }
     }
-    await replaceBoard(boardPath, current, candidate, archivedBytes, mode, minimumBytes);
+    // An ordinary post keeps every existing heading by construction: the board read under the lock
+    // is concatenated around the entry, the temp read-back must equal that candidate, and an
+    // unchanged board version proves nothing landed outside the lock in between.
+    // latin1 keeps regexp offsets equal to byte offsets, even for non-ASCII history.
+    const offset = /^### 20/m.exec(retainedBoard.toString('latin1'))?.index ?? retainedBoard.length;
+    const separator = entry.length > 0 && entry.at(-1) !== 10 ? Buffer.from('\n') : Buffer.alloc(0);
+    const candidate = Buffer.concat([retainedBoard.subarray(0, offset), entry, separator, retainedBoard.subarray(offset)]);
+    await replaceBoard(boardPath, read, candidate, mode, minimumBytes);
   } finally {
     await release();
   }
 
-  const proof = boardPath === path.resolve(repo, BOARD_PATH) && readBoardGreenPointer(entry.toString('utf8'));
+  const proof = isCanonicalBoard && readBoardGreenPointer(entry.toString('utf8'));
   if (proof) {
     try {
       const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
@@ -603,13 +687,17 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const positional = process.argv.slice(2);
-  // `<entry-file>` alone posts to the canonical board.
-  if (positional.length === 1 || (positional.length === 2 && positional[1].startsWith('--'))) positional.unshift(defaultBoard);
+  const slots = positional[0] === '--slots';
+  if (slots) positional.shift();
+  // With only an entry file, use the canonical destination.
+  if (positional.length === 1 || (positional.length === 2 && positional[1].startsWith('--'))) {
+    positional.unshift(slots ? defaultSlots : defaultBoard);
+  }
   const [board, entryFile, option, ...extra] = positional;
   const rotateBefore = option?.startsWith('--rotate-before=') ? option.slice('--rotate-before='.length) : undefined;
   const operation = board && entryFile && !extra.length && (!option || rotateBefore !== undefined)
-    ? postBoardEntry(board, entryFile, { rotateBefore })
-    : Promise.reject(new Error('Usage: node scripts/board/postBoardEntry.mjs [<board>] <entry-file> [--rotate-before=YYYY-MM-DDTHH:mm:ssZ] (YYYY-MM-DD also accepted)'));
+    ? postBoardEntry(board, entryFile, { rotateBefore, slots })
+    : Promise.reject(new Error('Usage: node scripts/board/postBoardEntry.mjs [--slots] [<destination>] <entry-file> [--rotate-before=YYYY-MM-DDTHH:mm:ssZ] (YYYY-MM-DD also accepted)'));
   operation.catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
